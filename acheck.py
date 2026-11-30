@@ -1754,9 +1754,10 @@ def _is_zero_width(ch):
     return bool(unicodedata.combining(ch)) or unicodedata.category(ch) in ("Mn", "Me", "Cf")
 
 
-# 宽度：与截断扫描一样，ESC [ 至第一个 final，不校验中间内容。
-# 此行采用“无 final 则不识别为一个 CSI”的 EOF 分支。
-_WIDTH_CSI_RE = re.compile(r"\x1b\[[^@-~]*[@-~]")
+# 宽度：与截断扫描一样，ESC [ 至第一个 final，不校验中间内容；
+# CAN(\x18)/SUB(\x1a) 终止当前 CSI（被取消的序列不吞其后可见文本）。
+# 此行采用“无 final 且无 CAN/SUB 则不识别为一个 CSI”的 EOF 分支。
+_WIDTH_CSI_RE = re.compile(r"\x1b\[[^@-~\x18\x1a]*([@-~]|[\x18\x1a])")
 
 
 def _disp_width(s):
@@ -1792,7 +1793,7 @@ def _truncate_disp(s, max_width):
         while i < len(s):
             if s[i] == "\x1b" and i + 1 < len(s) and s[i + 1] == "[":
                 j = i + 2
-                while j < len(s) and not (0x40 <= ord(s[j]) <= 0x7E):
+                while j < len(s) and not (0x40 <= ord(s[j]) <= 0x7E) and s[j] not in ("\x18", "\x1a"):
                     j += 1
                 if j < len(s):
                     seq = s[i:j + 1]
@@ -1823,7 +1824,7 @@ def _truncate_disp(s, max_width):
     while i < len(s):
         if s[i] == "\x1b" and i + 1 < len(s) and s[i + 1] == "[":
             j = i + 2
-            while j < len(s) and not (0x40 <= ord(s[j]) <= 0x7E):
+            while j < len(s) and not (0x40 <= ord(s[j]) <= 0x7E) and s[j] not in ("\x18", "\x1a"):
                 j += 1
             if j < len(s):
                 seq = s[i:j + 1]
