@@ -7171,12 +7171,21 @@ def _purge_cancelled(_ex):
         pass
 
 
-def _close_out_sources(_futs, sources):
+def _close_out_sources(_futs, sources, cancelled=None):
     """H-R5-M01/L02b：超时收尾——单次 result(timeout=0) 判定（Future 内部
     状态锁下原子读），不用 done()/running() 两次读：已完成即取真实结果；
     未完成时只认 cancel() 返回 True 才标 skipped（否则再读一次 result，
     取到即取、仍未完成标 timeout）；done 的 future 抛真实异常时保留原错，
-    不得一律改写成 timeout。"""
+    不得一律改写成 timeout。
+    fix441 G-R4-7：确认取消成功的 key 另记入 cancelled 集合（调用方据
+    此生成 skipped 名单）；err 文案只作诊断，不再是名单来源——provider
+    自行返回 err="skipped" 不得冒充从未启动。cancelled 为 None 时只写
+    sources（兼容旧调用）。"""
+    def _skipped(_k):
+        sources[_k] = {"ok": False, "err": "skipped"}
+        if cancelled is not None:
+            cancelled.add(_k)
+
     for _f, _p in _futs.items():
         if _p.key in sources:
             continue
@@ -7184,20 +7193,20 @@ def _close_out_sources(_futs, sources):
             _k2, _v2 = _f.result(timeout=0)
         except _CFTimeoutError:
             if _f.cancel():
-                sources[_p.key] = {"ok": False, "err": "skipped"}
+                _skipped(_p.key)
             else:
                 try:
                     _k2, _v2 = _f.result(timeout=0)
                 except _CFTimeoutError:
                     sources[_p.key] = {"ok": False, "err": "timeout"}
                 except CancelledError:
-                    sources[_p.key] = {"ok": False, "err": "skipped"}
+                    _skipped(_p.key)
                 except Exception as _e:
                     sources[_p.key] = {"ok": False, "err": _short_err(_e)}
                 else:
                     sources[_p.key] = _v2
         except CancelledError:
-            sources[_p.key] = {"ok": False, "err": "skipped"}
+            _skipped(_p.key)
         except Exception as _e:
             sources[_p.key] = {"ok": False, "err": _short_err(_e)}
         else:
@@ -7205,11 +7214,13 @@ def _close_out_sources(_futs, sources):
 
 
 def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
-                   _timed_out, _collect_timeout):
+                   _timed_out, _collect_timeout, _cancelled=None):
     """H-R5-KI01/L01/L02a：采集轮次——逐个提交（中途失败回滚已提交）、短切
     片轮询 as_completed（主线程每 ≤0.25 秒醒一次，跨线程 SIGINT 不再等到
     下个 future 完成才递送）、逐源隔离 result()。超时仍走 fix440 r5a-6
-    口径（超时处理不得取 _progress_lock）。"""
+    口径（超时处理不得取 _progress_lock）。
+    fix441 G-R4-7：_cancelled（可选集合）透传给 _close_out_sources，收
+    集确认取消成功的 provider key，调用方据此生成 skipped 名单。"""
     _futs = {}
     # fix441 G-R4-4：同一外层 try/finally 覆盖提交+等待+收尾——提交
     # 失败原先在第一个 try 里直接 raise，绕过置 progress_closed 的
@@ -7275,7 +7286,7 @@ def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
             for _f in _futs:
                 _f.cancel()
             raise
-        _close_out_sources(_futs, sources)
+        _close_out_sources(_futs, sources, _cancelled)
     finally:
         # r5a-6：同上，无锁赋值。
         # fix441 G-R4-4：外层 finally——提交失败亦经此置 progress_closed
@@ -7418,8 +7429,11 @@ def run_passive(ip, json_mode=False):
     _collect_timeout = 30
     _submit = avail_providers
     total_p = len(_submit)
+    # fix441 G-R4-7：确认取消成功的 provider key（见 _collect_round），
+    # skipped 名单按此集合生成，不再按 err 文案判定。
+    _cancelled_keys = set()
     _collect_round(_ex, _submit, _query_one, sources, progress_closed,
-                   _timed_out, _collect_timeout)
+                   _timed_out, _collect_timeout, _cancelled_keys)
 
     # fix440g G-018：超时后清行不得再取 _progress_lock——卡住的进度渲染
     # 可能正持有它（见上），取锁即把报告卡住；超时轮次直接不清行
@@ -7469,9 +7483,11 @@ def run_passive(ip, json_mode=False):
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
     # D-09：从未启动即记 skipped 的源，供文本报告区分展示（与 429 后缀
     # 同机制）；JSON 侧为新增键，旧消费方忽略即可。
+    # fix441 G-R4-7：名单按收尾确认取消的 key 集合生成——provider 自行
+    # 返回 err="skipped" 不得冒充从未启动；err 文案仍保留在 sources 内
+    # 作诊断。
     skipped = [p.name for p in avail_providers
-               if not sources.get(p.key, {}).get("ok")
-               and sources.get(p.key, {}).get("err") == "skipped"]
+               if p.key in _cancelled_keys]
     completeness = int(ok_count / total * 100) if total else 0
 
     # 核心情报源权重: (ipwhois 或 ipinfo), scamalytics, proxycheck, ripestat
@@ -8762,8 +8778,10 @@ def run_passive6(ip, json_mode=False):
     _collect_timeout = 30
     _submit = avail
     total_p = len(_submit)
+    # fix441 G-R4-7（v6 同口径）：确认取消成功的 provider key。
+    _cancelled_keys = set()
     _collect_round(_ex, _submit, _query_one, sources, progress_closed,
-                   _timed_out, _collect_timeout)
+                   _timed_out, _collect_timeout, _cancelled_keys)
 
     # fix440g G-018（v6 同口径）：超时后清行不得再取 _progress_lock，
     # 超时轮次直接不清行。
@@ -8788,9 +8806,9 @@ def run_passive6(ip, json_mode=False):
                     if not sources.get(p.key, {}).get("ok")
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
     # D-09（v6）：同 run_passive，从未启动即记 skipped 的源。
+    # fix441 G-R4-7（v6 同口径）：名单按收尾确认取消的 key 集合生成。
     skipped = [p.name for p in avail
-               if not sources.get(p.key, {}).get("ok")
-               and sources.get(p.key, {}).get("err") == "skipped"]
+               if p.key in _cancelled_keys]
     completeness = int(ok_count / total * 100) if total else 0
 
     _prof = _build_unified_profile(sources, ip=ip_s)
