@@ -14814,8 +14814,13 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
         return missing
 
     try:
-        # 片段中 get_egress_ip 没有已知的 timeout 形参，不假定可以传。
-        egress = egress_ip or take(submit(lambda t: get_egress_ip(), None), None)
+        # G-R6-3：出口查询接受同一剩余预算（get_egress_ip(budget=...)，
+        # 另见横幅调用点先例）。旧 lambda 丢弃 t，超时后查询仍在池线程
+        # 里跑满 5 秒以上；传预算后查询在截止前自行收尾，不再滞留。
+        # get_egress_ip 内部打开/读阶段均经 _open_bounded/daemon 线程
+        # 按预算 join，迟到响应自行关闭，故无需跨调用限流或复用。
+        egress = egress_ip or take(submit(lambda t: get_egress_ip(budget=t),
+                                          None), None)
 
         resolvers = []
         for _ in range(3):
