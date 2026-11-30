@@ -9654,7 +9654,14 @@ def _get_opener_safe():
     return _opener_safe
 
 
-CHALLENGE_MARKERS = ("just a moment", "cf-chl", "cf_chl", "challenge-platform", "turnstile", "captcha", "enable javascript and cookies to continue")
+# G-R5-3：强标记本身即挑战结构证据，全文任意位置命中即算；弱标记
+# （通用词）常见于休眠脚本配置/未启用模板（如 captchaSiteKey），须
+# 第二项独立信号才判挑战。
+_STRONG_CHALLENGE_MARKERS = ("just a moment", "cf-chl", "cf_chl",
+                             "challenge-platform",
+                             "enable javascript and cookies to continue")
+_WEAK_CHALLENGE_MARKERS = ("captcha", "turnstile")
+CHALLENGE_MARKERS = _STRONG_CHALLENGE_MARKERS + _WEAK_CHALLENGE_MARKERS
 
 
 def _lower_headers(h):
@@ -9689,7 +9696,21 @@ def _body_is_challenge(body):
     # 剥离 HTML 注释（re.S 兼容多行；(?:-->|$) 处理未闭合注释），避免注释中 captcha 等词误命中
     # fix441 E-05：全文扫描——[:4096] 会漏 4 KiB 后的挑战标记。
     bl = re.sub(r"<!--.*?(?:-->|$)", "", bl, flags=re.S)
-    return any(m in bl for m in CHALLENGE_MARKERS)
+    if any(m in bl for m in _STRONG_CHALLENGE_MARKERS):
+        return True
+    # G-R5-3：弱标记须第二项独立信号才判挑战——(a) 出现在脚本/样式/
+    # 未启用模板之外的可见 markup 里，或 (b) 全文出现两个不同的弱标
+    # 记。单个弱标记只藏在脚本配置里（如 captchaSiteKey）是休眠组
+    # 件，不算挑战；E-05 的全文覆盖保留，强标记仍全文命中。
+    _weak_hit = [m for m in _WEAK_CHALLENGE_MARKERS if m in bl]
+    if not _weak_hit:
+        return False
+    if len(_weak_hit) >= 2:
+        return True
+    _vis = _strip_hidden_html(bl)
+    _vis = re.sub(r"<template\b[^>]*>.*?(?:</template\s*>|$)", " ",
+                  _vis, flags=re.S)
+    return _weak_hit[0] in _vis
 
 
 def _is_challenge(code, body, headers=None):
