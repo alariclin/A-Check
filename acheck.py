@@ -7211,15 +7211,18 @@ def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
     下个 future 完成才递送）、逐源隔离 result()。超时仍走 fix440 r5a-6
     口径（超时处理不得取 _progress_lock）。"""
     _futs = {}
+    # fix441 G-R4-4：同一外层 try/finally 覆盖提交+等待+收尾——提交
+    # 失败原先在第一个 try 里直接 raise，绕过置 progress_closed 的
+    # finally，已运行 worker 稍后仍可渲染进度。_purge_cancelled 原先
+    # 在提交失败分支里显式调用，现由外层 finally 统一执行，不再重复。
     try:
-        for _p in _submit:
-            _futs[_ex.submit(_query_one, _p)] = _p
-    except Exception:
-        for _f in _futs:
-            _f.cancel()
-        _purge_cancelled(_ex)
-        raise
-    try:
+        try:
+            for _p in _submit:
+                _futs[_ex.submit(_query_one, _p)] = _p
+        except Exception:
+            for _f in _futs:
+                _f.cancel()
+            raise
         try:
             _deadline = time.monotonic() + _collect_timeout
             _done_all = False
@@ -7267,6 +7270,8 @@ def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
         _close_out_sources(_futs, sources)
     finally:
         # r5a-6：同上，无锁赋值。
+        # fix441 G-R4-4：外层 finally——提交失败亦经此置 progress_closed
+        # 并 purge 已取消项（见函数头注释）。
         progress_closed[0] = True
         _purge_cancelled(_ex)
 
