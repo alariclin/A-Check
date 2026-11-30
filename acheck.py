@@ -1677,6 +1677,8 @@ def _safe_nonneg_int(v):
         # 返 None。量级先行拦截，避免 int() 物化超大整数（如 1e100000000）。
         if not v.is_finite() or v < 0:
             return None
+        if v.is_zero():
+            return 0
         if v.adjusted() > 4000:
             return None
         if v != v.to_integral_value():
