@@ -1429,7 +1429,7 @@ def T(key, **kwargs):
     en_s = en.get(key)
     s = STR.get(LANG, en).get(key, en_s)
     if s is None:
-        return key
+        s = key
     if not kwargs:
         return s
 
