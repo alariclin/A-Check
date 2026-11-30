@@ -7246,12 +7246,21 @@ def _purge_cancelled(_ex):
         pass
 
 
-def _close_out_sources(_futs, sources):
+def _close_out_sources(_futs, sources, cancelled=None):
     """H-R5-M01/L02b：超时收尾——单次 result(timeout=0) 判定（Future 内部
     状态锁下原子读），不用 done()/running() 两次读：已完成即取真实结果；
     未完成时只认 cancel() 返回 True 才标 skipped（否则再读一次 result，
     取到即取、仍未完成标 timeout）；done 的 future 抛真实异常时保留原错，
-    不得一律改写成 timeout。"""
+    不得一律改写成 timeout。
+    fix441 G-R4-7：确认取消成功的 key 另记入 cancelled 集合（调用方据
+    此生成 skipped 名单）；err 文案只作诊断，不再是名单来源——provider
+    自行返回 err="skipped" 不得冒充从未启动。cancelled 为 None 时只写
+    sources（兼容旧调用）。"""
+    def _skipped(_k):
+        sources[_k] = {"ok": False, "err": "skipped"}
+        if cancelled is not None:
+            cancelled.add(_k)
+
     for _f, _p in _futs.items():
         if _p.key in sources:
             continue
@@ -7259,20 +7268,20 @@ def _close_out_sources(_futs, sources):
             _k2, _v2 = _f.result(timeout=0)
         except _CFTimeoutError:
             if _f.cancel():
-                sources[_p.key] = {"ok": False, "err": "skipped"}
+                _skipped(_p.key)
             else:
                 try:
                     _k2, _v2 = _f.result(timeout=0)
                 except _CFTimeoutError:
                     sources[_p.key] = {"ok": False, "err": "timeout"}
                 except CancelledError:
-                    sources[_p.key] = {"ok": False, "err": "skipped"}
+                    _skipped(_p.key)
                 except Exception as _e:
                     sources[_p.key] = {"ok": False, "err": _short_err(_e)}
                 else:
                     sources[_p.key] = _v2
         except CancelledError:
-            sources[_p.key] = {"ok": False, "err": "skipped"}
+            _skipped(_p.key)
         except Exception as _e:
             sources[_p.key] = {"ok": False, "err": _short_err(_e)}
         else:
@@ -7280,23 +7289,35 @@ def _close_out_sources(_futs, sources):
 
 
 def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
-                   _timed_out, _collect_timeout):
+                   _timed_out, _collect_timeout, _cancelled=None):
     """H-R5-KI01/L01/L02a：采集轮次——逐个提交（中途失败回滚已提交）、短切
     片轮询 as_completed（主线程每 ≤0.25 秒醒一次，跨线程 SIGINT 不再等到
     下个 future 完成才递送）、逐源隔离 result()。超时仍走 fix440 r5a-6
-    口径（超时处理不得取 _progress_lock）。"""
+    口径（超时处理不得取 _progress_lock）。
+    fix441 G-R4-7：_cancelled（可选集合）透传给 _close_out_sources，收
+    集确认取消成功的 provider key，调用方据此生成 skipped 名单。"""
     _futs = {}
-    try:
-        for _p in _submit:
-            _futs[_ex.submit(_query_one, _p)] = _p
-    except Exception:
-        for _f in _futs:
-            _f.cancel()
-        _purge_cancelled(_ex)
-        raise
+    # fix441 G-R4-4：同一外层 try/finally 覆盖提交+等待+收尾——提交
+    # 失败原先在第一个 try 里直接 raise，绕过置 progress_closed 的
+    # finally，已运行 worker 稍后仍可渲染进度。_purge_cancelled 原先
+    # 在提交失败分支里显式调用，现由外层 finally 统一执行，不再重复。
     try:
         try:
+            for _p in _submit:
+                _futs[_ex.submit(_query_one, _p)] = _p
+        except Exception:
+            for _f in _futs:
+                _f.cancel()
+            raise
+        try:
             _deadline = time.monotonic() + _collect_timeout
+            # fix441 G-R4-8：单独维护 pending——每切片只对未交付项建
+            # as_completed，已交付立即移除；原先每轮重传全部 _futs，
+            # 已完成 future 每切片被重读一次（快源在慢源 pending 期间
+            # 每 0.25 秒重写一次 sources）。传快照（不把 _pending 本身
+            # 交给 as_completed，避免动它内部正在用的集合）；_futs 保
+            # 留原样供取消与收尾用。
+            _pending = set(_futs)
             _done_all = False
             while not _done_all:
                 if time.monotonic() >= _deadline:
@@ -7304,7 +7325,8 @@ def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
                 _slice = min(_deadline - time.monotonic(), _COLLECT_SLICE)
                 _t0 = time.monotonic()
                 try:
-                    for _f in as_completed(_futs, timeout=_slice):
+                    for _f in as_completed(set(_pending), timeout=_slice):
+                        _pending.discard(_f)
                         try:
                             _k, _v = _f.result()
                         except CancelledError:
@@ -7339,9 +7361,11 @@ def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
             for _f in _futs:
                 _f.cancel()
             raise
-        _close_out_sources(_futs, sources)
+        _close_out_sources(_futs, sources, _cancelled)
     finally:
         # r5a-6：同上，无锁赋值。
+        # fix441 G-R4-4：外层 finally——提交失败亦经此置 progress_closed
+        # 并 purge 已取消项（见函数头注释）。
         progress_closed[0] = True
         _purge_cancelled(_ex)
 
@@ -7480,17 +7504,28 @@ def run_passive(ip, json_mode=False):
     _collect_timeout = 30
     _submit = avail_providers
     total_p = len(_submit)
+    # fix441 G-R4-7：确认取消成功的 provider key（见 _collect_round），
+    # skipped 名单按此集合生成，不再按 err 文案判定。
+    _cancelled_keys = set()
     _collect_round(_ex, _submit, _query_one, sources, progress_closed,
-                   _timed_out, _collect_timeout)
+                   _timed_out, _collect_timeout, _cancelled_keys)
 
     # fix440g G-018：超时后清行不得再取 _progress_lock——卡住的进度渲染
     # 可能正持有它（见上），取锁即把报告卡住；超时轮次直接不清行
-    # （残留进度行仅为 cosmetic），未超时时仍按旧口径持锁清行。
+    # （残留进度行仅为 cosmetic）。
+    # fix441 G-R4-1：未超时清行亦须限时取锁——上一轮迟到 worker（打印
+    # 阻塞，H-R5-M02 场景）持有 _progress_lock 时，本轮 worker 限时取锁
+    # 失败即跳过渲染、采集 0.5 秒内完成，无超时的 `with _progress_lock:`
+    # 会永久挂住（基线同设置 31.5 秒返回）。限时 0.5 秒（与 worker 渲染
+    # 取锁同口径），拿不到即跳过清行（残留进度行仅为 cosmetic）。
     # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
         try:
-            with _progress_lock:
-                print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
 
@@ -7523,9 +7558,11 @@ def run_passive(ip, json_mode=False):
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
     # D-09：从未启动即记 skipped 的源，供文本报告区分展示（与 429 后缀
     # 同机制）；JSON 侧为新增键，旧消费方忽略即可。
+    # fix441 G-R4-7：名单按收尾确认取消的 key 集合生成——provider 自行
+    # 返回 err="skipped" 不得冒充从未启动；err 文案仍保留在 sources 内
+    # 作诊断。
     skipped = [p.name for p in avail_providers
-               if not sources.get(p.key, {}).get("ok")
-               and sources.get(p.key, {}).get("err") == "skipped"]
+               if p.key in _cancelled_keys]
     completeness = int(ok_count / total * 100) if total else 0
 
     # 核心情报源权重: (ipwhois 或 ipinfo), scamalytics, proxycheck, ripestat
@@ -7872,7 +7909,11 @@ def _print_streaming_inference(res):
                    if isinstance(_s, dict) and _s.get("ok"))
     # B-8-3: 按注释口径, 三类门查的须是可用证据而非源级 ok——代理/VPN 门
     # 须至少一源投出真实布尔票 (字段缺失/非布尔皆为弃权, 不是证据)；欺诈门
-    # 须 scamalytics 给出 fraud_score (ok 但分数缺失即无欺诈证据)。
+    # 须 scamalytics 给出可解析的 fraud_score (ok 但分数缺失/不可解析
+    # 即无欺诈证据)。
+    # fix441 G-R4-5：与风险共用清洗值 sc_score——原先置信门查原值存在
+    # 性，fraud_score="abc"（清洗为 None、不构成风险）仍解锁高置信。
+    _fraud_ok = sc_score is not None
     _proxy_vote_ok = any(
         isinstance(_s, dict) and _s.get("ok")
         and (_strict_bool(_s.get("proxy")) is not None
@@ -7882,8 +7923,6 @@ def _print_streaming_inference(res):
         # 它是唯一真实票时也不得因此把 high 置信判为不可达。
         isinstance(xv, dict) and xv.get("ok")
         and _strict_bool(xv.get("listed")) is not None)
-    _fraud_ok = bool(isinstance(sc, dict) and sc.get("ok")
-                     and sc.get("fraud_score") is not None)
     _threat_ok = any(isinstance(_s, dict) and _s.get("ok")
                      for _s in (fe, et, sp, sh, sf))
 
@@ -8504,7 +8543,10 @@ def _factor_rows(s, wi_server, v6=False):
             _hb(wi, wi.get("proxy")),
             _hb(wi, wi.get("vpn")),
             _hb(wi, wi.get("tor")),
-            _strict_bool(wi_server), None, None]),
+            # fix441 G-R4-6：server 列亦走 _hb——原先直接取
+            # _strict_bool(wi_server)，ok 非 True 的源在此列仍投肯定票，
+            # 与同行 proxy/vpn/tor 列的弃权口径分母不一致。
+            _hb(wi, wi_server), None, None]),
         ("freeipapi", [
             _hb(fp, fp.get("proxy")),
             None, None, None, None, None]),
@@ -8816,16 +8858,23 @@ def run_passive6(ip, json_mode=False):
     _collect_timeout = 30
     _submit = avail
     total_p = len(_submit)
+    # fix441 G-R4-7（v6 同口径）：确认取消成功的 provider key。
+    _cancelled_keys = set()
     _collect_round(_ex, _submit, _query_one, sources, progress_closed,
-                   _timed_out, _collect_timeout)
+                   _timed_out, _collect_timeout, _cancelled_keys)
 
     # fix440g G-018（v6 同口径）：超时后清行不得再取 _progress_lock，
-    # 超时轮次直接不清行，未超时时仍按旧口径持锁清行。
+    # 超时轮次直接不清行。
+    # fix441 G-R4-1（v6 同口径）：未超时清行亦须限时取锁（0.5 秒，与
+    # worker 渲染取锁同口径），拿不到即跳过——见 run_passive 同款注释。
     # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
         try:
-            with _progress_lock:
-                print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
 
@@ -8837,9 +8886,9 @@ def run_passive6(ip, json_mode=False):
                     if not sources.get(p.key, {}).get("ok")
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
     # D-09（v6）：同 run_passive，从未启动即记 skipped 的源。
+    # fix441 G-R4-7（v6 同口径）：名单按收尾确认取消的 key 集合生成。
     skipped = [p.name for p in avail
-               if not sources.get(p.key, {}).get("ok")
-               and sources.get(p.key, {}).get("err") == "skipped"]
+               if p.key in _cancelled_keys]
     completeness = int(ok_count / total * 100) if total else 0
 
     _prof = _build_unified_profile(sources, ip=ip_s)
