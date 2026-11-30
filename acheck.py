@@ -8468,7 +8468,10 @@ def _factor_rows(s, wi_server, v6=False):
             _hb(wi, wi.get("proxy")),
             _hb(wi, wi.get("vpn")),
             _hb(wi, wi.get("tor")),
-            _strict_bool(wi_server), None, None]),
+            # fix441 G-R4-6：server 列亦走 _hb——原先直接取
+            # _strict_bool(wi_server)，ok 非 True 的源在此列仍投肯定票，
+            # 与同行 proxy/vpn/tor 列的弃权口径分母不一致。
+            _hb(wi, wi_server), None, None]),
         ("freeipapi", [
             _hb(fp, fp.get("proxy")),
             None, None, None, None, None]),
