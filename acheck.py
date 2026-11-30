@@ -19975,24 +19975,23 @@ def parse_dbip_country(raw_gz_bytes):
     text = _gunzip_limited(raw_gz_bytes).decode("utf-8", "replace")
     v4, v6 = [], []
     # GPT-B G-01：csv.reader 解引用——带引号字段不再被 split(",") 误丢；
-    # 逐行容错不变；csv.Error（未闭合引号失步）时保留已收行、丢弃余下。
-    try:
-        for row in csv.reader(io.StringIO(text, newline="")):
-            if len(row) != 3:
-                continue
-            a, b, cc = row
-            try:
-                cc = _norm_cc(cc)
-                if cc is None:
-                    continue  # A62-A34：未知码与畸形码当未命中
-                if ":" in a:
-                    v6.append((_ipv6int(a), _ipv6int(b), cc))
-                else:
-                    v4.append((_ipv4int(a), _ipv4int(b), cc))
-            except (ValueError, socket.error):
-                continue
-    except csv.Error:
-        pass
+    # 逐行容错不变。fix441 G-R7-8：csv.Error（字段超限/未闭合引号失步）
+    # 无法安全恢复记录边界，不得返回已收前缀——整份数据失败（与
+    # parse_dbip_asn 同款 fail-closed），调用方回退备用源。
+    for row in csv.reader(io.StringIO(text, newline="")):
+        if len(row) != 3:
+            continue
+        a, b, cc = row
+        try:
+            cc = _norm_cc(cc)
+            if cc is None:
+                continue  # A62-A34：未知码与畸形码当未命中
+            if ":" in a:
+                v6.append((_ipv6int(a), _ipv6int(b), cc))
+            else:
+                v4.append((_ipv4int(a), _ipv4int(b), cc))
+        except (ValueError, socket.error):
+            continue
     v4.sort()
     v6.sort()
     return _merge(v4), _merge(v6)
