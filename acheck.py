@@ -3855,6 +3855,11 @@ def _wd_label(name, kind, context):
             _calls["n"] += 1
             return http_get(*a, **kw)
 
+        # fix441 R23 G-R2-3：记录哪次检索返回了损坏 JSON（与“检索成功
+        # 但无候选”区分）——仅 context 检索损坏后进入裸名回退时，
+        # _context_ok 才收紧确认门。
+        _search_damaged = []
+
         def _search(term):
             q = urllib.parse.quote(term)
             ok, raw = _wd_get("https://www.wikidata.org/w/api.php?action=wbsearchentities"
@@ -3868,6 +3873,7 @@ def _wd_label(name, kind, context):
                 _sdata = json.loads(raw)
                 _sitems = _sdata.get("search", []) if isinstance(_sdata, dict) else []
             except Exception:
+                _search_damaged.append(term)
                 return []
             return [c for c in _sitems
                     if c.get("id") and (
@@ -3925,6 +3931,7 @@ def _wd_label(name, kind, context):
             return out
 
         _fallback = False
+        _fallback_damaged = False
         cands = _search(context or name)
         if cands is None:
             return None
@@ -3932,6 +3939,9 @@ def _wd_label(name, kind, context):
             # E-430 残留: context 为 "California, US" 式串时
             # wbsearchentities 常返空 (或仅返 "X, USA" 式 label 失配项),
             # 以裸名重查一次; context 命中时不触发 (保留城市消歧收益)。
+            # fix441 R23 G-R2-3：此时 _search_damaged 只含 context 检索
+            # 的损坏记录（裸名检索尚未跑），据此标记损坏后回退。
+            _fallback_damaged = bool(_search_damaged)
             cands = _search(name)
             _fallback = True
             if cands is None:
@@ -4007,10 +4017,15 @@ def _wd_label(name, kind, context):
             toks = [t for t in toks if t and t.lower() != name.lower()]
             qids = []
             _unresolved = False
+            _unresolved_specific = False
             for tok in toks:
                 _qs = _resolve_qids(tok)
                 if not _qs:
                     _unresolved = True
+                    # fix441 R23 G-R2-3：国家别名以外的成分未解出——州级
+                    # 等具体成分未经验证（“Illinois” 检索无结果即属此）。
+                    if tok.lower() not in _WD_COUNTRY_ALIASES:
+                        _unresolved_specific = True
                 qids.extend(_qs)
             if not qids:
                 return False
@@ -4018,6 +4033,13 @@ def _wd_label(name, kind, context):
             # 州级证据未经验证，不得仅凭国家 QID 通过候选（返回未确认）。
             if _unresolved and _calls["n"] >= _WD_LABEL_MAX_CALLS:
                 return False
+            # fix441 R23 G-R2-3：context 检索损坏后走裸名回退，且有具体
+            # 成分未解出时，仅凭国家 QID 不得通过——美国 Q30 必在任何
+            # 美国实体的 P131 链内，国家级命中在此无区分力；须由已解出
+            # 的非国家成分命中 P131 链才确认（最具体的可解析成分原则）。
+            if _fallback_damaged and _unresolved_specific:
+                _specific = [q for q in qids if q not in countries]
+                return any(q in placed for q in _specific)
             # B-06a-1: 须命中最具体的可解析上下文成分——任一成分命中
             # P131 链（州/省级）即确认；否则任一可解析成分若既非国家亦
             # 非 P131 链成员，说明上下文指明了另一具体行政区（如 Illinois
