@@ -6966,6 +6966,10 @@ def run_passive(ip, json_mode=False):
             res = p.check(ip_s)
         except Exception as e:
             res = {"ok": False, "err": str(e)[:80]}
+        if not isinstance(res, dict):
+            # fix441 E-10 v4 同型：provider 返回非 dict 即崩——入口守卫，
+            # 与 run_passive6 同口径，按失败记。
+            res = {"ok": False, "err": "bad result type"}
         try:
             with _progress_lock:
                 done_cnt[0] += 1
