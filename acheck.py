@@ -29,6 +29,7 @@ IP 信誉检测 v4.14.39 — 全量修复与并发优化公开版 (零 API Key �
 import base64
 import bisect
 import csv
+from decimal import Decimal, InvalidOperation
 import errno
 try:
     import fcntl
@@ -6422,10 +6423,39 @@ def _source_dicts(s):
     return {k: _as_dict(v) for k, v in s.items()}
 
 
+def _sfs_num(v):
+    """D-02/D-03：SFS 计数字段解析——bool 折 0/1；其余经 _safe_nonneg_int
+    （int/整数 float/纯数字串才认）；缺失/非法/负数/小数一律返 None（未知）。"""
+    if isinstance(v, bool):
+        return int(v)
+    return _safe_nonneg_int(v)
+
+
+def _sfs_vote(sf):
+    """D-03：SFS 三态票——appears/frequency 各自解析：任一 ≥1/>0 即 True；
+    全缺或任一在场但非法即 None（未知）；其余 False。缺失与非法严格区分。"""
+    votes = []
+    if sf.get("appears") is not None:
+        _a = _sfs_num(sf.get("appears"))
+        votes.append(None if _a is None else _a >= 1)
+    if sf.get("frequency") is not None:
+        _f = _sfs_num(sf.get("frequency"))
+        votes.append(None if _f is None else _f > 0)
+    if any(v is True for v in votes):
+        return True
+    if not votes or any(v is None for v in votes):
+        return None
+    return False
+
+
 def _sfs_effective_count(sf):
-    """D-04：SFS 有效计数——frequency 经 _safe_nonneg_int（数字串亦认），
-    缺失/非法时按 appears 折 1 次（旧口径）；两者皆无即 0。"""
-    return _safe_nonneg_int(sf.get("frequency")) or (1 if sf.get("appears") else 0)
+    """D-04：SFS 有效计数——与 _sfs_vote 共用同一解析：frequency 解析值
+    >0 即取之；否则 appears 解析值 ≥1 折 1 次；其余 0。"""
+    _f = _sfs_num(sf.get("frequency"))
+    if _f:
+        return _f
+    _a = _sfs_num(sf.get("appears"))
+    return 1 if (_a is not None and _a >= 1) else 0
 
 
 def _shodan_vuln_count(sh):
@@ -6438,7 +6468,7 @@ def _sfs_hit(sf):
     """StopForumSpam 阳性谓词 (M-06): appears>=1 即阳性, frequency 缺失
     不得抹成干净；score_threat / _print_streaming_inference / _factor_rows
     三处消费端共用此一谓词。"""
-    return _sfs_effective_count(sf) > 0
+    return _sfs_vote(sf) is True
 
 
 def score_threat(s):
@@ -7804,7 +7834,7 @@ def _factor_rows(s, wi_server, v6=False):
     """v4/v6 共用因子行构造：每行 6 列 [proxy, vpn, tor, server, blacklist, malicious]。
     单元格 True/False 为已判定，None 为未覆盖/未知（聚合时不计入分母）。
     v6=True 时排除仅 IPv4 名单源（stopforumspam/feodo/et/tor_exit 等不跑 v6，恒未命中会伪造完整度）；
-    其余 13 行与 v4 同源（此前 v6 独立维护的 6 行漏了 iplocate/ipquery/2ip/X4BNet/IPsum/blocklist.de/OTX，
+    其余 12 行与 v4 同源（此前 v6 独立维护的 6 行漏了 iplocate/ipquery/2ip/X4BNet/IPsum/blocklist.de/OTX，
     致 v6 因子百分比系统性偏低，如 X4BNet listed 时 VPN 因子误显 0%）。
     Shodan 漏洞不计入恶意列（漏洞暴露≠恶意行为；漏洞证据仍在威胁分与信号区）。"""
     def _num(v):
@@ -7834,6 +7864,14 @@ def _factor_rows(s, wi_server, v6=False):
         return None if _n is None else _n > n
 
     def _ge(v, n):
+        # H-R4-L05：数字串先经 Decimal 原文比较——float("1.99999999999999999")
+        # 会舍入成 2.0 越过阈值；Decimal 不舍入。int/float 仍走 _num。
+        if isinstance(v, str):
+            try:
+                _d = Decimal(v.strip())
+            except (ValueError, InvalidOperation):
+                return None
+            return None if not _d.is_finite() else _d >= n
         _n = _num(v)
         return None if _n is None else _n >= n
 
@@ -7852,7 +7890,7 @@ def _factor_rows(s, wi_server, v6=False):
         # r5a-4：cond 为值或零参可调用——失败源（ok 非真）不求值即返 None，
         # 本应跳过的失败源不再因实参求值抛错；cond 为 None 表示判定字段
         # 缺失（r5a-3），返 None（未知，不计入分母），不得计成否定票。
-        if not d.get("ok"):
+        if d.get("ok") is not True:
             return None
         if callable(cond):
             cond = cond()
@@ -7860,87 +7898,105 @@ def _factor_rows(s, wi_server, v6=False):
             return None
         return True if cond else False
 
+    def _hb(d, v):
+        # D-03：strict-bool 三态——_strict_bool 为 None（缺失/不可解析）
+        # 即未知，不经 `is True` 折叠成决定 False。
+        _b = _strict_bool(v)
+        return None if _b is None else _h(d, _b)
+
+    def _il_server():
+        # D-03：iplocate server 双字段三态或——缺失字段不入票，在场但非法
+        # 计未知票；任一 True 即 True；无票或有未知票即 None；其余 False。
+        votes = []
+        if il.get("hosting") is not None:
+            votes.append(_strict_bool(il.get("hosting")))
+        _asn = il.get("asn_type")
+        if _asn is not None:
+            votes.append(_asn == "hosting" if isinstance(_asn, str) else None)
+        if any(v is True for v in votes):
+            return True
+        if not votes or any(v is None for v in votes):
+            return None
+        return False
+
     # fix440g G-025：显式为 None 的源须按缺失处理——`s.get(k, {})` 只处理
     # 缺键，键存在而值为 None 时仍得 None、随后 `.get()` 抛 AttributeError；
     # 此处归一化后再传矩阵。
-    sf = s.get("stopforumspam") or {}
-    us = s.get("urlscan") or {}
-    sa = s.get("sansisc") or {}
-    gn = s.get("greynoise") or {}
-    fe = s.get("feodo") or {}
-    et = s.get("et_compromised") or {}
-    sp = s.get("spamhaus") or {}
-    te = s.get("tor_exit") or {}
-    pc = s.get("proxycheck") or {}
-    wi = s.get("ipwhois") or {}
-    fp = s.get("freeipapi") or {}
-    il = s.get("iplocate") or {}
-    iq = s.get("ipquery") or {}
-    ti = s.get("twoip") or {}
-    xv = s.get("x4bvpn") or {}
-    isum = s.get("ipsum") or {}
-    bd = s.get("blocklistde") or {}
-    ox = s.get("otx") or {}
+    s = _as_dict(s)
+    sf = _as_dict(s.get("stopforumspam"))
+    us = _as_dict(s.get("urlscan"))
+    sa = _as_dict(s.get("sansisc"))
+    gn = _as_dict(s.get("greynoise"))
+    fe = _as_dict(s.get("feodo"))
+    et = _as_dict(s.get("et_compromised"))
+    sp = _as_dict(s.get("spamhaus"))
+    te = _as_dict(s.get("tor_exit"))
+    pc = _as_dict(s.get("proxycheck"))
+    wi = _as_dict(s.get("ipwhois"))
+    fp = _as_dict(s.get("freeipapi"))
+    il = _as_dict(s.get("iplocate"))
+    iq = _as_dict(s.get("ipquery"))
+    ti = _as_dict(s.get("twoip"))
+    xv = _as_dict(s.get("x4bvpn"))
+    isum = _as_dict(s.get("ipsum"))
+    bd = _as_dict(s.get("blocklistde"))
+    ox = _as_dict(s.get("otx"))
     rows = [
         ("StopForumSpam", [None, None, None, None,
-                           _h(sf, _sfs_hit(sf)), None]),
+                           _h(sf, lambda: _sfs_vote(sf)), None]),
         ("urlscan.io", [None, None, None, None, None,
                         _h(us, lambda: None if us.get("total") is None
                             else _gt(us.get("total"), 0))]),
         ("SANS ISC", [None, None, None, None, None,
-                      None if sa.get("attack_count") is None else _h(sa, bool(sa.get("attack_count")))]),
+                      _h(sa, lambda: _gt(sa.get("attack_count"), 0))]),
         ("Shodan", [None, None, None, None, None, None]),
         ("GreyNoise", [None, None, None, None, None,
-                       _h(gn, lambda: None if gn.get("classification") is None
+                       _h(gn, lambda: None if not isinstance(gn.get("classification"), str)
                            else gn.get("classification") == "malicious")]),
         ("Feodo", [None, None, None, None,
-                   _h(fe, lambda: None if fe.get("listed") is None
-                       else _strict_bool(fe.get("listed")) is True), None]),
+                   _hb(fe, fe.get("listed")), None]),
         ("EmergingThreats", [None, None, None, None,
-                             _h(et, lambda: None if et.get("listed") is None
-                                 else _strict_bool(et.get("listed")) is True), None]),
+                             _hb(et, et.get("listed")), None]),
         ("Spamhaus DROP", [None, None, None, None,
-                           _h(sp, lambda: None if sp.get("listed") is None
-                               else _strict_bool(sp.get("listed")) is True), None]),
-        ("Tor Exit", [None, None, _h(te, lambda: None if te.get("is_tor_exit") is None
-                      else _strict_bool(te.get("is_tor_exit")) is True),
+                           _hb(sp, sp.get("listed")), None]),
+        ("Tor Exit", [None, None, _hb(te, te.get("is_tor_exit")),
                       None, None, None]),
         ("proxycheck", [
-            None if pc.get("proxy") is None else _h(pc, _strict_bool(pc.get("proxy")) is True),
-            None if pc.get("vpn") is None else _h(pc, _strict_bool(pc.get("vpn")) is True),
-            None if pc.get("type") is None else _h(pc, str(pc.get("type") or "").upper() == "TOR"),
-            None if pc.get("type") is None else _h(pc, "hosting" in str(pc.get("type")).lower()),
+            _hb(pc, pc.get("proxy")),
+            _hb(pc, pc.get("vpn")),
+            _h(pc, lambda: None if not isinstance(pc.get("type"), str)
+                else pc.get("type").upper() == "TOR"),
+            _h(pc, lambda: None if not isinstance(pc.get("type"), str)
+                else "hosting" in pc.get("type").lower()),
             None, None]),
         ("ipwho.is", [
-            wi.get("proxy") if wi.get("ok") else None,
-            wi.get("vpn") if wi.get("ok") else None,
-            wi.get("tor") if wi.get("ok") else None,
-            wi_server, None, None]),
+            _hb(wi, wi.get("proxy")),
+            _hb(wi, wi.get("vpn")),
+            _hb(wi, wi.get("tor")),
+            _strict_bool(wi_server), None, None]),
         ("freeipapi", [
-            None if fp.get("proxy") is None else _h(fp, _strict_bool(fp.get("proxy")) is True),
+            _hb(fp, fp.get("proxy")),
             None, None, None, None, None]),
         ("iplocate.io", [
-            None if il.get("proxy") is None else _h(il, _strict_bool(il.get("proxy")) is True),
-            None if il.get("vpn") is None else _h(il, _strict_bool(il.get("vpn")) is True),
-            None if il.get("tor") is None else _h(il, _strict_bool(il.get("tor")) is True),
-            None if (il.get("hosting") is None and il.get("asn_type") is None)
-            else _h(il, _strict_bool(il.get("hosting")) is True or il.get("asn_type") == "hosting"),
+            _hb(il, il.get("proxy")),
+            _hb(il, il.get("vpn")),
+            _hb(il, il.get("tor")),
+            _h(il, _il_server),
             None,
-            None if il.get("is_abuser") is None else _h(il, _strict_bool(il.get("is_abuser")) is True)]),
+            _hb(il, il.get("is_abuser"))]),
         ("ipquery.io", [
-            None if iq.get("proxy") is None else _h(iq, _strict_bool(iq.get("proxy")) is True),
-            None if iq.get("vpn") is None else _h(iq, _strict_bool(iq.get("vpn")) is True),
-            None if iq.get("tor") is None else _h(iq, _strict_bool(iq.get("tor")) is True),
-            None if iq.get("datacenter") is None else _h(iq, _strict_bool(iq.get("datacenter")) is True),
+            _hb(iq, iq.get("proxy")),
+            _hb(iq, iq.get("vpn")),
+            _hb(iq, iq.get("tor")),
+            _hb(iq, iq.get("datacenter")),
             None, None]),
         ("2ip.io", [
             None, None, None,
-            None if ti.get("hosting") is None else _h(ti, _strict_bool(ti.get("hosting")) is True),
+            _hb(ti, ti.get("hosting")),
             None, None]),
         ("X4BNet VPN", [
             None,
-            _h(xv, lambda: None if xv.get("listed") is None
-                else _strict_bool(xv.get("listed")) is True),
+            _hb(xv, xv.get("listed")),
             None, None, None, None]),
         ("IPsum", [
             None, None, None, None,
