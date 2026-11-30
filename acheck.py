@@ -10629,8 +10629,14 @@ def _netflix_region_from_url(final_url):
     if "-" in _seg:
         _parts = _seg.split("-")
         if len(_parts) == 3:
+            # G-R5-12：先验证整个 language-script-region 段形（语言
+            # 两字母、脚本四字母），再用 _codes 验证地区——普通路由
+            # （如 2025-series-us）末尾的国家码不再被误报为服务地区。
             _c = _parts[2]
-            if len(_c) == 2 and _c.isalpha() and _c.upper() in _codes:
+            if (len(_parts[0]) == 2 and _parts[0].isalpha()
+                    and len(_parts[1]) == 4 and _parts[1].isalpha()
+                    and len(_c) == 2 and _c.isalpha()
+                    and _c.upper() in _codes):
                 return _c.upper()
             return ""
         _a, _b = _seg.split("-", 1)
@@ -10808,14 +10814,19 @@ def _disney_url_blocked(final_url):
     逐段 unquote（%75navailable 即 unavailable；先分段再解码，%2F
     不会变成路由分隔符）。"""
     try:
-        _p = urllib.parse.urlparse(final_url or "").path.lower()
+        _p = urllib.parse.urlparse(final_url or "").path
     except Exception:
         return False
     # G-076：按解析后路径分段匹配；前置 locale 段不得把末段排除。
-    _segs = [urllib.parse.unquote(s) for s in _p.split("/") if s]
+    # G-R5-9：先按原始 / 分段、每段 unquote(s).lower() 后再比较——
+    # 先小写后解码会把 %47%42 解成大写 GB 而漏判；先分段再解码，
+    # %2F 不会变成路由分隔符。
+    _segs = [urllib.parse.unquote(s).lower() for s in _p.split("/") if s]
     if not _segs or _segs[-1] != "unavailable":
         return False
-    return all(re.fullmatch(r"[a-z]{2}(-[a-z]{2}|-[a-z]{4}-[a-z]{2})?",
+    # G-R5-10：脚本与地区作独立可选子段，地区支持两字母或三位数字
+    # （BCP47：zh-Hant 语言-脚本、es-419 语言-UN M.49 数字地区）。
+    return all(re.fullmatch(r"[a-z]{2}(-[a-z]{4})?(-([a-z]{2}|[0-9]{3}))?",
                             _s) is not None for _s in _segs[:-1])
 
 
@@ -10914,12 +10925,26 @@ _TITLE_BREAK_TAGS = frozenset({
 def _strip_title_tags(_raw):
     """标题内层标签剥离（fix441 H-R6-L08）：换行/块级标签换一个空格，
     行内标签（如 <b>/<span>）删空——前者不断词、后者不拆词，与浏览器
-    渲染一致。"""
-    def _rep(_mm):
-        _inner = _mm.group(0)[1:-1].strip().lstrip("/")
+    渲染一致。G-R5-11：与外层共用引号感知的标签边界扫描
+    （_find_tag_end），属性值里的 > 不再提前截断标签、把属性剩余
+    部分漏进可见文本。"""
+    _out = []
+    _i = 0
+    _n = len(_raw)
+    while _i < _n:
+        _lt = _raw.find("<", _i)
+        if _lt < 0:
+            _out.append(_raw[_i:])
+            break
+        _out.append(_raw[_i:_lt])
+        _gt = _find_tag_end(_raw, _lt + 1)
+        if _gt < 0:
+            break
+        _inner = _raw[_lt + 1:_gt].strip().lstrip("/")
         _name = _inner.split(None, 1)[0].rstrip("/").lower() if _inner else ""
-        return " " if _name in _TITLE_BREAK_TAGS else ""
-    return re.sub(r"<[^>]*>", _rep, _raw)
+        _out.append(" " if _name in _TITLE_BREAK_TAGS else "")
+        _i = _gt + 1
+    return "".join(_out)
 
 
 def _error_title_or_h1(body, phrase, strip_negated=False):
