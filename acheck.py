@@ -2977,7 +2977,31 @@ class Scamalytics(Provider):
             # B4-P3：fraud 须出现在 score 之前且在 120 字符内——分数标题
             # 在前、值在后的页面结构（正常页）恒满足；页脚措辞在后的无关
             # "score" 不再背书。
-            if not (_i > 0 and 0 <= _sp - _fraud_pos[_i - 1] <= 120):
+            # fix441 R23 G-R2-1：同一指标对象内关联——fraud 须落在 score
+            # 所在最近 {} 对象内（前后不限，键序不限），不跨对象借用上一
+            # 条记录的 fraud（如 [{"score":85,"type":"fraud"},
+            # {"score":0,"type":"quality"}] 不得把 0 认作欺诈分）；距离
+            # 仍限 120 字符；无花括号包围时退回旧的在前规则。
+            _open = raw.rfind("{", 0, _sp)
+            _close = -1
+            if _open != -1:
+                # 与 _open 配对的闭括号（深度计数，嵌套对象内亦为准）；
+                # 配不上时退回旧的在前规则。
+                _depth = 0
+                for _j in range(_open, len(raw)):
+                    if raw[_j] == "{":
+                        _depth += 1
+                    elif raw[_j] == "}":
+                        _depth -= 1
+                        if _depth == 0:
+                            _close = _j
+                            break
+            if _open != -1 and _close != -1:
+                _ok = any(_open <= _fp <= _close and abs(_fp - _sp) <= 120
+                          for _fp in _fraud_pos)
+            else:
+                _ok = _i > 0 and 0 <= _sp - _fraud_pos[_i - 1] <= 120
+            if not _ok:
                 continue
             m = _sm
             break
@@ -3834,6 +3858,11 @@ def _wd_label(name, kind, context):
             _calls["n"] += 1
             return http_get(*a, **kw)
 
+        # fix441 R23 G-R2-3：记录哪次检索返回了损坏 JSON（与“检索成功
+        # 但无候选”区分）——仅 context 检索损坏后进入裸名回退时，
+        # _context_ok 才收紧确认门。
+        _search_damaged = []
+
         def _search(term):
             q = urllib.parse.quote(term)
             ok, raw = _wd_get("https://www.wikidata.org/w/api.php?action=wbsearchentities"
@@ -3847,6 +3876,7 @@ def _wd_label(name, kind, context):
                 _sdata = json.loads(raw)
                 _sitems = _sdata.get("search", []) if isinstance(_sdata, dict) else []
             except Exception:
+                _search_damaged.append(term)
                 return []
             return [c for c in _sitems
                     if c.get("id") and (
@@ -3904,6 +3934,7 @@ def _wd_label(name, kind, context):
             return out
 
         _fallback = False
+        _fallback_damaged = False
         cands = _search(context or name)
         if cands is None:
             return None
@@ -3911,6 +3942,9 @@ def _wd_label(name, kind, context):
             # E-430 残留: context 为 "California, US" 式串时
             # wbsearchentities 常返空 (或仅返 "X, USA" 式 label 失配项),
             # 以裸名重查一次; context 命中时不触发 (保留城市消歧收益)。
+            # fix441 R23 G-R2-3：此时 _search_damaged 只含 context 检索
+            # 的损坏记录（裸名检索尚未跑），据此标记损坏后回退。
+            _fallback_damaged = bool(_search_damaged)
             cands = _search(name)
             _fallback = True
             if cands is None:
@@ -3986,10 +4020,15 @@ def _wd_label(name, kind, context):
             toks = [t for t in toks if t and t.lower() != name.lower()]
             qids = []
             _unresolved = False
+            _unresolved_specific = False
             for tok in toks:
                 _qs = _resolve_qids(tok)
                 if not _qs:
                     _unresolved = True
+                    # fix441 R23 G-R2-3：国家别名以外的成分未解出——州级
+                    # 等具体成分未经验证（“Illinois” 检索无结果即属此）。
+                    if tok.lower() not in _WD_COUNTRY_ALIASES:
+                        _unresolved_specific = True
                 qids.extend(_qs)
             if not qids:
                 return False
@@ -3997,6 +4036,13 @@ def _wd_label(name, kind, context):
             # 州级证据未经验证，不得仅凭国家 QID 通过候选（返回未确认）。
             if _unresolved and _calls["n"] >= _WD_LABEL_MAX_CALLS:
                 return False
+            # fix441 R23 G-R2-3：context 检索损坏后走裸名回退，且有具体
+            # 成分未解出时，仅凭国家 QID 不得通过——美国 Q30 必在任何
+            # 美国实体的 P131 链内，国家级命中在此无区分力；须由已解出
+            # 的非国家成分命中 P131 链才确认（最具体的可解析成分原则）。
+            if _fallback_damaged and _unresolved_specific:
+                _specific = [q for q in qids if q not in countries]
+                return any(q in placed for q in _specific)
             # B-06a-1: 须命中最具体的可解析上下文成分——任一成分命中
             # P131 链（州/省级）即确认；否则任一可解析成分若既非国家亦
             # 非 P131 链成员，说明上下文指明了另一具体行政区（如 Illinois
@@ -5225,7 +5271,10 @@ class FreeIPAPI(Provider):
                 return None, None
             # fix441 C4-03：非空错误字典亦不可用（须回退备用端点）——含
             # 顶层 error 键且无 countryName 时视为主端点报错。
-            if "error" in d and "countryName" not in d:
+            # fix441 R23 G-R3-1：只认实际错误——error:false/null/""
+            # 等无错误标记时不回退，记录进下游 F3/r3-4 阳性保留路径
+            #（isProxy 真时保旗标）；真实错误串仍回退备用端点。
+            if d.get("error") and "countryName" not in d:
                 return None, None
             return d, None
 
@@ -5486,9 +5535,19 @@ class IPApiIs(Provider):
             loc = _as_dict(d.get("location"))
             # fix441 C4-02：嵌套国家先验型再取用——错型真值（如 123）不得
             # 遮住扁平有效国家；嵌套无效时回退扁平值。
-            _country = loc.get("country") if _valid_country(loc.get("country")) \
-                else d.get("country")
-            _country_code = loc.get("country_code") or d.get("country_code") or ""
+            # fix441 R23 G-R3-2：国家名与国家码按记录成对选择——嵌套名
+            # 有效取嵌套对，否则取扁平对；码缺失/非字符串时按所选名经
+            # _CC_EN 派生，派生不到留空，绝不跨记录借码（如扁平名 US
+            # 不得配嵌套码 DE，嵌套名 Germany 不得配扁平码 US）。
+            if _valid_country(loc.get("country")):
+                _country = loc.get("country")
+                _cc_raw = loc.get("country_code")
+            else:
+                _country = d.get("country")
+                _cc_raw = d.get("country_code")
+            _country_code = _cc_raw if isinstance(_cc_raw, str) and _cc_raw.strip() \
+                else (_CC_EN.get(_country.strip().lower(), "")
+                      if isinstance(_country, str) else "")
             # fix440b F3：国家只认非空字符串。
             if not _valid_country(_country):
                 return {"ok": False, "err": "empty country"}
@@ -5857,7 +5916,16 @@ class OTX(Provider):
             # fix441 H-R3-L02：浮点计数走 Decimal 解码，保留 JSON 浮点
             # 字面量的十进制原值（如 9007199254740993.0），不得经 float()
             # 舍入成另一个整数；整数 token 仍走默认 int。
-            d = json.loads(raw, parse_float=Decimal)
+            # fix441 R23 G-R3-3：单个值转换异常不得拖垮整源——Decimal
+            # 无法表示的指数（如未用字段 1e9999999999999999999）落
+            # None（_safe_nonneg_int 视作未知），可表示的计数仍精确。
+            def _safe_decimal(_s):
+                try:
+                    return Decimal(_s)
+                except Exception:
+                    return None
+
+            d = json.loads(raw, parse_float=_safe_decimal)
             if not isinstance(d, dict):
                 return {"ok": False, "err": "unexpected response"}
             if "reputation" not in d and "pulse_info" not in d:
