@@ -65,6 +65,7 @@ import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
+from decimal import Decimal
 import argparse
 import atexit
 
@@ -1576,6 +1577,21 @@ def _safe_nonneg_int(v):
         return None
     if isinstance(v, int):
         return v if v >= 0 else None
+    if isinstance(v, Decimal):
+        # fix441 H-R3-L02：Decimal 只来自 OTX 的 parse_float 解码，保留
+        # JSON 浮点字面量的十进制原值（如 9007199254740993.0），不经
+        # float() 舍入；整数值 Decimal 精确转 int，非整数/负数/非有限
+        # 返 None。量级先行拦截，避免 int() 物化超大整数（如 1e100000000）。
+        if not v.is_finite() or v < 0:
+            return None
+        if v.adjusted() > 4000:
+            return None
+        if v != v.to_integral_value():
+            return None
+        try:
+            return int(v)
+        except (ValueError, OverflowError):
+            return None
     if isinstance(v, float):
         return int(v) if (math.isfinite(v) and v.is_integer() and v >= 0) else None
     if isinstance(v, str):
@@ -4711,8 +4727,9 @@ class IPInfo(Provider):
                 "org": org,
                 "asn": _asn,
                 "country": d.get("country", "") if isinstance(d.get("country"), str) else "",
-                "region": d.get("region", ""),
-                "city": d.get("city", ""),
+                # fix441 C4-01：region/city 走 _clean_str（F4 同机制残留）。
+                "region": _clean_str(d.get("region")),
+                "city": _clean_str(d.get("city")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -4743,7 +4760,8 @@ class SANSISC(Provider):
             return {
                 "ok": True,
                 "attack_count": count,
-                "last_seen": ipinfo.get("maxdate", ""),
+                # fix441 C4-01：last_seen 走 _clean_str（F4 同机制残留）。
+                "last_seen": _clean_str(ipinfo.get("maxdate")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -4914,15 +4932,18 @@ class ProxyCheck(Provider):
                 "compromised": _compromised,
                 "anonymous": _anonymous,
                 "risk": _risk,
+                # fix441 C4-01：confidence/detection_history/attack_history
+                # 无下游消费方、无约定类型，保留上游原值（仅随 --json 透传）。
                 "confidence": det.get("confidence"),
                 "detection_history": d.get("detection_history"),
                 "attack_history": d.get("attack_history"),
-                "usage_type": net.get("type", ""),
+                # fix441 C4-01：自由文本字段走 _clean_str（F4 同机制残留）。
+                "usage_type": _clean_str(net.get("type")),
                 "asn": _parse_asn(net.get("asn")),
-                "provider": net.get("provider", ""),
-                "range": net.get("range", ""),
-                "city": loc.get("city_name", ""),
-                "country": loc.get("country_code", ""),
+                "provider": _clean_str(net.get("provider")),
+                "range": _clean_str(net.get("range")),
+                "city": _clean_str(loc.get("city_name")),
+                "country": _clean_str(loc.get("country_code")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -4976,7 +4997,13 @@ class FreeIPAPI(Provider):
                 d = json.loads(raw)
             except Exception:
                 return None, None
-            return (d if isinstance(d, dict) and d else None), None
+            if not isinstance(d, dict) or not d:
+                return None, None
+            # fix441 C4-03：非空错误字典亦不可用（须回退备用端点）——含
+            # 顶层 error 键且无 countryName 时视为主端点报错。
+            if "error" in d and "countryName" not in d:
+                return None, None
+            return d, None
 
         d, _err1 = _fetch(f"https://free.freeipapi.com/api/json/{_q_ip(ip)}")
         if d is None:
@@ -5233,7 +5260,10 @@ class IPApiIs(Provider):
             # location.country/country_code、asn.asn/asn.org、company.name；
             # 扁平字段仍作回退（老格式不变）。
             loc = _as_dict(d.get("location"))
-            _country = loc.get("country") or d.get("country")
+            # fix441 C4-02：嵌套国家先验型再取用——错型真值（如 123）不得
+            # 遮住扁平有效国家；嵌套无效时回退扁平值。
+            _country = loc.get("country") if _valid_country(loc.get("country")) \
+                else d.get("country")
             _country_code = loc.get("country_code") or d.get("country_code") or ""
             # fix440b F3：国家只认非空字符串。
             if not _valid_country(_country):
@@ -5342,20 +5372,24 @@ class GeoJS(Provider):
             if not _valid_country(d.get("country")):
                 return {"ok": False, "err": "empty country"}
 
+            # fix441 C4-01：自由文本字段走 _clean_str（F4 同机制残留）——
+            # 错型上游值（int/list/dict）不得原样进 --json。org 先清洗再
+            # 回退：错型 organization_name 不得遮住有效的 organization。
+            _org_name = _clean_str(d.get("organization_name"))
             return {
                 "ok": True,
-                "isp": d.get("organization_name") or "",
-                "org": d.get("organization_name") or d.get("organization", ""),
+                "isp": _org_name,
+                "org": _org_name or _clean_str(d.get("organization")),
                 "asn": _parse_asn(d.get("asn")),
-                "country": d.get("country", ""),
-                "country_code": d.get("country_code", ""),
-                "region": d.get("region") or "",
-                "city": d.get("city") or "",
+                "country": _clean_str(d.get("country")),
+                "country_code": _clean_str(d.get("country_code")),
+                "region": _clean_str(d.get("region")),
+                "city": _clean_str(d.get("city")),
                 # fix440b r3-6：经纬度须范围校验（旧 _f 只拦非有限值，
                 # lat 91 / lon 200 照收）；_clean_coord 与 IpapiCo 同口径。
                 "latitude": _clean_coord(d.get("latitude"), -90, 90),
                 "longitude": _clean_coord(d.get("longitude"), -180, 180),
-                "timezone": d.get("timezone", ""),
+                "timezone": _clean_str(d.get("timezone")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -5596,37 +5630,43 @@ class OTX(Provider):
         if not ok:
             return {"ok": False, "err": raw}
         try:
-            d = json.loads(raw)
+            # fix441 H-R3-L02：浮点计数走 Decimal 解码，保留 JSON 浮点
+            # 字面量的十进制原值（如 9007199254740993.0），不得经 float()
+            # 舍入成另一个整数；整数 token 仍走默认 int。
+            d = json.loads(raw, parse_float=Decimal)
             if not isinstance(d, dict):
                 return {"ok": False, "err": "unexpected response"}
             if "reputation" not in d and "pulse_info" not in d:
                 return {"ok": False, "err": "unexpected response"}
             cloud = ""
             # fix440b F1：validation 只认 list，元素只认 dict。
+            # fix441 H-R3-L03：message 只认字符串——非文本值（如 list）
+            # 不得经 str() 取 Python 表示提取伪云厂商。
+            # fix441 H-R3-L04：空 provider= 不覆盖已有非空厂商。
             for v in d.get("validation") if isinstance(d.get("validation"), list) else []:
                 if not isinstance(v, dict):
                     continue
-                msg = str(v.get("message", ""))
-                if "provider=" in msg:
-                    cloud = msg.split("provider=")[-1].strip()
+                msg = v.get("message")
+                if isinstance(msg, str) and "provider=" in msg:
+                    _cand = msg.split("provider=")[-1].strip()
+                    if _cand:
+                        cloud = _cand
             # fix440b F2：reputation/pulses 安全转非负 int——字符串 "10"→10，
             # 非法值/None/bool/负数落 None，整源不丢；缺失字段亦为 None（r3-3），
             # 不得补 0 冒充“已查明为零”（_factor_rows 的 (x or 0) 口径仍安全）。
             _pi = _as_dict(d.get("pulse_info"))
             # fix440g G-062：错型隔离后、完全没有可用数据的响应不得计成功——
-            # reputation/pulses/云厂商/国家/城市/ASN 全空时整源失败，不得
-            # 仅因 pulse_info 键存在即 ok（缺失字段仍为 None，r3-3 不变）。
-            # fix440-merge：G-062 全空门与 F2 的边界——门只在“无合规期望字段”
-            # 时才触发：reputation 键在位、或 pulse_info 为 dict，即为合规响应
-            # 形态（值非法/None 仍按 F2 落 None、整源不丢）；仅当两者皆无
-            # （如 pulse_info 为 list 错型且无 reputation 键）时，全空才判失败。
+            # reputation/pulses/云厂商/国家/城市/ASN 全空时整源失败。
+            # fix441 H-OTX-W01：收紧为值级门——pulse_info 为 dict 本身不
+            # 再算合规形态（空 dict / 全错型 dict 不得仅凭“键在位”绕过）；
+            # 仅 reputation 键在位仍保留整源（fix440-merge R2 边界：非法
+            # 值落 None、整源不丢），无 rep 键时全值为空即判失败。
             _rep = _safe_nonneg_int(d["reputation"]) if "reputation" in d else None
             _pul = _safe_nonneg_int(_pi["count"]) if "count" in _pi else None
             _country = _clean_str(d.get("country_name"))
             _city = _clean_str(d.get("city"))
             _asn = _parse_asn(d.get("asn"))
-            _wellformed = ("reputation" in d) or isinstance(d.get("pulse_info"), dict)
-            if not _wellformed and _rep is None and _pul is None and not cloud \
+            if "reputation" not in d and _rep is None and _pul is None and not cloud \
                     and not _country and not _city and _asn is None:
                 return {"ok": False, "err": "unexpected response"}
             return {
