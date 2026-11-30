@@ -1897,6 +1897,10 @@ UA_TOOL = "A-Check/" + VERSION + " (+https://github.com/alariclin/A-Check)"
 DL_CAP_BYTES = 200 * 1024 * 1024  # 测速单节点下载上限 (达量即停, 防高带宽节点烧流量)
 # fix441 E-12：测速全程总预算（每段 1 GiB），触顶后剩余节点只测延迟。
 _SPEED_RUN_CAP_BYTES = 1024 * 1024 * 1024
+# G-R5-14：最小有效测速样本（8 KiB）：5 秒窗口下约 0.01 Mbps，是两位
+# 小数 Mbps 能与 0.0 区分的最小量级；更小的样本不发布正常速率，剩余
+# 预算不足此时直接跳过下载（只保留延迟）。
+_SPEED_MIN_SAMPLE_BYTES = 8192
 
 _CACHE_TTL = 300
 _CACHE_MAX_ENTRIES = 256
@@ -9725,7 +9729,14 @@ def _get_opener_safe():
     return _opener_safe
 
 
-CHALLENGE_MARKERS = ("just a moment", "cf-chl", "cf_chl", "challenge-platform", "turnstile", "captcha", "enable javascript and cookies to continue")
+# G-R5-3：强标记本身即挑战结构证据，全文任意位置命中即算；弱标记
+# （通用词）常见于休眠脚本配置/未启用模板（如 captchaSiteKey），须
+# 第二项独立信号才判挑战。
+_STRONG_CHALLENGE_MARKERS = ("just a moment", "cf-chl", "cf_chl",
+                             "challenge-platform",
+                             "enable javascript and cookies to continue")
+_WEAK_CHALLENGE_MARKERS = ("captcha", "turnstile")
+CHALLENGE_MARKERS = _STRONG_CHALLENGE_MARKERS + _WEAK_CHALLENGE_MARKERS
 
 
 def _lower_headers(h):
@@ -9760,7 +9771,21 @@ def _body_is_challenge(body):
     # 剥离 HTML 注释（re.S 兼容多行；(?:-->|$) 处理未闭合注释），避免注释中 captcha 等词误命中
     # fix441 E-05：全文扫描——[:4096] 会漏 4 KiB 后的挑战标记。
     bl = re.sub(r"<!--.*?(?:-->|$)", "", bl, flags=re.S)
-    return any(m in bl for m in CHALLENGE_MARKERS)
+    if any(m in bl for m in _STRONG_CHALLENGE_MARKERS):
+        return True
+    # G-R5-3：弱标记须第二项独立信号才判挑战——(a) 出现在脚本/样式/
+    # 未启用模板之外的可见 markup 里，或 (b) 全文出现两个不同的弱标
+    # 记。单个弱标记只藏在脚本配置里（如 captchaSiteKey）是休眠组
+    # 件，不算挑战；E-05 的全文覆盖保留，强标记仍全文命中。
+    _weak_hit = [m for m in _WEAK_CHALLENGE_MARKERS if m in bl]
+    if not _weak_hit:
+        return False
+    if len(_weak_hit) >= 2:
+        return True
+    _vis = _strip_hidden_html(bl)
+    _vis = re.sub(r"<template\b[^>]*>.*?(?:</template\s*>|$)", " ",
+                  _vis, flags=re.S)
+    return _weak_hit[0] in _vis
 
 
 def _is_challenge(code, body, headers=None):
@@ -10545,6 +10570,65 @@ def _strip_hidden_html(body):
     return "".join(out)
 
 
+_NUMREF_RE = re.compile(r"&#(x[0-9a-fA-F]+|[0-9]+);")
+
+
+def _safe_unescape(_t):
+    """有界解码 HTML 实体（G-R5-5）：数字字符引用先去前导零、按 Unicode
+    码点范围处理，超长/超范围的引用只丢弃该引用（换空格），不让
+    html.unescape 内的 int() 在 >4300 位数字上抛 ValueError 掀翻整页；
+    其余实体仍走标准库 unescape。"""
+    import html as _html
+
+    def _one(_m):
+        _num = _m.group(1)
+        try:
+            if _num[0] in "xX":
+                _digits = _num[1:].lstrip("0") or "0"
+                if len(_digits) > 6:
+                    return " "
+                _cp = int(_digits, 16)
+            else:
+                _digits = _num.lstrip("0") or "0"
+                if len(_digits) > 7:
+                    return " "
+                _cp = int(_digits, 10)
+        except ValueError:
+            return " "
+        if _cp > 0x10FFFF:
+            return _m.group(0)
+        try:
+            return chr(_cp)
+        except (ValueError, OverflowError):
+            return " "
+    _t = _NUMREF_RE.sub(_one, _t)
+    try:
+        return _html.unescape(_t)
+    except ValueError:
+        return _t
+
+
+def _strip_tags_linear(_t):
+    """单次向前去标签（G-R5-4）：旧 re.sub(r"<[^>]*>", ...) 在游离 <
+    （无后续 >）处每处重扫剩余文本，二次方耗时；现每字符只扫一遍，
+    无闭合的尾部标签一次丢弃并结束。"""
+    _out = []
+    _i = 0
+    _n = len(_t)
+    while _i < _n:
+        _lt = _t.find("<", _i)
+        if _lt < 0:
+            _out.append(_t[_i:])
+            break
+        _out.append(_t[_i:_lt])
+        _gt = _t.find(">", _lt + 1)
+        if _gt < 0:
+            break
+        _out.append(" ")
+        _i = _gt + 1
+    return "".join(_out)
+
+
 def _visible_text(body):
     """可见文本（G-028）：剥离 script/style/注释与全部标签后余下的
     文本，标签以空格代换防粘连；HTML 实体解码（&nbsp; 等须还原为空格，
@@ -10552,10 +10636,9 @@ def _visible_text(body):
     空格 \xa0，须再换成 ASCII 空格才命中字面短语。JS/JSON 里的锁区
     文案不是可见提示，不得据此判 blocked；正文散文里的明确锁区句仍
     算（D-09a）。"""
-    import html as _html
     _t = _strip_hidden_html(body or "")
-    _t = re.sub(r"<[^>]*>", " ", _t)
-    return _html.unescape(_t).replace("\xa0", " ").lower()
+    _t = _strip_tags_linear(_t)
+    return _safe_unescape(_t).replace("\xa0", " ").lower()
 
 
 def _denied_error_page(body):
@@ -10621,8 +10704,14 @@ def _netflix_region_from_url(final_url):
     if "-" in _seg:
         _parts = _seg.split("-")
         if len(_parts) == 3:
+            # G-R5-12：先验证整个 language-script-region 段形（语言
+            # 两字母、脚本四字母），再用 _codes 验证地区——普通路由
+            # （如 2025-series-us）末尾的国家码不再被误报为服务地区。
             _c = _parts[2]
-            if len(_c) == 2 and _c.isalpha() and _c.upper() in _codes:
+            if (len(_parts[0]) == 2 and _parts[0].isalpha()
+                    and len(_parts[1]) == 4 and _parts[1].isalpha()
+                    and len(_c) == 2 and _c.isalpha()
+                    and _c.upper() in _codes):
                 return _c.upper()
             return ""
         _a, _b = _seg.split("-", 1)
@@ -10645,13 +10734,16 @@ def _scoped_object_text(body, scope):
     E-01/H-R6-L04）：从首个 "scope": { 起按花括号计数取到配对右括号；
     找不到或括号不配对时返回 ""。字符串感知：字符串内的 { } 不计数，
     转义引号不结束字符串——字符串含 } 不再提前截断、含 { 不再越过
-    作用域右边界读入兄弟对象。"""
+    作用域右边界读入兄弟对象。G-R5-6：记录实际引号定界符，单引号
+    JS 字符串里的 " 不再被当成开引号（只允许同类未转义引号结束
+    字符串）。"""
     m = re.search(r'"' + re.escape(scope) + r'"\s*:\s*\{', body or "")
     if not m:
         return ""
     _start = m.end() - 1
     _depth = 0
     _in_str = False
+    _q = None
     _esc = False
     for _i in range(_start, len(body)):
         _ch = body[_i]
@@ -10660,11 +10752,13 @@ def _scoped_object_text(body, scope):
                 _esc = False
             elif _ch == "\\":
                 _esc = True
-            elif _ch == '"':
+            elif _ch == _q:
                 _in_str = False
+                _q = None
             continue
-        if _ch == '"':
+        if _ch in ("'", '"'):
             _in_str = True
+            _q = _ch
         elif _ch == "{":
             _depth += 1
         elif _ch == "}":
@@ -10724,9 +10818,31 @@ def _scoped_json_field(body, field, extra_scopes=()):
                 for _v in reversed(_node):
                     if isinstance(_v, (dict, list)):
                         _stack.append(_v)
-        for _s in _scopes:
-            if _s in _found:
-                return _found[_s]
+        if _found:
+            if not _stack:
+                # 遍历完成：已找到的最高优先级作用域即定论。
+                for _s in _scopes:
+                    if _s in _found:
+                        return _found[_s]
+            # G-R5-7：预算耗尽（栈仍有未访节点）时不直接发布低优先级
+            # 候选——先对每个更高优先级作用域做有界文本回落（正文是
+            # 合法 JSON，文本扫描能完整确认该作用域有无/值多少）；
+            # 更高优先级均确认无有效值后，才返回已找到的候选；无候
+            # 选时落到下方全文回落。
+            _best = next(_s for _s in _scopes if _s in _found)
+            for _s in _scopes:
+                if _s == _best:
+                    break
+                if _s in _found:
+                    continue
+                _obj = _scoped_object_text(b, _s)
+                if _obj:
+                    for _f in _fields:
+                        m = re.search(r'"' + re.escape(_f) +
+                                      r'"\s*:\s*"([A-Za-z]{2})"', _obj)
+                        if m:
+                            return m.group(1).upper()
+            return _found[_best]
     for _s in _scopes:
         _obj = _scoped_object_text(b, _s)
         if _obj:
@@ -10773,14 +10889,19 @@ def _disney_url_blocked(final_url):
     逐段 unquote（%75navailable 即 unavailable；先分段再解码，%2F
     不会变成路由分隔符）。"""
     try:
-        _p = urllib.parse.urlparse(final_url or "").path.lower()
+        _p = urllib.parse.urlparse(final_url or "").path
     except Exception:
         return False
     # G-076：按解析后路径分段匹配；前置 locale 段不得把末段排除。
-    _segs = [urllib.parse.unquote(s) for s in _p.split("/") if s]
+    # G-R5-9：先按原始 / 分段、每段 unquote(s).lower() 后再比较——
+    # 先小写后解码会把 %47%42 解成大写 GB 而漏判；先分段再解码，
+    # %2F 不会变成路由分隔符。
+    _segs = [urllib.parse.unquote(s).lower() for s in _p.split("/") if s]
     if not _segs or _segs[-1] != "unavailable":
         return False
-    return all(re.fullmatch(r"[a-z]{2}(-[a-z]{2}|-[a-z]{4}-[a-z]{2})?",
+    # G-R5-10：脚本与地区作独立可选子段，地区支持两字母或三位数字
+    # （BCP47：zh-Hant 语言-脚本、es-419 语言-UN M.49 数字地区）。
+    return all(re.fullmatch(r"[a-z]{2}(-[a-z]{4})?(-([a-z]{2}|[0-9]{3}))?",
                             _s) is not None for _s in _segs[:-1])
 
 
@@ -10879,12 +11000,26 @@ _TITLE_BREAK_TAGS = frozenset({
 def _strip_title_tags(_raw):
     """标题内层标签剥离（fix441 H-R6-L08）：换行/块级标签换一个空格，
     行内标签（如 <b>/<span>）删空——前者不断词、后者不拆词，与浏览器
-    渲染一致。"""
-    def _rep(_mm):
-        _inner = _mm.group(0)[1:-1].strip().lstrip("/")
+    渲染一致。G-R5-11：与外层共用引号感知的标签边界扫描
+    （_find_tag_end），属性值里的 > 不再提前截断标签、把属性剩余
+    部分漏进可见文本。"""
+    _out = []
+    _i = 0
+    _n = len(_raw)
+    while _i < _n:
+        _lt = _raw.find("<", _i)
+        if _lt < 0:
+            _out.append(_raw[_i:])
+            break
+        _out.append(_raw[_i:_lt])
+        _gt = _find_tag_end(_raw, _lt + 1)
+        if _gt < 0:
+            break
+        _inner = _raw[_lt + 1:_gt].strip().lstrip("/")
         _name = _inner.split(None, 1)[0].rstrip("/").lower() if _inner else ""
-        return " " if _name in _TITLE_BREAK_TAGS else ""
-    return re.sub(r"<[^>]*>", _rep, _raw)
+        _out.append(" " if _name in _TITLE_BREAK_TAGS else "")
+        _i = _gt + 1
+    return "".join(_out)
 
 
 def _error_title_or_h1(body, phrase, strip_negated=False):
@@ -11161,19 +11296,47 @@ def test_chatgpt(local_ip=None):
     # 肯定证据改用词界匹配——"blocked": 0/null 与 "unblocked" 子串不再
     # 判 blocked；D-07b 的裸文本肯定证据（"unsupported_country: ..."）
     # 仍保留。
-    def _falsy_value(_body, _key):
+    # G-R5-1：error.code 精确匹配已知地区拒绝码集（词界匹配漏掉 _ 后缀
+    # 扩展码，如 unsupported_country_region_territory）；G-R5-2：假值
+    # 否定只压住其自身键值对的跨度，不压住另一对象的独立肯定证据——
+    # 对有效 JSON 优先看 error.code / error.message 等错误字段。
+    _CHATGPT_REGION_CODES = ("unsupported_country",
+                             "unsupported_country_region_territory")
+    _api_code_blocked = False
+    try:
+        _api_json = json.loads(api_body)
+    except Exception:
+        _api_json = None
+    if isinstance(_api_json, dict):
+        _err = _api_json.get("error")
+        if isinstance(_err, dict):
+            _code = str(_err.get("code") or "").strip().lower()
+            if _code in _CHATGPT_REGION_CODES:
+                _api_code_blocked = True
+            _msg = str(_err.get("message") or "").lower()
+            if re.search(r"\bblocked\b|\bunsupported_country\b", _msg):
+                _api_code_blocked = True
+
+    def _falsy_span(_body, _key):
         _mm = re.search(r'"' + _key + r'"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,\}]+)',
                         _body)
         if not _mm:
-            return False
-        return _mm.group(1).strip('"').lower() in ("false", "0", "null", "")
-    _blocked_neg = _falsy_value(_api_low, "blocked")
-    _unsup_neg = _falsy_value(_api_low, "unsupported_country")
-    _blocked_yes = (re.search(r"\bblocked\b", _api_low) is not None
-                    and not _blocked_neg)
-    _unsup_yes = (re.search(r"\bunsupported_country\b", _api_low) is not None
-                  and not _unsup_neg)
-    if api_code == 403 and (_unsup_yes or _blocked_yes):
+            return None
+        if _mm.group(1).strip('"').lower() in ("false", "0", "null", ""):
+            return _mm.span()
+        return None
+
+    def _yes_outside(_pat, _span):
+        for _m in re.finditer(_pat, _api_low):
+            if _span is None or _m.end() <= _span[0] or _m.start() >= _span[1]:
+                return True
+        return False
+    _blocked_neg_span = _falsy_span(_api_low, "blocked")
+    _unsup_neg_span = _falsy_span(_api_low, "unsupported_country")
+    _blocked_yes = _yes_outside(r"\bblocked\b", _blocked_neg_span)
+    _unsup_yes = _yes_outside(r"\bunsupported_country(?:_[a-z]+)*\b",
+                              _unsup_neg_span)
+    if api_code == 403 and (_api_code_blocked or _unsup_yes or _blocked_yes):
         return T("blocked"), f"[{loc}]" if loc else "", None
     # fix440 D-07：403 正文既无 unsupported_country 也无 blocked
     # （如限流、CF 1020 类正文）不是锁区证据，判 unknown——与首探针
@@ -11678,7 +11841,8 @@ def _open_bounded(open_fn, deadline, register=None):
 
 
 def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
-                      cap_box=None, settled=None, cap_bytes=None):
+                      cap_box=None, settled=None, cap_bytes=None,
+                      read_total=None):
     # fix441 E-12：本节点下载配额（默认单节点上限 DL_CAP_BYTES）。
     _cap = cap_bytes if cap_bytes is not None else DL_CAP_BYTES
     """直连下载计数 worker: 在 stop 前循环拉流累计字节 (urllib)。
@@ -11686,7 +11850,10 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
     打开阶段超时按窗口剩余封顶（固定 10s 会拖过窗口），窗口后禁发新请求；
     打开阶段另经 _open_bounded 纳入 stop 绝对截止，迟到响应由打开线程自行关闭（CONF-11.3）；
     已打开的响应登记入 registry，供 measure 在窗口尽时统一关闭。
-    settled 未传时用本 worker 的已结算计数（直接调用亦不把他流预留当已下载）。"""
+    settled 未传时用本 worker 的已结算计数（直接调用亦不把他流预留当已下载）。
+    G-R5-13：read_total（[0]）另计实际从 socket 读走的字节——窗口内
+    测速字节（settled）与预算应扣流量字节分开记，跨窗丢弃块不进
+    settled、但进 read_total。"""
     if settled is None:
         settled = [0]
     fails = 0
@@ -11752,6 +11919,11 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                         # 同一锁内复核 stop，过期则丢弃该块、不结算。
                         _past_stop = False
                         with lock:
+                            # G-R5-13：这块字节已从 socket 读走，无论是否
+                            # 跨窗丢弃，都计入预算应扣流量（read_total）；
+                            # 只有窗口内的才进测速分子（settled）。
+                            if read_total is not None:
+                                read_total[0] += min(len(chunk), _take)
                             if time.monotonic() >= stop:
                                 counter[0] -= _take
                                 _past_stop = True
@@ -11800,6 +11972,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
     registry = set()
     cap_box = [None]  # CONF-15.1：首次触顶时间（锁内记录）
     settled = [0]  # 只增不减的已结算字节：触顶判定与速率分子只看它（不含在途预留）
+    read_total = [0]  # G-R5-13：实际读走的字节（含跨窗丢弃块），作预算扣减与 nbytes
     t0 = time.monotonic()
     stop = t0 + duration
     ex = ThreadPoolExecutor(max_workers=streams)
@@ -11809,7 +11982,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
         _op = _pinned_opener(family) if family else urllib.request.build_opener(
             urllib.request.ProxyHandler({}))
         futs = [ex.submit(_dl_direct_worker, url, stop, counter, lock, _op, registry,
-                      cap_box, settled, cap_bytes)
+                      cap_box, settled, cap_bytes, read_total)
                 for _ in range(streams)]
         for f in futs:
             try:
@@ -11840,9 +12013,11 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
         # B-11a-2：与触顶分支同款修正——未触顶路径亦用真实 elapsed，仅以
         # 极小值防除零；原 max(0.1, ...) 下限使 50ms 窗口速率报一半。
         elapsed = max(1e-6, min(time.monotonic() - t0, duration or 1e9))
-    if settled[0] == 0:
-        return None, 0
-    return round((settled[0] * 8 / 1e6) / elapsed, 2), settled[0]
+    if settled[0] < _SPEED_MIN_SAMPLE_BYTES:
+        # G-R5-14：极小样本不发布正常速率——0 < settled < 8 KiB 时
+        # down_mbps 为 None（与 0 字节失败区分：dl_bytes 仍为实读量）。
+        return None, read_total[0]
+    return round((settled[0] * 8 / 1e6) / elapsed, 2), read_total[0]
 
 
 def regional_speed_test(duration=5, on_result=None, family=0):
@@ -11868,7 +12043,10 @@ def regional_speed_test(duration=5, on_result=None, family=0):
     _spent = 0  # fix441 E-12：本段累计已下载字节
     for (name, host, _url), tp in zip(_targets, _tps):
         lat = tp["avg_ms"] if tp.get("ok") else None
-        if tp.get("ok") and _spent < _SPEED_RUN_CAP_BYTES:
+        # G-R5-14：剩余额度不足一个最小有效样本时跳过下载（只保留延迟），
+        # 不给下一节点分配 1 字节之类的无意义尾部配额。
+        if (tp.get("ok") and _SPEED_RUN_CAP_BYTES - _spent
+                >= _SPEED_MIN_SAMPLE_BYTES):
             # 每节点配额 = min(单节点上限, 剩余预算)，总和精确触顶预算
             _allot = min(DL_CAP_BYTES, _SPEED_RUN_CAP_BYTES - _spent)
             mbps, nbytes = measure_download_direct(_url,
