@@ -20456,7 +20456,10 @@ def _tmp_geo_dir():
     """用户隔离的临时缓存目录（GPT-B H-R2-M03 采纳）：共享 /tmp 下 0700
     私有目录；复用时拒绝链接、核对属主与权限，不可信即抛错（调用方跳过
     该候选）。与 GPT 原案一处不同：已存在且属本人的宽松目录就地收紧
-    为 0700 而非拒绝（旧版建出的 0755 目录仍可用，不破坏既有安装）。"""
+    为 0700 而非拒绝（旧版建出的 0755 目录仍可用，不破坏既有安装）。
+    fix441 G-R7-10：独占 mkdir——创建成功即本人新建；遇 FileExistsError
+    必须转入已有目录的完整校验，不得以 exist_ok 绕过；目录在检查与
+    创建之间消失又出现时重试。"""
     try:
         _uid = os.getuid()
     except AttributeError:
@@ -20465,9 +20468,24 @@ def _tmp_geo_dir():
                                (os.environ.get("USERNAME")
                                 or os.environ.get("USER") or "user"))
     _d = os.path.join(tempfile.gettempdir(), _name)
-    if os.path.islink(_d):
-        raise ValueError("untrusted tmp geo dir (symlink): %s" % _d)
-    if os.path.exists(_d):
+    for _ in range(3):
+        try:
+            os.mkdir(_d, 0o700)
+        except FileExistsError:
+            pass
+        else:
+            # 新建成功：umask 可能已放宽模式，就地收紧为 0700。
+            _st = os.stat(_d)
+            if _st.st_mode & 0o077:
+                try:
+                    os.chmod(_d, 0o700)
+                except OSError:
+                    raise ValueError("untrusted tmp geo dir (mode): %s" % _d)
+            return _d
+        if os.path.islink(_d):
+            raise ValueError("untrusted tmp geo dir (symlink): %s" % _d)
+        if not os.path.exists(_d):
+            continue  # 检查与创建之间消失了：重试独占创建
         _st = os.stat(_d)
         if not os.path.isdir(_d):
             raise ValueError("untrusted tmp geo dir (not a dir): %s" % _d)
@@ -20479,8 +20497,7 @@ def _tmp_geo_dir():
             except OSError:
                 raise ValueError("untrusted tmp geo dir (mode): %s" % _d)
         return _d
-    os.makedirs(_d, mode=0o700, exist_ok=True)
-    return _d
+    raise ValueError("untrusted tmp geo dir (unstable): %s" % _d)
 
 
 def _geo_candidates():
