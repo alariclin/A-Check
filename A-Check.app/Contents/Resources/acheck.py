@@ -12062,11 +12062,20 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
         # B-11a-2：与触顶分支同款修正——未触顶路径亦用真实 elapsed，仅以
         # 极小值防除零；原 max(0.1, ...) 下限使 50ms 窗口速率报一半。
         elapsed = max(1e-6, min(time.monotonic() - t0, duration or 1e9))
-    if settled[0] < _SPEED_MIN_SAMPLE_BYTES:
-        # G-R5-14：极小样本不发布正常速率——0 < settled < 8 KiB 时
-        # down_mbps 为 None（与 0 字节失败区分：dl_bytes 仍为实读量）。
-        return None, read_total[0]
-    return round((settled[0] * 8 / 1e6) / elapsed, 2), read_total[0]
+    # fix441 R8-B2（GPT 速率门收窄）：settled <= 1 字节不报速率（elapsed
+    # 取 min(实耗时, duration)，1 字节快窗也可能 round 出非 0 值，故不
+    # 能只靠 round==0.0）；其余样本仅在 round 到 0.0 时不报。8192 字节
+    # 门已删。nbytes 取两者较大值——真实 worker 下 read_total >=
+    # settled 恒成立，生产行为与 G-R5-13 一致；旧 mock 只写 settled
+    # 时补回其实读量。
+    sample = settled[0]
+    nbytes = max(sample, read_total[0])
+    if sample <= 1:
+        return None, nbytes
+    mbps = round((sample * 8 / 1e6) / elapsed, 2)
+    if mbps == 0.0:
+        return None, nbytes
+    return mbps, nbytes
 
 
 def regional_speed_test(duration=5, on_result=None, family=0):
@@ -21499,6 +21508,24 @@ _OFFLINE_GEO = None  # 惰性单例：import 本文件不产生副作用，首�
 _OFFLINE_GEO_LOCK = threading.Lock()
 
 
+def _geo_init_background():
+    """启动期离线 Geo 后台初始化（fix441 R8 候选 B/GPT）：实例构造（含
+    data_dir 全量试读）与普通自动更新都在守护线程内完成，主线程只提交
+    任务、不阻塞；--geo-update 的同步分支不受影响。任务纳入退出清理
+    （_register_geo_exit_join），短命令退出后缓存仍有落地窗口。"""
+    def _run():
+        try:
+            _get_offline_geo().maybe_update(background=False)
+        except Exception:
+            pass  # 后台初始化绝不向主线程抛错（geo 不可用即静默降级）
+    _t = threading.Thread(target=_run, daemon=True, name="acheck-geo-init")
+    try:
+        _t.start()
+    except Exception:
+        return
+    _register_geo_exit_join(_t)
+
+
 def _get_offline_geo(no_update=False):
     """取离线 Geo 单例（首次调用时才建实例、才碰文件系统）。
     单例创建加模块级锁，并发首次调用只构造一个实例（G62-12）。"""
@@ -21522,7 +21549,7 @@ def _geo_attribution(prof):
 
 
 
-def main():
+def _main_impl():
     global LANG, _FORCE_STACK, _NO_SPEED, _FORCE_SPEED
     _init_console()
 
@@ -21641,10 +21668,12 @@ def main():
     # 不阻塞检测；--geo-update 强制同步刷新一次再检测（显式命令胜过
     # 环境变量，fix441 G-04）；--no-geo-update 或环境变量
     # ACHECK_NO_GEO_UPDATE=1 禁用自动更新（已有缓存仍可用）。
+    # fix441 R8 候选 B/GPT：普通自动检查只提交后台任务（实例构造也在
+    # 任务内，主线程不阻塞）；--geo-update 仍同步、受 main() 守卫保护。
     if ns.geo_update:
         _get_offline_geo().maybe_update(background=False, force=True)
     elif not ns.no_geo_update:
-        _get_offline_geo().maybe_update(background=True)
+        _geo_init_background()
 
     # 模式冲突告警：按既有优先级链（active > speed > proxy > batch），
     # 后者被静默丢弃时告警（--help/--explain 为元选项，不参与）。
@@ -21920,6 +21949,19 @@ def main():
         _banner_net_join()
         sys.exit(130)
     _banner_net_join()
+
+
+def main():
+    """公开入口（fix441 R8 候选 B/GPT）：主体包在取消守卫内——import 后
+    直接调 main() 与脚本启动有相同的启动期取消语义。菜单循环内的 KI
+    仍由其自身处理器先捕获；SystemExit(130) 直接穿过本层，不重复打印
+    “已取消”。"""
+    try:
+        _main_impl()
+    except (KeyboardInterrupt, EOFError):
+        print(f"\n  {T('cancelled')}", file=sys.stderr)
+        _banner_net_join()
+        sys.exit(130)
 
 
 if __name__ == "__main__":
