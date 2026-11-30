@@ -7225,6 +7225,13 @@ def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
             raise
         try:
             _deadline = time.monotonic() + _collect_timeout
+            # fix441 G-R4-8：单独维护 pending——每切片只对未交付项建
+            # as_completed，已交付立即移除；原先每轮重传全部 _futs，
+            # 已完成 future 每切片被重读一次（快源在慢源 pending 期间
+            # 每 0.25 秒重写一次 sources）。传快照（不把 _pending 本身
+            # 交给 as_completed，避免动它内部正在用的集合）；_futs 保
+            # 留原样供取消与收尾用。
+            _pending = set(_futs)
             _done_all = False
             while not _done_all:
                 if time.monotonic() >= _deadline:
@@ -7232,7 +7239,8 @@ def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
                 _slice = min(_deadline - time.monotonic(), _COLLECT_SLICE)
                 _t0 = time.monotonic()
                 try:
-                    for _f in as_completed(_futs, timeout=_slice):
+                    for _f in as_completed(set(_pending), timeout=_slice):
+                        _pending.discard(_f)
                         try:
                             _k, _v = _f.result()
                         except CancelledError:
