@@ -45,6 +45,8 @@ import math
 import os
 import platform
 import random
+import secrets
+from string import Formatter
 import re
 import shlex
 import shutil
@@ -1394,21 +1396,64 @@ STR = {
 }
 
 
+_T_WARNED_KEYS = set()
+_T_WARN_LOCK = threading.Lock()
+_T_FORMATTER = Formatter()
+_T_BAD_FIELD = "<?>"
+
+
 def T(key, **kwargs):
-    s = STR.get(LANG, STR["en"]).get(key, STR["en"].get(key, key))
-    if kwargs:
+    en = STR["en"]
+    en_s = en.get(key)
+    s = STR.get(LANG, en).get(key, en_s)
+    if s is None:
+        return key
+    if not kwargs:
+        return s
+
+    try:
+        return s.format(**kwargs)
+    except Exception:
+        pass
+
+    with _T_WARN_LOCK:
+        warn = key not in _T_WARNED_KEYS
+        if warn:
+            _T_WARNED_KEYS.add(key)
+    if warn:
         try:
-            s = s.format(**kwargs)
+            print(f"[i18n] T({key!r}) format failed, using fallback",
+                  file=sys.stderr)
         except Exception:
-            # fix440g G-042：告警输出本身不得打断模板回退（stderr 已关闭
-            # 时 print 抛 ValueError，执行不到 return s）。
+            pass  # 保留 G-042：告警失败不能打断回退。
+
+    if en_s is not None and en_s != s:
+        try:
+            return en_s.format(**kwargs)
+        except Exception:
+            pass
+
+    # 两个完整模板都不能用：保留本语字面文本和可格式化字段。
+    parts = []
+    try:
+        for literal, field, spec, conv in _T_FORMATTER.parse(s):
+            parts.append(literal)
+            if field is None:
+                continue
+            token = "{" + field
+            if conv is not None:
+                token += "!" + conv
+            if spec:
+                token += ":" + spec
+            token += "}"
             try:
-                print(f"[i18n] T({key!r}) format failed, returning template",
-                      file=sys.stderr)
+                parts.append(token.format(**kwargs))
             except Exception:
-                pass
-            return s
-    return s
+                parts.append(_T_BAD_FIELD)
+    except ValueError:
+        # 模板本身花括号不配对等，不能可靠区分字面量和字段。
+        return _T_BAD_FIELD
+    return "".join(parts)
 
 
 def _L(zh, en, ja, ru, fa, zhtw=None):
@@ -1454,23 +1499,28 @@ class C:
 
 
 def _ru_plural(n, one, few, many):
-    """俄语数量屈折：1 → one；2–4 → few；其余 → many（含 11–14 例外）；小数一律属格单数（1.5 года、5.5 года）。非有限值（NaN/±inf）与超大数（float 转换溢出）落入 fallback，返 many，不抛错。"""
+    """按绝对数值选俄语数量词形；小数返 few，非有限值或转换溢出返 many。"""
     try:
         v = float(n)
     except (TypeError, ValueError, OverflowError):
         return many
     if not math.isfinite(v):
         return many
-    i = int(v)
-    if i % 10 == 1 and i % 100 != 11:
-        form = one
-    elif i % 10 in (2, 3, 4) and i % 100 not in (12, 13, 14):
-        form = few
+
+    if isinstance(n, int):
+        # 已通过原有 float 有限性门槛，但不使用舍入后的末位。
+        i = abs(int(n))
     else:
-        form = many
-    if v != i:
-        form = few
-    return form
+        v = abs(v)
+        if not v.is_integer():
+            return few
+        i = int(v)
+
+    if i % 10 == 1 and i % 100 != 11:
+        return one
+    if i % 10 in (2, 3, 4) and i % 100 not in (12, 13, 14):
+        return few
+    return many
 
 
 def _use_color():
@@ -1481,11 +1531,23 @@ def _use_color():
     return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
 
 
+_BIDI_CTRL = frozenset(
+    "".join(chr(c) for c in
+            list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)) + [0x061C]))
+
+# 源文本清洗：完整 CSI，参数 0x30–0x3f，中间字节 0x20–0x2f。
+_STRIP_CSI_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
+
+
 def _strip_cc(s):
-    """剥离控制字符 (Cc 类，含 ESC/换行/DEL) 与完整 CSI 转义序列，
-    防源端文本注入终端转义或伪造行（只剥 ESC 会残留 "[2J" 字面噪音）。"""
-    s = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", str(s))
-    return "".join(ch for ch in s if unicodedata.category(ch) != "Cc")
+    """从源文本剥离完整 CSI、Cc 和双向控制符子集（U+202A–U+202E、
+    U+2066–U+2069、U+061C）；保留 ZWNJ/ZWJ 与 LRM/RLM（后者为合法方向
+    标记，不得随攻击向量一并剥离）。"""
+    s = _STRIP_CSI_RE.sub("", str(s))
+    return "".join(
+        ch for ch in s
+        if unicodedata.category(ch) != "Cc" and ch not in _BIDI_CTRL
+    )
 
 
 def _clean_str(v):
@@ -1653,9 +1715,14 @@ def _is_zero_width(ch):
     return bool(unicodedata.combining(ch)) or unicodedata.category(ch) in ("Mn", "Me", "Cf")
 
 
+# 宽度：与截断扫描一样，ESC [ 至第一个 final，不校验中间内容。
+# 此行采用“无 final 则不识别为一个 CSI”的 EOF 分支。
+_WIDTH_CSI_RE = re.compile(r"\x1b\[[^@-~]*[@-~]")
+
+
 def _disp_width(s):
-    """精确计算终端可见字符显示列宽 (兼容中日韩双宽与俄语/波斯语单宽字符)。"""
-    clean = re.sub(r"\033\[[0-9;]*m", "", str(s))
+    """按截断器的 CSI 口径计算显示列宽。"""
+    clean = _WIDTH_CSI_RE.sub("", str(s))
     w = 0
     for ch in clean:
         if _is_zero_width(ch):
@@ -2604,7 +2671,7 @@ def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames
         # 问题段 QNAME 根终止符偏移：压缩 Null MX 指针的合法目标之一
         #（另一类为各答案 RR 属主的终止符，见 _name_terms；B-3-5）。
         _qname_term = 12 + len(_encode_dns_name(domain_q)) - 1
-        tid = random.randint(1, 65534)
+        tid = secrets.randbelow(65534) + 1
         header = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
         question = _encode_dns_name(domain_q) + struct.pack(">HH", qtype, 1)
         pkt = header + question
