@@ -13902,7 +13902,23 @@ _SOCKS5_ERRORS = {
 class _SocksRetryable(OSError):
     """CONNECT 失败，但可继续尝试本地解析的下一候选地址。
     0x01/0x03/0x04/0x05 沿用原策略；本地解析域名时，0x08 也允许
-    继续，以便尝试其他 ATYP。0x02/0x07 等仍立即停止。"""
+    继续，以便尝试其他 ATYP。0x02/0x07 等仍立即停止。
+    G-R6-1/G-R6-2：携带 REP，供调用方区分目标 CONNECT 失败（换端点/
+    换地址）与代理接入/认证/协议失败（立即停）。"""
+
+    def __init__(self, message, rep=None):
+        super().__init__(message)
+        self.rep = rep
+
+
+class _SocksConnectError(OSError):
+    """CONNECT 失败（代理已回 REP），但不可在本地解析的下一候选上重试：
+    0x02/0x06/0x07，以及 rdns/IP 单次路径上的 0x08。失败在代理到目标
+    的一段，不代表代理接入/认证/协议有问题（G-R6-1：调用方可换端点）。"""
+
+    def __init__(self, message, rep=None):
+        super().__init__(message)
+        self.rep = rep
 
 
 def _sock_readn(s, n, deadline=None):
@@ -14079,8 +14095,8 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
                     % (_SOCKS5_ERRORS.get(rep, "unknown"), rep))
             if (rep in (0x01, 0x03, 0x04, 0x05)
                     or (rep == 0x08 and not rdns and not _is_ip)):
-                raise _SocksRetryable(_msg)
-            raise OSError(_msg)
+                raise _SocksRetryable(_msg, rep=rep)
+            raise _SocksConnectError(_msg, rep=rep)
         # 5. 排空 BND.ADDR (长度随 ATYP 变化, 不读掉会污染后续数据流)
         atyp = _sock_readn(s, 1, deadline=_dl)[0]
         if atyp == 0x01:
@@ -14254,12 +14270,20 @@ class _SocksStageError(str):
 
 
 def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
-    """经 SOCKS5 代理向单个端点查出口 IP。返回 (ip, None) 或 (None, error)。"""
+    """经 SOCKS5 代理向单个端点查出口 IP。返回 (ip, None) 或 (None, error)。
+    G-R6-1：目标 CONNECT 失败（_SocksRetryable/_SocksConnectError）返普通
+    错误，调用方可换端点重试；代理接入/认证/协议失败才返 _SocksStageError，
+    调用方立即返回。兜底：未走结构化异常的 "CONNECT failed: ..." 文案
+    同样按目标失败处理。"""
     try:
         s, _ = socks5_connect(ph, pp, host, 443,
                               username=username, password=password,
                               timeout=timeout, rdns=True)
+    except (_SocksRetryable, _SocksConnectError) as e:
+        return None, str(e)
     except Exception as e:
+        if str(e).startswith("CONNECT failed:"):
+            return None, str(e)
         return None, _SocksStageError(str(e))
     try:
         # M-08(b)：握手残留超时可近乎为零，TLS 握手前先恢复完整 timeout。
@@ -14323,7 +14347,9 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
 def proxy_egress_ip(ph, pp, username=None, password=None, timeout=10):
     """经 SOCKS5 代理获取出口 IP。
     先查 api.ipify.org，失败时回退到双栈端点 api64.ipify.org（纯 IPv6
-    出口只有后者可达）。返回 (ip, None) 或 (None, error)。"""
+    出口只有后者可达）。返回 (ip, None) 或 (None, error)。
+    G-R6-1：仅代理接入/认证/协议失败（_SocksStageError）立即返回；
+    目标 CONNECT 失败（首端点不可达等）继续试下一端点。"""
     _last_err = None
     for _host in ("api.ipify.org", "api64.ipify.org"):
         _ip, _err = _proxy_egress_ip_once(ph, pp, username, password,
