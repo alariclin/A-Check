@@ -7115,13 +7115,23 @@ def run_passive(ip, json_mode=False):
             if _V4_POOL is None:
                 _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
     _ex = _V4_POOL
-    # D-09：饿死探测——先投一个空操作 future，1 秒内无 worker 空闲即判
-    # 池被上一轮挂起的任务占满；本轮窗口缩为 10 秒（不空等 30 秒），
-    # 下轮探测重判（无须跨轮标志）。不设 core-only 过滤：h05 Test B
-    # 要求饿死刚缓解时非核心快源仍能跑（worker 释放即执行）；只缩窗
-    # 口已能把 f06 R2 的 30 秒空等降到约 11 秒，且不丢可完成的源。
-    _starved = _pool_starved(_ex)
-    _collect_timeout = 10 if _starved else 30
+    # D-09 追补（容量型修法：全局换池）——饿死探测到共享池被上一轮挂
+    # 起的任务占满时，换一座新池：旧池 worker 全忙，新任务排队永无
+    # worker，缩窗口只会让快源早点报 skipped；新池有空闲 worker，本轮
+    # 快源立即跑。旧池不 shutdown（shutdown 不停运行中任务）：只丢引
+    # 用，其 daemon 线程随任务结束自灭，且因不注册 _threads_queues，
+    # 解释器退出时不被 join（M04 口径）。后续轮次继续用新池；若新池
+    # 日后再饿死，同法再换。换池须持 _POOL_LOCK 且重验全局仍是旧池—
+    # —并发另一线程可能已换过，那时直接用它换好的新池。窗口恒为 30
+    # 秒：新池是干净的，10 秒缩窗口（会丢 10–30 秒带）随半修一并废
+    # 除。不设 core-only 过滤：h05 Test B 要求饿死刚缓解时非核心快
+    # 源仍能跑。
+    if _pool_starved(_ex):
+        with _POOL_LOCK:
+            if _V4_POOL is _ex:
+                _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
+            _ex = _V4_POOL
+    _collect_timeout = 30
     _submit = avail_providers
     total_p = len(_submit)
     _collect_round(_ex, _submit, _query_one, sources, progress_closed,
@@ -8447,9 +8457,13 @@ def run_passive6(ip, json_mode=False):
             if _V6_POOL is None:
                 _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
     _ex = _V6_POOL
-    # D-09（v6 同口径）：饿死探测＋10 秒窗口（不设 core-only 过滤，见 v4 注释）。
-    _starved = _pool_starved(_ex)
-    _collect_timeout = 10 if _starved else 30
+    # D-09 追补（v6 同口径：全局换池，见 v4 注释）。
+    if _pool_starved(_ex):
+        with _POOL_LOCK:
+            if _V6_POOL is _ex:
+                _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
+            _ex = _V6_POOL
+    _collect_timeout = 30
     _submit = avail
     total_p = len(_submit)
     _collect_round(_ex, _submit, _query_one, sources, progress_closed,
