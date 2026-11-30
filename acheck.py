@@ -10653,13 +10653,16 @@ def _scoped_object_text(body, scope):
     E-01/H-R6-L04）：从首个 "scope": { 起按花括号计数取到配对右括号；
     找不到或括号不配对时返回 ""。字符串感知：字符串内的 { } 不计数，
     转义引号不结束字符串——字符串含 } 不再提前截断、含 { 不再越过
-    作用域右边界读入兄弟对象。"""
+    作用域右边界读入兄弟对象。G-R5-6：记录实际引号定界符，单引号
+    JS 字符串里的 " 不再被当成开引号（只允许同类未转义引号结束
+    字符串）。"""
     m = re.search(r'"' + re.escape(scope) + r'"\s*:\s*\{', body or "")
     if not m:
         return ""
     _start = m.end() - 1
     _depth = 0
     _in_str = False
+    _q = None
     _esc = False
     for _i in range(_start, len(body)):
         _ch = body[_i]
@@ -10668,11 +10671,13 @@ def _scoped_object_text(body, scope):
                 _esc = False
             elif _ch == "\\":
                 _esc = True
-            elif _ch == '"':
+            elif _ch == _q:
                 _in_str = False
+                _q = None
             continue
-        if _ch == '"':
+        if _ch in ("'", '"'):
             _in_str = True
+            _q = _ch
         elif _ch == "{":
             _depth += 1
         elif _ch == "}":
@@ -10732,9 +10737,31 @@ def _scoped_json_field(body, field, extra_scopes=()):
                 for _v in reversed(_node):
                     if isinstance(_v, (dict, list)):
                         _stack.append(_v)
-        for _s in _scopes:
-            if _s in _found:
-                return _found[_s]
+        if _found:
+            if not _stack:
+                # 遍历完成：已找到的最高优先级作用域即定论。
+                for _s in _scopes:
+                    if _s in _found:
+                        return _found[_s]
+            # G-R5-7：预算耗尽（栈仍有未访节点）时不直接发布低优先级
+            # 候选——先对每个更高优先级作用域做有界文本回落（正文是
+            # 合法 JSON，文本扫描能完整确认该作用域有无/值多少）；
+            # 更高优先级均确认无有效值后，才返回已找到的候选；无候
+            # 选时落到下方全文回落。
+            _best = next(_s for _s in _scopes if _s in _found)
+            for _s in _scopes:
+                if _s == _best:
+                    break
+                if _s in _found:
+                    continue
+                _obj = _scoped_object_text(b, _s)
+                if _obj:
+                    for _f in _fields:
+                        m = re.search(r'"' + re.escape(_f) +
+                                      r'"\s*:\s*"([A-Za-z]{2})"', _obj)
+                        if m:
+                            return m.group(1).upper()
+            return _found[_best]
     for _s in _scopes:
         _obj = _scoped_object_text(b, _s)
         if _obj:
