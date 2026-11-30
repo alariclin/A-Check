@@ -2818,7 +2818,8 @@ class Scamalytics(Provider):
         # 标签内的数字（"</h1>" 里的 1）、无关 JSON 的 "score" 均可被误读成
         # 分数，假 100 直接顶满欺诈分。修法：先去 HTML 标签再匹配，分数须
         # 紧邻 "Fraud Score"（仅容冒号/等号/is 与空白）；JSON 分数另须在
-        # 500 字符内邻近 "fraud" 字样（本页即欺诈分页面，正常页恒满足）。
+        # 120 字符内邻近其前的 "fraud" 字样（B4-P3：500 字符双向窗口仍会
+        # 把页眉/页脚 "fraud prevention" 后的无关 "score" 当成欺诈分）。
         m = None
         _fraud_pos = [mm.start() for mm in re.finditer(r"fraud", raw, re.I)]
         # fix440g G-001：JSON 分数须闭引号（或词界）——"100th" 不得取 100。
@@ -2827,8 +2828,10 @@ class Scamalytics(Provider):
         for _sm in re.finditer(r'"score"\s*:\s*"?(\d{1,3})(?:"|\b)', raw):
             _sp = _sm.start()
             _i = bisect.bisect_left(_fraud_pos, _sp)
-            if not ((_i < len(_fraud_pos) and _fraud_pos[_i] - _sp <= 500)
-                    or (_i > 0 and _sp - _fraud_pos[_i - 1] <= 500)):
+            # B4-P3：fraud 须出现在 score 之前且在 120 字符内——分数标题
+            # 在前、值在后的页面结构（正常页）恒满足；页脚措辞在后的无关
+            # "score" 不再背书。
+            if not (_i > 0 and 0 <= _sp - _fraud_pos[_i - 1] <= 120):
                 continue
             m = _sm
             break
@@ -2874,6 +2877,9 @@ class StopForumSpam(Provider):
                 appears = int(_app_raw)
             except (TypeError, ValueError, OverflowError):
                 return {"ok": False, "err": "invalid appears"}
+            # B4-P1：负数 appears 不是计数——照收会令 _sfs_hit 判阳性。
+            if appears < 0:
+                return {"ok": False, "err": "invalid appears"}
             # 阳性但缺 frequency：频次未知，不填零（填零会把“已举报”抹成“零举报”）；
             # 消费者一律按 (frequency or 0) 取值，None 不得进比较。
             _freq_raw = ip_data.get("frequency")
@@ -2883,8 +2889,25 @@ class StopForumSpam(Provider):
                     isinstance(_freq_raw, bool)
                     or (isinstance(_freq_raw, float) and not _freq_raw.is_integer())):
                 return {"ok": False, "err": "invalid frequency"}
-            freq = None if (appears and _freq_raw in (None, "")) else int(_freq_raw or 0)
-            conf = float(ip_data.get("confidence") or 0.0)
+            # B4-P1：frequency 负数不得入库——负频次会在 score_threat
+            # 里打出负分并稀释综合分；先转 int 再验非负（缺失/"" 仍走旧路）。
+            _freq_v = None
+            if _freq_raw not in (None, ""):
+                try:
+                    _freq_v = int(_freq_raw)
+                except (TypeError, ValueError, OverflowError):
+                    return {"ok": False, "err": "invalid frequency"}
+                if _freq_v < 0:
+                    return {"ok": False, "err": "invalid frequency"}
+            freq = None if (appears and _freq_raw in (None, "")) else (_freq_v if _freq_v is not None else 0)
+            # B4-P2/P7：confidence 是可选展示字段——非数值不得丢整源；
+            # NaN/Infinity 不得透传（非严格 JSON），一律按缺失计 0.0。
+            try:
+                conf = float(ip_data.get("confidence") or 0.0)
+                if not math.isfinite(conf):
+                    conf = 0.0
+            except (TypeError, ValueError, OverflowError):
+                conf = 0.0
             return {
                 "ok": True,
                 "frequency": freq,
@@ -3064,15 +3087,20 @@ class RIPEstat(Provider):
                             # 出现（非 None）才算见过对端计数；缺字段的
                             # timeline 不得把 visibility 抹成 "0"。
                             if "full_peers_seeing" in tl and tl.get("full_peers_seeing") is not None:
-                                _seen_fp = True
-                                fp = tl.get("full_peers_seeing", 0) or 0
-                                # 字符串计数值先规范化：旧版直接比较，字符串
-                                # （如 "2"）致整段路由历史 try 被 TypeError 截断
-                                # （first_seen/visibility 全丢；F04）。
+                                # B4-P6：只认非负计数——bool 与不可解析值视为
+                                # 字段缺失（未知），不得计 1、不得静默变 "0"；
+                                # _seen_fp 须在校验通过后才置位。整数值 float
+                                # （7.9 -> 7）与数字串（"7" -> 7）仍走旧路。
+                                _fp_raw = tl.get("full_peers_seeing")
+                                if isinstance(_fp_raw, bool):
+                                    continue
                                 try:
-                                    fp = int(fp)
+                                    fp = int(_fp_raw)
                                 except (TypeError, ValueError, OverflowError):
-                                    fp = 0
+                                    continue
+                                if fp < 0:
+                                    continue
+                                _seen_fp = True
                                 if fp > max_peers:
                                     max_peers = fp
                 if earliest:
@@ -3131,6 +3159,10 @@ class RIPEstat(Provider):
 # G4：PTR 正向校验全量遍历的单调总截止（秒）。见 PTRCheck.check 内注释。
 _PTR_FWD_BUDGET = 12.0
 
+# B4-P5：PTR 查询阶段总截止（秒）——与正向校验的 12 秒分开计；系统 NS
+# 多且慢时 PTR 阶段 alone 不得超过本预算（G4 只盖了正向阶段）。
+_PTR_PTR_BUDGET = 8.0
+
 
 @register
 class PTRCheck(Provider):
@@ -3152,13 +3184,21 @@ class PTRCheck(Provider):
         # fix440b r2a-A05：记下答出 PTR 的 NS——正向校验须先问它（分视图
         # DNS 下各 NS 答案不同，从 NS A 重启会拿另一视图的答案否掉 FCrDNS）。
         _ptr_ns = None
+        # B4-P5：PTR 查询阶段亦加单调总截止（与正向阶段同款写法）——
+        # 系统 NS 多且均超时时不再逐个问满；单次查询超时按剩余时间封顶；
+        # 截止过期后 1.1.1.1 回退亦跳过，整阶段至多约 8 秒。
+        _ptr_deadline = time.monotonic() + _PTR_PTR_BUDGET
         for _ns in sys_ns_list:
-            ptrs = _dns_query_udp(rev_ip, qtype=12, server=_ns, timeout=2.5)
+            if time.monotonic() >= _ptr_deadline:
+                break
+            ptrs = _dns_query_udp(rev_ip, qtype=12, server=_ns,
+                                  timeout=min(2.5, max(0.1, _ptr_deadline - time.monotonic())))
             if ptrs is not None:
                 _ptr_ns = _ns
                 break
-        if ptrs is None and "1.1.1.1" not in sys_ns_list:
-            ptrs = _dns_query_udp(rev_ip, qtype=12, server="1.1.1.1", timeout=2.5)
+        if ptrs is None and "1.1.1.1" not in sys_ns_list and time.monotonic() < _ptr_deadline:
+            ptrs = _dns_query_udp(rev_ip, qtype=12, server="1.1.1.1",
+                                  timeout=min(2.5, max(0.1, _ptr_deadline - time.monotonic())))
             if ptrs is not None:
                 _ptr_ns = "1.1.1.1"
         if ptrs is None:
@@ -3474,6 +3514,21 @@ _REGION_L10N_HOME = {"Georgia": "US"}
 _ANY_REGION2EN = _any2en(_REGION_L10N)
 _ANY_CITY2EN = _any2en(_CITY_L10N)
 
+# B4-W2：行政区反查表的小写折叠版——_wd_pick_label 的括号剥离须大小写
+# 不敏感；折叠冲突（两键小写后同形且归属不同）时丢弃该键，不静默取其一。
+_ANY_REGION2EN_LOWER = {}
+_dropped_lower = set()
+for _k, _v in _ANY_REGION2EN.items():
+    _lk = _k.lower()
+    if _lk in _dropped_lower:
+        continue
+    if _lk in _ANY_REGION2EN_LOWER and _ANY_REGION2EN_LOWER[_lk] != _v:
+        _ANY_REGION2EN_LOWER.pop(_lk, None)
+        _dropped_lower.add(_lk)
+    else:
+        _ANY_REGION2EN_LOWER.setdefault(_lk, _v)
+del _dropped_lower
+
 
 
 
@@ -3591,7 +3646,7 @@ def _wd_pick_label(ent, langs):
             # _CC_EN/_CC_LOCAL（小写键）。
             _inner = _m.group(1).strip() if _m else ""
             if _m and (_inner.lower() in _WD_PAREN_ANNOTATION
-                       or _inner in _ANY_REGION2EN
+                       or _inner.lower() in _ANY_REGION2EN_LOWER
                        or _inner.lower() in _CC_EN
                        or _inner.lower() in _CC_LOCAL):
                 v = _raw[:_m.start()].strip()
@@ -3640,7 +3695,14 @@ def _wd_label(name, kind, context):
                                timeout=5, retries=1, use_cache=False)
             if not ok:
                 return None
-            return [c for c in json.loads(raw).get("search", [])
+            # B4-W1 同机制：检索批畸形 JSON 不得 abort 整次查找——返空表，
+            # 调用方进而走裸名回退（context 检索）或返 None（裸名检索）。
+            try:
+                _sdata = json.loads(raw)
+                _sitems = _sdata.get("search", []) if isinstance(_sdata, dict) else []
+            except Exception:
+                return []
+            return [c for c in _sitems
                     if c.get("id") and (
                         (c.get("label") or "").lower() == name.lower()
                         # fix440 GPT G-049：候选英文 label 与完整查询
@@ -3720,7 +3782,15 @@ def _wd_label(name, kind, context):
                            timeout=5, retries=1, use_cache=False)
         if not ok:
             return None
-        entities = json.loads(raw).get("entities", {})
+        # B4-W1：首批 labels|claims 批畸形 JSON 即当次查询无结果，不得
+        # abort 整次查找（随后 _eval 无命中即走裸名回退）。
+        try:
+            _ents0 = json.loads(raw)
+            entities = _ents0.get("entities", {}) if isinstance(_ents0, dict) else {}
+        except Exception:
+            entities = {}
+        if not isinstance(entities, dict):
+            entities = {}
         want = _WD_ADMIN_QIDS if kind == "region" else _WD_PLACE_QIDS
 
         def _context_ok(eid):
@@ -3822,7 +3892,15 @@ def _wd_label(name, kind, context):
                                        f"&ids={'|'.join(all_p31[_i:_i + 50])}&props=claims&format=json",
                                        timeout=5, retries=1, use_cache=False)
                     if ok:
-                        for tid, tent in json.loads(raw).get("entities", {}).items():
+                        # B4-W1：P279 批畸形 JSON 不得 abort 整次查找——
+                        # parents 置空，继续走完 _eval（进而走裸名回退）。
+                        try:
+                            _ents = json.loads(raw).get("entities", {})
+                        except Exception:
+                            _ents = {}
+                        if not isinstance(_ents, dict):
+                            _ents = {}
+                        for tid, tent in _ents.items():
                             parents[tid] = _wd_claim_ids(tent, "P279")
             for c in cands:
                 ps = []
@@ -3851,7 +3929,15 @@ def _wd_label(name, kind, context):
                                    f"&languages={'|'.join(langs)}&format=json",
                                    timeout=5, retries=1, use_cache=False)
                 if ok:
-                    entities.update(json.loads(raw).get("entities", {}))
+                    # B4-W1：回退批畸形 JSON 不得 abort——跳过 update，
+                    # 仍用首批 entities 跑 _eval（无该候选条目即无命中）。
+                    try:
+                        _ents2 = json.loads(raw)
+                        _upd = _ents2.get("entities", {}) if isinstance(_ents2, dict) else {}
+                        if isinstance(_upd, dict):
+                            entities.update(_upd)
+                    except Exception:
+                        pass
                     return _eval(cands2)
         return None
     except Exception:
@@ -3920,10 +4006,14 @@ _GEO_INDEX_SIG = {}
 
 def _geo_index(kind):
     """_GEO_EXTRA 按名索引（fix440a r1b-13）：名 -> [(ctx, loc)]；索引随
-    _GEO_EXTRA 内容失效（lang/对象 id/长度任一变化即重建），每次查找
-    不再全表扫描。"""
+    _GEO_EXTRA 内容失效，每次查找不再全表扫描。
+    B4-W3：旧签名 (lang, id(d), len(d)) 在 dict 释放后可被新 dict 重用
+    同一 id 且同长度撞上、返 stale 索引（审计夹具直接换 dict 即复现，
+    只清 _resolve_geo_online 的语言切换签名盖不住该路径）。签名改为
+    内容快照 (lang, tuple(d.items()))——内容任一变化即重建；d 很小
+    （每轮在线兜底至多 6 条），逐次快照开销可忽略。"""
     d = _GEO_EXTRA[kind]
-    sig = (_GEO_EXTRA.get("lang"), id(d), len(d))
+    sig = (_GEO_EXTRA.get("lang"), tuple(d.items()))
     if _GEO_INDEX_SIG.get(kind) != sig:
         idx = {}
         for (name, ctx), loc in d.items():
@@ -4254,7 +4344,11 @@ def _loc_region(text, ctx=None):
 
 _CITY_CTX_COUNTRY_ALIASES = {"usa": "US", "us": "US", "u.s.": "US",
                              "u.s.a.": "US", "america": "US", "uk": "GB",
-                             "great britain": "GB"}
+                             # B4-W4（audit-3 L-04 残留）：补 Britain 与构成国名；
+                             # 显示层统一归 GB（与 uk/great britain 同口径），
+                             # 不得照抄 _WD_COUNTRY_ALIASES 的实体级区分。
+                             "great britain": "GB", "britain": "GB",
+                             "england": "GB", "scotland": "GB", "wales": "GB"}
 
 
 # fix440a L-03：州/省名 -> 国家码（仅静态表守卫用）。由 _REGION_L10N 英文键分组导出。
@@ -6423,7 +6517,8 @@ def score_threat(s):
     f = s.get("stopforumspam", {})
     if f.get("ok") and _sfs_hit(f):
         eff_freq = f.get("frequency") or (1 if f.get("appears") else 0)
-        add = min(eff_freq * 3, 25)
+        # B4-P1 纵深防御：频次下限钳制为 0——即使某源再漏负值也不得打出负分。
+        add = min(max(eff_freq, 0) * 3, 25)
         pts += add
         ev.append(f"SFS {eff_freq} hits +{add}")
     si = s.get("sansisc", {})
