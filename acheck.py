@@ -20499,14 +20499,21 @@ def _geo_candidates():
 
 
 def _dir_writable(d):
-    """目录是否真可写：先看属主写位（只读挂载/555 目录在 root 下探针
-    也会成功，位检查才拦得住；fix441 H-R2-L01），再做写探针。
-    探针文件无论成败都删除（fix441 G-06/H-R2-L05）。"""
+    """目录是否真可写：特权用户（root）先看属主写位（只读挂载/555 目录
+    在 root 下探针也会成功，位检查才拦得住；fix441 H-R2-L01），再做写
+    探针。探针文件无论成败都删除（fix441 G-06/H-R2-L05）。
+    fix441 G-R7-11：属主写位不代表当前用户的写权限——普通用户可能靠
+    组写位写入，位检查会误拒；普通用户跳过位检查、以实际探针为准。"""
     try:
-        if not (os.stat(d).st_mode & 0o200):
-            return False
-    except OSError:
-        pass
+        _euid = os.geteuid()
+    except AttributeError:
+        _euid = None
+    if _euid == 0:
+        try:
+            if not (os.stat(d).st_mode & 0o200):
+                return False
+        except OSError:
+            pass
     try:
         # A62-A9：独占创建唯一临时文件作写探针——不截断目录里已有
         # 的 .write-test，也不与并发进程互删误判。
