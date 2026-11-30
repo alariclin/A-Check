@@ -5913,7 +5913,16 @@ class OTX(Provider):
             # fix441 H-R3-L02：浮点计数走 Decimal 解码，保留 JSON 浮点
             # 字面量的十进制原值（如 9007199254740993.0），不得经 float()
             # 舍入成另一个整数；整数 token 仍走默认 int。
-            d = json.loads(raw, parse_float=Decimal)
+            # fix441 R23 G-R3-3：单个值转换异常不得拖垮整源——Decimal
+            # 无法表示的指数（如未用字段 1e9999999999999999999）落
+            # None（_safe_nonneg_int 视作未知），可表示的计数仍精确。
+            def _safe_decimal(_s):
+                try:
+                    return Decimal(_s)
+                except Exception:
+                    return None
+
+            d = json.loads(raw, parse_float=_safe_decimal)
             if not isinstance(d, dict):
                 return {"ok": False, "err": "unexpected response"}
             if "reputation" not in d and "pulse_info" not in d:
