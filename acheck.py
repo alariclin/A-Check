@@ -30,6 +30,7 @@ import array
 import base64
 import bisect
 import csv
+from decimal import Decimal, InvalidOperation
 import errno
 try:
     import fcntl
@@ -65,8 +66,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import weakref
 import zlib
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
 from decimal import Decimal
 import argparse
@@ -6283,6 +6285,7 @@ def _build_unified_profile(s, ip=None):
     ip：目标 IP（str）；给出时在线源全部留空的 country / country_code /
     asn 字段由离线 Geo 库兜底（04-04，只填空、永不覆盖在线值，来源记
     geo_source="offline-geo"）；不给时不做离线兜底。"""
+    s = _source_dicts(s)
     wi = s.get("ipwhois", {}) if s.get("ipwhois", {}).get("ok") else {}
     ii = s.get("ipinfo", {}) if s.get("ipinfo", {}).get("ok") else {}
     pc = s.get("proxycheck", {}) if s.get("proxycheck", {}).get("ok") else {}
@@ -6670,36 +6673,97 @@ Scoring rules (v4.14.39 Keyless Public Edition):
 }
 
 
+def _source_dicts(s):
+    """D-01：源表归一化——s 非 dict 返 {}；任一源值非 dict 视为空对象。
+    全为 dict 时原样返回原表（正常输入零开销、零行为变化）。"""
+    if not isinstance(s, dict):
+        return {}
+    if all(isinstance(v, dict) for v in s.values()):
+        return s
+    return {k: _as_dict(v) for k, v in s.items()}
+
+
+def _sfs_num(v):
+    """D-02/D-03：SFS 计数字段解析——bool 折 0/1；其余经 _safe_nonneg_int
+    （int/整数 float/纯数字串才认）；缺失/非法/负数/小数一律返 None（未知）。"""
+    if isinstance(v, bool):
+        return int(v)
+    return _safe_nonneg_int(v)
+
+
+def _sfs_vote(sf):
+    """D-03：SFS 三态票——appears/frequency 各自解析：任一 ≥1/>0 即 True；
+    全缺或任一在场但非法即 None（未知）；其余 False。缺失与非法严格区分。"""
+    votes = []
+    if sf.get("appears") is not None:
+        _a = _sfs_num(sf.get("appears"))
+        votes.append(None if _a is None else _a >= 1)
+    if sf.get("frequency") is not None:
+        _f = _sfs_num(sf.get("frequency"))
+        votes.append(None if _f is None else _f > 0)
+    if any(v is True for v in votes):
+        return True
+    if not votes or any(v is None for v in votes):
+        return None
+    return False
+
+
+def _sfs_effective_count(sf):
+    """D-04：SFS 有效计数——与 _sfs_vote 共用同一解析：frequency 解析值
+    >0 即取之；frequency 在场但非法（负数/小数/非数字串）时数据不可
+    信，不回落 appears——B4-P1 纵深防御（手造负频次须得 0 分，审计
+    B4-P1 例 appears=1/frequency=-1 的“下限钳制”即此义）；frequency
+    缺失/为 None/解析为 0 时才按 appears 解析值 ≥1 折 1 次；其余 0。"""
+    _f = _sfs_num(sf.get("frequency"))
+    if _f:
+        return _f
+    if ("frequency" in sf and sf.get("frequency") is not None
+            and _sfs_num(sf.get("frequency")) is None):
+        return 0
+    _a = _sfs_num(sf.get("appears"))
+    return 1 if (_a is not None and _a >= 1) else 0
+
+
+def _shodan_vuln_count(sh):
+    """D-04：Shodan 漏洞数——只认 list；错型一律按 0 计，不做字符计数。"""
+    vulns = sh.get("vulns")
+    return len(vulns) if isinstance(vulns, list) else 0
+
+
 def _sfs_hit(sf):
     """StopForumSpam 阳性谓词 (M-06): appears>=1 即阳性, frequency 缺失
     不得抹成干净；score_threat / _print_streaming_inference / _factor_rows
     三处消费端共用此一谓词。"""
-    return bool(sf.get("appears")) or (sf.get("frequency") or 0) > 0
+    return _sfs_vote(sf) is True
 
 
 def score_threat(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     f = s.get("stopforumspam", {})
-    if f.get("ok") and _sfs_hit(f):
-        eff_freq = f.get("frequency") or (1 if f.get("appears") else 0)
-        # B4-P1 纵深防御：频次下限钳制为 0——即使某源再漏负值也不得打出负分。
+    # D-04（_sfs_effective_count 安全解析：非法/负数/小数频率一律 None，
+    # 不抛错）；B4-P1 纵深防御保留：频次下限钳制为 0。
+    eff_freq = _sfs_effective_count(f) if f.get("ok") else 0
+    if eff_freq:
         add = min(max(eff_freq, 0) * 3, 25)
         pts += add
         ev.append(f"SFS {eff_freq} hits +{add}")
     si = s.get("sansisc", {})
-    if si.get("ok") and (si.get("attack_count") or 0) > 0:
-        cnt = si["attack_count"]
+    cnt = _safe_nonneg_int(si.get("attack_count")) if si.get("ok") else None
+    if cnt:
         add = min(5 + cnt // 5, 25)
         pts += add
         ev.append(f"SANS {cnt} attacks +{add}")
     sh = s.get("shodan_idb", {})
     if sh.get("ok"):
-        if sh.get("vulns"):
-            add = min(len(sh["vulns"]) * 5, 20)
+        n_vulns = _shodan_vuln_count(sh)
+        if n_vulns:
+            add = min(n_vulns * 5, 20)
             pts += add
-            ev.append(f"Shodan {len(sh['vulns'])} vulns +{add}")
+            ev.append(f"Shodan {n_vulns} vulns +{add}")
+        _tags = sh.get("tags")
         bad_tags = {"compromised", "malware", "c2", "botnet", "scanner"} & {
-            str(t).lower() for t in (sh.get("tags") or [])
+            str(t).lower() for t in (_tags if isinstance(_tags, (list, tuple)) else [])
         }
         if bad_tags:
             pts += 15
@@ -6727,14 +6791,16 @@ def score_fraud(s):
     """欺诈分融合口径 (2026-10-22 八样本实测后定): Scamalytics 为主 (行为导向);
     proxycheck 的 risk 对机房段是类型先验 (普通主机恒 66), 故仅 Tor (名单事实)
     全额计入, 其余半额计入, 再与主分取较高者。"""
+    s = _source_dicts(s)
     pts, ev = 0, []
     sc = s.get("scamalytics", {})
-    if sc.get("ok"):
-        pts = sc["fraud_score"]
+    sc_score = _coerce_score(sc.get("fraud_score")) if sc.get("ok") else None
+    if sc_score is not None:
+        pts = sc_score
         ev.append(f"Scamalytics {pts}/100")
     pc = s.get("proxycheck", {})
-    if pc.get("ok") and (pc.get("risk") or 0) > 0:
-        r_score = pc["risk"]
+    r_score = _coerce_score(pc.get("risk")) if pc.get("ok") else None
+    if r_score is not None and r_score > 0:
         # R4-H-04：type 经 check() 已清洗为字符串，手造 sources 仍以 str() 兜底，
         # 防 list/dict type 在 .upper() 抛错。
         if pc.get("tor") or (str(pc.get("type") or "").upper() == "TOR"):
@@ -6749,16 +6815,19 @@ def score_fraud(s):
 
 
 def score_reputation(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     u = s.get("urlscan", {})
-    if u.get("ok") and u.get("total", 0) > 0:
-        add = min(u["total"] * 5, 15)
+    total = _safe_nonneg_int(u.get("total")) if u.get("ok") else None
+    if total:
+        add = min(total * 5, 15)
         pts += add
-        ev.append(f"urlscan malicious {u['total']} +{add}")
+        ev.append(f"urlscan malicious {total} +{add}")
     r = s.get("ripestat", {})
-    if r.get("ok") and r.get("age_years") is not None and r["age_years"] < 1.0:
+    age = _coerce_score(r.get("age_years")) if r.get("ok") else None
+    if age is not None and 0 <= age < 1.0:
         pts += 10
-        ev.append(f"BGP {r['age_years']}yr (<1yr) +10")
+        ev.append(f"BGP {age}yr (<1yr) +10")
     p = s.get("ptr", {})
     if p.get("ok") and not p.get("ptr"):
         pts += 5
@@ -6849,6 +6918,7 @@ def is_residential_isp(isp, org):
 
 
 def score_platform(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     prof = _build_unified_profile(s)
     wi = s.get("ipwhois", {})
@@ -6938,13 +7008,23 @@ def _bar_label_width():
     return max(_disp_width(x) for x in labels) + 2
 
 
+def _bar_cells(v, width):
+    """H-R4-L06：格数精确下取整——整数用整数算术；浮点用 as_integer_ratio
+    精确算术，不经 float 除法（v=29, width=100 时 29/100*100==28.999…
+    不得截成 28）。"""
+    if isinstance(v, int):
+        return v * width // 100
+    n, d = v.as_integer_ratio()
+    return n * width // (100 * d)
+
+
 def _risk_bar(v, width=30):
     # R4-H-04：入口兜底——非数值/非有限数守 0，越界钳制到 [0, 100]，
     # 条长恒为 width，不溢出、不抛错。
     v = _clamp_score(v)
     if v is None:
         v = 0
-    filled = int(v / 100 * width)
+    filled = _bar_cells(v, width)
     bar = "█" * filled + "░" * (width - filled)
     if v < 25:
         lvl, col = T("risk_low"), C.green
@@ -6961,7 +7041,7 @@ def _good_bar(v, width=30):
     # C-05：与 _risk_bar 对齐——入口钳制到 [0, 100]，条长恒为 width；
     # 非数值守 0。今日调用方恒传界内值（加固）。
     v = _clamp_score(v) or 0
-    filled = int(v / 100 * width)
+    filled = _bar_cells(v, width)
     bar = "█" * filled + "░" * (width - filled)
     col = C.green if v >= 70 else (C.yellow if v >= 40 else C.red)
     return _c(col, bar)
@@ -6992,6 +7072,203 @@ _V6_POOL = None  # run_passive6 同上
 _CG_COLLECT_GRACE = 0.5  # G-G1/G-G4：回收时在途任务完成清理的宽限（秒）；
 # 任务内工作截止于提交点 +4 秒，宽限只覆盖 finally 清理与 Future 回执，
 # 调用方等待上界为 4.5 秒。
+
+
+_COLLECT_SLICE = 0.25  # H-R5-KI01：采集轮询切片（秒）——主线程每片醒一次，
+# 跨线程 SIGINT（raise_signal）不再等到下个 future 完成才递送。
+
+
+def _short_err(e):
+    """L02b：异常文本安全截断——str(e) 本身可抛错，永不让它逃出采集层。"""
+    try:
+        _m = str(e) or "error"
+    except Exception:
+        _m = "error"
+    return _m[:80]
+
+
+class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
+    """H-R5-M04：worker 线程须为 daemon——否则单轮 CLI 在 run_passive 返回
+    后仍被挂起的 provider 线程拖住、进程不退出。ThreadPoolExecutor 无
+    daemon 开关；仅覆写 _adjust_thread_count（CPython 3.12 实测结构），
+    其余逻辑全部继承；内部结构不符时回落父类实现（非 daemon 线程）。
+    只设 daemon 不够：concurrent.futures 的 _python_exit（解释器退出
+    钩子）会 join _threads_queues 里的全部池线程（含 daemon），挂起
+    worker 照样拖住退出（实测：只设 daemon 仍在 45 秒超时内不退出）。
+    _threads_queues 在 CPython 3.12 仅 _python_exit 消费，故此处刻意
+    不注册——daemon 线程随解释器退出而死，不再被 join；shutdown()
+    仍走工作队列本身，不依赖该注册表。"""
+
+    def _adjust_thread_count(self):
+        try:
+            from concurrent.futures.thread import _worker
+            if self._idle_semaphore.acquire(timeout=0):
+                return
+
+            def weakref_cb(_, q=self._work_queue):
+                q.put(None)
+
+            num_threads = len(self._threads)
+            if num_threads < self._max_workers:
+                thread_name = '%s_%d' % (self._thread_name_prefix or self,
+                                         num_threads)
+                th = threading.Thread(
+                    name=thread_name, target=_worker,
+                    args=(weakref.ref(self, weakref_cb),
+                          self._work_queue,
+                          self._initializer,
+                          self._initargs))
+                th.daemon = True
+                th.start()
+                self._threads.add(th)
+                # 见类 docstring：不注册 _threads_queues，否则 _python_exit
+                # 会在解释器退出时 join 挂起的 daemon worker。
+        except Exception:
+            super()._adjust_thread_count()
+
+
+def _pool_starved(_ex):
+    """D-09：饿死探测——向共享池投一个空操作 future，1 秒内无 worker 空闲
+    即判池被上一轮挂起的任务占满。只认真实 ThreadPoolExecutor（桩执行器
+    无工作队列语义，跳过探测、按不饿死处理）。"""
+    if not isinstance(_ex, ThreadPoolExecutor):
+        return False
+    try:
+        _probe = _ex.submit(lambda: None)
+        try:
+            _probe.result(timeout=1.0)
+            return False
+        except _CFTimeoutError:
+            _probe.cancel()
+            return True
+    except Exception:
+        return False
+
+
+def _purge_cancelled(_ex):
+    """H-R5-M03：Future.cancel() 只改状态、不出队；把已取消的 _WorkItem
+    从共享池工作队列里摘掉，防多轮累积。队列私有（_work_queue），取不到
+    或结构不符时静默跳过；其余排队项原样放回（顺序近似保持）。"""
+    try:
+        q = getattr(_ex, "_work_queue", None)
+        if q is None:
+            return
+        _kept = []
+        try:
+            while True:
+                _kept.append(q.get_nowait())
+        except Exception:
+            pass
+        for _it in _kept:
+            try:
+                _fut = getattr(_it, "future", None)
+                if _fut is not None and _fut.cancelled():
+                    continue
+            except Exception:
+                pass
+            q.put(_it)
+    except Exception:
+        pass
+
+
+def _close_out_sources(_futs, sources):
+    """H-R5-M01/L02b：超时收尾——单次 result(timeout=0) 判定（Future 内部
+    状态锁下原子读），不用 done()/running() 两次读：已完成即取真实结果；
+    未完成时只认 cancel() 返回 True 才标 skipped（否则再读一次 result，
+    取到即取、仍未完成标 timeout）；done 的 future 抛真实异常时保留原错，
+    不得一律改写成 timeout。"""
+    for _f, _p in _futs.items():
+        if _p.key in sources:
+            continue
+        try:
+            _k2, _v2 = _f.result(timeout=0)
+        except _CFTimeoutError:
+            if _f.cancel():
+                sources[_p.key] = {"ok": False, "err": "skipped"}
+            else:
+                try:
+                    _k2, _v2 = _f.result(timeout=0)
+                except _CFTimeoutError:
+                    sources[_p.key] = {"ok": False, "err": "timeout"}
+                except CancelledError:
+                    sources[_p.key] = {"ok": False, "err": "skipped"}
+                except Exception as _e:
+                    sources[_p.key] = {"ok": False, "err": _short_err(_e)}
+                else:
+                    sources[_p.key] = _v2
+        except CancelledError:
+            sources[_p.key] = {"ok": False, "err": "skipped"}
+        except Exception as _e:
+            sources[_p.key] = {"ok": False, "err": _short_err(_e)}
+        else:
+            sources[_p.key] = _v2
+
+
+def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout):
+    """H-R5-KI01/L01/L02a：采集轮次——逐个提交（中途失败回滚已提交）、短切
+    片轮询 as_completed（主线程每 ≤0.25 秒醒一次，跨线程 SIGINT 不再等到
+    下个 future 完成才递送）、逐源隔离 result()。超时仍走 fix440 r5a-6
+    口径（超时处理不得取 _progress_lock）。"""
+    _futs = {}
+    try:
+        for _p in _submit:
+            _futs[_ex.submit(_query_one, _p)] = _p
+    except Exception:
+        for _f in _futs:
+            _f.cancel()
+        _purge_cancelled(_ex)
+        raise
+    try:
+        try:
+            _deadline = time.monotonic() + _collect_timeout
+            _done_all = False
+            while not _done_all:
+                if time.monotonic() >= _deadline:
+                    raise _CFTimeoutError()
+                _slice = min(_deadline - time.monotonic(), _COLLECT_SLICE)
+                _t0 = time.monotonic()
+                try:
+                    for _f in as_completed(_futs, timeout=_slice):
+                        try:
+                            _k, _v = _f.result()
+                        except CancelledError:
+                            raise KeyboardInterrupt
+                        except Exception as _e:
+                            sources[_futs[_f].key] = {
+                                "ok": False, "err": _short_err(_e)}
+                            continue
+                        sources[_k] = _v
+                    _done_all = True
+                except _CFTimeoutError:
+                    # 切片到时再轮询（KI 在此醒来递送）。瞬间即抛的
+                    # TimeoutError 不可能来自真实切片等待——等待本身被
+                    # 拒绝/桩化时才发生，按最终超时处理，不空转 30 秒。
+                    if time.monotonic() - _t0 < 0.05:
+                        raise
+                    continue
+        except _CFTimeoutError:
+            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
+            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
+            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
+            progress_closed[0] = True
+            _timed_out[0] = True
+            # fix440g G-019/G-022：超时后不再换池——旧 r5a-7 换池让每轮超时的
+            # 运行中 worker 各占一个旧池、无上限跨轮累积。改为复用单池：
+            # 滞留 worker 总数恒 ≤ max_workers，排队 future 由收尾循环
+            # cancel（永不启动）；残留风险只剩饿死（见 D-09 降级采集）。
+        except KeyboardInterrupt:
+            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
+            # 后重新抛出（finally 复位进度状态）。短切片轮询保证中断在
+            # 下个切片（≤0.25 秒）内递送，worker 尚忙时取消即生效。
+            for _f in _futs:
+                _f.cancel()
+            raise
+        _close_out_sources(_futs, sources)
+    finally:
+        # r5a-6：同上，无锁赋值。
+        progress_closed[0] = True
+        _purge_cancelled(_ex)
 
 
 def _fetch_coordgeo(latitude, longitude, deadline=None):
@@ -7047,11 +7324,24 @@ def _is_rate_limited_err(err):
     return isinstance(err, str) and err.startswith("HTTP 429")
 
 
+def _source_names(value):
+    """D-08：源名表归一化——非空字符串视作单个源名；list/tuple 只留非空
+    字符串成员；其余一律视为空表。"""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (list, tuple)):
+        return [n for n in value if isinstance(n, str) and n]
+    return []
+
+
 def _failed_display_names(c):
     """04-01：失败列表展示名——限流的源加语言无关的 \" (429)\" 后缀，与
     连接/解析失败区分；c 无 rate_limited 键（旧 JSON）时原样返回。"""
-    _rl = set(c.get("rate_limited") or [])
-    return [f"{n} (429)" if n in _rl else n for n in (c.get("failed") or [])]
+    _rl = set(_source_names(c.get("rate_limited")))
+    _sk = set(_source_names(c.get("skipped")))
+    return [f"{n} (429)" if n in _rl else
+            (f"{n} (skipped)" if n in _sk else n)
+            for n in _source_names(c.get("failed"))]
 
 
 def run_passive(ip, json_mode=False):
@@ -7067,17 +7357,25 @@ def run_passive(ip, json_mode=False):
         try:
             res = p.check(ip_s)
         except Exception as e:
-            res = {"ok": False, "err": str(e)[:80]}
+            res = {"ok": False, "err": _short_err(e)}
         if not isinstance(res, dict):
             # fix441 E-10 v4 同型：provider 返回非 dict 即崩——入口守卫，
             # 与 run_passive6 同口径，按失败记。
             res = {"ok": False, "err": "bad result type"}
+        # H-R5-M02：进度渲染不得阻塞结果交付——JSON 模式根本不渲染，
+        # 不取锁；非 JSON 模式限时取锁（0.5 秒），取不到即跳过渲染
+        # （计数滞后是外观问题），结果照常返回。
+        if json_mode:
+            return p.key, res
         try:
-            with _progress_lock:
-                done_cnt[0] += 1
-                if not progress_closed[0]:
-                    _render_progress_locked(done_cnt[0], total_p, p.name,
-                                            json_mode=json_mode)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    done_cnt[0] += 1
+                    if not progress_closed[0]:
+                        _render_progress_locked(done_cnt[0], total_p, p.name,
+                                                json_mode=json_mode)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
         return p.key, res
@@ -7086,69 +7384,40 @@ def run_passive(ip, json_mode=False):
     if _V4_POOL is None:
         with _POOL_LOCK:
             if _V4_POOL is None:
-                _V4_POOL = ThreadPoolExecutor(max_workers=14)
+                _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
     _ex = _V4_POOL
-    try:
-        _futs = {_ex.submit(_query_one, p): p for p in avail_providers}
-        try:
-            for _f in as_completed(_futs, timeout=30):
-                _k, _v = _f.result()
-                sources[_k] = _v
-        except _CFTimeoutError:
-            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
-            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
-            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
-            progress_closed[0] = True
-            _timed_out[0] = True
-            # fix440g G-019：超时后不再换池——旧 r5a-7 换池让每轮超时的
-            # 运行中 worker 各占一个旧池、无上限跨轮累积（shutdown
-            # (wait=False) 只取消排队任务，不停运行中任务）。改为复用
-            # 单池：滞留 worker 总数恒 ≤ max_workers（14），排队 future
-            # 由下方循环 cancel（永不启动）；coordgeo 仍提交在同一 _ex
-            # 上。残留风险：若全部 worker 同时被挂起的 provider 占满，
-            # 后续轮次的快源须等 worker 释放才执行；但排队中从未启动的
-            # 源在下方收尾循环标 skipped、不误标 timeout（g05a case 7），
-            # 误标本身已消除。彻底根治须 provider 侧可取消/超时，此处
-            # 不展开。正常完成时不动池。
-        except KeyboardInterrupt:
-            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
-            # 后重新抛出（finally 复位进度状态）。
-            for _f in _futs:
-                _f.cancel()
-            raise
-        for _f, _p in _futs.items():
-            if _p.key not in sources:
-                # fix440-merge：超时收尾须分三态，不得一律标 timeout——
-                # (1) 已完成但 as_completed 超时前未来得及取回：取真实结果；
-                # (2) 从未启动（池被上一轮挂起的 worker 占满、排队中）：
-                # 标 skipped 而非 timeout（g05a case 7：从未执行的源不得
-                # 误标 timeout），cancel 后永不启动；(3) 运行中未完成：
-                # 仍标 timeout。单池复用（G-019/G-022）的残留风险只剩
-                # 快源须等 worker 释放才执行，误标本身已消除。
-                if _f.done() and not _f.cancelled():
-                    try:
-                        _k2, _v2 = _f.result()
-                        sources[_p.key] = _v2
-                        continue
-                    except Exception:
-                        sources[_p.key] = {"ok": False, "err": "timeout"}
-                        continue
-                if not _f.running():
-                    sources[_p.key] = {"ok": False, "err": "skipped"}
-                else:
-                    sources[_p.key] = {"ok": False, "err": "timeout"}
-                _f.cancel()
-    finally:
-        # r5a-6：同上，无锁赋值。
-        progress_closed[0] = True
-        # 共享池平时不 shutdown（复用方持有）；超时换池见上 r5a-7。
+    # D-09 追补（容量型修法：全局换池）——饿死探测到共享池被上一轮挂
+    # 起的任务占满时，换一座新池：旧池 worker 全忙，新任务排队永无
+    # worker，缩窗口只会让快源早点报 skipped；新池有空闲 worker，本轮
+    # 快源立即跑。旧池不 shutdown（shutdown 不停运行中任务）：只丢引
+    # 用，其 daemon 线程随任务结束自灭，且因不注册 _threads_queues，
+    # 解释器退出时不被 join（M04 口径）。后续轮次继续用新池；若新池
+    # 日后再饿死，同法再换。换池须持 _POOL_LOCK 且重验全局仍是旧池—
+    # —并发另一线程可能已换过，那时直接用它换好的新池。窗口恒为 30
+    # 秒：新池是干净的，10 秒缩窗口（会丢 10–30 秒带）随半修一并废
+    # 除。不设 core-only 过滤：h05 Test B 要求饿死刚缓解时非核心快
+    # 源仍能跑。
+    if _pool_starved(_ex):
+        with _POOL_LOCK:
+            if _V4_POOL is _ex:
+                _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
+            _ex = _V4_POOL
+    _collect_timeout = 30
+    _submit = avail_providers
+    total_p = len(_submit)
+    _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout)
 
     # fix440g G-018：超时后清行不得再取 _progress_lock——卡住的进度渲染
     # 可能正持有它（见上），取锁即把报告卡住；超时轮次直接不清行
     # （残留进度行仅为 cosmetic），未超时时仍按旧口径持锁清行。
+    # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
-        with _progress_lock:
-            print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        try:
+            with _progress_lock:
+                print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        except Exception:
+            pass
 
     # OPT-4：画像只读 sources（score_* 亦只读、不写 sources），故 _prof
     # 可前移到评分之前；逆地理随即提交到共享池，与评分/完整度/verdict
@@ -7177,6 +7446,11 @@ def run_passive(ip, json_mode=False):
     rate_limited = [p.name for p in avail_providers
                     if not sources.get(p.key, {}).get("ok")
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
+    # D-09：从未启动即记 skipped 的源，供文本报告区分展示（与 429 后缀
+    # 同机制）；JSON 侧为新增键，旧消费方忽略即可。
+    skipped = [p.name for p in avail_providers
+               if not sources.get(p.key, {}).get("ok")
+               and sources.get(p.key, {}).get("err") == "skipped"]
     completeness = int(ok_count / total * 100) if total else 0
 
     # 核心情报源权重: (ipwhois 或 ipinfo), scamalytics, proxycheck, ripestat
@@ -7227,6 +7501,7 @@ def run_passive(ip, json_mode=False):
             "total": total,
             "failed": failed,
             "rate_limited": rate_limited,
+            "skipped": skipped,
             "confidence": confidence,
         },
         "verdict": verdict,
@@ -7255,7 +7530,7 @@ def _section(title, sub=False):
 
 def _type_block(t):
     """类型彩色块，兼容全部 6 种语言。返回 (着色文本, 可见标签)。"""
-    if not t:
+    if not isinstance(t, str) or not t:
         lbl = T("unknown")
         return _c(C.dim, f" {lbl} "), lbl
     low = t.lower()
@@ -7289,7 +7564,7 @@ def _type_block(t):
 
 def _print_streaming_inference(res):
     # L1：print_report 缺 sources 时亦不得在此崩。
-    s = res.get("sources") or {}
+    s = _source_dicts(res.get("sources"))
     prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
     _section(T("sec_stream_passive"))
     country = prof.get("country", "") or ""
@@ -7360,7 +7635,7 @@ def _print_streaming_inference(res):
 
     sc = s.get("scamalytics", {})
     # F17：欺诈源失败时保留 None，不当作实际零分。
-    sc_score = sc.get("fraud_score") if sc.get("ok") else None
+    sc_score = _coerce_score(sc.get("fraud_score")) if sc.get("ok") else None
     # 欺诈闸门只认 Scamalytics 本尊: proxycheck 的 risk 是代理风险分,
     # 对云厂商 IP 系统性偏高 (实测 AWS 悉尼 IP risk=66 而 Scamalytics=3),
     # 拿它当欺诈证据会让代理误标二次生效, 故不纳入。
@@ -7439,7 +7714,7 @@ def _print_streaming_inference(res):
         (fe.get("ok") and fe.get("listed"))
         or (et.get("ok") and et.get("listed"))
         or (sp.get("ok") and sp.get("listed"))
-        or (sh.get("ok") and len(sh.get("vulns") or []) > 0)
+        or (sh.get("ok") and _shodan_vuln_count(sh) > 0)
     )
     is_tor_exit = te.get("ok") and te.get("is_tor_exit")
 
@@ -7699,12 +7974,13 @@ def _print_completeness(res):
     # 但合法的 0 不得被掩盖（须用 `is None` 判别，不用 `or`）。
     _q = lambda v: "?" if v is None else v
     print(f"  {T('success_query')}: {_q(c.get('ok', '?'))}/{_q(c.get('total', '?'))} ({_q(c.get('pct', '?'))}%)")
-    if c.get("failed"):
+    _failed = _failed_display_names(c)
+    if _failed:
         # 04-01：限流的源加 " (429)" 后缀；04-08：>=2 个源同时限流时
         # 加共享出口配额耗尽提示（不改变评分）。
-        print(f"  {T('failed_sources')}: {', '.join(_failed_display_names(c))}")
+        print(f"  {T('failed_sources')}: {', '.join(_failed)}")
     print(f"  {_c(C.dim, T('fail_note'))}")
-    if len(c.get("rate_limited") or []) >= 2:
+    if len(_source_names(c.get("rate_limited"))) >= 2:
         print(f"  {_c(C.dim, T('rate_limit_hint'))}")
     print(f"  {T('confidence')}: {_q(c.get('confidence', '?'))}/100")
 
@@ -8014,7 +8290,7 @@ def _factor_rows(s, wi_server, v6=False):
     """v4/v6 共用因子行构造：每行 6 列 [proxy, vpn, tor, server, blacklist, malicious]。
     单元格 True/False 为已判定，None 为未覆盖/未知（聚合时不计入分母）。
     v6=True 时排除仅 IPv4 名单源（stopforumspam/feodo/et/tor_exit 等不跑 v6，恒未命中会伪造完整度）；
-    其余 13 行与 v4 同源（此前 v6 独立维护的 6 行漏了 iplocate/ipquery/2ip/X4BNet/IPsum/blocklist.de/OTX，
+    其余 12 行与 v4 同源（此前 v6 独立维护的 6 行漏了 iplocate/ipquery/2ip/X4BNet/IPsum/blocklist.de/OTX，
     致 v6 因子百分比系统性偏低，如 X4BNet listed 时 VPN 因子误显 0%）。
     Shodan 漏洞不计入恶意列（漏洞暴露≠恶意行为；漏洞证据仍在威胁分与信号区）。"""
     def _num(v):
@@ -8044,6 +8320,14 @@ def _factor_rows(s, wi_server, v6=False):
         return None if _n is None else _n > n
 
     def _ge(v, n):
+        # H-R4-L05：数字串先经 Decimal 原文比较——float("1.99999999999999999")
+        # 会舍入成 2.0 越过阈值；Decimal 不舍入。int/float 仍走 _num。
+        if isinstance(v, str):
+            try:
+                _d = Decimal(v.strip())
+            except (ValueError, InvalidOperation):
+                return None
+            return None if not _d.is_finite() else _d >= n
         _n = _num(v)
         return None if _n is None else _n >= n
 
@@ -8062,7 +8346,7 @@ def _factor_rows(s, wi_server, v6=False):
         # r5a-4：cond 为值或零参可调用——失败源（ok 非真）不求值即返 None，
         # 本应跳过的失败源不再因实参求值抛错；cond 为 None 表示判定字段
         # 缺失（r5a-3），返 None（未知，不计入分母），不得计成否定票。
-        if not d.get("ok"):
+        if d.get("ok") is not True:
             return None
         if callable(cond):
             cond = cond()
@@ -8070,87 +8354,105 @@ def _factor_rows(s, wi_server, v6=False):
             return None
         return True if cond else False
 
+    def _hb(d, v):
+        # D-03：strict-bool 三态——_strict_bool 为 None（缺失/不可解析）
+        # 即未知，不经 `is True` 折叠成决定 False。
+        _b = _strict_bool(v)
+        return None if _b is None else _h(d, _b)
+
+    def _il_server():
+        # D-03：iplocate server 双字段三态或——缺失字段不入票，在场但非法
+        # 计未知票；任一 True 即 True；无票或有未知票即 None；其余 False。
+        votes = []
+        if il.get("hosting") is not None:
+            votes.append(_strict_bool(il.get("hosting")))
+        _asn = il.get("asn_type")
+        if _asn is not None:
+            votes.append(_asn == "hosting" if isinstance(_asn, str) else None)
+        if any(v is True for v in votes):
+            return True
+        if not votes or any(v is None for v in votes):
+            return None
+        return False
+
     # fix440g G-025：显式为 None 的源须按缺失处理——`s.get(k, {})` 只处理
     # 缺键，键存在而值为 None 时仍得 None、随后 `.get()` 抛 AttributeError；
     # 此处归一化后再传矩阵。
-    sf = s.get("stopforumspam") or {}
-    us = s.get("urlscan") or {}
-    sa = s.get("sansisc") or {}
-    gn = s.get("greynoise") or {}
-    fe = s.get("feodo") or {}
-    et = s.get("et_compromised") or {}
-    sp = s.get("spamhaus") or {}
-    te = s.get("tor_exit") or {}
-    pc = s.get("proxycheck") or {}
-    wi = s.get("ipwhois") or {}
-    fp = s.get("freeipapi") or {}
-    il = s.get("iplocate") or {}
-    iq = s.get("ipquery") or {}
-    ti = s.get("twoip") or {}
-    xv = s.get("x4bvpn") or {}
-    isum = s.get("ipsum") or {}
-    bd = s.get("blocklistde") or {}
-    ox = s.get("otx") or {}
+    s = _as_dict(s)
+    sf = _as_dict(s.get("stopforumspam"))
+    us = _as_dict(s.get("urlscan"))
+    sa = _as_dict(s.get("sansisc"))
+    gn = _as_dict(s.get("greynoise"))
+    fe = _as_dict(s.get("feodo"))
+    et = _as_dict(s.get("et_compromised"))
+    sp = _as_dict(s.get("spamhaus"))
+    te = _as_dict(s.get("tor_exit"))
+    pc = _as_dict(s.get("proxycheck"))
+    wi = _as_dict(s.get("ipwhois"))
+    fp = _as_dict(s.get("freeipapi"))
+    il = _as_dict(s.get("iplocate"))
+    iq = _as_dict(s.get("ipquery"))
+    ti = _as_dict(s.get("twoip"))
+    xv = _as_dict(s.get("x4bvpn"))
+    isum = _as_dict(s.get("ipsum"))
+    bd = _as_dict(s.get("blocklistde"))
+    ox = _as_dict(s.get("otx"))
     rows = [
         ("StopForumSpam", [None, None, None, None,
-                           _h(sf, _sfs_hit(sf)), None]),
+                           _h(sf, lambda: _sfs_vote(sf)), None]),
         ("urlscan.io", [None, None, None, None, None,
                         _h(us, lambda: None if us.get("total") is None
                             else _gt(us.get("total"), 0))]),
         ("SANS ISC", [None, None, None, None, None,
-                      None if sa.get("attack_count") is None else _h(sa, bool(sa.get("attack_count")))]),
+                      _h(sa, lambda: _gt(sa.get("attack_count"), 0))]),
         ("Shodan", [None, None, None, None, None, None]),
         ("GreyNoise", [None, None, None, None, None,
-                       _h(gn, lambda: None if gn.get("classification") is None
+                       _h(gn, lambda: None if not isinstance(gn.get("classification"), str)
                            else gn.get("classification") == "malicious")]),
         ("Feodo", [None, None, None, None,
-                   _h(fe, lambda: None if fe.get("listed") is None
-                       else _strict_bool(fe.get("listed")) is True), None]),
+                   _hb(fe, fe.get("listed")), None]),
         ("EmergingThreats", [None, None, None, None,
-                             _h(et, lambda: None if et.get("listed") is None
-                                 else _strict_bool(et.get("listed")) is True), None]),
+                             _hb(et, et.get("listed")), None]),
         ("Spamhaus DROP", [None, None, None, None,
-                           _h(sp, lambda: None if sp.get("listed") is None
-                               else _strict_bool(sp.get("listed")) is True), None]),
-        ("Tor Exit", [None, None, _h(te, lambda: None if te.get("is_tor_exit") is None
-                      else _strict_bool(te.get("is_tor_exit")) is True),
+                           _hb(sp, sp.get("listed")), None]),
+        ("Tor Exit", [None, None, _hb(te, te.get("is_tor_exit")),
                       None, None, None]),
         ("proxycheck", [
-            None if pc.get("proxy") is None else _h(pc, _strict_bool(pc.get("proxy")) is True),
-            None if pc.get("vpn") is None else _h(pc, _strict_bool(pc.get("vpn")) is True),
-            None if pc.get("type") is None else _h(pc, str(pc.get("type") or "").upper() == "TOR"),
-            None if pc.get("type") is None else _h(pc, "hosting" in str(pc.get("type")).lower()),
+            _hb(pc, pc.get("proxy")),
+            _hb(pc, pc.get("vpn")),
+            _h(pc, lambda: None if not isinstance(pc.get("type"), str)
+                else pc.get("type").upper() == "TOR"),
+            _h(pc, lambda: None if not isinstance(pc.get("type"), str)
+                else "hosting" in pc.get("type").lower()),
             None, None]),
         ("ipwho.is", [
-            wi.get("proxy") if wi.get("ok") else None,
-            wi.get("vpn") if wi.get("ok") else None,
-            wi.get("tor") if wi.get("ok") else None,
-            wi_server, None, None]),
+            _hb(wi, wi.get("proxy")),
+            _hb(wi, wi.get("vpn")),
+            _hb(wi, wi.get("tor")),
+            _strict_bool(wi_server), None, None]),
         ("freeipapi", [
-            None if fp.get("proxy") is None else _h(fp, _strict_bool(fp.get("proxy")) is True),
+            _hb(fp, fp.get("proxy")),
             None, None, None, None, None]),
         ("iplocate.io", [
-            None if il.get("proxy") is None else _h(il, _strict_bool(il.get("proxy")) is True),
-            None if il.get("vpn") is None else _h(il, _strict_bool(il.get("vpn")) is True),
-            None if il.get("tor") is None else _h(il, _strict_bool(il.get("tor")) is True),
-            None if (il.get("hosting") is None and il.get("asn_type") is None)
-            else _h(il, _strict_bool(il.get("hosting")) is True or il.get("asn_type") == "hosting"),
+            _hb(il, il.get("proxy")),
+            _hb(il, il.get("vpn")),
+            _hb(il, il.get("tor")),
+            _h(il, _il_server),
             None,
-            None if il.get("is_abuser") is None else _h(il, _strict_bool(il.get("is_abuser")) is True)]),
+            _hb(il, il.get("is_abuser"))]),
         ("ipquery.io", [
-            None if iq.get("proxy") is None else _h(iq, _strict_bool(iq.get("proxy")) is True),
-            None if iq.get("vpn") is None else _h(iq, _strict_bool(iq.get("vpn")) is True),
-            None if iq.get("tor") is None else _h(iq, _strict_bool(iq.get("tor")) is True),
-            None if iq.get("datacenter") is None else _h(iq, _strict_bool(iq.get("datacenter")) is True),
+            _hb(iq, iq.get("proxy")),
+            _hb(iq, iq.get("vpn")),
+            _hb(iq, iq.get("tor")),
+            _hb(iq, iq.get("datacenter")),
             None, None]),
         ("2ip.io", [
             None, None, None,
-            None if ti.get("hosting") is None else _h(ti, _strict_bool(ti.get("hosting")) is True),
+            _hb(ti, ti.get("hosting")),
             None, None]),
         ("X4BNet VPN", [
             None,
-            _h(xv, lambda: None if xv.get("listed") is None
-                else _strict_bool(xv.get("listed")) is True),
+            _hb(xv, xv.get("listed")),
             None, None, None, None]),
         ("IPsum", [
             None, None, None, None,
@@ -8180,7 +8482,9 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
                  tail_completeness=True, dns_rec=False, footnote="passive"):
     try:
         _sec_begin()
-        s = res.get("sources") or {}
+        s = _source_dicts(res.get("sources"))
+        if s is not res.get("sources"):
+            res = {**res, "sources": s}
         prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
         scs = res.get("scores") or {}
         ip = res.get("ip", "?")
@@ -8399,17 +8703,25 @@ def run_passive6(ip, json_mode=False):
         try:
             res = p.check(ip_s)
         except Exception as e:
-            res = {"ok": False, "err": str(e)[:80]}
+            res = {"ok": False, "err": _short_err(e)}
         if not isinstance(res, dict):
             # fix441 E-10：provider 返回非 dict 即崩——入口守卫，
             # 按失败记，不让非 dict 值流入 sources.get().get()。
             res = {"ok": False, "err": "bad result type"}
+        # H-R5-M02：进度渲染不得阻塞结果交付——JSON 模式根本不渲染，
+        # 不取锁；非 JSON 模式限时取锁（0.5 秒），取不到即跳过渲染
+        # （计数滞后是外观问题），结果照常返回。
+        if json_mode:
+            return p.key, res
         try:
-            with _progress_lock:
-                done_cnt[0] += 1
-                if not progress_closed[0]:
-                    _render_progress_locked(done_cnt[0], total_p, p.name,
-                                            json_mode=json_mode)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    done_cnt[0] += 1
+                    if not progress_closed[0]:
+                        _render_progress_locked(done_cnt[0], total_p, p.name,
+                                                json_mode=json_mode)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
         return p.key, res
@@ -8418,62 +8730,29 @@ def run_passive6(ip, json_mode=False):
     if _V6_POOL is None:
         with _POOL_LOCK:
             if _V6_POOL is None:
-                _V6_POOL = ThreadPoolExecutor(max_workers=10)
+                _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
     _ex = _V6_POOL
-    try:
-        _futs = {_ex.submit(_query_one, p): p for p in avail}
-        try:
-            for _f in as_completed(_futs, timeout=30):
-                _k, _v = _f.result()
-                sources[_k] = _v
-        except _CFTimeoutError:
-            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
-            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
-            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
-            progress_closed[0] = True
-            _timed_out[0] = True
-            # fix440g G-022：与 run_passive 的 G-019 同根——超时后不再换池，
-            # 改为复用单池（滞留 worker 总数恒 ≤ max_workers（10），排队
-            # future 由下方循环 cancel）；旧换池每轮留 10 个运行中线程，
-            # 三轮即 30 个。残留风险同 v4（见 run_passive 注释）。
-        except KeyboardInterrupt:
-            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
-            # 后重新抛出（finally 复位进度状态）。
-            for _f in _futs:
-                _f.cancel()
-            raise
-        for _f, _p in _futs.items():
-            if _p.key not in sources:
-                # fix440-merge：超时收尾须分三态，不得一律标 timeout——
-                # (1) 已完成但 as_completed 超时前未来得及取回：取真实结果；
-                # (2) 从未启动（池被上一轮挂起的 worker 占满、排队中）：
-                # 标 skipped 而非 timeout（g05a case 7：从未执行的源不得
-                # 误标 timeout），cancel 后永不启动；(3) 运行中未完成：
-                # 仍标 timeout。单池复用（G-019/G-022）的残留风险只剩
-                # 快源须等 worker 释放才执行，误标本身已消除。
-                if _f.done() and not _f.cancelled():
-                    try:
-                        _k2, _v2 = _f.result()
-                        sources[_p.key] = _v2
-                        continue
-                    except Exception:
-                        sources[_p.key] = {"ok": False, "err": "timeout"}
-                        continue
-                if not _f.running():
-                    sources[_p.key] = {"ok": False, "err": "skipped"}
-                else:
-                    sources[_p.key] = {"ok": False, "err": "timeout"}
-                _f.cancel()
-    finally:
-        # r5a-6：同上，无锁赋值。
-        progress_closed[0] = True
-        # 共享池平时不 shutdown（复用方持有）；超时换池见上 r5a-7。
+    # D-09 追补（v6 同口径：全局换池，见 v4 注释）。
+    if _pool_starved(_ex):
+        with _POOL_LOCK:
+            if _V6_POOL is _ex:
+                _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
+            _ex = _V6_POOL
+    _collect_timeout = 30
+    _submit = avail
+    total_p = len(_submit)
+    _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout)
 
     # fix440g G-018（v6 同口径）：超时后清行不得再取 _progress_lock，
     # 超时轮次直接不清行，未超时时仍按旧口径持锁清行。
+    # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
-        with _progress_lock:
-            print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        try:
+            with _progress_lock:
+                print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        except Exception:
+            pass
 
     total = len(avail)
     ok_count = sum(1 for p in avail if sources.get(p.key, {}).get("ok"))
@@ -8482,6 +8761,10 @@ def run_passive6(ip, json_mode=False):
     rate_limited = [p.name for p in avail
                     if not sources.get(p.key, {}).get("ok")
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
+    # D-09（v6）：同 run_passive，从未启动即记 skipped 的源。
+    skipped = [p.name for p in avail
+               if not sources.get(p.key, {}).get("ok")
+               and sources.get(p.key, {}).get("err") == "skipped"]
     completeness = int(ok_count / total * 100) if total else 0
 
     _prof = _build_unified_profile(sources, ip=ip_s)
@@ -8546,6 +8829,7 @@ def run_passive6(ip, json_mode=False):
             "total": total,
             "failed": failed,
             "rate_limited": rate_limited,
+            "skipped": skipped,
             "confidence": _confidence6,
         },
         "verdict": _verdict6,
@@ -8560,15 +8844,17 @@ def _print_report6_tail(res):
     # fix440g G-067（v6）：同 _print_completeness——显式 None 亦映射为 "?"。
     _q = lambda v: "?" if v is None else v
     print(f"  {T('success_query')}: {_q(c.get('ok', '?'))}/{_q(c.get('total', '?'))} ({_q(c.get('pct', '?'))}%)")
-    if c.get("failed"):
+    _failed = _failed_display_names(c)
+    if _failed:
         # 04-01 / 04-08（v6）：同 _print_completeness。
-        print(f"  {T('failed_sources')}: {', '.join(_failed_display_names(c))}")
+        print(f"  {T('failed_sources')}: {', '.join(_failed)}")
     # O1（上一版）：v6 尾巴与 v4 _print_completeness 同口径，补 [无法核实] 脚注
     # （失败源不计入风险分，不代表干净）；被动 print_report6 与主动
     # 调用方共用此尾巴，一并受益，v4 不动。
     print(f"  {_c(C.dim, T('fail_note'))}")
-    if len(c.get("rate_limited") or []) >= 2:
+    if len(_source_names(c.get("rate_limited"))) >= 2:
         print(f"  {_c(C.dim, T('rate_limit_hint'))}")
+    print(f"  {T('confidence')}: {_q(c.get('confidence', '?'))}/100")
     print(f"  {_c(C.dim, T('v6_stream_note'))}")
     print()
     for _dl in T('disclaimer').split("\n"):
@@ -8579,7 +8865,9 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
     if not embedded:
         _sec_begin()
     try:
-        s = res.get("sources") or {}
+        s = _source_dicts(res.get("sources"))
+        if s is not res.get("sources"):
+            res = {**res, "sources": s}
         prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
         ip = res.get("ip", "?")
 
@@ -8685,15 +8973,16 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                 print(f"  {_pad('Scamalytics', _lw)}[{_risk_bar(_v)[0]}] {_v} {_c(C.dim, '(' + T('v6_op_est') + ')')}")
         else:
             print(f"  {_pad('Scamalytics', _lw)}[{_risk_bar(0)[0]}] {_c(C.dim, '—')}")
-        if pc.get("ok") and pc.get("risk") is not None:
-            _v = pc.get("risk")
+        _v = _opt_score(pc.get("risk")) if pc.get("ok") else None
+        if _v is not None:
             print(f"  {_pad('proxycheck', _lw)}[{_risk_bar(_v)[0]}] {_v}")
         else:
             print(f"  {_pad('proxycheck', _lw)}[{_risk_bar(0)[0]}] {_c(C.dim, '—')}")
         _iq6s = (s.get("ipquery") or {})
         if _iq6s.get("ok") and _iq6s.get("risk_score") is not None:
-            _v = _iq6s["risk_score"]
-            print(f"  {_pad('ipquery', _lw)}[{_risk_bar(_v)[0]}] {_v}")
+            _v = _opt_score(_iq6s["risk_score"])
+            _text = _c(C.dim, "—") if _v is None else _v
+            print(f"  {_pad('ipquery', _lw)}[{_risk_bar(_v)[0]}] {_text}")
         if sp.get("ok"):
             # fix440g G-066：listed 三分——True 命中、False 未命中、未知
             # （None/非布尔）印 "—"，不得把未知显示成绿色未命中。
@@ -8752,6 +9041,9 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                 _pl6, _pcol6 = T("purity_bad"), C.red
             _srows6.append((T("combined"), _comb6, _risk_bar(_comb6)[1]))
             _srows6.append((T("purity"), _pur6, _pl6))
+        else:
+            _srows6.append((T("combined"), None, ""))
+            _srows6.append((T("purity"), None, ""))
         _lw6 = _bar_label_width()
         for _n6, _v6, _e6 in _srows6:
             if _v6 is None:
