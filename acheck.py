@@ -15616,8 +15616,15 @@ def _banner_net_info():
                 # fix441 G-07：填充层与渲染层同口径——org/country/city
                 # 非字符串一律归一为空串（渲染侧 _banner_geo_text 同款），
                 # 不再因 org 非字符串致整步失败、不缓存。
-                _o = conn.get("org") or conn.get("isp") or ""
-                org = _o.strip() if isinstance(_o, str) else ""
+                # fix441 G-R7-17：org/isp 各自先做字符串类型检查+strip，
+                # 再取第一个非空值——非字符串 org 不得遮住有效 isp，也
+                # 不得把空 org 固化进缓存。
+                _o = conn.get("org")
+                _o = _o.strip() if isinstance(_o, str) else ""
+                if not _o:
+                    _o = conn.get("isp")
+                    _o = _o.strip() if isinstance(_o, str) else ""
+                org = _o
                 # 缓存只存原始字段，本地化推迟到渲染时（切语言不失效缓存）
                 info["geo_country"] = d.get("country") \
                     if isinstance(d.get("country"), str) else ""
@@ -19881,9 +19888,12 @@ def _norm_cc(cc):
     即返大写码，否则返 None（解析层逐行丢弃该行）。"""
     if not isinstance(cc, str):
         return None
-    cc = cc.strip().upper()
+    # fix441 G-R7-16：先对原字符验长度/ASCII/字母，再大写——"ß".upper()
+    # == "SS" 会把非法单字符变成合法码（南苏丹）。
+    cc = cc.strip()
     if len(cc) != 2 or not cc.isascii() or not cc.isalpha():
         return None
+    cc = cc.upper()
     return cc if cc in _GEO_CC_OK else None
 
 
@@ -20149,8 +20159,12 @@ def _unpack_section(buf, off, v6, payload_fmt):
         payload_raw = buf[off:off + n * 2]
         off += n * 2
         # fix441 H-R1-M07：payloads 不再物化每行 str——保留拼接 bytes，
-        # 查找时按下标切片解码（见 GeoDB._lookup）。
+        # 查找时按下标切片解码（见 GeoDB._lookup）。G-R7-7：整段一次
+        # isascii() 校验，恢复原有 ASCII 完整性保证（非 ASCII 损坏段
+        # 在加载时即拒，不得留到查询命中才抛 UnicodeDecodeError）。
         payloads = bytes(payload_raw)
+        if not payloads.isascii():
+            raise ValueError("non-ascii country payload")
     else:
         payload_raw = buf[off:off + n * 4]
         off += n * 4
