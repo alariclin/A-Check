@@ -1508,9 +1508,15 @@ def _strict_bool(v):
 def _clamp_score(v):
     """风险分清洗 (R4-H-04)：有限数值钳制到 [0, 100]（整值返 int）；
     非数值/非有限数（NaN/Inf/字符串）返 None（未知）。
+    bool 一律拒收（True 不得当成 1 分）；整数先钳制再返回，不经 float
+    （与 _factor_rows 内 _num 的 G-023 同口径，超大整数不抛 OverflowError）。
     字符串一律拒收（含可解析的数字串，如 "85"）：调用点只传数值/None
     （ipquery risk_score 为 JSON 数值；_risk_bar 只传 round()/int() 结果），
     无一处依赖数字串解析；宽松解析会把上游类型异常静默当分值。"""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return max(0, min(100, v))
     if isinstance(v, (str, bytes)):
         return None
     try:
@@ -1526,23 +1532,24 @@ def _clamp_score(v):
 def _coerce_score(v):
     """L7/L8：打印层分值清洗——仅接受有限数值（bool 除外）；缺失/None/
     字符串等非数值一律返 None（未知，印 "—"），不得把未知印成 0 或把
-    字符串原样印成数字（与 _clamp_score 拒收数字串的口径一致）。"""
+    字符串原样印成数字（与 _clamp_score 拒收数字串的口径一致）。
+    越界值钳制到 [0, 100]（int 与 float 分支同口径，与 _clamp_score 一致）。"""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
     # fix440g G-039：整数不经浮点有限性检查（10**309 转 double 抛
     # OverflowError）；只有 float 才查 math.isfinite。
     if isinstance(v, int):
-        return v
+        return max(0, min(100, v))
     if not math.isfinite(v):
         return None
-    return v
+    return max(0.0, min(100.0, v))
 
 
 def _opt_score(v):
     """fix440g G-021：归一化的可选分数——行显示、算术与脚注判断共用此
-    一口径：有限数值返原值，缺失/None/字符串/bool/非有限返 None（未知），
-    超大整数（如 10**400，math.isfinite 会抛 OverflowError）亦返 None
-    而不抛错，保证手造/残缺 res 永远打得出完整报告。"""
+    一口径：有限数值钳制到 [0, 100] 后返原值（越界/超大整数亦钳制到界内，
+    而非返 None），缺失/None/字符串/bool/非有限返 None（未知），
+    保证手造/残缺 res 永远打得出完整报告。"""
     try:
         return _coerce_score(v)
     except Exception:
@@ -1552,7 +1559,10 @@ def _opt_score(v):
 def _clean_coord(v, lo, hi):
     """经纬度清洗 (H-10)：仅接受有限 float 且在范围内；非法（NaN/Infinity/
     1e309→inf、越界、"Sign up to access" 等非数值串）一律置 None。
-    float('nan')/float('inf') 本身不抛错，故须 math.isfinite 显式拦截。"""
+    float('nan')/float('inf') 本身不抛错，故须 math.isfinite 显式拦截。
+    bool 一律拒收（True 不得当成坐标 1.0，与 _coerce_score 同口径）。"""
+    if isinstance(v, bool):
+        return None
     try:
         f = float(v)
     except (TypeError, ValueError, OverflowError):
