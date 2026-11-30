@@ -46,6 +46,7 @@ import os
 import platform
 import random
 import re
+import secrets
 import shlex
 import shutil
 import socket
@@ -11380,7 +11381,7 @@ def _recv_exact(ss, n, dl):
 def test_dns_servers(timeout=3):
     """测试全品类公共 DNS (传统 UDP53 / DoH / DoT)。"""
     def _bq():
-        tid = random.randint(1, 65534)
+        tid = secrets.randbelow(65534) + 1
         hdr = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
         qn = _encode_dns_name("google.com")
         return tid, hdr + qn + struct.pack(">HH", 1, 1)
@@ -11547,7 +11548,7 @@ def test_dns_servers6(timeout=3):
     """IPv6 通道 DNS 测试: 对公共解析器的 IPv6 地址钉栈测 UDP53 / DoT853 / DoH,
     报文与判定与 test_dns_servers 相同, 仅传输走 IPv6。"""
     def _bq():
-        tid = random.randint(1, 65534)
+        tid = secrets.randbelow(65534) + 1
         hdr = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
         qn = _encode_dns_name("google.com")
         return tid, hdr + qn + struct.pack(">HH", 1, 1)
