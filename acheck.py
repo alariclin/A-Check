@@ -20533,14 +20533,19 @@ def _dir_writable(d):
         return False
 
 
-def _pick_writable_dir(cands=None):
-    """首个可写候选目录（建目录 + 写探针）；无一可写即 None。"""
+def _pick_writable_dir(cands=None, require_lock=False):
+    """首个可写候选目录（建目录 + 写探针）；无一可写即 None。
+    require_lock=True（fix441 G-R7-12）时还要求该目录的发布锁可打开，
+    否则更新会在发布阶段失败——直接跳过该候选。"""
     for d in (cands if cands is not None else _geo_candidates()):
         try:
             os.makedirs(d, exist_ok=True)
         except Exception:
             continue
         if _dir_writable(d):
+            if require_lock and not _geo_lock_usable(
+                    os.path.join(d, "geo-v1.bin.gz.lock")):
+                continue
             return d
     return None
 
@@ -20608,33 +20613,127 @@ def _file_fingerprint(path):
         return None
 
 
-def _geo_publish_lock(lock_path, timeout=10.0):
-    """跨进程发布锁（GPT-B H-R2-M02 采纳）：固定旁路锁文件 + fcntl.flock，
-    限时获取；拿不到即放弃本轮。锁文件永不删除。"""
-    import contextlib
-    import fcntl
-
-    @contextlib.contextmanager
-    def _lock():
-        _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+def _geo_lock_usable(lock_path):
+    """锁文件是否可打开（fix441 G-R7-12 选址探针）：O_RDWR|O_CREAT
+    打开即视为可用，失败（权限等）即不可用。探针会创建尚不存在的锁
+    文件——发布本来就会创建它；绝不删除、重建锁文件。"""
+    try:
+        _fd = os.open(os.fspath(lock_path), os.O_RDWR | os.O_CREAT, 0o660)
+    except OSError:
+        return False
+    try:
         try:
-            _dl = time.monotonic() + timeout
-            while True:
-                try:
-                    fcntl.flock(_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= _dl:
-                        raise TimeoutError("geo publish lock timeout")
-                    time.sleep(0.05)
-            yield
-        finally:
+            os.fchmod(_fd, 0o660)
+        except (OSError, AttributeError, NotImplementedError):
+            pass
+        return True
+    finally:
+        os.close(_fd)
+
+
+def _geo_publish_lock(lock_path, timeout=10.0):
+    """跨进程发布锁（GPT-B H-R2-M02 采纳）：固定旁路锁文件 + 限时互斥，
+    拿不到即放弃本轮。锁文件永不删除。
+    fix441 G-R7-1：平台锁后端抽象——POSIX 用 fcntl.flock；无 fcntl 的
+    平台先试 msvcrt（原生 Windows 字节锁，随进程死亡自动释放）；两者
+    皆无时用独占 mkdir 互斥（原子创建 + 限时自旋）。三者均为同等互斥＋
+    限时语义，不再无条件 import fcntl。
+    fix441 G-R7-12：锁文件以 0660 创建并尽力 fchmod 0660，使可信共享
+    组内后来的发布者也能打开；已存在且属他人的锁文件改不动模式时静默
+    保持原样（不删、不重建）。"""
+    import contextlib
+    lock_path = os.fspath(lock_path)
+    if fcntl is not None:
+        @contextlib.contextmanager
+        def _flock():
+            _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
             try:
-                fcntl.flock(_fd, fcntl.LOCK_UN)
+                try:
+                    os.fchmod(_fd, 0o660)
+                except (OSError, AttributeError, NotImplementedError):
+                    pass
+                _dl = time.monotonic() + timeout
+                while True:
+                    try:
+                        fcntl.flock(_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= _dl:
+                            raise TimeoutError("geo publish lock timeout")
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        fcntl.flock(_fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
             finally:
                 os.close(_fd)
 
-    return _lock()
+        return _flock()
+    try:
+        import msvcrt
+    except ImportError:
+        msvcrt = None
+    if msvcrt is not None:
+        @contextlib.contextmanager
+        def _msvcrt_lock():
+            _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
+            try:
+                try:
+                    os.fchmod(_fd, 0o660)
+                except (OSError, AttributeError, NotImplementedError):
+                    pass
+                os.lseek(_fd, 0, os.SEEK_SET)
+                _dl = time.monotonic() + timeout
+                while True:
+                    try:
+                        msvcrt.locking(_fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as e:
+                        if e.errno not in (errno.EACCES, errno.EDEADLK):
+                            raise
+                        if time.monotonic() >= _dl:
+                            raise TimeoutError("geo publish lock timeout")
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        os.lseek(_fd, 0, os.SEEK_SET)
+                        msvcrt.locking(_fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            finally:
+                os.close(_fd)
+
+        return _msvcrt_lock()
+    # 既无 fcntl 又无 msvcrt：独占 mkdir 互斥（创建原子、限时自旋）。
+    # 已知局限：持有者崩溃会残留互斥目录，后续更新须等人工清理——仍远
+    # 好于以前无条件 import fcntl 致全平台失败。
+    _mutex_dir = lock_path + ".d"
+
+    @contextlib.contextmanager
+    def _mkdir_lock():
+        _dl = time.monotonic() + timeout
+        while True:
+            try:
+                os.mkdir(_mutex_dir, 0o700)
+                break
+            except FileExistsError:
+                if time.monotonic() >= _dl:
+                    raise TimeoutError("geo publish lock timeout")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            try:
+                os.rmdir(_mutex_dir)
+            except OSError:
+                pass
+
+    return _mkdir_lock()
 
 
 def update_geo_file(data_path, fetcher=_fetch, old_path=None):
@@ -20867,8 +20966,13 @@ class OfflineGeo(object):
             _write_dir = self.dir
             _write_path = self.path
             _old_path = self.path
-            if self.dir and not _dir_writable(self.dir):
-                _w = _pick_writable_dir()
+            # fix441 G-R7-12：换目录只看目录写探针不够——锁文件不可用
+            # （如他人建的 0600 锁）时更新同样会在发布阶段失败；锁不
+            # 可用也换目录，备选目录同样须锁可用。
+            if self.dir and (not _dir_writable(self.dir)
+                             or not _geo_lock_usable(
+                                 os.path.join(self.dir, "geo-v1.bin.gz.lock"))):
+                _w = _pick_writable_dir(require_lock=True)
                 if _w and _w != self.dir:
                     _write_dir = _w
                     _write_path = os.path.join(_w, "geo-v1.bin.gz")
