@@ -15914,8 +15914,15 @@ def _banner_net_info():
                 # fix441 G-07：填充层与渲染层同口径——org/country/city
                 # 非字符串一律归一为空串（渲染侧 _banner_geo_text 同款），
                 # 不再因 org 非字符串致整步失败、不缓存。
-                _o = conn.get("org") or conn.get("isp") or ""
-                org = _o.strip() if isinstance(_o, str) else ""
+                # fix441 G-R7-17：org/isp 各自先做字符串类型检查+strip，
+                # 再取第一个非空值——非字符串 org 不得遮住有效 isp，也
+                # 不得把空 org 固化进缓存。
+                _o = conn.get("org")
+                _o = _o.strip() if isinstance(_o, str) else ""
+                if not _o:
+                    _o = conn.get("isp")
+                    _o = _o.strip() if isinstance(_o, str) else ""
+                org = _o
                 # 缓存只存原始字段，本地化推迟到渲染时（切语言不失效缓存）
                 info["geo_country"] = d.get("country") \
                     if isinstance(d.get("country"), str) else ""
@@ -20179,9 +20186,12 @@ def _norm_cc(cc):
     即返大写码，否则返 None（解析层逐行丢弃该行）。"""
     if not isinstance(cc, str):
         return None
-    cc = cc.strip().upper()
+    # fix441 G-R7-16：先对原字符验长度/ASCII/字母，再大写——"ß".upper()
+    # == "SS" 会把非法单字符变成合法码（南苏丹）。
+    cc = cc.strip()
     if len(cc) != 2 or not cc.isascii() or not cc.isalpha():
         return None
+    cc = cc.upper()
     return cc if cc in _GEO_CC_OK else None
 
 
@@ -20263,24 +20273,23 @@ def parse_dbip_country(raw_gz_bytes):
     text = _gunzip_limited(raw_gz_bytes).decode("utf-8", "replace")
     v4, v6 = [], []
     # GPT-B G-01：csv.reader 解引用——带引号字段不再被 split(",") 误丢；
-    # 逐行容错不变；csv.Error（未闭合引号失步）时保留已收行、丢弃余下。
-    try:
-        for row in csv.reader(io.StringIO(text, newline="")):
-            if len(row) != 3:
-                continue
-            a, b, cc = row
-            try:
-                cc = _norm_cc(cc)
-                if cc is None:
-                    continue  # A62-A34：未知码与畸形码当未命中
-                if ":" in a:
-                    v6.append((_ipv6int(a), _ipv6int(b), cc))
-                else:
-                    v4.append((_ipv4int(a), _ipv4int(b), cc))
-            except (ValueError, socket.error):
-                continue
-    except csv.Error:
-        pass
+    # 逐行容错不变。fix441 G-R7-8：csv.Error（字段超限/未闭合引号失步）
+    # 无法安全恢复记录边界，不得返回已收前缀——整份数据失败（与
+    # parse_dbip_asn 同款 fail-closed），调用方回退备用源。
+    for row in csv.reader(io.StringIO(text, newline="")):
+        if len(row) != 3:
+            continue
+        a, b, cc = row
+        try:
+            cc = _norm_cc(cc)
+            if cc is None:
+                continue  # A62-A34：未知码与畸形码当未命中
+            if ":" in a:
+                v6.append((_ipv6int(a), _ipv6int(b), cc))
+            else:
+                v4.append((_ipv4int(a), _ipv4int(b), cc))
+        except (ValueError, socket.error):
+            continue
     v4.sort()
     v6.sort()
     return _merge(v4), _merge(v6)
@@ -20405,12 +20414,19 @@ def _pack_section(ranges, v6, payload_fmt):
     return b"".join(buf)
 
 
-def build_geo_bytes(v4c, v6c, v4a, v6a, source, built_ts=None):
+def build_geo_bytes(v4c, v6c, v4a, v6a, source, built_ts=None,
+                    asn_built_v4=None, asn_built_v6=None):
     # GPT-B H-R1-L03：打包前精确预检——按段长公式算总字节，超限即拒，
     # 不先拼出 64MiB+ 产物再丢（写侧峰值保护）。
-    meta = json.dumps({"source": source,
-                       "built": int(built_ts or time.time())},
-                      separators=(",", ":")).encode()
+    # fix441 G-R7-5：meta 按地址族记 ASN 自身的来源日期（unix ts）——
+    # 继承段时原样继承，只在该族实际得到新数据时更新；族为空时不记。
+    _meta = {"source": source,
+             "built": int(built_ts or time.time())}
+    if asn_built_v4 is not None:
+        _meta["asn_built_v4"] = int(asn_built_v4)
+    if asn_built_v6 is not None:
+        _meta["asn_built_v6"] = int(asn_built_v6)
+    meta = json.dumps(_meta, separators=(",", ":")).encode()
     _total = (14 + len(meta) + 4 * 4 + 10 * len(v4c) + 34 * len(v6c)
               + 12 * len(v4a) + 36 * len(v6a))
     if _total > _GEO_MAX_DECOMPRESSED_BYTES:
@@ -20447,8 +20463,12 @@ def _unpack_section(buf, off, v6, payload_fmt):
         payload_raw = buf[off:off + n * 2]
         off += n * 2
         # fix441 H-R1-M07：payloads 不再物化每行 str——保留拼接 bytes，
-        # 查找时按下标切片解码（见 GeoDB._lookup）。
+        # 查找时按下标切片解码（见 GeoDB._lookup）。G-R7-7：整段一次
+        # isascii() 校验，恢复原有 ASCII 完整性保证（非 ASCII 损坏段
+        # 在加载时即拒，不得留到查询命中才抛 UnicodeDecodeError）。
         payloads = bytes(payload_raw)
+        if not payloads.isascii():
+            raise ValueError("non-ascii country payload")
     else:
         payload_raw = buf[off:off + n * 4]
         off += n * 4
@@ -20734,7 +20754,10 @@ def _tmp_geo_dir():
     """用户隔离的临时缓存目录（GPT-B H-R2-M03 采纳）：共享 /tmp 下 0700
     私有目录；复用时拒绝链接、核对属主与权限，不可信即抛错（调用方跳过
     该候选）。与 GPT 原案一处不同：已存在且属本人的宽松目录就地收紧
-    为 0700 而非拒绝（旧版建出的 0755 目录仍可用，不破坏既有安装）。"""
+    为 0700 而非拒绝（旧版建出的 0755 目录仍可用，不破坏既有安装）。
+    fix441 G-R7-10：独占 mkdir——创建成功即本人新建；遇 FileExistsError
+    必须转入已有目录的完整校验，不得以 exist_ok 绕过；目录在检查与
+    创建之间消失又出现时重试。"""
     try:
         _uid = os.getuid()
     except AttributeError:
@@ -20743,9 +20766,24 @@ def _tmp_geo_dir():
                                (os.environ.get("USERNAME")
                                 or os.environ.get("USER") or "user"))
     _d = os.path.join(tempfile.gettempdir(), _name)
-    if os.path.islink(_d):
-        raise ValueError("untrusted tmp geo dir (symlink): %s" % _d)
-    if os.path.exists(_d):
+    for _ in range(3):
+        try:
+            os.mkdir(_d, 0o700)
+        except FileExistsError:
+            pass
+        else:
+            # 新建成功：umask 可能已放宽模式，就地收紧为 0700。
+            _st = os.stat(_d)
+            if _st.st_mode & 0o077:
+                try:
+                    os.chmod(_d, 0o700)
+                except OSError:
+                    raise ValueError("untrusted tmp geo dir (mode): %s" % _d)
+            return _d
+        if os.path.islink(_d):
+            raise ValueError("untrusted tmp geo dir (symlink): %s" % _d)
+        if not os.path.exists(_d):
+            continue  # 检查与创建之间消失了：重试独占创建
         _st = os.stat(_d)
         if not os.path.isdir(_d):
             raise ValueError("untrusted tmp geo dir (not a dir): %s" % _d)
@@ -20757,8 +20795,7 @@ def _tmp_geo_dir():
             except OSError:
                 raise ValueError("untrusted tmp geo dir (mode): %s" % _d)
         return _d
-    os.makedirs(_d, mode=0o700, exist_ok=True)
-    return _d
+    raise ValueError("untrusted tmp geo dir (unstable): %s" % _d)
 
 
 def _geo_candidates():
@@ -20783,14 +20820,21 @@ def _geo_candidates():
 
 
 def _dir_writable(d):
-    """目录是否真可写：先看属主写位（只读挂载/555 目录在 root 下探针
-    也会成功，位检查才拦得住；fix441 H-R2-L01），再做写探针。
-    探针文件无论成败都删除（fix441 G-06/H-R2-L05）。"""
+    """目录是否真可写：特权用户（root）先看属主写位（只读挂载/555 目录
+    在 root 下探针也会成功，位检查才拦得住；fix441 H-R2-L01），再做写
+    探针。探针文件无论成败都删除（fix441 G-06/H-R2-L05）。
+    fix441 G-R7-11：属主写位不代表当前用户的写权限——普通用户可能靠
+    组写位写入，位检查会误拒；普通用户跳过位检查、以实际探针为准。"""
     try:
-        if not (os.stat(d).st_mode & 0o200):
-            return False
-    except OSError:
-        pass
+        _euid = os.geteuid()
+    except AttributeError:
+        _euid = None
+    if _euid == 0:
+        try:
+            if not (os.stat(d).st_mode & 0o200):
+                return False
+        except OSError:
+            pass
     try:
         # A62-A9：独占创建唯一临时文件作写探针——不截断目录里已有
         # 的 .write-test，也不与并发进程互删误判。
@@ -20810,16 +20854,41 @@ def _dir_writable(d):
         return False
 
 
-def _pick_writable_dir(cands=None):
-    """首个可写候选目录（建目录 + 写探针）；无一可写即 None。"""
+def _pick_writable_dir(cands=None, require_lock=False):
+    """首个可写候选目录（建目录 + 写探针）；无一可写即 None。
+    require_lock=True（fix441 G-R7-12）时还要求该目录的发布锁可打开，
+    否则更新会在发布阶段失败——直接跳过该候选。"""
     for d in (cands if cands is not None else _geo_candidates()):
         try:
             os.makedirs(d, exist_ok=True)
         except Exception:
             continue
         if _dir_writable(d):
+            if require_lock and not _geo_lock_usable(
+                    os.path.join(d, "geo-v1.bin.gz.lock")):
+                continue
             return d
     return None
+
+
+# fix441 G-R7-14：data_dir() 验证时已完整加载过一次的 GeoDB，供
+# OfflineGeo.snapshot() 复用（同一文件、同一指纹才复用；指纹变化即
+# 重载）。只保留最新一项；取用即弹出，不长期持有。普通 CLI 启动因此
+# 只加载一次，不再是验证一遍、快照又一遍。
+_GEO_VALIDATED = {}
+
+
+def _geo_validated_publish(path, entry):
+    _GEO_VALIDATED.clear()
+    _GEO_VALIDATED[os.fspath(path)] = entry
+
+
+def _geo_validated_take(path, sig):
+    _entry = _GEO_VALIDATED.get(os.fspath(path))
+    if _entry is None or _entry[0] != sig:
+        return None
+    del _GEO_VALIDATED[os.fspath(path)]
+    return _entry[1]
 
 
 def data_dir():
@@ -20834,14 +20903,16 @@ def data_dir():
     # GPT-B H-R2-L01（重启）：可加载候选中先选新鲜的；全过期才按优先
     # 序取第一个（避免重启后又只认过期只读库、不用次选的新库）。
     _first_loadable = None
+    _validated = {}  # path -> (fingerprint, GeoDB)，只发布返回目录那一项
     for d in cands:
         try:
             p = os.path.join(d, "geo-v1.bin.gz")
             if os.path.isfile(p) and os.access(p, os.R_OK):
                 try:
-                    GeoDB(p)
+                    _db = GeoDB(p)
                 except Exception:
                     continue  # 损坏文件：跳过，继续扫下一候选
+                _validated[p] = (_file_fingerprint(p), _db)
                 if _first_loadable is None:
                     _first_loadable = d
                 try:
@@ -20850,10 +20921,14 @@ def data_dir():
                 except OSError:
                     _fresh = False
                 if _fresh:
+                    _geo_validated_publish(p, _validated[p])
                     return d
         except Exception:
             continue
     if _first_loadable is not None:
+        _p = os.path.join(_first_loadable, "geo-v1.bin.gz")
+        if _p in _validated:
+            _geo_validated_publish(_p, _validated[_p])
         return _first_loadable
     return _pick_writable_dir(cands)
 
@@ -20885,33 +20960,137 @@ def _file_fingerprint(path):
         return None
 
 
-def _geo_publish_lock(lock_path, timeout=10.0):
-    """跨进程发布锁（GPT-B H-R2-M02 采纳）：固定旁路锁文件 + fcntl.flock，
-    限时获取；拿不到即放弃本轮。锁文件永不删除。"""
-    import contextlib
-    import fcntl
-
-    @contextlib.contextmanager
-    def _lock():
-        _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+def _geo_lock_usable(lock_path):
+    """锁文件是否可打开（fix441 G-R7-12 选址探针）：O_RDWR|O_CREAT
+    打开即视为可用，失败（权限等）即不可用。探针会创建尚不存在的锁
+    文件——发布本来就会创建它；绝不删除、重建锁文件。"""
+    try:
+        _fd = os.open(os.fspath(lock_path), os.O_RDWR | os.O_CREAT, 0o660)
+    except OSError:
+        return False
+    try:
         try:
-            _dl = time.monotonic() + timeout
-            while True:
-                try:
-                    fcntl.flock(_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= _dl:
-                        raise TimeoutError("geo publish lock timeout")
-                    time.sleep(0.05)
-            yield
-        finally:
+            os.fchmod(_fd, 0o660)
+        except (OSError, AttributeError, NotImplementedError):
+            pass
+        return True
+    finally:
+        os.close(_fd)
+
+
+def _geo_publish_lock(lock_path, timeout=10.0):
+    """跨进程发布锁（GPT-B H-R2-M02 采纳）：固定旁路锁文件 + 限时互斥，
+    拿不到即放弃本轮。锁文件永不删除。
+    fix441 G-R7-1：平台锁后端抽象——POSIX 用 fcntl.flock；无 fcntl 的
+    平台先试 msvcrt（原生 Windows 字节锁，随进程死亡自动释放）；两者
+    皆无时用独占 mkdir 互斥（原子创建 + 限时自旋）。三者均为同等互斥＋
+    限时语义，不再无条件 import fcntl。
+    fix441 G-R7-12：锁文件以 0660 创建并尽力 fchmod 0660，使可信共享
+    组内后来的发布者也能打开；已存在且属他人的锁文件改不动模式时静默
+    保持原样（不删、不重建）。"""
+    import contextlib
+    lock_path = os.fspath(lock_path)
+    if fcntl is not None:
+        @contextlib.contextmanager
+        def _flock():
+            _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
             try:
-                fcntl.flock(_fd, fcntl.LOCK_UN)
+                try:
+                    os.fchmod(_fd, 0o660)
+                except (OSError, AttributeError, NotImplementedError):
+                    pass
+                _dl = time.monotonic() + timeout
+                while True:
+                    try:
+                        fcntl.flock(_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= _dl:
+                            raise TimeoutError("geo publish lock timeout")
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        fcntl.flock(_fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
             finally:
                 os.close(_fd)
 
-    return _lock()
+        return _flock()
+    try:
+        import msvcrt
+    except ImportError:
+        msvcrt = None
+    if msvcrt is not None:
+        @contextlib.contextmanager
+        def _msvcrt_lock():
+            _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
+            try:
+                try:
+                    os.fchmod(_fd, 0o660)
+                except (OSError, AttributeError, NotImplementedError):
+                    pass
+                os.lseek(_fd, 0, os.SEEK_SET)
+                _dl = time.monotonic() + timeout
+                while True:
+                    try:
+                        msvcrt.locking(_fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as e:
+                        if e.errno not in (errno.EACCES, errno.EDEADLK):
+                            raise
+                        if time.monotonic() >= _dl:
+                            raise TimeoutError("geo publish lock timeout")
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        os.lseek(_fd, 0, os.SEEK_SET)
+                        msvcrt.locking(_fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            finally:
+                os.close(_fd)
+
+        return _msvcrt_lock()
+    # 既无 fcntl 又无 msvcrt：独占 mkdir 互斥（创建原子、限时自旋）。
+    # 已知局限：持有者崩溃会残留互斥目录，后续更新须等人工清理——仍远
+    # 好于以前无条件 import fcntl 致全平台失败。
+    _mutex_dir = lock_path + ".d"
+
+    @contextlib.contextmanager
+    def _mkdir_lock():
+        _dl = time.monotonic() + timeout
+        while True:
+            try:
+                os.mkdir(_mutex_dir, 0o700)
+                break
+            except FileExistsError:
+                if time.monotonic() >= _dl:
+                    raise TimeoutError("geo publish lock timeout")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            try:
+                os.rmdir(_mutex_dir)
+            except OSError:
+                pass
+
+    return _mkdir_lock()
+
+
+def _is_structural_geo_error(e):
+    """旧库读失败是否属于“结构已验证损坏、无可继承数据”（fix441 G-R7-2）：
+    gzip 结构错、段校验错、解压错即损坏；其余 OSError（权限、IO、文件
+    消失）视为暂时性读失败，仍受 H-R2-L03 保护（保留旧文件并中止）。
+    注意 gzip.BadGzipFile 是 OSError 子类，须先判。"""
+    if isinstance(e, gzip.BadGzipFile):
+        return True
+    return isinstance(e, (ValueError, EOFError, struct.error, zlib.error))
 
 
 def update_geo_file(data_path, fetcher=_fetch, old_path=None):
@@ -20922,6 +21101,11 @@ def update_geo_file(data_path, fetcher=_fetch, old_path=None):
     old_path（GPT-B H-R2-L01）：旧 ASN 的来源路径——写路径已换新目录时
     仍从原读路径取旧 ASN；缺省即 data_path。"""
     try:
+        # fix441 G-R7-13：路径入口统一规范化——pathlib.Path 与 str 同形，
+        # 旁路锁名拼接（data_path + ".lock"）不得在发布阶段才报 TypeError。
+        data_path = os.fspath(data_path)
+        if old_path is not None:
+            old_path = os.fspath(old_path)
         # fix441 G-03：整轮预算——入口算 deadline，向下传递。
         _deadline = time.monotonic() + UPDATE_TOTAL_BUDGET
         # fix441 H-R2-M02：记发布前指纹，写盘前复核——另一进程已换库
@@ -20942,29 +21126,74 @@ def update_geo_file(data_path, fetcher=_fetch, old_path=None):
                 return False, ("geo file changed during update; "
                                "refusing to overwrite")
             _carried = False
-            if (not v4a or not v6a) and os.path.exists(_read_path):
+            _carried_dates = []  # 本次继承的各族 ASN 来源日期（unix ts）
+            _asn_built_v4 = None
+            _asn_built_v6 = None
+            if not v4a or not v6a:
                 # fix441 H-R2-M05：按地址族合并——新表缺哪族才补旧哪族，
-                # 有数据的族不被清空。H-R2-L03：旧文件存在但读失败是暂时性
-                # 错误，不得当成“可删 ASN”——中止发布、报失败。
-                try:
-                    _old = GeoDB(_read_path)
-                except Exception as e:  # noqa: BLE001
-                    return False, "cannot read old geo file: %r" % (e,)
-                if not v4a and _old.v4a[0]:
-                    v4a = list(zip(_old.v4a[0], _old.v4a[1], _old.v4a[2]))
+                # 有数据的族不被清空。
+                # G-R7-3：继承来源是读路径 + 发布目标本身——分目录时目标
+                # 独有的 ASN 不得被覆盖丢掉；按地址族选可用且较新的段。
+                # G-R7-2：区分“结构已验证损坏、无可继承数据”（跳过该源，
+                # 允许发布已验收新库）与“有效旧库暂时读不到”（H-R2-L03
+                # 保护对象，保留旧文件并中止）。
+                _srcs = []
+                for _p in (_read_path, data_path):
+                    if _p and _p not in _srcs:
+                        _srcs.append(_p)
+                _best = {}  # family -> (asn_ts, segments)
+                for _p in _srcs:
+                    if not os.path.exists(_p):
+                        continue
+                    try:
+                        _old = GeoDB(_p)
+                    except Exception as e:  # noqa: BLE001
+                        if _is_structural_geo_error(e):
+                            continue
+                        return False, "cannot read old geo file: %r" % (e,)
+                    _meta = _old.meta or {}
+                    _built = _meta.get("built")
+                    _built = _built if isinstance(_built, int) else 0
+                    for _fam, _attr in (("v4", "v4a"), ("v6", "v6a")):
+                        _segs = getattr(_old, _attr)
+                        if not _segs[0]:
+                            continue
+                        # G-R7-5：该族 ASN 自身的来源日期——新格式文件
+                        # 直接取 asn_built_<fam>，旧格式文件退回 built。
+                        _ats = _meta.get("asn_built_" + _fam)
+                        _ats = _ats if isinstance(_ats, int) else _built
+                        _prev = _best.get(_fam)
+                        if _prev is None or _ats > _prev[0]:
+                            _best[_fam] = (_ats, _segs)
+                if not v4a and "v4" in _best:
+                    _ats, _segs = _best["v4"]
+                    v4a = list(zip(_segs[0], _segs[1], _segs[2]))
+                    _asn_built_v4 = _ats
                     _carried = True
-                if not v6a and _old.v6a[0]:
-                    v6a = list(zip(_old.v6a[0], _old.v6a[1], _old.v6a[2]))
+                    _carried_dates.append(_ats)
+                if not v6a and "v6" in _best:
+                    _ats, _segs = _best["v6"]
+                    v6a = list(zip(_segs[0], _segs[1], _segs[2]))
+                    _asn_built_v6 = _ats
                     _carried = True
+                    _carried_dates.append(_ats)
                 if _carried:
                     # fix441 H-R2-M07：沿用旧 ASN 不得冒充新鲜——来源标注
-                    # 旧库建成日期，新鲜度判断以此为准。
-                    _built = (_old.meta or {}).get("built")
-                    _old_date = (time.strftime("%Y-%m-%d",
-                                               time.gmtime(_built))
-                                 if isinstance(_built, int) else "unknown")
+                    # 继承的 ASN 中最旧的日期（保守口径）。
+                    _old_date = time.strftime(
+                        "%Y-%m-%d", time.gmtime(min(_carried_dates)))
                     source = source + "+asn-" + _old_date
-            blob = build_geo_bytes(v4c, v6c, v4a, v6a, source)
+            # 本次写盘各族 ASN 的来源日期：新数据取本次 built，继承取原
+            # 日期（G-R7-5：连续继承不再逐次前移）。
+            _built_now = int(time.time())
+            if v4a and _asn_built_v4 is None:
+                _asn_built_v4 = _built_now
+            if v6a and _asn_built_v6 is None:
+                _asn_built_v6 = _built_now
+            blob = build_geo_bytes(v4c, v6c, v4a, v6a, source,
+                                   built_ts=_built_now,
+                                   asn_built_v4=_asn_built_v4,
+                                   asn_built_v6=_asn_built_v6)
             # 锁内第二次复核（紧贴写盘）：锁只挡遵守锁的发布者，build
             # 期间不走锁的写入者仍须由指纹发现——否则 fx03 M02 的
             # mid-build 换库会被覆盖。
@@ -20972,19 +21201,15 @@ def update_geo_file(data_path, fetcher=_fetch, old_path=None):
                 return False, ("geo file changed during update; "
                                "refusing to overwrite")
             _atomic_write_gz(data_path, blob)
-            if _carried:
-                # GPT-B H-R2-L01/M07：沿用旧 ASN 时新文件 mtime 拨回旧库
-                # mtime（指纹 4 元组，mtime 在下标 2），新鲜期不被回退
-                # 刷新。注意：未换路径时旧库即 data_path 本身，须用入口
-                # 指纹 _before（写盘后重读已是新 mtime）；换路径时旧库
-                # 仍在原读路径，可现读。
-                _old_mtime = (_before if _read_path == data_path
-                              else _file_fingerprint(_read_path))
-                if _old_mtime is not None:
-                    try:
-                        os.utime(data_path, ns=(_old_mtime[2], _old_mtime[2]))
-                    except OSError:
-                        pass
+            # fix441 G-R7-4/G-R7-6：不再把新文件 mtime 拨回旧库时间——
+            # 国家表更新时间（文件 mtime）、各族 ASN 数据日期（meta 的
+            # asn_built_<fam>）、最近更新尝试时间（OfflineGeo 实例上记）
+            # 三者分开记。旧 ASN 继续显示为旧（来源后缀），但不抹掉国家
+            # 表的成功发布时间（否则发布后立即 _stale()、每次运行都重下；
+            # 重启后 data_dir 也会选回过期只读旧库），重试间隔仍由
+            # _stale() 按国家表发布时间守。删掉替换后 os.utime 后，
+            # os.replace 成为唯一的发布动作，内容与新鲜度一次发布
+            # （G-R7-6 的竞态与吞错随之消失）。
         return True, source
     except Exception as e:  # noqa: BLE001 -- 更新路径上任何异常都只记失败
         return False, repr(e)
@@ -21009,7 +21234,13 @@ def _register_geo_exit_join(t):
     """登记一个后台更新线程的退出 join（进程级只注册一次回调）。"""
     global _GEO_EXIT_JOIN_REGISTERED
     with _GEO_EXIT_LOCK:
-        _GEO_EXIT_THREADS.append(t)
+        # fix441 G-R7-15：登记时于锁内清理已结束项，只保留活跃线程；
+        # 已结束的线程无需 join（join 已结束线程本就是空操作），直接
+        # 不登记——长寿进程多次后台刷新不再按历史任务总数增长。
+        _GEO_EXIT_THREADS[:] = [th for th in _GEO_EXIT_THREADS
+                                if th.is_alive()]
+        if t.is_alive():
+            _GEO_EXIT_THREADS.append(t)
         if _GEO_EXIT_JOIN_REGISTERED:
             return
         _GEO_EXIT_JOIN_REGISTERED = True
@@ -21055,6 +21286,10 @@ class OfflineGeo(object):
         # 状态判断），同一线程须可重入。
         self._lock = threading.RLock()
         self.last_update_error = None
+        # fix441 G-R7-4：最近更新尝试时间（wall clock，成功/失败都记，
+        # 与 last_update_error 同类诊断状态）。重试间隔仍由 _stale()
+        # 按国家表发布时间守，本字段不作节流门。
+        self.last_update_attempt = None
         # fix441 H-R2-L07：已加载文件的指纹（dev, ino, mtime_ns, size），变化即重载。
         self._snap_sig = None
         # fix441 H-R2-M04：最近一次加载是否失败（损坏文件 -> 触发修复更新）。
@@ -21091,8 +21326,16 @@ class OfflineGeo(object):
                 if not self._load_tried or _sig != self._snap_sig:
                     try:
                         if os.path.exists(self.path):
-                            self.db = GeoDB(self.path)
-                            self._load_failed = False
+                            # fix441 G-R7-14：data_dir() 验证时已加载过
+                            # 同一文件同一指纹的 GeoDB，直接复用，不再
+                            # 同步构造第二遍；指纹对不上即正常重载。
+                            _reuse = _geo_validated_take(self.path, _sig)
+                            if _reuse is not None:
+                                self.db = _reuse
+                                self._load_failed = False
+                            else:
+                                self.db = GeoDB(self.path)
+                                self._load_failed = False
                         else:
                             self.db = None
                     except Exception:
@@ -21133,8 +21376,13 @@ class OfflineGeo(object):
             _write_dir = self.dir
             _write_path = self.path
             _old_path = self.path
-            if self.dir and not _dir_writable(self.dir):
-                _w = _pick_writable_dir()
+            # fix441 G-R7-12：换目录只看目录写探针不够——锁文件不可用
+            # （如他人建的 0600 锁）时更新同样会在发布阶段失败；锁不
+            # 可用也换目录，备选目录同样须锁可用。
+            if self.dir and (not _dir_writable(self.dir)
+                             or not _geo_lock_usable(
+                                 os.path.join(self.dir, "geo-v1.bin.gz.lock"))):
+                _w = _pick_writable_dir(require_lock=True)
                 if _w and _w != self.dir:
                     _write_dir = _w
                     _write_path = os.path.join(_w, "geo-v1.bin.gz")
@@ -21150,6 +21398,7 @@ class OfflineGeo(object):
             # 重复更新；长寿实例七天后仍可刷新。
             with self._lock:
                 self._update_started = False
+                self.last_update_attempt = time.time()
                 if ok:
                     self.last_update_error = None
                     # 发布成功才切活动读路径（GPT-B H-R2-L01）。
