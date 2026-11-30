@@ -7410,12 +7410,20 @@ def run_passive(ip, json_mode=False):
 
     # fix440g G-018：超时后清行不得再取 _progress_lock——卡住的进度渲染
     # 可能正持有它（见上），取锁即把报告卡住；超时轮次直接不清行
-    # （残留进度行仅为 cosmetic），未超时时仍按旧口径持锁清行。
+    # （残留进度行仅为 cosmetic）。
+    # fix441 G-R4-1：未超时清行亦须限时取锁——上一轮迟到 worker（打印
+    # 阻塞，H-R5-M02 场景）持有 _progress_lock 时，本轮 worker 限时取锁
+    # 失败即跳过渲染、采集 0.5 秒内完成，无超时的 `with _progress_lock:`
+    # 会永久挂住（基线同设置 31.5 秒返回）。限时 0.5 秒（与 worker 渲染
+    # 取锁同口径），拿不到即跳过清行（残留进度行仅为 cosmetic）。
     # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
         try:
-            with _progress_lock:
-                print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
 
@@ -8745,12 +8753,17 @@ def run_passive6(ip, json_mode=False):
                    _timed_out, _collect_timeout)
 
     # fix440g G-018（v6 同口径）：超时后清行不得再取 _progress_lock，
-    # 超时轮次直接不清行，未超时时仍按旧口径持锁清行。
+    # 超时轮次直接不清行。
+    # fix441 G-R4-1（v6 同口径）：未超时清行亦须限时取锁（0.5 秒，与
+    # worker 渲染取锁同口径），拿不到即跳过——见 run_passive 同款注释。
     # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
         try:
-            with _progress_lock:
-                print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
 
