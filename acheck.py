@@ -20861,19 +20861,15 @@ def update_geo_file(data_path, fetcher=_fetch, old_path=None):
                 return False, ("geo file changed during update; "
                                "refusing to overwrite")
             _atomic_write_gz(data_path, blob)
-            if _carried:
-                # GPT-B H-R2-L01/M07：沿用旧 ASN 时新文件 mtime 拨回旧库
-                # mtime（指纹 4 元组，mtime 在下标 2），新鲜期不被回退
-                # 刷新。注意：未换路径时旧库即 data_path 本身，须用入口
-                # 指纹 _before（写盘后重读已是新 mtime）；换路径时旧库
-                # 仍在原读路径，可现读。
-                _old_mtime = (_before if _read_path == data_path
-                              else _file_fingerprint(_read_path))
-                if _old_mtime is not None:
-                    try:
-                        os.utime(data_path, ns=(_old_mtime[2], _old_mtime[2]))
-                    except OSError:
-                        pass
+            # fix441 G-R7-4/G-R7-6：不再把新文件 mtime 拨回旧库时间——
+            # 国家表更新时间（文件 mtime）、各族 ASN 数据日期（meta 的
+            # asn_built_<fam>）、最近更新尝试时间（OfflineGeo 实例上记）
+            # 三者分开记。旧 ASN 继续显示为旧（来源后缀），但不抹掉国家
+            # 表的成功发布时间（否则发布后立即 _stale()、每次运行都重下；
+            # 重启后 data_dir 也会选回过期只读旧库），重试间隔仍由
+            # _stale() 按国家表发布时间守。删掉替换后 os.utime 后，
+            # os.replace 成为唯一的发布动作，内容与新鲜度一次发布
+            # （G-R7-6 的竞态与吞错随之消失）。
         return True, source
     except Exception as e:  # noqa: BLE001 -- 更新路径上任何异常都只记失败
         return False, repr(e)
@@ -20950,6 +20946,10 @@ class OfflineGeo(object):
         # 状态判断），同一线程须可重入。
         self._lock = threading.RLock()
         self.last_update_error = None
+        # fix441 G-R7-4：最近更新尝试时间（wall clock，成功/失败都记，
+        # 与 last_update_error 同类诊断状态）。重试间隔仍由 _stale()
+        # 按国家表发布时间守，本字段不作节流门。
+        self.last_update_attempt = None
         # fix441 H-R2-L07：已加载文件的指纹（dev, ino, mtime_ns, size），变化即重载。
         self._snap_sig = None
         # fix441 H-R2-M04：最近一次加载是否失败（损坏文件 -> 触发修复更新）。
@@ -21050,6 +21050,7 @@ class OfflineGeo(object):
             # 重复更新；长寿实例七天后仍可刷新。
             with self._lock:
                 self._update_started = False
+                self.last_update_attempt = time.time()
                 if ok:
                     self.last_update_error = None
                     # 发布成功才切活动读路径（GPT-B H-R2-L01）。
