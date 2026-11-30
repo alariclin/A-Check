@@ -6024,6 +6024,7 @@ def _build_unified_profile(s, ip=None):
     ip：目标 IP（str）；给出时在线源全部留空的 country / country_code /
     asn 字段由离线 Geo 库兜底（04-04，只填空、永不覆盖在线值，来源记
     geo_source="offline-geo"）；不给时不做离线兜底。"""
+    s = _source_dicts(s)
     wi = s.get("ipwhois", {}) if s.get("ipwhois", {}).get("ok") else {}
     ii = s.get("ipinfo", {}) if s.get("ipinfo", {}).get("ok") else {}
     pc = s.get("proxycheck", {}) if s.get("proxycheck", {}).get("ok") else {}
@@ -6411,35 +6412,60 @@ Scoring rules (v4.14.39 Keyless Public Edition):
 }
 
 
+def _source_dicts(s):
+    """D-01：源表归一化——s 非 dict 返 {}；任一源值非 dict 视为空对象。
+    全为 dict 时原样返回原表（正常输入零开销、零行为变化）。"""
+    if not isinstance(s, dict):
+        return {}
+    if all(isinstance(v, dict) for v in s.values()):
+        return s
+    return {k: _as_dict(v) for k, v in s.items()}
+
+
+def _sfs_effective_count(sf):
+    """D-04：SFS 有效计数——frequency 经 _safe_nonneg_int（数字串亦认），
+    缺失/非法时按 appears 折 1 次（旧口径）；两者皆无即 0。"""
+    return _safe_nonneg_int(sf.get("frequency")) or (1 if sf.get("appears") else 0)
+
+
+def _shodan_vuln_count(sh):
+    """D-04：Shodan 漏洞数——只认 list；错型一律按 0 计，不做字符计数。"""
+    vulns = sh.get("vulns")
+    return len(vulns) if isinstance(vulns, list) else 0
+
+
 def _sfs_hit(sf):
     """StopForumSpam 阳性谓词 (M-06): appears>=1 即阳性, frequency 缺失
     不得抹成干净；score_threat / _print_streaming_inference / _factor_rows
     三处消费端共用此一谓词。"""
-    return bool(sf.get("appears")) or (sf.get("frequency") or 0) > 0
+    return _sfs_effective_count(sf) > 0
 
 
 def score_threat(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     f = s.get("stopforumspam", {})
-    if f.get("ok") and _sfs_hit(f):
-        eff_freq = f.get("frequency") or (1 if f.get("appears") else 0)
+    eff_freq = _sfs_effective_count(f) if f.get("ok") else 0
+    if eff_freq:
         add = min(eff_freq * 3, 25)
         pts += add
         ev.append(f"SFS {eff_freq} hits +{add}")
     si = s.get("sansisc", {})
-    if si.get("ok") and (si.get("attack_count") or 0) > 0:
-        cnt = si["attack_count"]
+    cnt = _safe_nonneg_int(si.get("attack_count")) if si.get("ok") else None
+    if cnt:
         add = min(5 + cnt // 5, 25)
         pts += add
         ev.append(f"SANS {cnt} attacks +{add}")
     sh = s.get("shodan_idb", {})
     if sh.get("ok"):
-        if sh.get("vulns"):
-            add = min(len(sh["vulns"]) * 5, 20)
+        n_vulns = _shodan_vuln_count(sh)
+        if n_vulns:
+            add = min(n_vulns * 5, 20)
             pts += add
-            ev.append(f"Shodan {len(sh['vulns'])} vulns +{add}")
+            ev.append(f"Shodan {n_vulns} vulns +{add}")
+        _tags = sh.get("tags")
         bad_tags = {"compromised", "malware", "c2", "botnet", "scanner"} & {
-            str(t).lower() for t in (sh.get("tags") or [])
+            str(t).lower() for t in (_tags if isinstance(_tags, (list, tuple)) else [])
         }
         if bad_tags:
             pts += 15
@@ -6467,14 +6493,16 @@ def score_fraud(s):
     """欺诈分融合口径 (2026-10-22 八样本实测后定): Scamalytics 为主 (行为导向);
     proxycheck 的 risk 对机房段是类型先验 (普通主机恒 66), 故仅 Tor (名单事实)
     全额计入, 其余半额计入, 再与主分取较高者。"""
+    s = _source_dicts(s)
     pts, ev = 0, []
     sc = s.get("scamalytics", {})
-    if sc.get("ok"):
-        pts = sc["fraud_score"]
+    sc_score = _coerce_score(sc.get("fraud_score")) if sc.get("ok") else None
+    if sc_score is not None:
+        pts = sc_score
         ev.append(f"Scamalytics {pts}/100")
     pc = s.get("proxycheck", {})
-    if pc.get("ok") and (pc.get("risk") or 0) > 0:
-        r_score = pc["risk"]
+    r_score = _coerce_score(pc.get("risk")) if pc.get("ok") else None
+    if r_score is not None and r_score > 0:
         # R4-H-04：type 经 check() 已清洗为字符串，手造 sources 仍以 str() 兜底，
         # 防 list/dict type 在 .upper() 抛错。
         if pc.get("tor") or (str(pc.get("type") or "").upper() == "TOR"):
@@ -6489,16 +6517,19 @@ def score_fraud(s):
 
 
 def score_reputation(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     u = s.get("urlscan", {})
-    if u.get("ok") and u.get("total", 0) > 0:
-        add = min(u["total"] * 5, 15)
+    total = _safe_nonneg_int(u.get("total")) if u.get("ok") else None
+    if total:
+        add = min(total * 5, 15)
         pts += add
-        ev.append(f"urlscan malicious {u['total']} +{add}")
+        ev.append(f"urlscan malicious {total} +{add}")
     r = s.get("ripestat", {})
-    if r.get("ok") and r.get("age_years") is not None and r["age_years"] < 1.0:
+    age = _coerce_score(r.get("age_years")) if r.get("ok") else None
+    if age is not None and 0 <= age < 1.0:
         pts += 10
-        ev.append(f"BGP {r['age_years']}yr (<1yr) +10")
+        ev.append(f"BGP {age}yr (<1yr) +10")
     p = s.get("ptr", {})
     if p.get("ok") and not p.get("ptr"):
         pts += 5
@@ -6589,6 +6620,7 @@ def is_residential_isp(isp, org):
 
 
 def score_platform(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     prof = _build_unified_profile(s)
     wi = s.get("ipwhois", {})
@@ -6991,7 +7023,7 @@ def _section(title, sub=False):
 
 def _type_block(t):
     """类型彩色块，兼容全部 6 种语言。返回 (着色文本, 可见标签)。"""
-    if not t:
+    if not isinstance(t, str) or not t:
         lbl = T("unknown")
         return _c(C.dim, f" {lbl} "), lbl
     low = t.lower()
@@ -7025,7 +7057,7 @@ def _type_block(t):
 
 def _print_streaming_inference(res):
     # L1：print_report 缺 sources 时亦不得在此崩。
-    s = res.get("sources") or {}
+    s = _source_dicts(res.get("sources"))
     prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
     _section(T("sec_stream_passive"))
     country = prof.get("country", "") or ""
@@ -7096,7 +7128,7 @@ def _print_streaming_inference(res):
 
     sc = s.get("scamalytics", {})
     # F17：欺诈源失败时保留 None，不当作实际零分。
-    sc_score = sc.get("fraud_score") if sc.get("ok") else None
+    sc_score = _coerce_score(sc.get("fraud_score")) if sc.get("ok") else None
     # 欺诈闸门只认 Scamalytics 本尊: proxycheck 的 risk 是代理风险分,
     # 对云厂商 IP 系统性偏高 (实测 AWS 悉尼 IP risk=66 而 Scamalytics=3),
     # 拿它当欺诈证据会让代理误标二次生效, 故不纳入。
@@ -7175,7 +7207,7 @@ def _print_streaming_inference(res):
         (fe.get("ok") and fe.get("listed"))
         or (et.get("ok") and et.get("listed"))
         or (sp.get("ok") and sp.get("listed"))
-        or (sh.get("ok") and len(sh.get("vulns") or []) > 0)
+        or (sh.get("ok") and _shodan_vuln_count(sh) > 0)
     )
     is_tor_exit = te.get("ok") and te.get("is_tor_exit")
 
@@ -7916,7 +7948,9 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
                  tail_completeness=True, dns_rec=False, footnote="passive"):
     try:
         _sec_begin()
-        s = res.get("sources") or {}
+        s = _source_dicts(res.get("sources"))
+        if s is not res.get("sources"):
+            res = {**res, "sources": s}
         prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
         scs = res.get("scores") or {}
         ip = res.get("ip", "?")
@@ -8311,7 +8345,9 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
     if not embedded:
         _sec_begin()
     try:
-        s = res.get("sources") or {}
+        s = _source_dicts(res.get("sources"))
+        if s is not res.get("sources"):
+            res = {**res, "sources": s}
         prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
         ip = res.get("ip", "?")
 
