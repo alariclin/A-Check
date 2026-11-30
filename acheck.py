@@ -5532,9 +5532,19 @@ class IPApiIs(Provider):
             loc = _as_dict(d.get("location"))
             # fix441 C4-02：嵌套国家先验型再取用——错型真值（如 123）不得
             # 遮住扁平有效国家；嵌套无效时回退扁平值。
-            _country = loc.get("country") if _valid_country(loc.get("country")) \
-                else d.get("country")
-            _country_code = loc.get("country_code") or d.get("country_code") or ""
+            # fix441 R23 G-R3-2：国家名与国家码按记录成对选择——嵌套名
+            # 有效取嵌套对，否则取扁平对；码缺失/非字符串时按所选名经
+            # _CC_EN 派生，派生不到留空，绝不跨记录借码（如扁平名 US
+            # 不得配嵌套码 DE，嵌套名 Germany 不得配扁平码 US）。
+            if _valid_country(loc.get("country")):
+                _country = loc.get("country")
+                _cc_raw = loc.get("country_code")
+            else:
+                _country = d.get("country")
+                _cc_raw = d.get("country_code")
+            _country_code = _cc_raw if isinstance(_cc_raw, str) and _cc_raw.strip() \
+                else (_CC_EN.get(_country.strip().lower(), "")
+                      if isinstance(_country, str) else "")
             # fix440b F3：国家只认非空字符串。
             if not _valid_country(_country):
                 return {"ok": False, "err": "empty country"}
