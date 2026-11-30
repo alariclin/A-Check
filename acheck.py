@@ -14813,6 +14813,17 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             f.cancel()
         return missing
 
+    na = (None, None, None)
+    jobs = {}
+
+    def _submit_asn(ip):
+        # G-R6-4：已知 IP 立即提交 ASN 查询，与剩余解析器探测重叠执行，
+        # 而不是等三轮探测全结束才提交（慢探测会饿死已齐备的 ASN 比较）。
+        # submit 返 None（预算已尽）时也登记，take(None) 即返 na。
+        if ip not in jobs:
+            jobs[ip] = submit(lambda t, ip=ip: _ip_asn_org(ip, timeout=t),
+                              na)
+
     try:
         # G-R6-3：出口查询接受同一剩余预算（get_egress_ip(budget=...)，
         # 另见横幅调用点先例）。旧 lambda 丢弃 t，超时后查询仍在池线程
@@ -14821,6 +14832,8 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
         # 按预算 join，迟到响应自行关闭，故无需跨调用限流或复用。
         egress = egress_ip or take(submit(lambda t: get_egress_ip(budget=t),
                                           None), None)
+        if egress:
+            _submit_asn(egress)
 
         resolvers = []
         for _ in range(3):
@@ -14831,17 +14844,13 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             for ip in ips:
                 if ip not in resolvers:
                     resolvers.append(ip)
+                    _submit_asn(ip)
 
         if not egress or not resolvers:
             return None, {"error": "query failed", "egress": egress,
                           "resolvers": resolvers}
 
-        na = (None, None, None)
-        jobs = {
-            ip: submit(lambda t, ip=ip: _ip_asn_org(ip, timeout=t), na)
-            for ip in dict.fromkeys([egress] + resolvers)
-        }
-        # 先全部提交，再取结果；每次 wait 用的是同一个截止。
+        # ASN 查询已在发现 IP 时陆续提交；此处只取结果，仍共用原截止。
         info = {ip: take(f, na) for ip, f in jobs.items()}
     finally:
         ex.shutdown(wait=False)
