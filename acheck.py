@@ -64,7 +64,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zlib
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _CFTimeoutError
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
 import argparse
 import atexit
@@ -11237,7 +11237,7 @@ def _dns_test_ok(d, tid, qpkt):
         # R3-L-03(b)：链裁决与 _dns_query_udp 对齐（fail-closed）——从查询名
         # 出发的 CNAME 链畸形（目标解码失败或未恰好消费整个 RDATA）、成环
         # 或 16 跳未终结时，即便另有直接目标记录也判 False；不可达的畸形
-        # CNAME 不污染结论。逐跳取首条的口径与严格解析侧逐字一致。
+        # CNAME 不污染结论。逐跳检查当前 owner 的所有 IN CNAME；沿首个有效目标前进。
         _cur = (qname_q or "").lower().rstrip(".")
         _seen = {_cur}
         _broken = False
@@ -11249,9 +11249,10 @@ def _dns_test_ok(d, tid, qpkt):
                     _tgt, _tend = _decode_dns_name(d, _oroff)
                     if _tgt is None or _tend - _oroff != _ordlen:
                         _bad = True
-                    elif _tgt:
+                        break  # 已确定当前链畸形，可以提前失败
+                    if _tgt and _nxt is None:
                         _nxt = _tgt.lower().rstrip(".")
-                    break
+                    # 成功时不 break：还须检查当前 owner 的其余 IN CNAME
             if _bad:
                 _broken = True
                 break
@@ -11288,12 +11289,30 @@ def _dns_test_ok(d, tid, qpkt):
         and qt == qt_q and qc == qc_q
 
 
+def _udp_addr_key(text, scope=0):
+    host, sep, zone = text.partition("%")
+    a = ipaddress.ip_address(host)
+    if sep:
+        if a.version != 6 or not zone or "%" in zone:
+            raise ValueError("invalid IPv6 zone")
+        idx = (int(zone) if zone.isascii() and zone.isdecimal()
+               else socket.if_nametoindex(zone))
+        if scope and scope != idx:
+            raise ValueError("conflicting IPv6 scopes")
+        scope = idx
+    return a.packed, scope
+
+
 def _udp_recv_from(sock, ip, timeout, tid=None):
     """UDP 接收并验源：只接受来自 (ip, 53) 的报文；来自他源的报文继续等，
     直至总超时耗尽返 None（避免冒名响应被当成目标服务器的答复）。
     tid 给定时还须事务 ID 匹配，不匹配报文继续等（不重置总超时）；
     tid 缺省时沿旧语义（只验源）。"""
     deadline = time.monotonic() + timeout
+    try:
+        wanted = _udp_addr_key(ip)
+    except (ValueError, OSError, OverflowError):
+        return None
     while True:
         remain = deadline - time.monotonic()
         if remain <= 0:
@@ -11308,11 +11327,18 @@ def _udp_recv_from(sock, ip, timeout, tid=None):
         # 不得当成功（与 recv 前检查用同一 >= 截止口径）。
         if time.monotonic() >= deadline:
             return None
-        if addr[0] == ip and addr[1] == 53:
-            if tid is not None:
-                if len(d) < 2 or struct.unpack(">H", d[:2])[0] != tid:
-                    continue
-            return d
+        if addr[1] != 53:
+            continue
+        try:
+            # AF_INET6 的 sockaddr 第四项是 scope_id，不是第三项 flowinfo。
+            got = _udp_addr_key(addr[0], addr[3] if len(addr) >= 4 else 0)
+        except (ValueError, OSError, OverflowError):
+            continue
+        if got != wanted:
+            continue
+        if tid is not None and (len(d) < 2 or struct.unpack(">H", d[:2])[0] != tid):
+            continue
+        return d
 
 
 def _connect_host(host, port, timeout, family=socket.AF_UNSPEC):
@@ -11419,6 +11445,9 @@ def test_dns_servers(timeout=3):
             )
             with _pinned_opener(4).open(rq, timeout=timeout + 2) as rp:
                 try:
+                    status = getattr(rp, "status", None)
+                    if status is not None and status != 200:
+                        raise ValueError("DoH: HTTP status %s" % status)
                     d = _read_limited(rp, timeout=timeout + 2)
                 finally:
                     _resp_shutdown(rp)
@@ -11464,11 +11493,17 @@ def test_dns_servers(timeout=3):
 
     res = {"plain": [], "doh": [], "dot": []}
     with ThreadPoolExecutor(max_workers=24) as ex:
-        plain_futs = [ex.submit(_tp, n, ips[0]) for n, ips in DNS_SERVERS_PLAIN]
+        plain_futs = [
+            [ex.submit(_tp, name, ip) for ip in ips]
+            for name, ips in DNS_SERVERS_PLAIN
+        ]
         doh_futs = [ex.submit(_th, n, u) for n, u in DNS_SERVERS_DOH]
         dot_futs = [ex.submit(_tt, n, ip, sni) for n, ip, sni in DNS_SERVERS_DOT]
-        for f in plain_futs:
-            res["plain"].append(f.result())
+        for group in plain_futs:
+            rows = [f.result() for f in group]
+            best = min((r for r in rows if r["ok"]),
+                       key=lambda r: r["rtt_ms"], default=rows[0])
+            res["plain"].append(best)
         for f in doh_futs:
             res["doh"].append(f.result())
         for f in dot_futs:
@@ -13123,9 +13158,9 @@ _SOCKS5_ERRORS = {
 
 
 class _SocksRetryable(OSError):
-    """F38：CONNECT 应答表明该目标地址不可达，可换下一地址重试。
-    仅地址相关 rep（0x01/0x03/0x04/0x05）用此类；0x02/0x07/0x08 等
-    非地址错误仍走普通 OSError，立即停止。"""
+    """CONNECT 失败，但可继续尝试本地解析的下一候选地址。
+    0x01/0x03/0x04/0x05 沿用原策略；本地解析域名时，0x08 也允许
+    继续，以便尝试其他 ATYP。0x02/0x07 等仍立即停止。"""
 
 
 def _sock_readn(s, n, deadline=None):
@@ -13213,6 +13248,8 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
     if bool(username) != bool(password):
         raise ValueError("proxy auth needs both username and password "
                          "(one-sided auth is not silently downgraded)")
+    if not dh:
+        raise OSError("empty target hostname")
     t0 = time.perf_counter()
     _dl = time.monotonic() + timeout
     _has_auth = bool(username) and bool(password)
@@ -13273,8 +13310,16 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
                 raise OSError("username/password too long for SOCKS5")
             if len(u) < 1 or len(p) < 1:
                 raise OSError("username/password empty for SOCKS5")
-            s.sendall(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
-            if _sock_readn(s, 2, deadline=_dl) != b"\x01\x00":
+            auth_req = b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise socket.timeout("SOCKS5 handshake deadline exceeded")
+            s.settimeout(_rem)
+            s.sendall(auth_req)
+            _aver, _astat = _sock_readn(s, 2, deadline=_dl)
+            if _aver != 0x01:
+                raise OSError("invalid SOCKS5 auth version")
+            if _astat != 0x00:
                 raise OSError("authentication failed")
         # 3. CONNECT 请求
         if time.monotonic() >= _dl:
@@ -13282,11 +13327,16 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
         s.settimeout(max(0.001, _dl - time.monotonic()))
         s.sendall(req + struct.pack(">H", dp))
         # 4. 解析响应
-        ver, rep, _ = _sock_readn(s, 3, deadline=_dl)
-        if ver != 0x05 or rep != 0x00:
+        ver, rep, rsv = _sock_readn(s, 3, deadline=_dl)
+        if ver != 0x05:
+            raise OSError("invalid SOCKS version")
+        if rsv != 0x00:
+            raise OSError("invalid SOCKS5 RSV %#04x" % rsv)
+        if rep != 0x00:
             _msg = ("CONNECT failed: %s (%#04x)"
                     % (_SOCKS5_ERRORS.get(rep, "unknown"), rep))
-            if rep in (0x01, 0x03, 0x04, 0x05):
+            if (rep in (0x01, 0x03, 0x04, 0x05)
+                    or (rep == 0x08 and not rdns and not _is_ip)):
                 raise _SocksRetryable(_msg)
             raise OSError(_msg)
         # 5. 排空 BND.ADDR (长度随 ATYP 变化, 不读掉会污染后续数据流)
@@ -13348,7 +13398,14 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
     _last = None
     for _fam, _typ, _proto, _canon, _sa in _infos:
         if time.monotonic() >= _dl:
-            break
+            if _last is None:
+                raise OSError(
+                    "CONNECT deadline exceeded before any address was tried: %s" % dh
+                ) from None
+            raise OSError(
+                "CONNECT deadline exceeded before remaining addresses were tried: %s"
+                % dh
+            ) from _last
         if _fam == socket.AF_INET6:
             _req = (b"\x05\x01\x00\x04"
                     + socket.inet_pton(socket.AF_INET6, _sa[0]))
@@ -13366,22 +13423,20 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
 
 
 
+_PROBE_FIELD_LINE = re.compile(
+    rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t\x20-\x7e\x80-\xff]*\r\n"
+)
+
+
 def _probe_headers_complete(s, deadline=None):
-    """B-13-2：204 兼容校验——读满头块至空行才算完整响应；EOF、超 32 行
-    或无 CRLF 截断皆不认（与 _probe_body_empty 对 200 的要求一致，
-    仅不校验 Content-Length：204 无体、无 CL 亦可完整）。"""
-    try:
-        for _ in range(32):
-            ln = _sock_readline(s, deadline=deadline)
-            if ln == b"\r\n":
-                return True  # 头块完整：见终止空行
-            if ln == b"":
-                return False  # EOF：头块不完整
-            if not ln.endswith(b"\r\n"):
-                return False  # 超限截断的无 CRLF 片段（见 _probe_body_empty）
-        return False  # 32 行未见空行：头块不完整
-    except OSError:
-        return False
+    """204 / 临时响应：验证字段行并读到空行；读取异常交调用方报告。"""
+    for _ in range(32):
+        ln = _sock_readline(s, deadline=deadline)
+        if ln == b"\r\n":
+            return True
+        if _PROBE_FIELD_LINE.fullmatch(ln) is None:
+            return False
+    return False
 
 
 def socks5_probe(ph, pp, username=None, password=None, timeout=8):
@@ -13394,7 +13449,8 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
                                   timeout=timeout, rdns=True)
     except Exception as e:
         return {"ok": False, "error": str(e),
-                "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
+                "latency_ms": None, "handshake_ms": None,
+                "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
     try:
         # M-08(b)：握手结束时 _sock_readn 按剩余时间重设过超时，残留值可
         # 近乎为零；发探测前先恢复到完整 timeout，否则 sendall/recv
@@ -13406,25 +13462,53 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
         # 严格验状态行：协议版本 + 三位状态码（子串匹配会把 b"garbage200xx" 当成功）。
         # /generate_204 优先 204；200 兼容须另验预期内容（此处为空体：CL=0）。
         _deadline = time.monotonic() + timeout
-        line = _sock_readline(s, deadline=_deadline)
-        m = re.match(rb"HTTP/\d\.\d (\d{3})(?:[ \t].*)?\r\n$", line)
         ok = False
-        if m and m.group(1) == b"204":
-            # B-13-2：仅状态行不算完整响应，须读满头块至空行（与 200
-            # 分支经 _probe_body_empty 的要求一致）；对端只发状态行
-            # 即关闭时不得报代理可用。
-            ok = _probe_headers_complete(s, deadline=_deadline)
-        elif m and m.group(1) == b"200":
-            ok = _probe_body_empty(s, deadline=_deadline)
+        line = b""
+        n_info = 0
+        while True:
+            line = _sock_readline(s, deadline=_deadline)
+            m = re.match(rb"HTTP/\d\.\d (\d{3})(?:[ \t].*)?\r\n$", line)
+            if not m:
+                break
+            code = m.group(1)
+            if code == b"200":
+                ok = _probe_body_empty(s, deadline=_deadline)
+                break
+            if code == b"101":
+                break  # 本请求没有要求 Upgrade；不能再按 HTTP 状态行往下读
+            interim = code.startswith(b"1")
+            if not interim and code != b"204":
+                break
+            if interim and n_info >= 8:
+                break  # 已消费 8 个临时响应；第 9 个判失败
+            try:
+                complete = _probe_headers_complete(s, deadline=_deadline)
+            except OSError as e:
+                return {"ok": False, "error": "header read failed: %s" % e,
+                        "latency_ms": round(hs_ms, 1),
+                        "handshake_ms": round(hs_ms, 1),
+                        "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
+            if not complete:
+                break
+            if not interim:  # 此处唯一的最终状态是 204
+                ok = True
+                break
+            n_info += 1
         return {"ok": ok, "latency_ms": round(hs_ms, 1),
                 "handshake_ms": round(hs_ms, 1),
                 "total_ms": round((time.perf_counter() - t0) * 1000, 1),
                 "error": None if ok else "unexpected response: %r" % line[:80]}
     except Exception as e:
         return {"ok": False, "error": str(e),
-                "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
+                "latency_ms": round(hs_ms, 1),
+                "handshake_ms": round(hs_ms, 1),
+                "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
     finally:
         s.close()
+
+
+class _SocksStageError(str):
+    """socks5_connect 调用阶段失败；错误内容仍是原字符串。"""
 
 
 def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
@@ -13434,7 +13518,7 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
                               username=username, password=password,
                               timeout=timeout, rdns=True)
     except Exception as e:
-        return None, str(e)
+        return None, _SocksStageError(str(e))
     try:
         # M-08(b)：握手残留超时可近乎为零，TLS 握手前先恢复完整 timeout。
         s.settimeout(timeout)
@@ -13504,6 +13588,8 @@ def proxy_egress_ip(ph, pp, username=None, password=None, timeout=10):
                                           timeout, _host)
         if _ip is not None:
             return _ip, None
+        if isinstance(_err, _SocksStageError):
+            return None, str(_err)
         _last_err = _err
     return None, _last_err
 
@@ -13919,23 +14005,70 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
     也会如此），不等于证实泄漏；反之 ASN 相同也不等于证明无泄漏。
     require_egress=True 时 egress_ip 为空直接判未知, 不回退直连出口
     (代理诊断场景: 代理出口未知时拿直连出口做基准会误报为一致)。"""
-    if egress_ip:
-        egress = egress_ip
-    elif require_egress:
+    deadline = time.monotonic() + timeout
+    if not egress_ip and require_egress:
         return None, {"error": "egress unknown", "egress": None,
                       "resolvers": []}
-    else:
-        egress = get_egress_ip()
-    resolvers = get_resolver_ips(timeout=timeout)
-    if not egress or not resolvers:
-        return None, {"error": "query failed", "egress": egress,
-                      "resolvers": resolvers}
-    e_asn, e_org, e_cc = _ip_asn_org(egress, timeout=timeout)
+
+    def left():
+        return max(0.0, deadline - time.monotonic())
+
+    ex = ThreadPoolExecutor(max_workers=4)  # 一个出口 + 最多三个解析器
+
+    def submit(call, missing):
+        if not left():
+            return None
+
+        def work():
+            t = left()                     # 开工时取剩余时间，不用入队时的旧值
+            if not t:
+                return missing
+            value = call(t)
+            return value if left() else missing
+
+        return ex.submit(work)
+
+    def take(f, missing):
+        if f is not None:
+            done, _ = wait((f,), timeout=left())
+            if done:
+                return f.result()
+            f.cancel()
+        return missing
+
+    try:
+        # 片段中 get_egress_ip 没有已知的 timeout 形参，不假定可以传。
+        egress = egress_ip or take(submit(lambda t: get_egress_ip(), None), None)
+
+        resolvers = []
+        for _ in range(3):
+            if not left():
+                break
+            ips = take(submit(lambda t: get_resolver_ips(probes=1, timeout=t),
+                              []), [])
+            for ip in ips:
+                if ip not in resolvers:
+                    resolvers.append(ip)
+
+        if not egress or not resolvers:
+            return None, {"error": "query failed", "egress": egress,
+                          "resolvers": resolvers}
+
+        na = (None, None, None)
+        jobs = {
+            ip: submit(lambda t, ip=ip: _ip_asn_org(ip, timeout=t), na)
+            for ip in dict.fromkeys([egress] + resolvers)
+        }
+        # 先全部提交，再取结果；每次 wait 用的是同一个截止。
+        info = {ip: take(f, na) for ip, f in jobs.items()}
+    finally:
+        ex.shutdown(wait=False)
+    e_asn, e_org, e_cc = info[egress]
     results = []
     asn_mismatch = False
     unknown = e_asn is None
     for rip in resolvers:
-        r_asn, r_org, r_cc = _ip_asn_org(rip, timeout=timeout)
+        r_asn, r_org, r_cc = info[rip]
         if r_asn is None or e_asn is None:
             same = None  # 未知: 查询失败, 不下结论
             unknown = True
@@ -13989,8 +14122,12 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
     ok_n = len(samples)
     loss = round((count - ok_n) / count * 100, 1) if count else 100.0
     if not samples:
-        return {"ok": False, "sent": count, "ok_count": 0,
-                "loss_pct": loss, "total_ms": round(total_ms, 1)}
+        sent = count if addrs and count > 0 else 0
+        return {"ok": False, "sent": sent, "ok_count": 0,
+                "loss_pct": loss if sent else None,
+                "total_ms": round(total_ms, 1),
+                "min_ms": None, "avg_ms": None, "max_ms": None,
+                "jitter_ms": None, "samples": []}
     avg = statistics.mean(samples)
     jit = (statistics.pstdev(samples) if len(samples) > 1 else 0.0)
     return {"ok": True, "sent": count, "ok_count": ok_n,
@@ -14159,8 +14296,8 @@ def _parse_host_port_strict(spec):
     显式拒绝含 @（裸 userinfo 账密）、/（scheme 残留）、空白符或控制字符
     （ord < 32 或 == 127）的 host——socks5://user:pass@host:port 此前靠
     附带冒号检查才被拒，此处改为显式拦截。
-    注意与 _parse_node_line 的行为差异：后者只拦 Cc/Cf 控制字符与 @，
-    空格（Unicode Zs 类）不拦；本函数明确拦截一切空白符。
+    注意与 _parse_node_line 的行为差异：两个解析器均拒绝 host 中的空白；
+    `_parse_node_line` 另保留 Cc/Cf 检查。
     返回 (host, port) 或 None。"""
     s = (spec or "").strip()
     if not s:
@@ -14233,9 +14370,9 @@ def _parse_node_line(line):
         return None
     if "@" in host:
         return None  # 非 socks5 解析后 host 仍含 @：裸 userinfo 账密不得落入 host/标签
-    if any(unicodedata.category(ch) in ("Cc", "Cf") or ord(ch) == 0x7f
+    if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
            for ch in host):
-        return None  # host 含终端控制字符：拒，防批量表原样打印注入终端序列
+        return None  # host 含空白、终端控制字符或格式字符：拒
     return {"host": host, "port": port, "proto": proto,
             "user": user, "pass": pwd, "raw": s}
 
