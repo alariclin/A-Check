@@ -1779,7 +1779,10 @@ UA_BROWSER = (
 UA_TOOL = "A-Check/" + VERSION + " (+https://github.com/alariclin/A-Check)"
 DL_CAP_BYTES = 200 * 1024 * 1024  # 测速单节点下载上限 (达量即停, 防高带宽节点烧流量)
 
-_cache = {}
+_CACHE_TTL = 300
+_CACHE_MAX_ENTRIES = 256
+
+_cache = {}  # key -> (expires_at, data)，按写入顺序（FIFO 逐出）
 _cache_lock = threading.Lock()
 _inflight = {}
 _inflight_lock = threading.Lock()
@@ -2049,17 +2052,29 @@ def http_get(url, headers=None, timeout=10, retries=2, use_cache=True,
     #（取体时默认 1 MiB）与显式 cap 各占独立键，互不串扰。
     key = (url, tuple(sorted(h.items())), cap)
     with _cache_lock:
-        if key in _cache:
-            return True, _cache[key]
+        _ent = _cache.get(key)
+        if _ent is not None:
+            if time.monotonic() < _ent[0]:
+                return True, _ent[1]
+            del _cache[key]
     lk = _per_key_lock(key)
     with lk:
         with _cache_lock:
-            if key in _cache:
-                return True, _cache[key]
+            _ent = _cache.get(key)
+            if _ent is not None:
+                if time.monotonic() < _ent[0]:
+                    return True, _ent[1]
+                del _cache[key]
         ok, data = _http_fetch_uncached(url, h, timeout, retries, cap=cap)
         if ok:
             with _cache_lock:
-                _cache[key] = data
+                _now = time.monotonic()
+                while _cache:
+                    _oldest = next(iter(_cache))
+                    if _cache[_oldest][0] > _now and len(_cache) < _CACHE_MAX_ENTRIES:
+                        break
+                    del _cache[_oldest]
+                _cache[key] = (_now + _CACHE_TTL, data)
         return ok, data
 
 
