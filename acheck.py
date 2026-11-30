@@ -13973,7 +13973,23 @@ _SOCKS5_ERRORS = {
 class _SocksRetryable(OSError):
     """CONNECT 失败，但可继续尝试本地解析的下一候选地址。
     0x01/0x03/0x04/0x05 沿用原策略；本地解析域名时，0x08 也允许
-    继续，以便尝试其他 ATYP。0x02/0x07 等仍立即停止。"""
+    继续，以便尝试其他 ATYP。0x02/0x07 等仍立即停止。
+    G-R6-1/G-R6-2：携带 REP，供调用方区分目标 CONNECT 失败（换端点/
+    换地址）与代理接入/认证/协议失败（立即停）。"""
+
+    def __init__(self, message, rep=None):
+        super().__init__(message)
+        self.rep = rep
+
+
+class _SocksConnectError(OSError):
+    """CONNECT 失败（代理已回 REP），但不可在本地解析的下一候选上重试：
+    0x02/0x06/0x07，以及 rdns/IP 单次路径上的 0x08。失败在代理到目标
+    的一段，不代表代理接入/认证/协议有问题（G-R6-1：调用方可换端点）。"""
+
+    def __init__(self, message, rep=None):
+        super().__init__(message)
+        self.rep = rep
 
 
 def _sock_readn(s, n, deadline=None):
@@ -14150,8 +14166,8 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
                     % (_SOCKS5_ERRORS.get(rep, "unknown"), rep))
             if (rep in (0x01, 0x03, 0x04, 0x05)
                     or (rep == 0x08 and not rdns and not _is_ip)):
-                raise _SocksRetryable(_msg)
-            raise OSError(_msg)
+                raise _SocksRetryable(_msg, rep=rep)
+            raise _SocksConnectError(_msg, rep=rep)
         # 5. 排空 BND.ADDR (长度随 ATYP 变化, 不读掉会污染后续数据流)
         atyp = _sock_readn(s, 1, deadline=_dl)[0]
         if atyp == 0x01:
@@ -14209,6 +14225,10 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
     if not _infos:
         raise OSError("DNS resolution failed: %s" % dh)
     _last = None
+    # G-R6-2：REP 0x08 拒绝的是地址类型（ATYP）而非该地址——后续同 ATYP
+    # 候选注定同错，跳过它们（省掉每次重建完整代理会话的握手与截止消耗），
+    # 直到另一地址族的候选；0x03/0x04/0x05 等地址级失败仍逐地址重试。
+    _rejected_atyps = set()
     for _fam, _typ, _proto, _canon, _sa in _infos:
         if time.monotonic() >= _dl:
             if _last is None:
@@ -14219,6 +14239,9 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
                 "CONNECT deadline exceeded before remaining addresses were tried: %s"
                 % dh
             ) from _last
+        _atyp = 4 if _fam == socket.AF_INET6 else 1
+        if _atyp in _rejected_atyps:
+            continue
         if _fam == socket.AF_INET6:
             _req = (b"\x05\x01\x00\x04"
                     + socket.inet_pton(socket.AF_INET6, _sa[0]))
@@ -14230,6 +14253,8 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
             return s, (time.perf_counter() - t0) * 1000
         except _SocksRetryable as _e:
             _last = _e
+            if getattr(_e, "rep", None) == 0x08:
+                _rejected_atyps.add(_atyp)
             continue
     raise OSError("CONNECT failed for all addresses: %s" % dh) from _last
 
@@ -14325,12 +14350,20 @@ class _SocksStageError(str):
 
 
 def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
-    """经 SOCKS5 代理向单个端点查出口 IP。返回 (ip, None) 或 (None, error)。"""
+    """经 SOCKS5 代理向单个端点查出口 IP。返回 (ip, None) 或 (None, error)。
+    G-R6-1：目标 CONNECT 失败（_SocksRetryable/_SocksConnectError）返普通
+    错误，调用方可换端点重试；代理接入/认证/协议失败才返 _SocksStageError，
+    调用方立即返回。兜底：未走结构化异常的 "CONNECT failed: ..." 文案
+    同样按目标失败处理。"""
     try:
         s, _ = socks5_connect(ph, pp, host, 443,
                               username=username, password=password,
                               timeout=timeout, rdns=True)
+    except (_SocksRetryable, _SocksConnectError) as e:
+        return None, str(e)
     except Exception as e:
+        if str(e).startswith("CONNECT failed:"):
+            return None, str(e)
         return None, _SocksStageError(str(e))
     try:
         # M-08(b)：握手残留超时可近乎为零，TLS 握手前先恢复完整 timeout。
@@ -14394,7 +14427,9 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
 def proxy_egress_ip(ph, pp, username=None, password=None, timeout=10):
     """经 SOCKS5 代理获取出口 IP。
     先查 api.ipify.org，失败时回退到双栈端点 api64.ipify.org（纯 IPv6
-    出口只有后者可达）。返回 (ip, None) 或 (None, error)。"""
+    出口只有后者可达）。返回 (ip, None) 或 (None, error)。
+    G-R6-1：仅代理接入/认证/协议失败（_SocksStageError）立即返回；
+    目标 CONNECT 失败（首端点不可达等）继续试下一端点。"""
     _last_err = None
     for _host in ("api.ipify.org", "api64.ipify.org"):
         _ip, _err = _proxy_egress_ip_once(ph, pp, username, password,
@@ -14849,9 +14884,27 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             f.cancel()
         return missing
 
+    na = (None, None, None)
+    jobs = {}
+
+    def _submit_asn(ip):
+        # G-R6-4：已知 IP 立即提交 ASN 查询，与剩余解析器探测重叠执行，
+        # 而不是等三轮探测全结束才提交（慢探测会饿死已齐备的 ASN 比较）。
+        # submit 返 None（预算已尽）时也登记，take(None) 即返 na。
+        if ip not in jobs:
+            jobs[ip] = submit(lambda t, ip=ip: _ip_asn_org(ip, timeout=t),
+                              na)
+
     try:
-        # 片段中 get_egress_ip 没有已知的 timeout 形参，不假定可以传。
-        egress = egress_ip or take(submit(lambda t: get_egress_ip(), None), None)
+        # G-R6-3：出口查询接受同一剩余预算（get_egress_ip(budget=...)，
+        # 另见横幅调用点先例）。旧 lambda 丢弃 t，超时后查询仍在池线程
+        # 里跑满 5 秒以上；传预算后查询在截止前自行收尾，不再滞留。
+        # get_egress_ip 内部打开/读阶段均经 _open_bounded/daemon 线程
+        # 按预算 join，迟到响应自行关闭，故无需跨调用限流或复用。
+        egress = egress_ip or take(submit(lambda t: get_egress_ip(budget=t),
+                                          None), None)
+        if egress:
+            _submit_asn(egress)
 
         resolvers = []
         for _ in range(3):
@@ -14862,17 +14915,13 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             for ip in ips:
                 if ip not in resolvers:
                     resolvers.append(ip)
+                    _submit_asn(ip)
 
         if not egress or not resolvers:
             return None, {"error": "query failed", "egress": egress,
                           "resolvers": resolvers}
 
-        na = (None, None, None)
-        jobs = {
-            ip: submit(lambda t, ip=ip: _ip_asn_org(ip, timeout=t), na)
-            for ip in dict.fromkeys([egress] + resolvers)
-        }
-        # 先全部提交，再取结果；每次 wait 用的是同一个截止。
+        # ASN 查询已在发现 IP 时陆续提交；此处只取结果，仍共用原截止。
         info = {ip: take(f, na) for ip, f in jobs.items()}
     finally:
         ex.shutdown(wait=False)
