@@ -2974,7 +2974,31 @@ class Scamalytics(Provider):
             # B4-P3：fraud 须出现在 score 之前且在 120 字符内——分数标题
             # 在前、值在后的页面结构（正常页）恒满足；页脚措辞在后的无关
             # "score" 不再背书。
-            if not (_i > 0 and 0 <= _sp - _fraud_pos[_i - 1] <= 120):
+            # fix441 R23 G-R2-1：同一指标对象内关联——fraud 须落在 score
+            # 所在最近 {} 对象内（前后不限，键序不限），不跨对象借用上一
+            # 条记录的 fraud（如 [{"score":85,"type":"fraud"},
+            # {"score":0,"type":"quality"}] 不得把 0 认作欺诈分）；距离
+            # 仍限 120 字符；无花括号包围时退回旧的在前规则。
+            _open = raw.rfind("{", 0, _sp)
+            _close = -1
+            if _open != -1:
+                # 与 _open 配对的闭括号（深度计数，嵌套对象内亦为准）；
+                # 配不上时退回旧的在前规则。
+                _depth = 0
+                for _j in range(_open, len(raw)):
+                    if raw[_j] == "{":
+                        _depth += 1
+                    elif raw[_j] == "}":
+                        _depth -= 1
+                        if _depth == 0:
+                            _close = _j
+                            break
+            if _open != -1 and _close != -1:
+                _ok = any(_open <= _fp <= _close and abs(_fp - _sp) <= 120
+                          for _fp in _fraud_pos)
+            else:
+                _ok = _i > 0 and 0 <= _sp - _fraud_pos[_i - 1] <= 120
+            if not _ok:
                 continue
             m = _sm
             break
