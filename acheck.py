@@ -20117,12 +20117,19 @@ def _pack_section(ranges, v6, payload_fmt):
     return b"".join(buf)
 
 
-def build_geo_bytes(v4c, v6c, v4a, v6a, source, built_ts=None):
+def build_geo_bytes(v4c, v6c, v4a, v6a, source, built_ts=None,
+                    asn_built_v4=None, asn_built_v6=None):
     # GPT-B H-R1-L03：打包前精确预检——按段长公式算总字节，超限即拒，
     # 不先拼出 64MiB+ 产物再丢（写侧峰值保护）。
-    meta = json.dumps({"source": source,
-                       "built": int(built_ts or time.time())},
-                      separators=(",", ":")).encode()
+    # fix441 G-R7-5：meta 按地址族记 ASN 自身的来源日期（unix ts）——
+    # 继承段时原样继承，只在该族实际得到新数据时更新；族为空时不记。
+    _meta = {"source": source,
+             "built": int(built_ts or time.time())}
+    if asn_built_v4 is not None:
+        _meta["asn_built_v4"] = int(asn_built_v4)
+    if asn_built_v6 is not None:
+        _meta["asn_built_v6"] = int(asn_built_v6)
+    meta = json.dumps(_meta, separators=(",", ":")).encode()
     _total = (14 + len(meta) + 4 * 4 + 10 * len(v4c) + 34 * len(v6c)
               + 12 * len(v4a) + 36 * len(v6a))
     if _total > _GEO_MAX_DECOMPRESSED_BYTES:
@@ -20736,6 +20743,16 @@ def _geo_publish_lock(lock_path, timeout=10.0):
     return _mkdir_lock()
 
 
+def _is_structural_geo_error(e):
+    """旧库读失败是否属于“结构已验证损坏、无可继承数据”（fix441 G-R7-2）：
+    gzip 结构错、段校验错、解压错即损坏；其余 OSError（权限、IO、文件
+    消失）视为暂时性读失败，仍受 H-R2-L03 保护（保留旧文件并中止）。
+    注意 gzip.BadGzipFile 是 OSError 子类，须先判。"""
+    if isinstance(e, gzip.BadGzipFile):
+        return True
+    return isinstance(e, (ValueError, EOFError, struct.error, zlib.error))
+
+
 def update_geo_file(data_path, fetcher=_fetch, old_path=None):
     """拉取并重建数据文件。成功返 (True, source)；任何失败返 (False, 原因)，
     绝不抛错、绝不 touches 旧文件。
@@ -20769,29 +20786,74 @@ def update_geo_file(data_path, fetcher=_fetch, old_path=None):
                 return False, ("geo file changed during update; "
                                "refusing to overwrite")
             _carried = False
-            if (not v4a or not v6a) and os.path.exists(_read_path):
+            _carried_dates = []  # 本次继承的各族 ASN 来源日期（unix ts）
+            _asn_built_v4 = None
+            _asn_built_v6 = None
+            if not v4a or not v6a:
                 # fix441 H-R2-M05：按地址族合并——新表缺哪族才补旧哪族，
-                # 有数据的族不被清空。H-R2-L03：旧文件存在但读失败是暂时性
-                # 错误，不得当成“可删 ASN”——中止发布、报失败。
-                try:
-                    _old = GeoDB(_read_path)
-                except Exception as e:  # noqa: BLE001
-                    return False, "cannot read old geo file: %r" % (e,)
-                if not v4a and _old.v4a[0]:
-                    v4a = list(zip(_old.v4a[0], _old.v4a[1], _old.v4a[2]))
+                # 有数据的族不被清空。
+                # G-R7-3：继承来源是读路径 + 发布目标本身——分目录时目标
+                # 独有的 ASN 不得被覆盖丢掉；按地址族选可用且较新的段。
+                # G-R7-2：区分“结构已验证损坏、无可继承数据”（跳过该源，
+                # 允许发布已验收新库）与“有效旧库暂时读不到”（H-R2-L03
+                # 保护对象，保留旧文件并中止）。
+                _srcs = []
+                for _p in (_read_path, data_path):
+                    if _p and _p not in _srcs:
+                        _srcs.append(_p)
+                _best = {}  # family -> (asn_ts, segments)
+                for _p in _srcs:
+                    if not os.path.exists(_p):
+                        continue
+                    try:
+                        _old = GeoDB(_p)
+                    except Exception as e:  # noqa: BLE001
+                        if _is_structural_geo_error(e):
+                            continue
+                        return False, "cannot read old geo file: %r" % (e,)
+                    _meta = _old.meta or {}
+                    _built = _meta.get("built")
+                    _built = _built if isinstance(_built, int) else 0
+                    for _fam, _attr in (("v4", "v4a"), ("v6", "v6a")):
+                        _segs = getattr(_old, _attr)
+                        if not _segs[0]:
+                            continue
+                        # G-R7-5：该族 ASN 自身的来源日期——新格式文件
+                        # 直接取 asn_built_<fam>，旧格式文件退回 built。
+                        _ats = _meta.get("asn_built_" + _fam)
+                        _ats = _ats if isinstance(_ats, int) else _built
+                        _prev = _best.get(_fam)
+                        if _prev is None or _ats > _prev[0]:
+                            _best[_fam] = (_ats, _segs)
+                if not v4a and "v4" in _best:
+                    _ats, _segs = _best["v4"]
+                    v4a = list(zip(_segs[0], _segs[1], _segs[2]))
+                    _asn_built_v4 = _ats
                     _carried = True
-                if not v6a and _old.v6a[0]:
-                    v6a = list(zip(_old.v6a[0], _old.v6a[1], _old.v6a[2]))
+                    _carried_dates.append(_ats)
+                if not v6a and "v6" in _best:
+                    _ats, _segs = _best["v6"]
+                    v6a = list(zip(_segs[0], _segs[1], _segs[2]))
+                    _asn_built_v6 = _ats
                     _carried = True
+                    _carried_dates.append(_ats)
                 if _carried:
                     # fix441 H-R2-M07：沿用旧 ASN 不得冒充新鲜——来源标注
-                    # 旧库建成日期，新鲜度判断以此为准。
-                    _built = (_old.meta or {}).get("built")
-                    _old_date = (time.strftime("%Y-%m-%d",
-                                               time.gmtime(_built))
-                                 if isinstance(_built, int) else "unknown")
+                    # 继承的 ASN 中最旧的日期（保守口径）。
+                    _old_date = time.strftime(
+                        "%Y-%m-%d", time.gmtime(min(_carried_dates)))
                     source = source + "+asn-" + _old_date
-            blob = build_geo_bytes(v4c, v6c, v4a, v6a, source)
+            # 本次写盘各族 ASN 的来源日期：新数据取本次 built，继承取原
+            # 日期（G-R7-5：连续继承不再逐次前移）。
+            _built_now = int(time.time())
+            if v4a and _asn_built_v4 is None:
+                _asn_built_v4 = _built_now
+            if v6a and _asn_built_v6 is None:
+                _asn_built_v6 = _built_now
+            blob = build_geo_bytes(v4c, v6c, v4a, v6a, source,
+                                   built_ts=_built_now,
+                                   asn_built_v4=_asn_built_v4,
+                                   asn_built_v6=_asn_built_v6)
             # 锁内第二次复核（紧贴写盘）：锁只挡遵守锁的发布者，build
             # 期间不走锁的写入者仍须由指纹发现——否则 fx03 M02 的
             # mid-build 换库会被覆盖。
