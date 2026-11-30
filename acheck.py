@@ -6710,13 +6710,23 @@ def _bar_label_width():
     return max(_disp_width(x) for x in labels) + 2
 
 
+def _bar_cells(v, width):
+    """H-R4-L06：格数精确下取整——整数用整数算术；浮点用 as_integer_ratio
+    精确算术，不经 float 除法（v=29, width=100 时 29/100*100==28.999…
+    不得截成 28）。"""
+    if isinstance(v, int):
+        return v * width // 100
+    n, d = v.as_integer_ratio()
+    return n * width // (100 * d)
+
+
 def _risk_bar(v, width=30):
     # R4-H-04：入口兜底——非数值/非有限数守 0，越界钳制到 [0, 100]，
     # 条长恒为 width，不溢出、不抛错。
     v = _clamp_score(v)
     if v is None:
         v = 0
-    filled = int(v / 100 * width)
+    filled = _bar_cells(v, width)
     bar = "█" * filled + "░" * (width - filled)
     if v < 25:
         lvl, col = T("risk_low"), C.green
@@ -6733,7 +6743,7 @@ def _good_bar(v, width=30):
     # C-05：与 _risk_bar 对齐——入口钳制到 [0, 100]，条长恒为 width；
     # 非数值守 0。今日调用方恒传界内值（加固）。
     v = _clamp_score(v) or 0
-    filled = int(v / 100 * width)
+    filled = _bar_cells(v, width)
     bar = "█" * filled + "░" * (width - filled)
     col = C.green if v >= 70 else (C.yellow if v >= 40 else C.red)
     return _c(col, bar)
@@ -6819,11 +6829,22 @@ def _is_rate_limited_err(err):
     return isinstance(err, str) and err.startswith("HTTP 429")
 
 
+def _source_names(value):
+    """D-08：源名表归一化——非空字符串视作单个源名；list/tuple 只留非空
+    字符串成员；其余一律视为空表。"""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (list, tuple)):
+        return [n for n in value if isinstance(n, str) and n]
+    return []
+
+
 def _failed_display_names(c):
     """04-01：失败列表展示名——限流的源加语言无关的 \" (429)\" 后缀，与
     连接/解析失败区分；c 无 rate_limited 键（旧 JSON）时原样返回。"""
-    _rl = set(c.get("rate_limited") or [])
-    return [f"{n} (429)" if n in _rl else n for n in (c.get("failed") or [])]
+    _rl = set(_source_names(c.get("rate_limited")))
+    return [f"{n} (429)" if n in _rl else n
+            for n in _source_names(c.get("failed"))]
 
 
 def run_passive(ip, json_mode=False):
@@ -7467,12 +7488,13 @@ def _print_completeness(res):
     # 但合法的 0 不得被掩盖（须用 `is None` 判别，不用 `or`）。
     _q = lambda v: "?" if v is None else v
     print(f"  {T('success_query')}: {_q(c.get('ok', '?'))}/{_q(c.get('total', '?'))} ({_q(c.get('pct', '?'))}%)")
-    if c.get("failed"):
+    _failed = _failed_display_names(c)
+    if _failed:
         # 04-01：限流的源加 " (429)" 后缀；04-08：>=2 个源同时限流时
         # 加共享出口配额耗尽提示（不改变评分）。
-        print(f"  {T('failed_sources')}: {', '.join(_failed_display_names(c))}")
+        print(f"  {T('failed_sources')}: {', '.join(_failed)}")
     print(f"  {_c(C.dim, T('fail_note'))}")
-    if len(c.get("rate_limited") or []) >= 2:
+    if len(_source_names(c.get("rate_limited"))) >= 2:
         print(f"  {_c(C.dim, T('rate_limit_hint'))}")
     print(f"  {T('confidence')}: {_q(c.get('confidence', '?'))}/100")
 
@@ -8326,15 +8348,17 @@ def _print_report6_tail(res):
     # fix440g G-067（v6）：同 _print_completeness——显式 None 亦映射为 "?"。
     _q = lambda v: "?" if v is None else v
     print(f"  {T('success_query')}: {_q(c.get('ok', '?'))}/{_q(c.get('total', '?'))} ({_q(c.get('pct', '?'))}%)")
-    if c.get("failed"):
+    _failed = _failed_display_names(c)
+    if _failed:
         # 04-01 / 04-08（v6）：同 _print_completeness。
-        print(f"  {T('failed_sources')}: {', '.join(_failed_display_names(c))}")
+        print(f"  {T('failed_sources')}: {', '.join(_failed)}")
     # O1（上一版）：v6 尾巴与 v4 _print_completeness 同口径，补 [无法核实] 脚注
     # （失败源不计入风险分，不代表干净）；被动 print_report6 与主动
     # 调用方共用此尾巴，一并受益，v4 不动。
     print(f"  {_c(C.dim, T('fail_note'))}")
-    if len(c.get("rate_limited") or []) >= 2:
+    if len(_source_names(c.get("rate_limited"))) >= 2:
         print(f"  {_c(C.dim, T('rate_limit_hint'))}")
+    print(f"  {T('confidence')}: {_q(c.get('confidence', '?'))}/100")
     print(f"  {_c(C.dim, T('v6_stream_note'))}")
     print()
     for _dl in T('disclaimer').split("\n"):
@@ -8453,15 +8477,16 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                 print(f"  {_pad('Scamalytics', _lw)}[{_risk_bar(_v)[0]}] {_v} {_c(C.dim, '(' + T('v6_op_est') + ')')}")
         else:
             print(f"  {_pad('Scamalytics', _lw)}[{_risk_bar(0)[0]}] {_c(C.dim, '—')}")
-        if pc.get("ok") and pc.get("risk") is not None:
-            _v = pc.get("risk")
+        _v = _opt_score(pc.get("risk")) if pc.get("ok") else None
+        if _v is not None:
             print(f"  {_pad('proxycheck', _lw)}[{_risk_bar(_v)[0]}] {_v}")
         else:
             print(f"  {_pad('proxycheck', _lw)}[{_risk_bar(0)[0]}] {_c(C.dim, '—')}")
         _iq6s = (s.get("ipquery") or {})
         if _iq6s.get("ok") and _iq6s.get("risk_score") is not None:
-            _v = _iq6s["risk_score"]
-            print(f"  {_pad('ipquery', _lw)}[{_risk_bar(_v)[0]}] {_v}")
+            _v = _opt_score(_iq6s["risk_score"])
+            _text = _c(C.dim, "—") if _v is None else _v
+            print(f"  {_pad('ipquery', _lw)}[{_risk_bar(_v)[0]}] {_text}")
         if sp.get("ok"):
             # fix440g G-066：listed 三分——True 命中、False 未命中、未知
             # （None/非布尔）印 "—"，不得把未知显示成绿色未命中。
@@ -8520,6 +8545,9 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                 _pl6, _pcol6 = T("purity_bad"), C.red
             _srows6.append((T("combined"), _comb6, _risk_bar(_comb6)[1]))
             _srows6.append((T("purity"), _pur6, _pl6))
+        else:
+            _srows6.append((T("combined"), None, ""))
+            _srows6.append((T("purity"), None, ""))
         _lw6 = _bar_label_width()
         for _n6, _v6, _e6 in _srows6:
             if _v6 is None:
