@@ -63,8 +63,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import weakref
 import zlib
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _CFTimeoutError
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
 import argparse
 import atexit
@@ -6806,6 +6807,203 @@ _CG_COLLECT_GRACE = 0.5  # G-G1/G-G4：回收时在途任务完成清理的宽�
 # 调用方等待上界为 4.5 秒。
 
 
+_COLLECT_SLICE = 0.25  # H-R5-KI01：采集轮询切片（秒）——主线程每片醒一次，
+# 跨线程 SIGINT（raise_signal）不再等到下个 future 完成才递送。
+
+
+def _short_err(e):
+    """L02b：异常文本安全截断——str(e) 本身可抛错，永不让它逃出采集层。"""
+    try:
+        _m = str(e) or "error"
+    except Exception:
+        _m = "error"
+    return _m[:80]
+
+
+class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
+    """H-R5-M04：worker 线程须为 daemon——否则单轮 CLI 在 run_passive 返回
+    后仍被挂起的 provider 线程拖住、进程不退出。ThreadPoolExecutor 无
+    daemon 开关；仅覆写 _adjust_thread_count（CPython 3.12 实测结构），
+    其余逻辑全部继承；内部结构不符时回落父类实现（非 daemon 线程）。
+    只设 daemon 不够：concurrent.futures 的 _python_exit（解释器退出
+    钩子）会 join _threads_queues 里的全部池线程（含 daemon），挂起
+    worker 照样拖住退出（实测：只设 daemon 仍在 45 秒超时内不退出）。
+    _threads_queues 在 CPython 3.12 仅 _python_exit 消费，故此处刻意
+    不注册——daemon 线程随解释器退出而死，不再被 join；shutdown()
+    仍走工作队列本身，不依赖该注册表。"""
+
+    def _adjust_thread_count(self):
+        try:
+            from concurrent.futures.thread import _worker
+            if self._idle_semaphore.acquire(timeout=0):
+                return
+
+            def weakref_cb(_, q=self._work_queue):
+                q.put(None)
+
+            num_threads = len(self._threads)
+            if num_threads < self._max_workers:
+                thread_name = '%s_%d' % (self._thread_name_prefix or self,
+                                         num_threads)
+                th = threading.Thread(
+                    name=thread_name, target=_worker,
+                    args=(weakref.ref(self, weakref_cb),
+                          self._work_queue,
+                          self._initializer,
+                          self._initargs))
+                th.daemon = True
+                th.start()
+                self._threads.add(th)
+                # 见类 docstring：不注册 _threads_queues，否则 _python_exit
+                # 会在解释器退出时 join 挂起的 daemon worker。
+        except Exception:
+            super()._adjust_thread_count()
+
+
+def _pool_starved(_ex):
+    """D-09：饿死探测——向共享池投一个空操作 future，1 秒内无 worker 空闲
+    即判池被上一轮挂起的任务占满。只认真实 ThreadPoolExecutor（桩执行器
+    无工作队列语义，跳过探测、按不饿死处理）。"""
+    if not isinstance(_ex, ThreadPoolExecutor):
+        return False
+    try:
+        _probe = _ex.submit(lambda: None)
+        try:
+            _probe.result(timeout=1.0)
+            return False
+        except _CFTimeoutError:
+            _probe.cancel()
+            return True
+    except Exception:
+        return False
+
+
+def _purge_cancelled(_ex):
+    """H-R5-M03：Future.cancel() 只改状态、不出队；把已取消的 _WorkItem
+    从共享池工作队列里摘掉，防多轮累积。队列私有（_work_queue），取不到
+    或结构不符时静默跳过；其余排队项原样放回（顺序近似保持）。"""
+    try:
+        q = getattr(_ex, "_work_queue", None)
+        if q is None:
+            return
+        _kept = []
+        try:
+            while True:
+                _kept.append(q.get_nowait())
+        except Exception:
+            pass
+        for _it in _kept:
+            try:
+                _fut = getattr(_it, "future", None)
+                if _fut is not None and _fut.cancelled():
+                    continue
+            except Exception:
+                pass
+            q.put(_it)
+    except Exception:
+        pass
+
+
+def _close_out_sources(_futs, sources):
+    """H-R5-M01/L02b：超时收尾——单次 result(timeout=0) 判定（Future 内部
+    状态锁下原子读），不用 done()/running() 两次读：已完成即取真实结果；
+    未完成时只认 cancel() 返回 True 才标 skipped（否则再读一次 result，
+    取到即取、仍未完成标 timeout）；done 的 future 抛真实异常时保留原错，
+    不得一律改写成 timeout。"""
+    for _f, _p in _futs.items():
+        if _p.key in sources:
+            continue
+        try:
+            _k2, _v2 = _f.result(timeout=0)
+        except _CFTimeoutError:
+            if _f.cancel():
+                sources[_p.key] = {"ok": False, "err": "skipped"}
+            else:
+                try:
+                    _k2, _v2 = _f.result(timeout=0)
+                except _CFTimeoutError:
+                    sources[_p.key] = {"ok": False, "err": "timeout"}
+                except CancelledError:
+                    sources[_p.key] = {"ok": False, "err": "skipped"}
+                except Exception as _e:
+                    sources[_p.key] = {"ok": False, "err": _short_err(_e)}
+                else:
+                    sources[_p.key] = _v2
+        except CancelledError:
+            sources[_p.key] = {"ok": False, "err": "skipped"}
+        except Exception as _e:
+            sources[_p.key] = {"ok": False, "err": _short_err(_e)}
+        else:
+            sources[_p.key] = _v2
+
+
+def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout):
+    """H-R5-KI01/L01/L02a：采集轮次——逐个提交（中途失败回滚已提交）、短切
+    片轮询 as_completed（主线程每 ≤0.25 秒醒一次，跨线程 SIGINT 不再等到
+    下个 future 完成才递送）、逐源隔离 result()。超时仍走 fix440 r5a-6
+    口径（超时处理不得取 _progress_lock）。"""
+    _futs = {}
+    try:
+        for _p in _submit:
+            _futs[_ex.submit(_query_one, _p)] = _p
+    except Exception:
+        for _f in _futs:
+            _f.cancel()
+        _purge_cancelled(_ex)
+        raise
+    try:
+        try:
+            _deadline = time.monotonic() + _collect_timeout
+            _done_all = False
+            while not _done_all:
+                if time.monotonic() >= _deadline:
+                    raise _CFTimeoutError()
+                _slice = min(_deadline - time.monotonic(), _COLLECT_SLICE)
+                _t0 = time.monotonic()
+                try:
+                    for _f in as_completed(_futs, timeout=_slice):
+                        try:
+                            _k, _v = _f.result()
+                        except CancelledError:
+                            raise KeyboardInterrupt
+                        except Exception as _e:
+                            sources[_futs[_f].key] = {
+                                "ok": False, "err": _short_err(_e)}
+                            continue
+                        sources[_k] = _v
+                    _done_all = True
+                except _CFTimeoutError:
+                    # 切片到时再轮询（KI 在此醒来递送）。瞬间即抛的
+                    # TimeoutError 不可能来自真实切片等待——等待本身被
+                    # 拒绝/桩化时才发生，按最终超时处理，不空转 30 秒。
+                    if time.monotonic() - _t0 < 0.05:
+                        raise
+                    continue
+        except _CFTimeoutError:
+            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
+            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
+            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
+            progress_closed[0] = True
+            _timed_out[0] = True
+            # fix440g G-019/G-022：超时后不再换池——旧 r5a-7 换池让每轮超时的
+            # 运行中 worker 各占一个旧池、无上限跨轮累积。改为复用单池：
+            # 滞留 worker 总数恒 ≤ max_workers，排队 future 由收尾循环
+            # cancel（永不启动）；残留风险只剩饿死（见 D-09 降级采集）。
+        except KeyboardInterrupt:
+            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
+            # 后重新抛出（finally 复位进度状态）。短切片轮询保证中断在
+            # 下个切片（≤0.25 秒）内递送，worker 尚忙时取消即生效。
+            for _f in _futs:
+                _f.cancel()
+            raise
+        _close_out_sources(_futs, sources)
+    finally:
+        # r5a-6：同上，无锁赋值。
+        progress_closed[0] = True
+        _purge_cancelled(_ex)
+
+
 def _fetch_coordgeo(latitude, longitude, deadline=None):
     """Nominatim 逆地理单次查询（OPT-4：供 run_passive/run_passive6 提前
     提交到共享池、与评分并行，评分后回收）。失败返 None，永不抛错——
@@ -6873,7 +7071,9 @@ def _failed_display_names(c):
     """04-01：失败列表展示名——限流的源加语言无关的 \" (429)\" 后缀，与
     连接/解析失败区分；c 无 rate_limited 键（旧 JSON）时原样返回。"""
     _rl = set(_source_names(c.get("rate_limited")))
-    return [f"{n} (429)" if n in _rl else n
+    _sk = set(_source_names(c.get("skipped")))
+    return [f"{n} (429)" if n in _rl else
+            (f"{n} (skipped)" if n in _sk else n)
             for n in _source_names(c.get("failed"))]
 
 
@@ -6890,13 +7090,21 @@ def run_passive(ip, json_mode=False):
         try:
             res = p.check(ip_s)
         except Exception as e:
-            res = {"ok": False, "err": str(e)[:80]}
+            res = {"ok": False, "err": _short_err(e)}
+        # H-R5-M02：进度渲染不得阻塞结果交付——JSON 模式根本不渲染，
+        # 不取锁；非 JSON 模式限时取锁（0.5 秒），取不到即跳过渲染
+        # （计数滞后是外观问题），结果照常返回。
+        if json_mode:
+            return p.key, res
         try:
-            with _progress_lock:
-                done_cnt[0] += 1
-                if not progress_closed[0]:
-                    _render_progress_locked(done_cnt[0], total_p, p.name,
-                                            json_mode=json_mode)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    done_cnt[0] += 1
+                    if not progress_closed[0]:
+                        _render_progress_locked(done_cnt[0], total_p, p.name,
+                                                json_mode=json_mode)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
         return p.key, res
@@ -6905,69 +7113,30 @@ def run_passive(ip, json_mode=False):
     if _V4_POOL is None:
         with _POOL_LOCK:
             if _V4_POOL is None:
-                _V4_POOL = ThreadPoolExecutor(max_workers=14)
+                _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
     _ex = _V4_POOL
-    try:
-        _futs = {_ex.submit(_query_one, p): p for p in avail_providers}
-        try:
-            for _f in as_completed(_futs, timeout=30):
-                _k, _v = _f.result()
-                sources[_k] = _v
-        except _CFTimeoutError:
-            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
-            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
-            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
-            progress_closed[0] = True
-            _timed_out[0] = True
-            # fix440g G-019：超时后不再换池——旧 r5a-7 换池让每轮超时的
-            # 运行中 worker 各占一个旧池、无上限跨轮累积（shutdown
-            # (wait=False) 只取消排队任务，不停运行中任务）。改为复用
-            # 单池：滞留 worker 总数恒 ≤ max_workers（14），排队 future
-            # 由下方循环 cancel（永不启动）；coordgeo 仍提交在同一 _ex
-            # 上。残留风险：若全部 worker 同时被挂起的 provider 占满，
-            # 后续轮次的快源须等 worker 释放才执行；但排队中从未启动的
-            # 源在下方收尾循环标 skipped、不误标 timeout（g05a case 7），
-            # 误标本身已消除。彻底根治须 provider 侧可取消/超时，此处
-            # 不展开。正常完成时不动池。
-        except KeyboardInterrupt:
-            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
-            # 后重新抛出（finally 复位进度状态）。
-            for _f in _futs:
-                _f.cancel()
-            raise
-        for _f, _p in _futs.items():
-            if _p.key not in sources:
-                # fix440-merge：超时收尾须分三态，不得一律标 timeout——
-                # (1) 已完成但 as_completed 超时前未来得及取回：取真实结果；
-                # (2) 从未启动（池被上一轮挂起的 worker 占满、排队中）：
-                # 标 skipped 而非 timeout（g05a case 7：从未执行的源不得
-                # 误标 timeout），cancel 后永不启动；(3) 运行中未完成：
-                # 仍标 timeout。单池复用（G-019/G-022）的残留风险只剩
-                # 快源须等 worker 释放才执行，误标本身已消除。
-                if _f.done() and not _f.cancelled():
-                    try:
-                        _k2, _v2 = _f.result()
-                        sources[_p.key] = _v2
-                        continue
-                    except Exception:
-                        sources[_p.key] = {"ok": False, "err": "timeout"}
-                        continue
-                if not _f.running():
-                    sources[_p.key] = {"ok": False, "err": "skipped"}
-                else:
-                    sources[_p.key] = {"ok": False, "err": "timeout"}
-                _f.cancel()
-    finally:
-        # r5a-6：同上，无锁赋值。
-        progress_closed[0] = True
-        # 共享池平时不 shutdown（复用方持有）；超时换池见上 r5a-7。
+    # D-09：饿死探测——先投一个空操作 future，1 秒内无 worker 空闲即判
+    # 池被上一轮挂起的任务占满；本轮窗口缩为 10 秒（不空等 30 秒），
+    # 下轮探测重判（无须跨轮标志）。不设 core-only 过滤：h05 Test B
+    # 要求饿死刚缓解时非核心快源仍能跑（worker 释放即执行）；只缩窗
+    # 口已能把 f06 R2 的 30 秒空等降到约 11 秒，且不丢可完成的源。
+    _starved = _pool_starved(_ex)
+    _collect_timeout = 10 if _starved else 30
+    _submit = avail_providers
+    total_p = len(_submit)
+    _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout)
 
     # fix440g G-018：超时后清行不得再取 _progress_lock——卡住的进度渲染
     # 可能正持有它（见上），取锁即把报告卡住；超时轮次直接不清行
     # （残留进度行仅为 cosmetic），未超时时仍按旧口径持锁清行。
+    # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
-        with _progress_lock:
-            print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        try:
+            with _progress_lock:
+                print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        except Exception:
+            pass
 
     # OPT-4：画像只读 sources（score_* 亦只读、不写 sources），故 _prof
     # 可前移到评分之前；逆地理随即提交到共享池，与评分/完整度/verdict
@@ -6996,6 +7165,11 @@ def run_passive(ip, json_mode=False):
     rate_limited = [p.name for p in avail_providers
                     if not sources.get(p.key, {}).get("ok")
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
+    # D-09：从未启动即记 skipped 的源，供文本报告区分展示（与 429 后缀
+    # 同机制）；JSON 侧为新增键，旧消费方忽略即可。
+    skipped = [p.name for p in avail_providers
+               if not sources.get(p.key, {}).get("ok")
+               and sources.get(p.key, {}).get("err") == "skipped"]
     completeness = int(ok_count / total * 100) if total else 0
 
     # 核心情报源权重: (ipwhois 或 ipinfo), scamalytics, proxycheck, ripestat
@@ -7046,6 +7220,7 @@ def run_passive(ip, json_mode=False):
             "total": total,
             "failed": failed,
             "rate_limited": rate_limited,
+            "skipped": skipped,
             "confidence": confidence,
         },
         "verdict": verdict,
@@ -8247,13 +8422,21 @@ def run_passive6(ip, json_mode=False):
         try:
             res = p.check(ip_s)
         except Exception as e:
-            res = {"ok": False, "err": str(e)[:80]}
+            res = {"ok": False, "err": _short_err(e)}
+        # H-R5-M02：进度渲染不得阻塞结果交付——JSON 模式根本不渲染，
+        # 不取锁；非 JSON 模式限时取锁（0.5 秒），取不到即跳过渲染
+        # （计数滞后是外观问题），结果照常返回。
+        if json_mode:
+            return p.key, res
         try:
-            with _progress_lock:
-                done_cnt[0] += 1
-                if not progress_closed[0]:
-                    _render_progress_locked(done_cnt[0], total_p, p.name,
-                                            json_mode=json_mode)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    done_cnt[0] += 1
+                    if not progress_closed[0]:
+                        _render_progress_locked(done_cnt[0], total_p, p.name,
+                                                json_mode=json_mode)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
         return p.key, res
@@ -8262,62 +8445,25 @@ def run_passive6(ip, json_mode=False):
     if _V6_POOL is None:
         with _POOL_LOCK:
             if _V6_POOL is None:
-                _V6_POOL = ThreadPoolExecutor(max_workers=10)
+                _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
     _ex = _V6_POOL
-    try:
-        _futs = {_ex.submit(_query_one, p): p for p in avail}
-        try:
-            for _f in as_completed(_futs, timeout=30):
-                _k, _v = _f.result()
-                sources[_k] = _v
-        except _CFTimeoutError:
-            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
-            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
-            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
-            progress_closed[0] = True
-            _timed_out[0] = True
-            # fix440g G-022：与 run_passive 的 G-019 同根——超时后不再换池，
-            # 改为复用单池（滞留 worker 总数恒 ≤ max_workers（10），排队
-            # future 由下方循环 cancel）；旧换池每轮留 10 个运行中线程，
-            # 三轮即 30 个。残留风险同 v4（见 run_passive 注释）。
-        except KeyboardInterrupt:
-            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
-            # 后重新抛出（finally 复位进度状态）。
-            for _f in _futs:
-                _f.cancel()
-            raise
-        for _f, _p in _futs.items():
-            if _p.key not in sources:
-                # fix440-merge：超时收尾须分三态，不得一律标 timeout——
-                # (1) 已完成但 as_completed 超时前未来得及取回：取真实结果；
-                # (2) 从未启动（池被上一轮挂起的 worker 占满、排队中）：
-                # 标 skipped 而非 timeout（g05a case 7：从未执行的源不得
-                # 误标 timeout），cancel 后永不启动；(3) 运行中未完成：
-                # 仍标 timeout。单池复用（G-019/G-022）的残留风险只剩
-                # 快源须等 worker 释放才执行，误标本身已消除。
-                if _f.done() and not _f.cancelled():
-                    try:
-                        _k2, _v2 = _f.result()
-                        sources[_p.key] = _v2
-                        continue
-                    except Exception:
-                        sources[_p.key] = {"ok": False, "err": "timeout"}
-                        continue
-                if not _f.running():
-                    sources[_p.key] = {"ok": False, "err": "skipped"}
-                else:
-                    sources[_p.key] = {"ok": False, "err": "timeout"}
-                _f.cancel()
-    finally:
-        # r5a-6：同上，无锁赋值。
-        progress_closed[0] = True
-        # 共享池平时不 shutdown（复用方持有）；超时换池见上 r5a-7。
+    # D-09（v6 同口径）：饿死探测＋10 秒窗口（不设 core-only 过滤，见 v4 注释）。
+    _starved = _pool_starved(_ex)
+    _collect_timeout = 10 if _starved else 30
+    _submit = avail
+    total_p = len(_submit)
+    _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout)
 
     # fix440g G-018（v6 同口径）：超时后清行不得再取 _progress_lock，
     # 超时轮次直接不清行，未超时时仍按旧口径持锁清行。
+    # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
-        with _progress_lock:
-            print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        try:
+            with _progress_lock:
+                print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        except Exception:
+            pass
 
     total = len(avail)
     ok_count = sum(1 for p in avail if sources.get(p.key, {}).get("ok"))
@@ -8326,6 +8472,10 @@ def run_passive6(ip, json_mode=False):
     rate_limited = [p.name for p in avail
                     if not sources.get(p.key, {}).get("ok")
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
+    # D-09（v6）：同 run_passive，从未启动即记 skipped 的源。
+    skipped = [p.name for p in avail
+               if not sources.get(p.key, {}).get("ok")
+               and sources.get(p.key, {}).get("err") == "skipped"]
     completeness = int(ok_count / total * 100) if total else 0
 
     _prof = _build_unified_profile(sources, ip=ip_s)
@@ -8390,6 +8540,7 @@ def run_passive6(ip, json_mode=False):
             "total": total,
             "failed": failed,
             "rate_limited": rate_limited,
+            "skipped": skipped,
             "confidence": _confidence6,
         },
         "verdict": _verdict6,
