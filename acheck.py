@@ -20573,6 +20573,26 @@ def _pick_writable_dir(cands=None, require_lock=False):
     return None
 
 
+# fix441 G-R7-14：data_dir() 验证时已完整加载过一次的 GeoDB，供
+# OfflineGeo.snapshot() 复用（同一文件、同一指纹才复用；指纹变化即
+# 重载）。只保留最新一项；取用即弹出，不长期持有。普通 CLI 启动因此
+# 只加载一次，不再是验证一遍、快照又一遍。
+_GEO_VALIDATED = {}
+
+
+def _geo_validated_publish(path, entry):
+    _GEO_VALIDATED.clear()
+    _GEO_VALIDATED[os.fspath(path)] = entry
+
+
+def _geo_validated_take(path, sig):
+    _entry = _GEO_VALIDATED.get(os.fspath(path))
+    if _entry is None or _entry[0] != sig:
+        return None
+    del _GEO_VALIDATED[os.fspath(path)]
+    return _entry[1]
+
+
 def data_dir():
     """数据文件目录：XDG_CACHE_HOME > ~/.cache/acheck/geo；均不可写时用
     脚本同目录（若可写）否则用户隔离的 tempfile 目录。绝不抛错（返 None
@@ -20585,14 +20605,16 @@ def data_dir():
     # GPT-B H-R2-L01（重启）：可加载候选中先选新鲜的；全过期才按优先
     # 序取第一个（避免重启后又只认过期只读库、不用次选的新库）。
     _first_loadable = None
+    _validated = {}  # path -> (fingerprint, GeoDB)，只发布返回目录那一项
     for d in cands:
         try:
             p = os.path.join(d, "geo-v1.bin.gz")
             if os.path.isfile(p) and os.access(p, os.R_OK):
                 try:
-                    GeoDB(p)
+                    _db = GeoDB(p)
                 except Exception:
                     continue  # 损坏文件：跳过，继续扫下一候选
+                _validated[p] = (_file_fingerprint(p), _db)
                 if _first_loadable is None:
                     _first_loadable = d
                 try:
@@ -20601,10 +20623,14 @@ def data_dir():
                 except OSError:
                     _fresh = False
                 if _fresh:
+                    _geo_validated_publish(p, _validated[p])
                     return d
         except Exception:
             continue
     if _first_loadable is not None:
+        _p = os.path.join(_first_loadable, "geo-v1.bin.gz")
+        if _p in _validated:
+            _geo_validated_publish(_p, _validated[_p])
         return _first_loadable
     return _pick_writable_dir(cands)
 
@@ -21002,8 +21028,16 @@ class OfflineGeo(object):
                 if not self._load_tried or _sig != self._snap_sig:
                     try:
                         if os.path.exists(self.path):
-                            self.db = GeoDB(self.path)
-                            self._load_failed = False
+                            # fix441 G-R7-14：data_dir() 验证时已加载过
+                            # 同一文件同一指纹的 GeoDB，直接复用，不再
+                            # 同步构造第二遍；指纹对不上即正常重载。
+                            _reuse = _geo_validated_take(self.path, _sig)
+                            if _reuse is not None:
+                                self.db = _reuse
+                                self._load_failed = False
+                            else:
+                                self.db = GeoDB(self.path)
+                                self._load_failed = False
                         else:
                             self.db = None
                     except Exception:
