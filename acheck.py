@@ -45,6 +45,8 @@ import math
 import os
 import platform
 import random
+import secrets
+from string import Formatter
 import re
 import shlex
 import shutil
@@ -1395,21 +1397,64 @@ STR = {
 }
 
 
+_T_WARNED_KEYS = set()
+_T_WARN_LOCK = threading.Lock()
+_T_FORMATTER = Formatter()
+_T_BAD_FIELD = "<?>"
+
+
 def T(key, **kwargs):
-    s = STR.get(LANG, STR["en"]).get(key, STR["en"].get(key, key))
-    if kwargs:
+    en = STR["en"]
+    en_s = en.get(key)
+    s = STR.get(LANG, en).get(key, en_s)
+    if s is None:
+        return key
+    if not kwargs:
+        return s
+
+    try:
+        return s.format(**kwargs)
+    except Exception:
+        pass
+
+    with _T_WARN_LOCK:
+        warn = key not in _T_WARNED_KEYS
+        if warn:
+            _T_WARNED_KEYS.add(key)
+    if warn:
         try:
-            s = s.format(**kwargs)
+            print(f"[i18n] T({key!r}) format failed, using fallback",
+                  file=sys.stderr)
         except Exception:
-            # fix440g G-042：告警输出本身不得打断模板回退（stderr 已关闭
-            # 时 print 抛 ValueError，执行不到 return s）。
+            pass  # 保留 G-042：告警失败不能打断回退。
+
+    if en_s is not None and en_s != s:
+        try:
+            return en_s.format(**kwargs)
+        except Exception:
+            pass
+
+    # 两个完整模板都不能用：保留本语字面文本和可格式化字段。
+    parts = []
+    try:
+        for literal, field, spec, conv in _T_FORMATTER.parse(s):
+            parts.append(literal)
+            if field is None:
+                continue
+            token = "{" + field
+            if conv is not None:
+                token += "!" + conv
+            if spec:
+                token += ":" + spec
+            token += "}"
             try:
-                print(f"[i18n] T({key!r}) format failed, returning template",
-                      file=sys.stderr)
+                parts.append(token.format(**kwargs))
             except Exception:
-                pass
-            return s
-    return s
+                parts.append(_T_BAD_FIELD)
+    except ValueError:
+        # 模板本身花括号不配对等，不能可靠区分字面量和字段。
+        return _T_BAD_FIELD
+    return "".join(parts)
 
 
 def _L(zh, en, ja, ru, fa, zhtw=None):
@@ -1455,23 +1500,28 @@ class C:
 
 
 def _ru_plural(n, one, few, many):
-    """俄语数量屈折：1 → one；2–4 → few；其余 → many（含 11–14 例外）；小数一律属格单数（1.5 года、5.5 года）。非有限值（NaN/±inf）与超大数（float 转换溢出）落入 fallback，返 many，不抛错。"""
+    """按绝对数值选俄语数量词形；小数返 few，非有限值或转换溢出返 many。"""
     try:
         v = float(n)
     except (TypeError, ValueError, OverflowError):
         return many
     if not math.isfinite(v):
         return many
-    i = int(v)
-    if i % 10 == 1 and i % 100 != 11:
-        form = one
-    elif i % 10 in (2, 3, 4) and i % 100 not in (12, 13, 14):
-        form = few
+
+    if isinstance(n, int):
+        # 已通过原有 float 有限性门槛，但不使用舍入后的末位。
+        i = abs(int(n))
     else:
-        form = many
-    if v != i:
-        form = few
-    return form
+        v = abs(v)
+        if not v.is_integer():
+            return few
+        i = int(v)
+
+    if i % 10 == 1 and i % 100 != 11:
+        return one
+    if i % 10 in (2, 3, 4) and i % 100 not in (12, 13, 14):
+        return few
+    return many
 
 
 def _use_color():
@@ -1482,11 +1532,23 @@ def _use_color():
     return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
 
 
+_BIDI_CTRL = frozenset(
+    "".join(chr(c) for c in
+            list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)) + [0x061C]))
+
+# 源文本清洗：完整 CSI，参数 0x30–0x3f，中间字节 0x20–0x2f。
+_STRIP_CSI_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
+
+
 def _strip_cc(s):
-    """剥离控制字符 (Cc 类，含 ESC/换行/DEL) 与完整 CSI 转义序列，
-    防源端文本注入终端转义或伪造行（只剥 ESC 会残留 "[2J" 字面噪音）。"""
-    s = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", str(s))
-    return "".join(ch for ch in s if unicodedata.category(ch) != "Cc")
+    """从源文本剥离完整 CSI、Cc 和双向控制符子集（U+202A–U+202E、
+    U+2066–U+2069、U+061C）；保留 ZWNJ/ZWJ 与 LRM/RLM（后者为合法方向
+    标记，不得随攻击向量一并剥离）。"""
+    s = _STRIP_CSI_RE.sub("", str(s))
+    return "".join(
+        ch for ch in s
+        if unicodedata.category(ch) != "Cc" and ch not in _BIDI_CTRL
+    )
 
 
 def _clean_str(v):
@@ -1509,9 +1571,15 @@ def _strict_bool(v):
 def _clamp_score(v):
     """风险分清洗 (R4-H-04)：有限数值钳制到 [0, 100]（整值返 int）；
     非数值/非有限数（NaN/Inf/字符串）返 None（未知）。
+    bool 一律拒收（True 不得当成 1 分）；整数先钳制再返回，不经 float
+    （与 _factor_rows 内 _num 的 G-023 同口径，超大整数不抛 OverflowError）。
     字符串一律拒收（含可解析的数字串，如 "85"）：调用点只传数值/None
     （ipquery risk_score 为 JSON 数值；_risk_bar 只传 round()/int() 结果），
     无一处依赖数字串解析；宽松解析会把上游类型异常静默当分值。"""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return max(0, min(100, v))
     if isinstance(v, (str, bytes)):
         return None
     try:
@@ -1527,23 +1595,24 @@ def _clamp_score(v):
 def _coerce_score(v):
     """L7/L8：打印层分值清洗——仅接受有限数值（bool 除外）；缺失/None/
     字符串等非数值一律返 None（未知，印 "—"），不得把未知印成 0 或把
-    字符串原样印成数字（与 _clamp_score 拒收数字串的口径一致）。"""
+    字符串原样印成数字（与 _clamp_score 拒收数字串的口径一致）。
+    越界值钳制到 [0, 100]（int 与 float 分支同口径，与 _clamp_score 一致）。"""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
     # fix440g G-039：整数不经浮点有限性检查（10**309 转 double 抛
     # OverflowError）；只有 float 才查 math.isfinite。
     if isinstance(v, int):
-        return v
+        return max(0, min(100, v))
     if not math.isfinite(v):
         return None
-    return v
+    return max(0.0, min(100.0, v))
 
 
 def _opt_score(v):
     """fix440g G-021：归一化的可选分数——行显示、算术与脚注判断共用此
-    一口径：有限数值返原值，缺失/None/字符串/bool/非有限返 None（未知），
-    超大整数（如 10**400，math.isfinite 会抛 OverflowError）亦返 None
-    而不抛错，保证手造/残缺 res 永远打得出完整报告。"""
+    一口径：有限数值钳制到 [0, 100] 后返原值（越界/超大整数亦钳制到界内，
+    而非返 None），缺失/None/字符串/bool/非有限返 None（未知），
+    保证手造/残缺 res 永远打得出完整报告。"""
     try:
         return _coerce_score(v)
     except Exception:
@@ -1553,7 +1622,10 @@ def _opt_score(v):
 def _clean_coord(v, lo, hi):
     """经纬度清洗 (H-10)：仅接受有限 float 且在范围内；非法（NaN/Infinity/
     1e309→inf、越界、"Sign up to access" 等非数值串）一律置 None。
-    float('nan')/float('inf') 本身不抛错，故须 math.isfinite 显式拦截。"""
+    float('nan')/float('inf') 本身不抛错，故须 math.isfinite 显式拦截。
+    bool 一律拒收（True 不得当成坐标 1.0，与 _coerce_score 同口径）。"""
+    if isinstance(v, bool):
+        return None
     try:
         f = float(v)
     except (TypeError, ValueError, OverflowError):
@@ -1659,9 +1731,14 @@ def _is_zero_width(ch):
     return bool(unicodedata.combining(ch)) or unicodedata.category(ch) in ("Mn", "Me", "Cf")
 
 
+# 宽度：与截断扫描一样，ESC [ 至第一个 final，不校验中间内容。
+# 此行采用“无 final 则不识别为一个 CSI”的 EOF 分支。
+_WIDTH_CSI_RE = re.compile(r"\x1b\[[^@-~]*[@-~]")
+
+
 def _disp_width(s):
-    """精确计算终端可见字符显示列宽 (兼容中日韩双宽与俄语/波斯语单宽字符)。"""
-    clean = re.sub(r"\033\[[0-9;]*m", "", str(s))
+    """按截断器的 CSI 口径计算显示列宽。"""
+    clean = _WIDTH_CSI_RE.sub("", str(s))
     w = 0
     for ch in clean:
         if _is_zero_width(ch):
@@ -1795,7 +1872,10 @@ UA_BROWSER = (
 UA_TOOL = "A-Check/" + VERSION + " (+https://github.com/alariclin/A-Check)"
 DL_CAP_BYTES = 200 * 1024 * 1024  # 测速单节点下载上限 (达量即停, 防高带宽节点烧流量)
 
-_cache = {}
+_CACHE_TTL = 300
+_CACHE_MAX_ENTRIES = 256
+
+_cache = {}  # key -> (expires_at, data)，按写入顺序（FIFO 逐出）
 _cache_lock = threading.Lock()
 _inflight = {}
 _inflight_lock = threading.Lock()
@@ -2065,17 +2145,29 @@ def http_get(url, headers=None, timeout=10, retries=2, use_cache=True,
     #（取体时默认 1 MiB）与显式 cap 各占独立键，互不串扰。
     key = (url, tuple(sorted(h.items())), cap)
     with _cache_lock:
-        if key in _cache:
-            return True, _cache[key]
+        _ent = _cache.get(key)
+        if _ent is not None:
+            if time.monotonic() < _ent[0]:
+                return True, _ent[1]
+            del _cache[key]
     lk = _per_key_lock(key)
     with lk:
         with _cache_lock:
-            if key in _cache:
-                return True, _cache[key]
+            _ent = _cache.get(key)
+            if _ent is not None:
+                if time.monotonic() < _ent[0]:
+                    return True, _ent[1]
+                del _cache[key]
         ok, data = _http_fetch_uncached(url, h, timeout, retries, cap=cap)
         if ok:
             with _cache_lock:
-                _cache[key] = data
+                _now = time.monotonic()
+                while _cache:
+                    _oldest = next(iter(_cache))
+                    if _cache[_oldest][0] > _now and len(_cache) < _CACHE_MAX_ENTRIES:
+                        break
+                    del _cache[_oldest]
+                _cache[key] = (_now + _CACHE_TTL, data)
         return ok, data
 
 
@@ -2220,10 +2312,22 @@ def parse_any_ip(s):
     return ip, 4
 
 def _parse_asn(val):
-    if val is None:
+    if isinstance(val, bool):
         return None
-    m = re.search(r"(\d+)", str(val))
-    return int(m.group(1)) if m else None
+    if isinstance(val, int):
+        n = val
+    elif isinstance(val, float):
+        if not (0 <= val <= 0xFFFFFFFF and val.is_integer()):
+            return None
+        return int(val)
+    elif isinstance(val, str):
+        m = re.fullmatch(r"(?:[Aa][Ss][ \t]*)?([0-9]{1,10})", val.strip())
+        if m is None:
+            return None
+        n = int(m.group(1))
+    else:
+        return None
+    return n if 0 <= n <= 0xFFFFFFFF else None
 
 
 def now_iso():
@@ -2583,7 +2687,7 @@ def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames
         # 问题段 QNAME 根终止符偏移：压缩 Null MX 指针的合法目标之一
         #（另一类为各答案 RR 属主的终止符，见 _name_terms；B-3-5）。
         _qname_term = 12 + len(_encode_dns_name(domain_q)) - 1
-        tid = random.randint(1, 65534)
+        tid = secrets.randbelow(65534) + 1
         header = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
         question = _encode_dns_name(domain_q) + struct.pack(">HH", qtype, 1)
         pkt = header + question
@@ -19099,9 +19203,11 @@ def parse_dbip_asn(raw_gz_bytes):
         if len(row) < 3:
             continue
         a, b = row[0], row[1]
-        try:
-            n = int(row[2])
-        except ValueError:
+        s = row[2].strip()
+        if not (1 <= len(s) <= 10 and s.isascii() and s.isdecimal()):
+            continue
+        n = int(s)
+        if n > 0xFFFFFFFF:
             continue
         if "." in a:
             v4.append((_ipv4int(a), _ipv4int(b), n))
