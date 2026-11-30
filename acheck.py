@@ -2229,10 +2229,22 @@ def parse_any_ip(s):
     return ip, 4
 
 def _parse_asn(val):
-    if val is None:
+    if isinstance(val, bool):
         return None
-    m = re.search(r"(\d+)", str(val))
-    return int(m.group(1)) if m else None
+    if isinstance(val, int):
+        n = val
+    elif isinstance(val, float):
+        if not (0 <= val <= 0xFFFFFFFF and val.is_integer()):
+            return None
+        return int(val)
+    elif isinstance(val, str):
+        m = re.fullmatch(r"(?:[Aa][Ss][ \t]*)?([0-9]{1,10})", val.strip())
+        if m is None:
+            return None
+        n = int(m.group(1))
+    else:
+        return None
+    return n if 0 <= n <= 0xFFFFFFFF else None
 
 
 def now_iso():
@@ -19084,9 +19096,11 @@ def parse_dbip_asn(raw_gz_bytes):
         if len(row) < 3:
             continue
         a, b = row[0], row[1]
-        try:
-            n = int(row[2])
-        except ValueError:
+        s = row[2].strip()
+        if not (1 <= len(s) <= 10 and s.isascii() and s.isdecimal()):
+            continue
+        n = int(s)
+        if n > 0xFFFFFFFF:
             continue
         if "." in a:
             v4.append((_ipv4int(a), _ipv4int(b), n))
