@@ -7834,7 +7834,11 @@ def _print_streaming_inference(res):
                    if isinstance(_s, dict) and _s.get("ok"))
     # B-8-3: 按注释口径, 三类门查的须是可用证据而非源级 ok——代理/VPN 门
     # 须至少一源投出真实布尔票 (字段缺失/非布尔皆为弃权, 不是证据)；欺诈门
-    # 须 scamalytics 给出 fraud_score (ok 但分数缺失即无欺诈证据)。
+    # 须 scamalytics 给出可解析的 fraud_score (ok 但分数缺失/不可解析
+    # 即无欺诈证据)。
+    # fix441 G-R4-5：与风险共用清洗值 sc_score——原先置信门查原值存在
+    # 性，fraud_score="abc"（清洗为 None、不构成风险）仍解锁高置信。
+    _fraud_ok = sc_score is not None
     _proxy_vote_ok = any(
         isinstance(_s, dict) and _s.get("ok")
         and (_strict_bool(_s.get("proxy")) is not None
@@ -7844,8 +7848,6 @@ def _print_streaming_inference(res):
         # 它是唯一真实票时也不得因此把 high 置信判为不可达。
         isinstance(xv, dict) and xv.get("ok")
         and _strict_bool(xv.get("listed")) is not None)
-    _fraud_ok = bool(isinstance(sc, dict) and sc.get("ok")
-                     and sc.get("fraud_score") is not None)
     _threat_ok = any(isinstance(_s, dict) and _s.get("ok")
                      for _s in (fe, et, sp, sh, sf))
 
