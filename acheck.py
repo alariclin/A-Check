@@ -135,6 +135,8 @@ STR = {
         "sec_signals6": "信誉信号 (逐源)",
         "v6_score_note": "※ IPv6 评分与 IPv4 同公式, 仅计入支持 IPv6 的数据源 (威胁/声誉数据较少), 为前缀/运营商级估计",
         "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MB, 整段最多约 {max} MB 流量",
+        "speed_budget_note": "※ 本段测速总预算 {cap} MB：达到预算后剩余节点只测延迟，不再下载",
+        "speed_budget_hit": "※ 已达本段测速总预算，后续节点仅测延迟",
         "current_egress6": "当前出口 IPv6",
         "sec_ipv6": "IPv6 双栈检测",
         "v6_leak_warn": "⚠ IPv6 泄漏风险：IPv4 出口为 AS{a4}，IPv6 出口为 AS{a6}，不在同一网络——IPv6 流量很可能未经过代理/VPN，正直连暴露",
@@ -359,6 +361,8 @@ STR = {
         "sec_signals6": "Reputation Signals (per source)",
         "v6_score_note": "※ IPv6 scores use the IPv4 formula with IPv6-capable sources only (less threat/reputation data); prefix/operator-level estimates",
         "speed_max_note": "※ {n} nodes in this section, 200 MB download cap each, up to ~{max} MB total traffic",
+        "speed_budget_note": "※ Total download budget for this section: {cap} MB; once reached, remaining nodes measure latency only",
+        "speed_budget_hit": "※ Total download budget reached; remaining nodes measured latency only",
         "v6_prefix_note": "IPv6 data is prefix/operator-level; this tool has no per-address reputation data",
         "v6_op_est": "operator-level estimate",
         "v6_listed": "Listed",
@@ -573,6 +577,8 @@ STR = {
         "sec_signals6": "信譽信號 (逐源)",
         "v6_score_note": "※ IPv6 評分與 IPv4 同公式, 僅計入支援 IPv6 的資料源 (威脅/聲譽資料較少), 為前綴/營運商級估計",
         "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MB, 整段最多約 {max} MB 流量",
+        "speed_budget_note": "※ 本段測速總預算 {cap} MB：達到預算後剩餘節點只測延遲，不再下載",
+        "speed_budget_hit": "※ 已達本段測速總預算，後續節點僅測延遲",
         "v6_prefix_note": "IPv6 為前綴/營運商粒度資料，無單一位址的信譽紀錄",
         "v6_op_est": "營運商級估計",
         "v6_listed": "已命中名單",
@@ -787,6 +793,8 @@ STR = {
         "sec_signals6": "レピュテーション信号（ソース別）",
         "v6_score_note": "※ IPv6 スコアは IPv4 と同じ式で、IPv6 対応ソースのみから算出 (脅威/評判データは少なめ)。プレフィックス/事業者レベルの推定です",
         "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MB、全体で最大約 {max} MB",
+        "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
+        "speed_budget_hit": "※ 総ダウンロード予算に達しました；残りのノードは遅延のみ測定しました",
         "v6_prefix_note": "IPv6データはプレフィックス/事業者粒度で、アドレス単位の評価記録はありません",
         "v6_op_est": "事業者レベルの推定",
         "v6_listed": "リスト掲載あり",
@@ -1001,6 +1009,8 @@ STR = {
         "sec_signals6": "Сигналы репутации (по источникам)",
         "v6_score_note": "※ Оценка IPv6 — по формуле IPv4, но только по источникам с поддержкой IPv6 (меньше данных угроз/репутации); уровень префикса/оператора",
         "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МБ на узел, всего до ~{max} МБ трафика",
+        "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МБ; после его исчерпания у остальных узлов измеряется только задержка",
+        "speed_budget_hit": "※ Общий бюджет загрузки исчерпан; у остальных узлов измерена только задержка",
         "v6_prefix_note": "Данные IPv6 — на уровне префикса/оператора; у инструмента нет данных о репутации отдельных адресов",
         "v6_op_est": "оценка на уровне оператора",
         "v6_listed": "В списке",
@@ -1215,6 +1225,8 @@ STR = {
         "sec_signals6": "سیگنال‌های اعتبار (به تفکیک منبع)",
         "v6_score_note": "※ امتیاز IPv6 با همان فرمول IPv4 اما فقط از منابع دارای پشتیبانی IPv6 محاسبه می‌شود (داده تهدید/اعتبار کمتر)؛ برآورد سطح پیشوند/اپراتور است",
         "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مگابایت، در مجموع حداکثر حدود {max} مگابایت",
+        "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مگابایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
+        "speed_budget_hit": "※ بودجه کل دانلود به پایان رسید؛ گره‌های باقی‌مانده فقط از نظر تأخیر سنجیده شدند",
         "v6_prefix_note": "داده‌های IPv6 در سطح پیشوند/اپراتور است؛ این ابزار داده سابقه اعتبار برای تک‌آدرس ندارد",
         "v6_op_est": "برآورد سطح اپراتور",
         "v6_listed": "در فهرست هست",
@@ -1871,6 +1883,8 @@ UA_BROWSER = (
 # 测速下载专用 UA: 部分测速站 (如 Hetzner) 按 UA 过滤, 浏览器 UA 会被直接断开
 UA_TOOL = "A-Check/" + VERSION + " (+https://github.com/alariclin/A-Check)"
 DL_CAP_BYTES = 200 * 1024 * 1024  # 测速单节点下载上限 (达量即停, 防高带宽节点烧流量)
+# fix441 E-12：测速全程总预算（每段 1 GiB），触顶后剩余节点只测延迟。
+_SPEED_RUN_CAP_BYTES = 1024 * 1024 * 1024
 
 _CACHE_TTL = 300
 _CACHE_MAX_ENTRIES = 256
@@ -8280,6 +8294,10 @@ def run_passive6(ip, json_mode=False):
             res = p.check(ip_s)
         except Exception as e:
             res = {"ok": False, "err": str(e)[:80]}
+        if not isinstance(res, dict):
+            # fix441 E-10：provider 返回非 dict 即崩——入口守卫，
+            # 按失败记，不让非 dict 值流入 sources.get().get()。
+            res = {"ok": False, "err": "bad result type"}
         try:
             with _progress_lock:
                 done_cnt[0] += 1
@@ -8981,7 +8999,9 @@ def _resolve_public_ips(host):
     except ValueError:
         pass
     try:
-        _infos = socket.getaddrinfo(host, None, socket.AF_UNSPEC,
+        # fix441 E-09：走带超时的 _getaddrinfo_timed，DNS 失联
+        # 不再无限阻塞（超时按解析失败返 None）。
+        _infos = _getaddrinfo_timed(host, None, socket.AF_UNSPEC,
                                     socket.SOCK_STREAM)
     except Exception:
         return None
@@ -9269,7 +9289,8 @@ def _body_is_challenge(body):
         return False
     bl = body.lower()
     # 剥离 HTML 注释（re.S 兼容多行；(?:-->|$) 处理未闭合注释），避免注释中 captcha 等词误命中
-    bl = re.sub(r"<!--.*?(?:-->|$)", "", bl, flags=re.S)[:4096]
+    # fix441 E-05：全文扫描——[:4096] 会漏 4 KiB 后的挑战标记。
+    bl = re.sub(r"<!--.*?(?:-->|$)", "", bl, flags=re.S)
     return any(m in bl for m in CHALLENGE_MARKERS)
 
 
@@ -9490,6 +9511,25 @@ def _resp_complete(raw, headers, cap=_STREAM_CAP, total_len=None):
     此时 raw 为解压后采样、长度单位不同，不得用 len(raw) 核对 CL）。"""
     cl = None
     if headers is not None:
+        # fix441 E-06：重复 Content-Length 值冲突时判不完整，与
+        # _content_length_valid 同口径（后者遇矛盾值即判非法）；只取首
+        # 值的旧口径会把截断正文判完整。等值重复折为一个，不劣于现状。
+        try:
+            if hasattr(headers, "get_all"):
+                _vals = list(headers.get_all("Content-Length") or [])
+                _nums = []
+                for _v in _vals:
+                    _v = str(_v).strip()
+                    if not (_v.isascii() and _v.isdigit()):
+                        return False
+                    try:
+                        _nums.append(int(_v))
+                    except (ValueError, OverflowError):
+                        return False
+                if len(set(_nums)) > 1:
+                    return False
+        except Exception:
+            pass
         try:
             v = headers.get("Content-Length")
         except Exception:
@@ -10038,11 +10078,15 @@ def _strip_hidden_html(body):
 
 def _visible_text(body):
     """可见文本（G-028）：剥离 script/style/注释与全部标签后余下的
-    文本，标签以空格代换防粘连。JS/JSON 里的锁区文案不是可见提示，
-    不得据此判 blocked；正文散文里的明确锁区句仍算（D-09a）。"""
+    文本，标签以空格代换防粘连；HTML 实体解码（&nbsp; 等须还原为空格，
+    否则锁区短语匹配被实体隔断）。unescape 只把 &nbsp; 还原为不换行
+    空格 \xa0，须再换成 ASCII 空格才命中字面短语。JS/JSON 里的锁区
+    文案不是可见提示，不得据此判 blocked；正文散文里的明确锁区句仍
+    算（D-09a）。"""
+    import html as _html
     _t = _strip_hidden_html(body or "")
     _t = re.sub(r"<[^>]*>", " ", _t)
-    return _t.lower()
+    return _html.unescape(_t).replace("\xa0", " ").lower()
 
 
 def _denied_error_page(body):
@@ -10081,12 +10125,6 @@ def _url_path_has_nsfw(final_url):
         return False
 
 
-_NETFLIX_UI_LANGS = frozenset({
-    "en", "pt", "es", "fr", "de", "it", "nl", "ja", "zh", "ko", "ar",
-    "hi", "tr", "pl", "ru", "uk", "sv", "da", "fi", "nb", "nn", "no",
-    "cs", "sk", "hu", "ro", "bg", "hr", "sr", "sl", "et", "lv", "lt",
-    "el", "he", "id", "ms", "th", "vi", "fa", "ur", "bn",
-})
 
 
 def _netflix_region_from_url(final_url):
@@ -10112,6 +10150,12 @@ def _netflix_region_from_url(final_url):
         return ""
     _codes = set(_CC_EN.values())
     if "-" in _seg:
+        _parts = _seg.split("-")
+        if len(_parts) == 3:
+            _c = _parts[2]
+            if len(_c) == 2 and _c.isalpha() and _c.upper() in _codes:
+                return _c.upper()
+            return ""
         _a, _b = _seg.split("-", 1)
         if len(_a) == 2 and len(_b) == 2:
             _a_ok = _a.isalpha() and _a.upper() in _codes
@@ -10128,18 +10172,31 @@ def _netflix_region_from_url(final_url):
 
 
 def _scoped_object_text(body, scope):
-    """取正文中 "scope": {...} 对象的花括号配对文本（G-031）：从首个
-    "scope": { 起按花括号计数取到配对右括号；找不到或括号不配对时
-    返回 ""。只做花括号计数，不解析字符串内容——对象内字符串值含
-    花括号时可能提前截断，调用方仍有首个匹配回落。"""
+    """取正文中 "scope": {...} 对象的花括号配对文本（G-031；fix441
+    E-01/H-R6-L04）：从首个 "scope": { 起按花括号计数取到配对右括号；
+    找不到或括号不配对时返回 ""。字符串感知：字符串内的 { } 不计数，
+    转义引号不结束字符串——字符串含 } 不再提前截断、含 { 不再越过
+    作用域右边界读入兄弟对象。"""
     m = re.search(r'"' + re.escape(scope) + r'"\s*:\s*\{', body or "")
     if not m:
         return ""
     _start = m.end() - 1
     _depth = 0
+    _in_str = False
+    _esc = False
     for _i in range(_start, len(body)):
         _ch = body[_i]
-        if _ch == "{":
+        if _in_str:
+            if _esc:
+                _esc = False
+            elif _ch == "\\":
+                _esc = True
+            elif _ch == '"':
+                _in_str = False
+            continue
+        if _ch == '"':
+            _in_str = True
+        elif _ch == "{":
             _depth += 1
         elif _ch == "}":
             _depth -= 1
@@ -10148,38 +10205,73 @@ def _scoped_object_text(body, scope):
     return ""
 
 
-def _scoped_json_field(body, field):
-    """JSON 正文字段取值（fix440 r4-20；G-031）：viewer/user 等观看者
-    作用域内的字段优先（如 {"viewer":{"region":"US"}}），避免内容作者等
-    其他对象的同名字段冒充服务地区；无作用域字段时回落首个匹配。
-    G-031：旧正则 [^}]{0,400}? 不能越过嵌套右花括号，viewer 内有空
-    对象（如 "geo":{}）时跳过真正的 viewer.region、误取 video.user
-    的同名字段。现先按 JSON 解析整段正文（viewer 优先于其他作用
-    域），非 JSON 正文再用花括号配对扫描作用域对象，仍无时回落首
-    个匹配。"""
+_SCOPED_FIELD_SCOPES = ("viewer", "currentUser", "profile", "account",
+                          "user")
+
+
+def _scoped_json_field(body, field, extra_scopes=()):
+    """JSON 正文字段取值（fix440 r4-20；G-031；fix441 E-01/E-02/L02/L03）：
+    viewer/user 等观看者作用域内的字段优先（如 {"viewer":{"region":"US"}}），
+    避免内容作者等其他对象的同名字段冒充服务地区；无作用域字段时回落
+    首个匹配。field 可为单个字段名或字段名元组（多字段时按给定顺序取，
+    且作用域优先级高于字段顺序）；extra_scopes 为调用方指定的补充作用
+    域名（如 YouTube 的 "player"、PrimeVideo 的 "main"），优先级低于
+    通用观看者作用域。G-031：旧正则 [^}]{0,400}? 不能越过嵌套右花括号，
+    viewer 内有空对象（如 "geo":{}）时跳过真正的 viewer.region、误取
+    video.user 的同名字段。现先按 JSON 解析整段正文（viewer 优先于其他
+    作用域），非 JSON 正文再用花括号配对扫描作用域对象，仍无时回落首
+    个匹配。L03：JSON 分支递归查嵌套作用域（state.viewer 优先于顶层
+    user；同作用域并列时顶层优先，先记录者胜）。L02：取值大小写不敏感，
+    返回前 .upper()。"""
+    _fields = (field,) if isinstance(field, str) else tuple(field)
+    _scopes = _SCOPED_FIELD_SCOPES + tuple(extra_scopes or ())
     b = body or ""
     if not b:
         return ""
-    _scopes = ("viewer", "currentUser", "profile", "account", "user")
     try:
         _d = json.loads(b)
     except Exception:
         _d = None
     if isinstance(_d, dict):
+        _found = {}
+        _stack = [_d]
+        _budget = 10000
+        while _stack and _budget > 0:
+            _node = _stack.pop()
+            _budget -= 1
+            if isinstance(_node, dict):
+                for _k, _v in _node.items():
+                    if _k in _scopes and isinstance(_v, dict):
+                        for _f in _fields:
+                            _fv = _v.get(_f)
+                            if isinstance(_fv, str) and re.fullmatch(
+                                    r"[A-Za-z]{2}", _fv):
+                                _found.setdefault(_k, _fv.upper())
+                                break
+                for _v in reversed(list(_node.values())):
+                    if isinstance(_v, (dict, list)):
+                        _stack.append(_v)
+            elif isinstance(_node, list):
+                for _v in reversed(_node):
+                    if isinstance(_v, (dict, list)):
+                        _stack.append(_v)
         for _s in _scopes:
-            _v = _d.get(_s)
-            if isinstance(_v, dict):
-                _f = _v.get(field)
-                if isinstance(_f, str) and re.fullmatch(r"[A-Z]{2}", _f):
-                    return _f
+            if _s in _found:
+                return _found[_s]
     for _s in _scopes:
         _obj = _scoped_object_text(b, _s)
         if _obj:
-            m = re.search(r'"' + field + r'"\s*:\s*"([A-Z]{2})"', _obj)
-            if m:
-                return m.group(1)
-    m = re.search(r'"' + field + r'"\s*:\s*"([A-Z]{2})"', b)
-    return m.group(1) if m else ""
+            for _f in _fields:
+                m = re.search(r'"' + re.escape(_f) +
+                              r'"\s*:\s*"([A-Za-z]{2})"', _obj)
+                if m:
+                    return m.group(1).upper()
+    for _f in _fields:
+        m = re.search(r'"' + re.escape(_f) +
+                      r'"\s*:\s*"([A-Za-z]{2})"', b)
+        if m:
+            return m.group(1).upper()
+    return ""
 
 
 def test_tiktok(local_ip=None):
@@ -10204,45 +10296,63 @@ def test_tiktok(local_ip=None):
 
 def _disney_url_blocked(final_url):
     """Disney+ 锁区 URL 信号（R4-H-01）：最终 URL 来自重定向链，不受正文
-    截断影响。fix440 D-08：只看路径段（/unavailable 或其子路径），
-    查询串（如 ?next=/unavailable）不算；旧第二条件
-    preview.disneyplus.com/unavailable 已被路径条件完全包含，删除。"""
+    截断影响。fix440 D-08：只看路径段，查询串（如 ?next=/unavailable）
+    不算；旧第二条件 preview.disneyplus.com/unavailable 已被路径条件
+    完全包含，删除。fix441 H-R6-L05：unavailable 须为路径末段、且其
+    前各段须为 locale 形（如 en-gb、zh-hant-tw），/help/ 等内容路由的
+    同名段与影片名恰为该段时不算。fix441 H-R6-L06：比较前按原始分段
+    逐段 unquote（%75navailable 即 unavailable；先分段再解码，%2F
+    不会变成路由分隔符）。"""
     try:
         _p = urllib.parse.urlparse(final_url or "").path.lower()
     except Exception:
         return False
-    # G-076：按解析后路径分段匹配，unavailable 是任一完整路径段即
-    # 算（/en-gb/unavailable/ 的前置 locale 段不得把它排除）。
-    return "unavailable" in [s for s in _p.split("/") if s]
+    # G-076：按解析后路径分段匹配；前置 locale 段不得把末段排除。
+    _segs = [urllib.parse.unquote(s) for s in _p.split("/") if s]
+    if not _segs or _segs[-1] != "unavailable":
+        return False
+    return all(re.fullmatch(r"[a-z]{2}(-[a-z]{2}|-[a-z]{4}-[a-z]{2})?",
+                            _s) is not None for _s in _segs[:-1])
+
+
+_DISNEY_LOCKOUT_PHRASES = (
+    "not available in your region",
+    "not available in your country",
+    "in deiner region nicht verfügbar",
+    "in ihrer region nicht verfügbar",
+    "in deinem land nicht verfügbar",
+    "pas disponible dans votre région",
+    "pas disponible dans votre pays",
+    "n'est pas disponible dans votre région",
+    "no está disponible en tu región",
+    "no disponible en tu región",
+    "no está disponible en tu país",
+    "não está disponível na sua região",
+    "não disponível na sua região",
+    "non è disponibile nella tua regione",
+    "non disponibile nella tua regione",
+)
+_DISNEY_LOCKOUT_RE = "|".join(
+    "\\s+".join(re.escape(_w) for _w in _p.split(" "))
+    for _p in _DISNEY_LOCKOUT_PHRASES)
 
 
 def _disney_head_blocked(body):
-    """Disney+ 锁区正文信号（R4-H-01）：只认 <title> 或前 8 KiB 头部里的
-    明确锁区短语。页脚法律文案（如 "Not available in U.S. territories."）
-    在 512 KiB 采样深处，不在此列，不得误判。fix440 D-10：除英文外
-    另认德/法/西/葡/意五语的“在你地区不可用”对应短语（探针发
-    Accept-Language: en-US，服务端应回英文，多语为纵深）。"""
+    """Disney+ 锁区正文信号（R4-H-01；fix441 H-R6-M01/M02/M03）：只认
+    <title>/<h1> 标题结构里的明确锁区短语（全文扫描，锁区 <h1> 在 8 KiB
+    之后亦算），或前 8 KiB 头部散文里的明确锁区短语。页脚法律文案（如
+    "Not available in U.S. territories."）在 512 KiB 采样深处，不在标题
+    结构里、也不在 8 KiB 前缀内，不得误判。fix440 D-10：除英文外另认德/
+    法/西/葡/意五语的“在你地区不可用”对应短语（探针发 Accept-Language:
+    en-US，服务端应回英文，多语为纵深）。M02：裸 "disney+ is not
+    available" 不带地区限定词（如 "… offline in browsers" 是功能限制
+    不是锁区），已删除；带限定词的同句由通用短语覆盖。M03：标题不再用
+    正则全文搜，改走 _error_title_or_h1 的 find 定位。"""
     b = _strip_hidden_html(body or "")
-    head = b[:8192]
-    m = re.search(r"<title[^>]*>(.*?)</title>", b, re.IGNORECASE | re.DOTALL)
-    title = m.group(1) if m else ""
-    hay = (head + "\n" + title).lower()
-    return ("disney+ is not available" in hay
-            or "not available in your region" in hay
-            or "not available in your country" in hay
-            or "in deiner region nicht verfügbar" in hay
-            or "in ihrer region nicht verfügbar" in hay
-            or "in deinem land nicht verfügbar" in hay
-            or "pas disponible dans votre région" in hay
-            or "pas disponible dans votre pays" in hay
-            or "n'est pas disponible dans votre région" in hay
-            or "no está disponible en tu región" in hay
-            or "no disponible en tu región" in hay
-            or "no está disponible en tu país" in hay
-            or "não está disponível na sua região" in hay
-            or "não disponível na sua região" in hay
-            or "non è disponibile nella tua regione" in hay
-            or "non disponibile nella tua regione" in hay)
+    hay = b[:8192].lower()
+    if any(_p in hay for _p in _DISNEY_LOCKOUT_PHRASES):
+        return True
+    return _error_title_or_h1(b, _DISNEY_LOCKOUT_RE)
 
 
 def test_disney(local_ip=None):
@@ -10271,7 +10381,44 @@ def test_disney(local_ip=None):
     return T("blocked"), "", None
 
 
-def _error_title_or_h1(body, phrase):
+def _find_tag_end(_bl, _start):
+    """起标签闭合 > 的位置（fix441 H-R6-L07）：跳过单/双引号属性值
+    内的 >（如 <h1 title="a>b">）；引号未闭合时回退到第一个 >。"""
+    _q = None
+    _i = _start
+    while _i < len(_bl):
+        _ch = _bl[_i]
+        if _q is None:
+            if _ch in ("'", '"'):
+                _q = _ch
+            elif _ch == ">":
+                return _i
+        elif _ch == _q:
+            _q = None
+        _i += 1
+    return _bl.find(">", _start)
+
+
+_TITLE_BREAK_TAGS = frozenset({
+    "br", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul",
+    "ol", "tr", "td", "th", "table", "hr", "section", "article",
+    "header", "footer", "blockquote", "pre", "dl", "dt", "dd",
+    "figure", "figcaption",
+})
+
+
+def _strip_title_tags(_raw):
+    """标题内层标签剥离（fix441 H-R6-L08）：换行/块级标签换一个空格，
+    行内标签（如 <b>/<span>）删空——前者不断词、后者不拆词，与浏览器
+    渲染一致。"""
+    def _rep(_mm):
+        _inner = _mm.group(0)[1:-1].strip().lstrip("/")
+        _name = _inner.split(None, 1)[0].rstrip("/").lower() if _inner else ""
+        return " " if _name in _TITLE_BREAK_TAGS else ""
+    return re.sub(r"<[^>]*>", _rep, _raw)
+
+
+def _error_title_or_h1(body, phrase, strip_negated=False):
     """错误页结构信号（B-10-3）：短语须出现在 <title> 或 <h1> 里才算
     锁区/拒绝信号；正文散文、JS 代码、JSON 值里的裸短语不算。
     phrase 为正则片段（调用方自定，如 r"not\\s+available"），匹配
@@ -10303,25 +10450,36 @@ def _error_title_or_h1(body, phrase):
             _open = _bl.find(_open_tag, _pos)
             if _open < 0:
                 break
-            _gt = _bl.find(">", _open + len(_open_tag))
+            _gt = _find_tag_end(_bl, _open + len(_open_tag))
             if _gt < 0:
                 break
             _close = _bl.find(_close_tag, _gt + 1)
             if _close < 0:
-                _pos = _gt + 1
-                continue
-            _text = re.sub(r"<[^>]*>", "", _bl[_gt + 1:_close])
+                # fix441 H-R6-M03：闭标签缺失时直接结束本标签扫描——
+                # 该起标签之后已无闭标签，后续起标签同样无闭合；旧
+                # "只越过一个起标签继续" 会让每一起标签重扫同一尾部，
+                # O(tags x body)。
+                break
+            _text = _strip_title_tags(_bl[_gt + 1:_close])
+            if strip_negated:
+                # fix441 H-R6-L09：先剥离否定跨度（not/never/n't blocked），
+                # 再匹配——"You are not blocked" 不算，否定与真实并存仍算。
+                _text = _NEGATED_BLOCKED_RE.sub(" ", _text)
             if re.search(phrase, _text, re.IGNORECASE):
                 return True
             _pos = _close + len(_close_tag)
     return False
 
 
+_NEGATED_BLOCKED_RE = re.compile(
+    r"\b(?:not|never)\s+blocked\b|\b\w+n't\s+blocked\b")
+
+
 def _reddit_blocked(body):
     """Reddit 锁区信号（B-10-3）："Blocked" 须在 <title>/<h1> 里；
     JS 代码（如 isBlocked=false）与散文提及不算。fix440 D 腿（D-04/
     r4-17）：词界 \b 限定，"unblocked" 不得命中 "blocked"。"""
-    return _error_title_or_h1(body, r"\bblocked\b")
+    return _error_title_or_h1(body, r"\bblocked\b", strip_negated=True)
 
 
 def _claude_unavailable(body):
@@ -10420,15 +10578,16 @@ def test_youtube(local_ip=None):
         # G-027：标题分支须要求主语是 YouTube 本身——"YouTube Premium
         # is not available ..." 的主语是 Premium，不算；标题须形如
         # "YouTube is not available ..." 才判 blocked。
-        _low = body.lower()
-        if ("youtube is not available in your country" in _low
-                or "youtube is not available in your region" in _low
+        _vis = _visible_text(body)
+        if ("youtube is not available in your country" in _vis
+                or "youtube is not available in your region" in _vis
                 or _error_title_or_h1(
                     body, r"youtube\s+(is\s+)?not\s+available"
                           r"|youtube\s+is\s+unavailable")):
             return T("blocked"), "", None
-        m = re.search(r'"countryCode"\s*:\s*"([A-Z]{2})"', body) or re.search(r'"GL"\s*:\s*"([A-Z]{2})"', body)
-        region = f"[{m.group(1)}]" if m else ""
+        _country = _scoped_json_field(body, ("countryCode", "GL"),
+                                    ("player",))
+        region = f"[{_country}]" if _country else ""
         return T("unlocked"), region, get_unlock_type("www.youtube.com", local_ip)
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -10456,10 +10615,9 @@ def test_primevideo(local_ip=None):
         if ("not available in your region" in _vis
                 or "not available in your country" in _vis):
             return T("blocked"), "", None
-        m = re.search(r'"currentTerritory"\s*:\s*"([A-Z]{2})"', body) or re.search(
-            r'"territory"\s*:\s*"([A-Z]{2})"', body
-        )
-        region = f"[{m.group(1)}]" if m else ""
+        _terr = _scoped_json_field(body, ("currentTerritory", "territory"),
+                                 ("main",))
+        region = f"[{_terr}]" if _terr else ""
         return T("reachable"), region, None
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -10530,11 +10688,22 @@ def test_chatgpt(local_ip=None):
     #（非 :false 形式）；D-07b 的 "unsupported_country: ..." 裸文本
     # 仍算肯定。
     _api_low = api_body.lower()
-    _blocked_neg = re.search(r'"blocked"\s*:\s*"?false"?\b', _api_low) is not None
-    _unsup_neg = re.search(r'"unsupported_country"\s*:\s*"?false"?\b',
-                           _api_low) is not None
-    _blocked_yes = "blocked" in _api_low and not _blocked_neg
-    _unsup_yes = "unsupported_country" in _api_low and not _unsup_neg
+    # fix441 E-07：否定守卫扩为假值全集（false/0/null/""，含字符串形），
+    # 肯定证据改用词界匹配——"blocked": 0/null 与 "unblocked" 子串不再
+    # 判 blocked；D-07b 的裸文本肯定证据（"unsupported_country: ..."）
+    # 仍保留。
+    def _falsy_value(_body, _key):
+        _mm = re.search(r'"' + _key + r'"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,\}]+)',
+                        _body)
+        if not _mm:
+            return False
+        return _mm.group(1).strip('"').lower() in ("false", "0", "null", "")
+    _blocked_neg = _falsy_value(_api_low, "blocked")
+    _unsup_neg = _falsy_value(_api_low, "unsupported_country")
+    _blocked_yes = (re.search(r"\bblocked\b", _api_low) is not None
+                    and not _blocked_neg)
+    _unsup_yes = (re.search(r"\bunsupported_country\b", _api_low) is not None
+                  and not _unsup_neg)
     if api_code == 403 and (_unsup_yes or _blocked_yes):
         return T("blocked"), f"[{loc}]" if loc else "", None
     # fix440 D-07：403 正文既无 unsupported_country 也无 blocked
@@ -10572,7 +10741,7 @@ def test_gemini(local_ip=None):
     # unknown；完整正文上的短语仍按旧口径判 blocked。
     if code == 200 and not complete and not _url_path_has_faq(final_url):
         return T("unknown"), "", None
-    if code == 200 and not _url_path_has_faq(final_url) and "isn't currently supported" not in body.lower():
+    if code == 200 and not _url_path_has_faq(final_url) and "isn't currently supported" not in _visible_text(body):
         return T("unlocked"), "", get_unlock_type("gemini.google.com", local_ip)
     # M-07：3xx 先验命中锁区 URL（faq）仍判 blocked，须排在 fallthrough 之前。
     if 300 <= code <= 399 and _url_path_has_faq(final_url):
@@ -11040,7 +11209,9 @@ def _open_bounded(open_fn, deadline, register=None):
 
 
 def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
-                      cap_box=None, settled=None):
+                      cap_box=None, settled=None, cap_bytes=None):
+    # fix441 E-12：本节点下载配额（默认单节点上限 DL_CAP_BYTES）。
+    _cap = cap_bytes if cap_bytes is not None else DL_CAP_BYTES
     """直连下载计数 worker: 在 stop 前循环拉流累计字节 (urllib)。
     单次失败不放弃: 连续 3 次失败才退出 (抗瞬时抖动)。
     打开阶段超时按窗口剩余封顶（固定 10s 会拖过窗口），窗口后禁发新请求；
@@ -11068,6 +11239,8 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             _r = _open_bounded(_do_open, stop)
             if _r is None:
                 break  # 打开阶段已触及窗口截止，放弃本轮
+            _saw = False  # fix441 E-08：本轮打开是否读到过数据
+            _eof_fail = False
             with _r as r:
                 _resp = r
                 try:
@@ -11078,7 +11251,7 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                         # CONF-11.4: 锁内预留额度再读，读完归还未用部分并按实读累计；
                         # 旧“锁外读、锁内重算”会使多流同读一室时超读且漏计。
                         with lock:
-                            room = DL_CAP_BYTES - counter[0]
+                            room = _cap - counter[0]
                             if room <= 0:
                                 # 已持锁内直接退登记（锁非重入，不可再加锁）；
                                 # 否则 return 跳过块后 discard，响应滞留 registry。
@@ -11094,10 +11267,16 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                             with lock:
                                 counter[0] -= _take
                             raise
-                        if chunk is None or not chunk:
+                        if chunk is None:
                             with lock:
                                 counter[0] -= _take
-                            break  # 窗口已尽未返回，或 EOF：归还预留
+                            break  # 窗口已尽未返回：归还预留，不计失败
+                        if not chunk:
+                            with lock:
+                                counter[0] -= _take
+                            if not _saw:
+                                _eof_fail = True  # 零字节 EOF：计一次失败
+                            break  # EOF：归还预留
                         # 6-4：读后 stop 检查与锁内结算必须原子化。旧“锁外
                         # 检查、锁内结算”下，横跨 stop 的迭代可在主线程
                         # 窗口后读数之后才结算，致 Mbps／字节数漏计；故在
@@ -11112,12 +11291,13 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                                 settled[0] += min(len(chunk), _take)
                                 # CONF-15.1: 锁内记录首次触顶时间作有效计时终点；
                                 # 触顶判定只看已结算字节（counter 仍含他流在途预留）。
-                                if (settled[0] >= DL_CAP_BYTES and cap_box is not None
+                                if (settled[0] >= _cap and cap_box is not None
                                         and cap_box[0] is None):
                                     cap_box[0] = time.monotonic()
                         if _past_stop:
                             break  # 停滞读在 stop 后才结算时不计入窗口字节
-                        if settled[0] >= DL_CAP_BYTES:
+                        _saw = True  # fix441 E-08：读到数据，EOF 后不计失败
+                        if settled[0] >= _cap:
                             if registry is not None:
                                 with lock:
                                     registry.discard(r)
@@ -11127,7 +11307,15 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             if registry is not None and _resp is not None:
                 with lock:
                     registry.discard(_resp)
-            fails = 0
+            if _eof_fail:
+                # fix441 E-08：服务端立即 EOF 时指数退避（按剩余窗口
+                # 封顶），3 次失败即退出，不再 tight loop 重连。
+                fails += 1
+                _rem2 = stop - time.monotonic()
+                if _rem2 > 0:
+                    time.sleep(min(0.2 * (2 ** (fails - 1)), _rem2))
+            else:
+                fails = 0
         except Exception:
             if registry is not None and _resp is not None:
                 with lock:
@@ -11136,9 +11324,9 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             time.sleep(0.2)
 
 
-def measure_download_direct(url, duration=5, streams=3, family=0):
+def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None):
     """多连接并发下载测速 (直连), 返回 (Mbps 或 None, 下载字节数)。
-    单节点下载量受 DL_CAP_BYTES 上限约束。"""
+    单节点下载量受 cap_bytes（默认 DL_CAP_BYTES）上限约束。"""
     counter, lock = [0], threading.Lock()
     registry = set()
     cap_box = [None]  # CONF-15.1：首次触顶时间（锁内记录）
@@ -11152,7 +11340,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0):
         _op = _pinned_opener(family) if family else urllib.request.build_opener(
             urllib.request.ProxyHandler({}))
         futs = [ex.submit(_dl_direct_worker, url, stop, counter, lock, _op, registry,
-                      cap_box, settled)
+                      cap_box, settled, cap_bytes)
                 for _ in range(streams)]
         for f in futs:
             try:
@@ -11208,12 +11396,16 @@ def regional_speed_test(duration=5, on_result=None, family=0):
 
     with ThreadPoolExecutor(max_workers=14) as _ex:
         _tps = list(_ex.map(_probe, _targets))
+    _spent = 0  # fix441 E-12：本段累计已下载字节
     for (name, host, _url), tp in zip(_targets, _tps):
         lat = tp["avg_ms"] if tp.get("ok") else None
-        if tp.get("ok"):
+        if tp.get("ok") and _spent < _SPEED_RUN_CAP_BYTES:
+            # 每节点配额 = min(单节点上限, 剩余预算)，总和精确触顶预算
+            _allot = min(DL_CAP_BYTES, _SPEED_RUN_CAP_BYTES - _spent)
             mbps, nbytes = measure_download_direct(_url,
                                                    duration=duration, streams=3,
-                                                   family=family)
+                                                   family=family, cap_bytes=_allot)
+            _spent += nbytes
         else:
             mbps, nbytes = None, 0
         row = {"region": name, "host": host,
@@ -12125,6 +12317,10 @@ def print_speed_section(json_mode=False, family=0, gated=False):
         print(f"  {_c(C.dim, T('speed_max_note').format(n=len(_sn), max=len(_sn) * (DL_CAP_BYTES // 1048576)))}")
     except Exception:
         pass
+    try:
+        print(f"  {_c(C.dim, T('speed_budget_note').format(cap=_SPEED_RUN_CAP_BYTES // 1048576))}")
+    except Exception:
+        pass
     hdr = ("  " + _pad(T("speed_col_region"), 22) + " "
            + _pad(T("speed_col_latency"), 10) + " " + T("speed_col_down"))
     print(_c(C.cyan, hdr))
@@ -12146,6 +12342,11 @@ def print_speed_section(json_mode=False, family=0, gated=False):
     _total_mb = sum(r.get("dl_bytes", 0) for r in rows) / 1e6
     if _total_mb >= 0.5:
         print(f"  {_c(C.yellow, T('speed_traffic').format(mb=int(round(_total_mb))))}")
+    if _total_mb >= _SPEED_RUN_CAP_BYTES / 1e6:
+        try:
+            print(f"  {_c(C.yellow, T('speed_budget_hit'))}")
+        except Exception:
+            pass
     return rows
 
 
