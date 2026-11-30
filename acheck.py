@@ -1894,6 +1894,10 @@ UA_TOOL = "A-Check/" + VERSION + " (+https://github.com/alariclin/A-Check)"
 DL_CAP_BYTES = 200 * 1024 * 1024  # 测速单节点下载上限 (达量即停, 防高带宽节点烧流量)
 # fix441 E-12：测速全程总预算（每段 1 GiB），触顶后剩余节点只测延迟。
 _SPEED_RUN_CAP_BYTES = 1024 * 1024 * 1024
+# G-R5-14：最小有效测速样本（8 KiB）：5 秒窗口下约 0.01 Mbps，是两位
+# 小数 Mbps 能与 0.0 区分的最小量级；更小的样本不发布正常速率，剩余
+# 预算不足此时直接跳过下载（只保留延迟）。
+_SPEED_MIN_SAMPLE_BYTES = 8192
 
 _CACHE_TTL = 300
 _CACHE_MAX_ENTRIES = 256
@@ -11766,7 +11770,8 @@ def _open_bounded(open_fn, deadline, register=None):
 
 
 def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
-                      cap_box=None, settled=None, cap_bytes=None):
+                      cap_box=None, settled=None, cap_bytes=None,
+                      read_total=None):
     # fix441 E-12：本节点下载配额（默认单节点上限 DL_CAP_BYTES）。
     _cap = cap_bytes if cap_bytes is not None else DL_CAP_BYTES
     """直连下载计数 worker: 在 stop 前循环拉流累计字节 (urllib)。
@@ -11774,7 +11779,10 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
     打开阶段超时按窗口剩余封顶（固定 10s 会拖过窗口），窗口后禁发新请求；
     打开阶段另经 _open_bounded 纳入 stop 绝对截止，迟到响应由打开线程自行关闭（CONF-11.3）；
     已打开的响应登记入 registry，供 measure 在窗口尽时统一关闭。
-    settled 未传时用本 worker 的已结算计数（直接调用亦不把他流预留当已下载）。"""
+    settled 未传时用本 worker 的已结算计数（直接调用亦不把他流预留当已下载）。
+    G-R5-13：read_total（[0]）另计实际从 socket 读走的字节——窗口内
+    测速字节（settled）与预算应扣流量字节分开记，跨窗丢弃块不进
+    settled、但进 read_total。"""
     if settled is None:
         settled = [0]
     fails = 0
@@ -11840,6 +11848,11 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                         # 同一锁内复核 stop，过期则丢弃该块、不结算。
                         _past_stop = False
                         with lock:
+                            # G-R5-13：这块字节已从 socket 读走，无论是否
+                            # 跨窗丢弃，都计入预算应扣流量（read_total）；
+                            # 只有窗口内的才进测速分子（settled）。
+                            if read_total is not None:
+                                read_total[0] += min(len(chunk), _take)
                             if time.monotonic() >= stop:
                                 counter[0] -= _take
                                 _past_stop = True
@@ -11888,6 +11901,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
     registry = set()
     cap_box = [None]  # CONF-15.1：首次触顶时间（锁内记录）
     settled = [0]  # 只增不减的已结算字节：触顶判定与速率分子只看它（不含在途预留）
+    read_total = [0]  # G-R5-13：实际读走的字节（含跨窗丢弃块），作预算扣减与 nbytes
     t0 = time.monotonic()
     stop = t0 + duration
     ex = ThreadPoolExecutor(max_workers=streams)
@@ -11897,7 +11911,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
         _op = _pinned_opener(family) if family else urllib.request.build_opener(
             urllib.request.ProxyHandler({}))
         futs = [ex.submit(_dl_direct_worker, url, stop, counter, lock, _op, registry,
-                      cap_box, settled, cap_bytes)
+                      cap_box, settled, cap_bytes, read_total)
                 for _ in range(streams)]
         for f in futs:
             try:
@@ -11928,9 +11942,11 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
         # B-11a-2：与触顶分支同款修正——未触顶路径亦用真实 elapsed，仅以
         # 极小值防除零；原 max(0.1, ...) 下限使 50ms 窗口速率报一半。
         elapsed = max(1e-6, min(time.monotonic() - t0, duration or 1e9))
-    if settled[0] == 0:
-        return None, 0
-    return round((settled[0] * 8 / 1e6) / elapsed, 2), settled[0]
+    if settled[0] < _SPEED_MIN_SAMPLE_BYTES:
+        # G-R5-14：极小样本不发布正常速率——0 < settled < 8 KiB 时
+        # down_mbps 为 None（与 0 字节失败区分：dl_bytes 仍为实读量）。
+        return None, read_total[0]
+    return round((settled[0] * 8 / 1e6) / elapsed, 2), read_total[0]
 
 
 def regional_speed_test(duration=5, on_result=None, family=0):
@@ -11956,7 +11972,10 @@ def regional_speed_test(duration=5, on_result=None, family=0):
     _spent = 0  # fix441 E-12：本段累计已下载字节
     for (name, host, _url), tp in zip(_targets, _tps):
         lat = tp["avg_ms"] if tp.get("ok") else None
-        if tp.get("ok") and _spent < _SPEED_RUN_CAP_BYTES:
+        # G-R5-14：剩余额度不足一个最小有效样本时跳过下载（只保留延迟），
+        # 不给下一节点分配 1 字节之类的无意义尾部配额。
+        if (tp.get("ok") and _SPEED_RUN_CAP_BYTES - _spent
+                >= _SPEED_MIN_SAMPLE_BYTES):
             # 每节点配额 = min(单节点上限, 剩余预算)，总和精确触顶预算
             _allot = min(DL_CAP_BYTES, _SPEED_RUN_CAP_BYTES - _spent)
             mbps, nbytes = measure_download_direct(_url,
