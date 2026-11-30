@@ -11090,19 +11090,47 @@ def test_chatgpt(local_ip=None):
     # 肯定证据改用词界匹配——"blocked": 0/null 与 "unblocked" 子串不再
     # 判 blocked；D-07b 的裸文本肯定证据（"unsupported_country: ..."）
     # 仍保留。
-    def _falsy_value(_body, _key):
+    # G-R5-1：error.code 精确匹配已知地区拒绝码集（词界匹配漏掉 _ 后缀
+    # 扩展码，如 unsupported_country_region_territory）；G-R5-2：假值
+    # 否定只压住其自身键值对的跨度，不压住另一对象的独立肯定证据——
+    # 对有效 JSON 优先看 error.code / error.message 等错误字段。
+    _CHATGPT_REGION_CODES = ("unsupported_country",
+                             "unsupported_country_region_territory")
+    _api_code_blocked = False
+    try:
+        _api_json = json.loads(api_body)
+    except Exception:
+        _api_json = None
+    if isinstance(_api_json, dict):
+        _err = _api_json.get("error")
+        if isinstance(_err, dict):
+            _code = str(_err.get("code") or "").strip().lower()
+            if _code in _CHATGPT_REGION_CODES:
+                _api_code_blocked = True
+            _msg = str(_err.get("message") or "").lower()
+            if re.search(r"\bblocked\b|\bunsupported_country\b", _msg):
+                _api_code_blocked = True
+
+    def _falsy_span(_body, _key):
         _mm = re.search(r'"' + _key + r'"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,\}]+)',
                         _body)
         if not _mm:
-            return False
-        return _mm.group(1).strip('"').lower() in ("false", "0", "null", "")
-    _blocked_neg = _falsy_value(_api_low, "blocked")
-    _unsup_neg = _falsy_value(_api_low, "unsupported_country")
-    _blocked_yes = (re.search(r"\bblocked\b", _api_low) is not None
-                    and not _blocked_neg)
-    _unsup_yes = (re.search(r"\bunsupported_country\b", _api_low) is not None
-                  and not _unsup_neg)
-    if api_code == 403 and (_unsup_yes or _blocked_yes):
+            return None
+        if _mm.group(1).strip('"').lower() in ("false", "0", "null", ""):
+            return _mm.span()
+        return None
+
+    def _yes_outside(_pat, _span):
+        for _m in re.finditer(_pat, _api_low):
+            if _span is None or _m.end() <= _span[0] or _m.start() >= _span[1]:
+                return True
+        return False
+    _blocked_neg_span = _falsy_span(_api_low, "blocked")
+    _unsup_neg_span = _falsy_span(_api_low, "unsupported_country")
+    _blocked_yes = _yes_outside(r"\bblocked\b", _blocked_neg_span)
+    _unsup_yes = _yes_outside(r"\bunsupported_country(?:_[a-z]+)*\b",
+                              _unsup_neg_span)
+    if api_code == 403 and (_api_code_blocked or _unsup_yes or _blocked_yes):
         return T("blocked"), f"[{loc}]" if loc else "", None
     # fix440 D-07：403 正文既无 unsupported_country 也无 blocked
     # （如限流、CF 1020 类正文）不是锁区证据，判 unknown——与首探针
