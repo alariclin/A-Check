@@ -26,6 +26,7 @@ IP 信誉检测 v4.14.39 — 全量修复与并发优化公开版 (零 API Key �
     python3 acheck.py --en 54.212.224.104    # 英文输出 (亦支持 --zh-tw / --ja / --ru / --fa)
     python3 acheck.py --explain              # 输出评分规则说明 (支持 6 种语言)
 """
+import array
 import base64
 import bisect
 import csv
@@ -205,6 +206,7 @@ STR = {
         "batch_tp_testing": "测最优节点吞吐中…",
         "batch_tp_ok": "★ 最优节点实测下载: %.1f Mbps (经代理 · %s)",
         "batch_tp_fail": "最优节点吞吐测试失败",
+        "batch_tp_no_usable": "无可用 SOCKS5 节点，跳过吞吐测试",
         "batch_hint": "逐行粘贴节点 (host:port 或 socks5://[user:pass@]host:port)，空行开始测试，b 返回",
         "batch_best": "最优",
         "batch_dead": "不可用",
@@ -422,6 +424,7 @@ STR = {
         "batch_tp_testing": "Testing best node throughput…",
         "batch_tp_ok": "★ Best node measured download: %.1f Mbps (via proxy · %s)",
         "batch_tp_fail": "Best-node throughput test failed",
+        "batch_tp_no_usable": "No usable SOCKS5 node, skipping throughput test",
         "batch_hint": "Paste nodes line by line (host:port or socks5://[user:pass@]host:port), empty line to start, b back",
         "batch_best": "Best",
         "batch_dead": "unusable",
@@ -639,6 +642,7 @@ STR = {
         "batch_tp_testing": "測最優節點吞吐中…",
         "batch_tp_ok": "★ 最優節點實測下載: %.1f Mbps (經代理 · %s)",
         "batch_tp_fail": "最優節點吞吐測試失敗",
+        "batch_tp_no_usable": "無可用 SOCKS5 節點，跳過吞吐測試",
         "batch_hint": "逐行貼上節點 (host:port 或 socks5://[user:pass@]host:port)，空行開始測試，b 返回",
         "batch_best": "最優",
         "batch_dead": "不可用",
@@ -856,6 +860,7 @@ STR = {
         "batch_tp_testing": "最速ノードのスループットを測定中…",
         "batch_tp_ok": "★ 最速ノード実測ダウンロード: %.1f Mbps (プロキシ経由 · %s)",
         "batch_tp_fail": "最速ノードのスループット測定に失敗しました",
+        "batch_tp_no_usable": "利用可能な SOCKS5 ノードがないため、スループット測定をスキップします",
         "batch_hint": "ノードを1行ずつ貼り付け (host:port または socks5://[user:pass@]host:port)、空行で開始、b 戻る",
         "batch_best": "最速",
         "batch_dead": "利用不可",
@@ -1073,6 +1078,7 @@ STR = {
         "batch_tp_testing": "Измерение пропускной способности лучшего узла…",
         "batch_tp_ok": "★ Лучший узел, измеренная загрузка: %.1f Mbps (через прокси · %s)",
         "batch_tp_fail": "Не удалось измерить пропускную способность лучшего узла",
+        "batch_tp_no_usable": "Нет доступных узлов SOCKS5, пропуск теста пропускной способности",
         "batch_hint": "Вставляйте узлы по одному (host:port или socks5://[user:pass@]host:port), пустая строка — старт, b назад",
         "batch_best": "Лучший",
         "batch_dead": "недоступен",
@@ -1290,6 +1296,7 @@ STR = {
         "batch_tp_testing": "در حال اندازه‌گیری توان عملیاتی بهترین گره…",
         "batch_tp_ok": "★ دانلود اندازه‌گیری‌شده بهترین گره: %.1f Mbps (از طریق پروکسی · %s)",
         "batch_tp_fail": "آزمایش توان عملیاتی بهترین گره ناموفق بود",
+        "batch_tp_no_usable": "گره SOCKS5 قابل استفاده‌ای نیست، آزمایش توان عملیاتی رد شد",
         "batch_hint": "گره‌ها را خط به خط وارد کنید (host:port یا socks5://[user:pass@]host:port)، خط خالی شروع، b بازگشت",
         "batch_best": "بهترین",
         "batch_dead": "غیرقابل استفاده",
@@ -14751,9 +14758,16 @@ def _parse_host_port_strict(spec):
             if hend + 1 >= len(s) or s[hend + 1] != ":":
                 return None
             host = s[1:hend]
-            port = int(s[hend + 2:])
+            _p = s[hend + 2:]
+            # fix441 G-10：端口段须为 ASCII 纯数字——拒 int() 的
+            # "1_0"/"+80"/" 80" 等宽松写法（与 _node_line_reason 同款）。
+            if not _p.isascii() or not _p.isdigit():
+                return None
+            port = int(_p)
         else:
             host, _p = s.rsplit(":", 1)
+            if not _p.isascii() or not _p.isdigit():
+                return None
             port = int(_p)
             if ":" in host:
                 return None  # 裸 IPv6 须用 [v6]:port
@@ -15012,6 +15026,8 @@ def _batch_best_throughput(results):
             # r5b-8：测速抛错/无结果时须有最终状态，不得止于 testing 行。
             print(_c(C.red, T("batch_tp_fail")))
         return
+    # fix441 G-09：无可用 SOCKS5 节点时循环零输出——补最终状态行。
+    print(f"  {_c(C.dim, T('batch_tp_no_usable'))}")
 
 
 def run_batch_nodes(json_mode=False):
@@ -15305,10 +15321,16 @@ def _banner_net_info():
                     raise ValueError("ipwho.is query failed")
                 conn = d.get("connection") if isinstance(d.get("connection"), dict) else {}
                 sec = d.get("security") if isinstance(d.get("security"), dict) else {}
-                org = (conn.get("org") or conn.get("isp") or "").strip()
+                # fix441 G-07：填充层与渲染层同口径——org/country/city
+                # 非字符串一律归一为空串（渲染侧 _banner_geo_text 同款），
+                # 不再因 org 非字符串致整步失败、不缓存。
+                _o = conn.get("org") or conn.get("isp") or ""
+                org = _o.strip() if isinstance(_o, str) else ""
                 # 缓存只存原始字段，本地化推迟到渲染时（切语言不失效缓存）
-                info["geo_country"] = d.get("country") or ""
-                info["geo_city"] = d.get("city") or ""
+                info["geo_country"] = d.get("country") \
+                    if isinstance(d.get("country"), str) else ""
+                info["geo_city"] = d.get("city") \
+                    if isinstance(d.get("city"), str) else ""
                 # M-11: 保留机房标记精度。r5b-3：机房判定执行声明的字段
                 # 优先级 security＞connection＞启发式，与 IPWhoIs.check
                 # 的 _b 同口径（按 security＞connection 取第一个布尔值，
@@ -19557,9 +19579,39 @@ RIR_URLS = {
 
 
 # ---------------------------------------------------------------- 基础工具
+# fix441 G 腿：离线 Geo 国家码合法集——_COUNTRY_NAMES 各语表键的并集
+# （即 ISO 3166-1 alpha-2 全集；"XX"/"ZZ"/"EU"/"AP" 等占位码不在其中）。
+_GEO_CC_OK = frozenset().union(*_COUNTRY_NAMES.values())
+
+
+def _norm_cc(cc):
+    """国家码归一化：strip + 大写；合法（双字母 ASCII 且在 ISO 全集内）
+    即返大写码，否则返 None（解析层逐行丢弃该行）。"""
+    if not isinstance(cc, str):
+        return None
+    cc = cc.strip().upper()
+    if len(cc) != 2 or not cc.isascii() or not cc.isalpha():
+        return None
+    return cc if cc in _GEO_CC_OK else None
+
+
 def _ipv4int(s):
-    a, b, c, d = s.split(".")
-    return (int(a) << 24) | (int(b) << 16) | (int(c) << 8) | int(d)
+    # fix441 G-02：严格校验——4 段、每段 ASCII 纯数字、0–255；int() 的
+    # 下划线/空白/加号等宽松语义一律拒（"1_0"、" 1"、"+1" 均 ValueError）。
+    parts = s.split(".")
+    if len(parts) != 4:
+        raise ValueError("bad ipv4: %r" % s)
+    n = 0
+    for p in parts:
+        if not p.isascii() or not p.isdigit():
+            raise ValueError("bad ipv4 octet: %r" % p)
+        if len(p) > 1 and p.startswith("0"):
+            raise ValueError("leading zero octet: %r" % p)
+        v = int(p)
+        if v > 255:
+            raise ValueError("ipv4 octet out of range: %r" % p)
+        n = (n << 8) | v
+    return n
 
 
 def _ipv6int(s):
@@ -19591,6 +19643,9 @@ def _merge(ranges):
     重叠且按 start 有序，故只与最后一段比较即足够。"""
     out = []
     for s, e, p in ranges:
+        # fix441 H-R1-M04：倒置段（start > end）直接丢弃，不进入输出表。
+        if s > e:
+            continue
         if out and s <= out[-1][1]:
             s = out[-1][1] + 1
             if s > e:
@@ -19617,16 +19672,25 @@ def parse_dbip_country(raw_gz_bytes):
     """DB-IP Lite country CSV.gz -> (v4, v6)，元素 (start, end, 'CC')。"""
     text = _gunzip_limited(raw_gz_bytes).decode("utf-8", "replace")
     v4, v6 = [], []
-    for line in text.splitlines():
-        if not line:
-            continue
-        a, b, cc = line.split(",")
-        if len(cc) != 2 or cc == "ZZ":
-            continue  # A62-A34：未知码与畸形码当未命中（与 parse_rir 同款）
-        if "." in a:
-            v4.append((_ipv4int(a), _ipv4int(b), cc))
-        else:
-            v6.append((_ipv6int(a), _ipv6int(b), cc))
+    # GPT-B G-01：csv.reader 解引用——带引号字段不再被 split(",") 误丢；
+    # 逐行容错不变；csv.Error（未闭合引号失步）时保留已收行、丢弃余下。
+    try:
+        for row in csv.reader(io.StringIO(text, newline="")):
+            if len(row) != 3:
+                continue
+            a, b, cc = row
+            try:
+                cc = _norm_cc(cc)
+                if cc is None:
+                    continue  # A62-A34：未知码与畸形码当未命中
+                if ":" in a:
+                    v6.append((_ipv6int(a), _ipv6int(b), cc))
+                else:
+                    v4.append((_ipv4int(a), _ipv4int(b), cc))
+            except (ValueError, socket.error):
+                continue
+    except csv.Error:
+        pass
     v4.sort()
     v6.sort()
     return _merge(v4), _merge(v6)
@@ -19640,19 +19704,33 @@ def parse_dbip_asn(raw_gz_bytes):
         if len(row) < 3:
             continue
         a, b = row[0], row[1]
-        s = row[2].strip()
-        if not (1 <= len(s) <= 10 and s.isascii() and s.isdecimal()):
+        try:
+            # fix441 G-01/H-R1-M03：端点解析与 ASN 数字同处逐行 try 内，
+            # 任一非法只丢该行；H-R1-M02：含冒号即判 IPv6。
+            # A-L2/C4-04 同款：ASN 须 ASCII 纯十进制、长度 1–10（拒 int() 的
+            # "1_0"/"+5" 写法与超长数字串）。
+            _sn = row[2].strip()
+            if not (1 <= len(_sn) <= 10 and _sn.isascii() and _sn.isdecimal()):
+                continue
+            n = int(_sn)
+            if n > 0xFFFFFFFF:
+                continue
+            if ":" in a:
+                v6.append((_ipv6int(a), _ipv6int(b), n))
+            else:
+                v4.append((_ipv4int(a), _ipv4int(b), n))
+        except (ValueError, socket.error):
             continue
-        n = int(s)
-        if n > 0xFFFFFFFF:
-            continue
-        if "." in a:
-            v4.append((_ipv4int(a), _ipv4int(b), n))
-        else:
-            v6.append((_ipv6int(a), _ipv6int(b), n))
     v4.sort()
     v6.sort()
     return _merge(v4), _merge(v6)
+
+
+def _rir_uint(s):
+    """RIR 数字字段严格解析：ASCII 纯数字（拒 int() 的 "1_2"/"+5" 写法）。"""
+    if not isinstance(s, str) or not s.isascii() or not s.isdigit():
+        raise ValueError("bad rir number: %r" % (s,))
+    return int(s)
 
 
 def parse_rir(text):
@@ -19666,19 +19744,47 @@ def parse_rir(text):
         p = line.split("|")
         if len(p) < 7 or p[1] == "*":
             continue
-        cc = p[1]
-        if len(cc) != 2 or cc == "ZZ":
+        # fix441 H-R1-L01：只收 allocated/assigned 状态行；available/
+        # reserved 行不得进入国家段。H-R1-M05：国家码与 DB-IP 同标准。
+        if (p[6] or "").strip().lower() not in ("allocated", "assigned"):
+            continue
+        cc = _norm_cc(p[1])
+        if cc is None:
             continue
         try:
             if p[2] == "ipv4":
+                # fix441 H-R1-M04：count >= 1 且 end 不超地址族上限。
                 s = _ipv4int(p[3])
-                v4.append((s, s + int(p[4]) - 1, cc))
+                _cnt = _rir_uint(p[4])
+                if _cnt < 1:
+                    continue
+                _e = s + _cnt - 1
+                if _e > 0xFFFFFFFF:
+                    continue
+                v4.append((s, _e, cc))
             elif p[2] == "ipv6":
+                # fix441 H-R1-M01：前缀 0–128、起点须按前缀对齐、
+                # end 不超 2**128-1；非法即弃行。
                 s = _ipv6int(p[3])
-                v6.append((s, s + (1 << (128 - int(p[4]))) - 1, cc))
+                _pre = _rir_uint(p[4])
+                if _pre < 0 or _pre > 128:
+                    continue
+                _step = 1 << (128 - _pre)
+                if s % _step:
+                    continue
+                _e = s + _step - 1
+                if _e >= (1 << 128):
+                    continue
+                v6.append((s, _e, cc))
             elif p[2] == "asn":
-                s = int(p[3])
-                asn.append((s, s + int(p[4]) - 1, cc))
+                s = _rir_uint(p[3])
+                _cnt = _rir_uint(p[4])
+                if s < 0 or _cnt < 1:
+                    continue
+                _e = s + _cnt - 1
+                if _e > 0xFFFFFFFF:
+                    continue
+                asn.append((s, _e, cc))
         except (ValueError, socket.error):
             continue
     v4.sort()
@@ -19698,6 +19804,11 @@ def _pack_section(ranges, v6, payload_fmt):
         buf.append(b"".join(struct.pack(">I", s) for s, _, _ in ranges))
         buf.append(b"".join(struct.pack(">I", e) for _, e, _ in ranges))
     if payload_fmt == "2s":
+        # fix441 H-R1-L02：变长 payload 拒绝入段——"2s" 段每个 payload
+        # 必须恰为 2 字节，否则产出的文件自身格式不符（建成功、加载失败）。
+        for _, _, p in ranges:
+            if not isinstance(p, str) or len(p) != 2:
+                raise ValueError("bad 2s payload: %r" % (p,))
         buf.append(b"".join(p.encode("ascii") for _, _, p in ranges))
     else:
         buf.append(b"".join(struct.pack(">I", p) for _, _, p in ranges))
@@ -19705,15 +19816,22 @@ def _pack_section(ranges, v6, payload_fmt):
 
 
 def build_geo_bytes(v4c, v6c, v4a, v6a, source, built_ts=None):
+    # GPT-B H-R1-L03：打包前精确预检——按段长公式算总字节，超限即拒，
+    # 不先拼出 64MiB+ 产物再丢（写侧峰值保护）。
+    meta = json.dumps({"source": source,
+                       "built": int(built_ts or time.time())},
+                      separators=(",", ":")).encode()
+    _total = (14 + len(meta) + 4 * 4 + 10 * len(v4c) + 34 * len(v6c)
+              + 12 * len(v4a) + 36 * len(v6a))
+    if _total > _GEO_MAX_DECOMPRESSED_BYTES:
+        raise ValueError("geo file too large (>%d bytes)"
+                         % _GEO_MAX_DECOMPRESSED_BYTES)
     body = b"".join([
         _pack_section(v4c, False, "2s"),
         _pack_section(v6c, True, "2s"),
         _pack_section(v4a, False, "I"),
         _pack_section(v6a, True, "I"),
     ])
-    meta = json.dumps({"source": source,
-                       "built": int(built_ts or time.time())},
-                      separators=(",", ":")).encode()
     header = _GEO_MAGIC + struct.pack(">HI", _GEO_FORMAT_VERSION, len(meta)) + meta
     return header + body
 
@@ -19738,20 +19856,39 @@ def _unpack_section(buf, off, v6, payload_fmt):
     if payload_fmt == "2s":
         payload_raw = buf[off:off + n * 2]
         off += n * 2
-        payloads = [payload_raw[i * 2:(i + 1) * 2].decode("ascii")
-                    for i in range(n)]
+        # fix441 H-R1-M07：payloads 不再物化每行 str——保留拼接 bytes，
+        # 查找时按下标切片解码（见 GeoDB._lookup）。
+        payloads = bytes(payload_raw)
     else:
         payload_raw = buf[off:off + n * 4]
         off += n * 4
-        payloads = list(struct.unpack(">%dI" % n, payload_raw)) if n else []
+        payloads = array.array("I", struct.unpack(">%dI" % n, payload_raw)) \
+            if n else array.array("I")
     if v6:
+        # 128 位地址装不进 array("Q")，v6 段保持 int 列表（v6 表远小于
+        # v4 表，内存大头在 v4；见 H-R1-M07）。
         starts = [int.from_bytes(starts_raw[i * 16:(i + 1) * 16], "big")
                   for i in range(n)]
         ends = [int.from_bytes(ends_raw[i * 16:(i + 1) * 16], "big")
                 for i in range(n)]
     else:
-        starts = list(struct.unpack(">%dI" % n, starts_raw)) if n else []
-        ends = list(struct.unpack(">%dI" % n, ends_raw)) if n else []
+        # fix441 H-R1-M07（续）：v4 地址 32 位，用 array("I") 而非
+        # array("Q")——实测 20 万段库由 1.74x 原始字节降至 ~1.0x，
+        # 与 GPT 的延迟解码方案同量级，且查询仍是直接下标、无逐次
+        # unpack（bisect/array 均支持 int 序列）。
+        starts = array.array("I", struct.unpack(">%dI" % n, starts_raw)) \
+            if n else array.array("I")
+        ends = array.array("I", struct.unpack(">%dI" % n, ends_raw)) \
+            if n else array.array("I")
+    # fix441 H-R1-M06：只验段长不够——校验索引不变量：starts 严格递增、
+    # 每段 ends[i] >= starts[i]、相邻段不重叠；违者整表作废（调用方重下）。
+    for i in range(n):
+        if ends[i] < starts[i]:
+            raise ValueError("inverted range at %d" % i)
+        if i and starts[i] <= starts[i - 1]:
+            raise ValueError("starts not strictly increasing at %d" % i)
+        if i and starts[i] <= ends[i - 1]:
+            raise ValueError("overlapping ranges at %d" % i)
     return (starts, ends, payloads), off
 
 
@@ -19784,6 +19921,10 @@ class GeoDB(object):
         if i < 0:
             return None
         if starts[i] <= ip <= ends[i]:
+            # fix441 H-R1-M07："2s" 段 payloads 为拼接 bytes，按下标解码；
+            # "I" 段为 array("I")，下标即 int。
+            if isinstance(payloads, (bytes, bytearray)):
+                return payloads[i * 2:(i + 1) * 2].decode("ascii")
             return payloads[i]
         return None
 
@@ -19805,28 +19946,60 @@ class GeoDB(object):
 
 
 # ---------------------------------------------------------------- 下载与更新
-def _fetch(url, timeout_total=READ_TIMEOUT):
+def _read1_bounded(read1, n, remaining):
+    """有界读一次：read1 在守护线程里跑，主线程 join(remaining)；
+    超时即 TimeoutError，不等一次无视 socket 超时的慢读返回
+    （fix441 H-R2-M08：read1 本身须受剩余期限约束）。
+    读到的数据/异常经 box 回传；超时后线程被抛弃（daemon）。"""
+    box = {}
+
+    def _go():
+        try:
+            box["chunk"] = read1(n)
+        except BaseException as e:  # noqa: BLE001
+            box["err"] = e
+
+    _t = threading.Thread(target=_go, daemon=True)
+    _t.start()
+    _t.join(timeout=remaining)
+    if _t.is_alive():
+        raise TimeoutError("read timeout (read1 exceeded remaining %.1fs)"
+                           % remaining)
+    if "err" in box:
+        raise box["err"]
+    return box.get("chunk", b"")
+
+
+def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
     """带总时限的下载；任何失败都以异常形式交给调用方（更新器会吞掉）。
     期限按块检查：read1 每次至多返回一次底层读到的数据，慢滴响应也能
     在期限内中断（G62-02）；无 read1 的旧版则每次读前把 socket 超时
-    设为剩余期限再读。另有总字节上限 _FETCH_MAX_BYTES（A62-A23）。"""
+    设为剩余期限再读。另有总字节上限 _FETCH_MAX_BYTES（A62-A23）。
+    deadline（fix441 G-03）：整轮更新截止（monotonic）；本次调用的
+    有效时限取 min(timeout_total, deadline - now)。"""
     req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
     with urllib.request.urlopen(req, timeout=CONNECT_TIMEOUT) as r:
         if r.status != 200:
             raise urllib.error.HTTPError(url, r.status, "HTTP %d" % r.status,
                                          r.headers, None)
-        deadline = time.time() + timeout_total
+        _budget = timeout_total
+        if deadline is not None:
+            _budget = min(_budget, deadline - time.monotonic())
+        if _budget <= 0:
+            raise TimeoutError("geo update total budget exceeded for %s"
+                               % url)
+        deadline = time.monotonic() + _budget
         chunks = []
         total = 0
         read1 = getattr(r, "read1", None)
         if not callable(read1):
             read1 = getattr(getattr(r, "fp", None), "read1", None)
         while True:
-            remaining = deadline - time.time()
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("read timeout for %s" % url)
             if callable(read1):
-                chunk = read1(1 << 20)
+                chunk = _read1_bounded(read1, 1 << 20, remaining)
             else:
                 try:
                     _raw = getattr(getattr(r, "fp", None), "raw", None)
@@ -19844,19 +20017,54 @@ def _fetch(url, timeout_total=READ_TIMEOUT):
     return b"".join(chunks)
 
 
-def _try_dbip(fetcher=_fetch):
+def _fetch_bounded(fetcher, url, deadline):
+    """按剩余预算调 fetcher：生产 _fetch 走 timeout_total=min(60, 剩余)；
+    外部/测试 fetcher（只接受 url、不理超时）放守护线程里跑，主线程
+    join(remaining)——单次调用也不能把整轮推出预算之外（fix441 G-03
+    硬截止；线程化是唯一能约束不合作 fetcher 的办法，超时后线程被
+    抛弃、不阻塞返回）。"""
+    if deadline is None:
+        return fetcher(url)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("geo update total budget exceeded")
+    if fetcher is _fetch:
+        return fetcher(url, timeout_total=min(READ_TIMEOUT, remaining),
+                       deadline=deadline)
+    _box = {}
+
+    def _run():
+        try:
+            _box["ok"] = fetcher(url)
+        except BaseException as e:  # noqa: BLE001
+            _box["err"] = e
+
+    _t = threading.Thread(target=_run, daemon=True)
+    _t.start()
+    _t.join(timeout=remaining)
+    if _t.is_alive():
+        raise TimeoutError("geo update total budget exceeded")
+    if "err" in _box:
+        raise _box["err"]
+    return _box["ok"]
+
+
+def _try_dbip(fetcher=_fetch, deadline=None):
     """主源：DB-IP Lite 当月 -> 上月。返回 (v4c, v6c, v4a, v6a, source)。
     两次尝试共用同一 gmtime 基准，跨午夜不重复请求同一个月（G62-Lx）。
     月回退只用于 404（本月未发布）；503/超时等暂时性错误立即抛，不以
     更旧月份覆盖已有较新缓存（A62-A11）。ASN 双栈皆空视为本月数据损
-    坏，同样立即抛，不回退、不发布无 ASN 新库（A62-A3）。"""
+    坏，同样立即抛，不回退、不发布无 ASN 新库（A62-A3）。
+    deadline（fix441 G-03）：每次 fetch 前查剩余预算，耗尽即放弃。"""
     last_err = None
     _base = time.gmtime()
     for off in (0, 1):
         ym = _ym(off, _base)
         try:
-            raw_c = fetcher(DBIP_COUNTRY_URL.format(ym=ym))
-            raw_a = fetcher(DBIP_ASN_URL.format(ym=ym))
+            raw_c = _fetch_bounded(fetcher,
+                                   DBIP_COUNTRY_URL.format(ym=ym), deadline)
+            raw_a = _fetch_bounded(fetcher,
+                                   DBIP_ASN_URL.format(ym=ym), deadline)
             v4c, v6c = parse_dbip_country(raw_c)
             v4a, v6a = parse_dbip_asn(raw_a)
             if not v4c or not v6c:
@@ -19874,45 +20082,49 @@ def _try_dbip(fetcher=_fetch):
     raise RuntimeError("DB-IP Lite failed: %r" % (last_err,))
 
 
-def _try_rir(fetcher=_fetch):
+def _try_rir(fetcher=_fetch, deadline=None):
     """备用源：五份 RIR delegated 文件（并发拉取，任一文件失败则整轮
     备用源失败，与原型 fail-fast 语义一致）。返回 (v4c, v6c, [], [], source)。
     daemon 线程 + 失败事件：首个失败即抛错、不等其余任务，CLI 退出时亦
-    不被未完成拉取拖住（G62-01）。"""
-    # 04-04：5 文件并发拉取（顺序拉取约 44 秒，并发约 15 秒；同款超时）。
-    _results = {}
-    _err = []
-    _fail = threading.Event()
-    _lock = threading.Lock()
+    不被未完成拉取拖住（G62-01）。
+    deadline（fix441 G-03）：协调循环同样受整轮预算约束。"""
+    # GPT-B H-R2-M01：worker 经无界队列报终态（成功或 BaseException），
+    # 协调端 q.get(timeout=剩余预算)——只加总期限，不轮询 is_alive。
+    import queue as _queue
+    _q = _queue.Queue()
 
     def _one(name, url):
         try:
-            data = fetcher(url).decode("latin-1")
-        except Exception as e:  # noqa: BLE001 -- 记下首个失败即 fail-fast
-            with _lock:
-                if not _err:
-                    _err.append(e)
-            _fail.set()
-            return
-        with _lock:
-            _results[name] = data
+            data = _fetch_bounded(fetcher, url, deadline).decode("latin-1")
+            _q.put((name, True, data))
+        except BaseException as e:  # noqa: BLE001
+            _q.put((name, False, e))
 
     _threads = [threading.Thread(target=_one, args=(name, url), daemon=True,
                                  name="acheck-rir-%s" % name)
                 for name, url in RIR_URLS.items()]
     for _t in _threads:
         _t.start()
-    while True:
-        if _fail.is_set():
-            raise RuntimeError("RIR fetch failed: %r" % (_err[0],))
-        with _lock:
-            if len(_results) == len(RIR_URLS):
-                break
-        _fail.wait(0.05)
+    _results = {}
+    while len(_results) < len(RIR_URLS):
+        _remaining = None
+        if deadline is not None:
+            _remaining = deadline - time.monotonic()
+            if _remaining <= 0:
+                raise TimeoutError("geo update total budget exceeded (rir)")
+        try:
+            _name, _ok, _payload = _q.get(timeout=_remaining)
+        except _queue.Empty:
+            raise TimeoutError("geo update total budget exceeded (rir)")
+        if not _ok:
+            raise RuntimeError("RIR fetch failed: %r" % (_payload,))
+        _results[_name] = _payload
     v4, v6, asn = [], [], []
     for name in RIR_URLS:
         a, b, c = parse_rir(_results[name])
-        if not (a or b or c):
+        # fix441 H-R2-M06：单文件验收要求 a 或 b 非空——只有 ASN 行的
+        # 文件不得充数（最终不发布的数据不算有效贡献）。
+        if not (a or b):
             # A62-A4：每份 RIR 文件单独校验——空正文/错误页不得靠其余
             # 四份合计蒙混过关。
             raise ValueError("empty RIR table: %s" % name)
@@ -19928,12 +20140,40 @@ def _try_rir(fetcher=_fetch):
                                                             time.gmtime())
 
 
-def data_dir():
-    """数据文件目录：XDG_CACHE_HOME > ~/.cache/acheck/geo；均不可写时用
-    脚本同目录（若可写）否则 tempfile。绝不抛错（返 None 表示无处可放，
-    此时离线功能静默关闭）。
-    两遍扫描（G62-08）：第一遍只看可读缓存——有效缓存所在只读目录可
-    用于查询；第二遍写探测，选更新写入目录。"""
+def _tmp_geo_dir():
+    """用户隔离的临时缓存目录（GPT-B H-R2-M03 采纳）：共享 /tmp 下 0700
+    私有目录；复用时拒绝链接、核对属主与权限，不可信即抛错（调用方跳过
+    该候选）。与 GPT 原案一处不同：已存在且属本人的宽松目录就地收紧
+    为 0700 而非拒绝（旧版建出的 0755 目录仍可用，不破坏既有安装）。"""
+    try:
+        _uid = os.getuid()
+    except AttributeError:
+        _uid = None
+    _name = ".acheck-geo-" + (str(_uid) if _uid is not None else
+                               (os.environ.get("USERNAME")
+                                or os.environ.get("USER") or "user"))
+    _d = os.path.join(tempfile.gettempdir(), _name)
+    if os.path.islink(_d):
+        raise ValueError("untrusted tmp geo dir (symlink): %s" % _d)
+    if os.path.exists(_d):
+        _st = os.stat(_d)
+        if not os.path.isdir(_d):
+            raise ValueError("untrusted tmp geo dir (not a dir): %s" % _d)
+        if _uid is not None and _st.st_uid != _uid:
+            raise ValueError("untrusted tmp geo dir (owner): %s" % _d)
+        if _st.st_mode & 0o077:
+            try:
+                os.chmod(_d, 0o700)
+            except OSError:
+                raise ValueError("untrusted tmp geo dir (mode): %s" % _d)
+        return _d
+    os.makedirs(_d, mode=0o700, exist_ok=True)
+    return _d
+
+
+def _geo_candidates():
+    """缓存目录候选（优先级序）：XDG_CACHE_HOME > ~/.cache/acheck/geo；
+    均不可写时用脚本同目录（若可写）否则用户隔离的 tempfile 目录。"""
     cands = []
     xdg = os.environ.get("XDG_CACHE_HOME")
     if xdg:
@@ -19945,33 +20185,87 @@ def data_dir():
         cands.append(os.path.join(here, ".acheck-geo"))
     except Exception:
         pass
-    import tempfile
     try:
-        cands.append(os.path.join(tempfile.gettempdir(), ".acheck-geo"))
+        cands.append(_tmp_geo_dir())
     except Exception:
         pass  # 无可用临时目录：跳过该候选，绝不抛错（G62-13）
-    for d in cands:
+    return cands
+
+
+def _dir_writable(d):
+    """目录是否真可写：先看属主写位（只读挂载/555 目录在 root 下探针
+    也会成功，位检查才拦得住；fix441 H-R2-L01），再做写探针。
+    探针文件无论成败都删除（fix441 G-06/H-R2-L05）。"""
+    try:
+        if not (os.stat(d).st_mode & 0o200):
+            return False
+    except OSError:
+        pass
+    try:
+        # A62-A9：独占创建唯一临时文件作写探针——不截断目录里已有
+        # 的 .write-test，也不与并发进程互删误判。
+        _fd, probe = tempfile.mkstemp(prefix=".write-test-", dir=d)
         try:
-            p = os.path.join(d, "geo-v1.bin.gz")
-            if os.path.isfile(p) and os.access(p, os.R_OK):
-                return d
-        except Exception:
-            continue
-    for d in cands:
-        try:
-            os.makedirs(d, exist_ok=True)
-            # A62-A9：独占创建唯一临时文件作写探针——不截断目录里已有
-            # 的 .write-test，也不与并发进程互删误判。
-            _fd, probe = tempfile.mkstemp(prefix=".write-test-", dir=d)
             try:
                 os.write(_fd, b"ok")
             finally:
                 os.close(_fd)
-            os.unlink(probe)
-            return d
+        finally:
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+        return True
+    except Exception:
+        return False
+
+
+def _pick_writable_dir(cands=None):
+    """首个可写候选目录（建目录 + 写探针）；无一可写即 None。"""
+    for d in (cands if cands is not None else _geo_candidates()):
+        try:
+            os.makedirs(d, exist_ok=True)
         except Exception:
             continue
+        if _dir_writable(d):
+            return d
     return None
+
+
+def data_dir():
+    """数据文件目录：XDG_CACHE_HOME > ~/.cache/acheck/geo；均不可写时用
+    脚本同目录（若可写）否则用户隔离的 tempfile 目录。绝不抛错（返 None
+    表示无处可放，此时离线功能静默关闭）。
+    两遍扫描（G62-08）：第一遍只看可读缓存——有效缓存所在只读目录可
+    用于查询；第二遍写探测，选更新写入目录。
+    fix441 H-R2-M04：第一遍改为试读——损坏文件跳过、继续扫低优先候选，
+    不让损坏缓存遮住其后的有效缓存。"""
+    cands = _geo_candidates()
+    # GPT-B H-R2-L01（重启）：可加载候选中先选新鲜的；全过期才按优先
+    # 序取第一个（避免重启后又只认过期只读库、不用次选的新库）。
+    _first_loadable = None
+    for d in cands:
+        try:
+            p = os.path.join(d, "geo-v1.bin.gz")
+            if os.path.isfile(p) and os.access(p, os.R_OK):
+                try:
+                    GeoDB(p)
+                except Exception:
+                    continue  # 损坏文件：跳过，继续扫下一候选
+                if _first_loadable is None:
+                    _first_loadable = d
+                try:
+                    _fresh = (time.time() - os.path.getmtime(p)
+                              <= STALE_AFTER_SECONDS)
+                except OSError:
+                    _fresh = False
+                if _fresh:
+                    return d
+        except Exception:
+            continue
+    if _first_loadable is not None:
+        return _first_loadable
+    return _pick_writable_dir(cands)
 
 
 def _atomic_write_gz(path, data_bytes):
@@ -19991,29 +20285,116 @@ def _atomic_write_gz(path, data_bytes):
         raise
 
 
-def update_geo_file(data_path, fetcher=_fetch):
+def _file_fingerprint(path):
+    """文件指纹（dev, ino, mtime_ns, size），不存在即 None——发布前复核用。
+    GPT-B H-R2-L07：同 mtime 同大小的替换仍可凭文件标识检出。"""
+    try:
+        _st = os.stat(path)
+        return (_st.st_dev, _st.st_ino, _st.st_mtime_ns, _st.st_size)
+    except OSError:
+        return None
+
+
+def _geo_publish_lock(lock_path, timeout=10.0):
+    """跨进程发布锁（GPT-B H-R2-M02 采纳）：固定旁路锁文件 + fcntl.flock，
+    限时获取；拿不到即放弃本轮。锁文件永不删除。"""
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def _lock():
+        _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            _dl = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= _dl:
+                        raise TimeoutError("geo publish lock timeout")
+                    time.sleep(0.05)
+            yield
+        finally:
+            try:
+                fcntl.flock(_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(_fd)
+
+    return _lock()
+
+
+def update_geo_file(data_path, fetcher=_fetch, old_path=None):
     """拉取并重建数据文件。成功返 (True, source)；任何失败返 (False, 原因)，
     绝不抛错、绝不 touches 旧文件。
     新库 ASN 段为空且旧文件可解析且有 ASN 时，把旧 ASN 段并入新库再写盘
-    （G62-07：一次 DB-IP 暂故障不让已有 ASN 兜底消失七天）。"""
+    （G62-07：一次 DB-IP 暂故障不让已有 ASN 兜底消失七天）。
+    old_path（GPT-B H-R2-L01）：旧 ASN 的来源路径——写路径已换新目录时
+    仍从原读路径取旧 ASN；缺省即 data_path。"""
     try:
+        # fix441 G-03：整轮预算——入口算 deadline，向下传递。
+        _deadline = time.monotonic() + UPDATE_TOTAL_BUDGET
+        # fix441 H-R2-M02：记发布前指纹，写盘前复核——另一进程已换库
+        # 即放弃本次发布，不覆盖他人新库。
+        _before = _file_fingerprint(data_path)
         try:
-            v4c, v6c, v4a, v6a, source = _try_dbip(fetcher)
+            v4c, v6c, v4a, v6a, source = _try_dbip(fetcher, _deadline)
         except Exception as e_dbip:
             try:
-                v4c, v6c, v4a, v6a, source = _try_rir(fetcher)
+                v4c, v6c, v4a, v6a, source = _try_rir(fetcher, _deadline)
             except Exception as e_rir:
                 return False, "dbip: %r; rir: %r" % (e_dbip, e_rir)
-        if not v4a and not v6a:
-            try:
-                _old = GeoDB(data_path)
-                if _old.v4a[0] or _old.v6a[0]:
+        _read_path = old_path or data_path
+        # GPT-B H-R2-M02：下载在锁外；合并 + 建表 + 写盘在发布锁内，
+        # 锁内重读代次——下载期间他人已发布即放弃，不覆盖他人新库。
+        with _geo_publish_lock(data_path + ".lock"):
+            if _file_fingerprint(data_path) != _before:
+                return False, ("geo file changed during update; "
+                               "refusing to overwrite")
+            _carried = False
+            if (not v4a or not v6a) and os.path.exists(_read_path):
+                # fix441 H-R2-M05：按地址族合并——新表缺哪族才补旧哪族，
+                # 有数据的族不被清空。H-R2-L03：旧文件存在但读失败是暂时性
+                # 错误，不得当成“可删 ASN”——中止发布、报失败。
+                try:
+                    _old = GeoDB(_read_path)
+                except Exception as e:  # noqa: BLE001
+                    return False, "cannot read old geo file: %r" % (e,)
+                if not v4a and _old.v4a[0]:
                     v4a = list(zip(_old.v4a[0], _old.v4a[1], _old.v4a[2]))
+                    _carried = True
+                if not v6a and _old.v6a[0]:
                     v6a = list(zip(_old.v6a[0], _old.v6a[1], _old.v6a[2]))
-            except Exception:
-                pass  # 旧文件缺失/损坏/无 ASN：按新库原样写盘
-        blob = build_geo_bytes(v4c, v6c, v4a, v6a, source)
-        _atomic_write_gz(data_path, blob)
+                    _carried = True
+                if _carried:
+                    # fix441 H-R2-M07：沿用旧 ASN 不得冒充新鲜——来源标注
+                    # 旧库建成日期，新鲜度判断以此为准。
+                    _built = (_old.meta or {}).get("built")
+                    _old_date = (time.strftime("%Y-%m-%d",
+                                               time.gmtime(_built))
+                                 if isinstance(_built, int) else "unknown")
+                    source = source + "+asn-" + _old_date
+            blob = build_geo_bytes(v4c, v6c, v4a, v6a, source)
+            # 锁内第二次复核（紧贴写盘）：锁只挡遵守锁的发布者，build
+            # 期间不走锁的写入者仍须由指纹发现——否则 fx03 M02 的
+            # mid-build 换库会被覆盖。
+            if _file_fingerprint(data_path) != _before:
+                return False, ("geo file changed during update; "
+                               "refusing to overwrite")
+            _atomic_write_gz(data_path, blob)
+            if _carried:
+                # GPT-B H-R2-L01/M07：沿用旧 ASN 时新文件 mtime 拨回旧库
+                # mtime（指纹 4 元组，mtime 在下标 2），新鲜期不被回退
+                # 刷新。注意：未换路径时旧库即 data_path 本身，须用入口
+                # 指纹 _before（写盘后重读已是新 mtime）；换路径时旧库
+                # 仍在原读路径，可现读。
+                _old_mtime = (_before if _read_path == data_path
+                              else _file_fingerprint(_read_path))
+                if _old_mtime is not None:
+                    try:
+                        os.utime(data_path, ns=(_old_mtime[2], _old_mtime[2]))
+                    except OSError:
+                        pass
         return True, source
     except Exception as e:  # noqa: BLE001 -- 更新路径上任何异常都只记失败
         return False, repr(e)
@@ -20024,6 +20405,36 @@ def _env_no_update():
     禁用（G62-L1）；'0' 等其它值不断更新。"""
     return os.environ.get(ENV_NO_UPDATE, "").strip().lower() in (
         "1", "true", "yes")
+
+
+# fix441 H-R2-L04：进程级退出落地登记——多 OfflineGeo 实例共享一次
+# atexit 回调，回调内按注册顺序 join 各后台更新线程，累计等待不超
+# _GEO_EXIT_JOIN_MAX 秒（5 秒是进程累计上限，不是每实例上限）。
+_GEO_EXIT_LOCK = threading.Lock()
+_GEO_EXIT_THREADS = []
+_GEO_EXIT_JOIN_REGISTERED = False
+
+
+def _register_geo_exit_join(t):
+    """登记一个后台更新线程的退出 join（进程级只注册一次回调）。"""
+    global _GEO_EXIT_JOIN_REGISTERED
+    with _GEO_EXIT_LOCK:
+        _GEO_EXIT_THREADS.append(t)
+        if _GEO_EXIT_JOIN_REGISTERED:
+            return
+        _GEO_EXIT_JOIN_REGISTERED = True
+
+    def _join_all():
+        # A62-A1：退出等待有界——冷缓存仍有短暂落地窗口（G62-11），
+        # 但慢下载至多拖住退出 _GEO_EXIT_JOIN_MAX 秒（累计）。
+        _deadline = time.monotonic() + _GEO_EXIT_JOIN_MAX
+        for _th in list(_GEO_EXIT_THREADS):
+            _remain = _deadline - time.monotonic()
+            if _remain <= 0:
+                break
+            _th.join(timeout=_remain)
+
+    atexit.register(_join_all)
 
 
 class OfflineGeo(object):
@@ -20038,15 +20449,36 @@ class OfflineGeo(object):
     """
 
     def __init__(self, data_path=None, no_update=False):
-        self.no_update = no_update or _env_no_update()
+        # G-04（GPT-B 采纳，分开记）：显式禁更与环境禁更分开——
+        # force 只绕环境变量，不绕显式 no_update=True。
+        # no_update 是 property（合并值，见下），赋值改显式禁更——
+        # 旧代码曾直接改此属性放行（fix438 G62-06 夹具），须保持兼容。
+        self._explicit_no_update = no_update
+        self._env_no_update = _env_no_update()
         self.dir = os.path.dirname(data_path) if data_path else data_dir()
         self.path = data_path or (
             os.path.join(self.dir, "geo-v1.bin.gz") if self.dir else None)
         self.db = None
         self._load_tried = False
         self._update_started = False
-        self._lock = threading.Lock()
+        # fix441：RLock——maybe_update 锁内调 snapshot()（修复用加载
+        # 状态判断），同一线程须可重入。
+        self._lock = threading.RLock()
         self.last_update_error = None
+        # fix441 H-R2-L07：已加载文件的指纹（dev, ino, mtime_ns, size），变化即重载。
+        self._snap_sig = None
+        # fix441 H-R2-M04：最近一次加载是否失败（损坏文件 -> 触发修复更新）。
+        self._load_failed = False
+
+    @property
+    def no_update(self):
+        """合并禁更值（显式或环境）；赋值改显式禁更（兼容直接改属性
+        的旧调用方，见 G-04 合并说明）。"""
+        return self._explicit_no_update or self._env_no_update
+
+    @no_update.setter
+    def no_update(self, value):
+        self._explicit_no_update = bool(value)
 
     def _load(self):
         self.snapshot()
@@ -20055,15 +20487,29 @@ class OfflineGeo(object):
         """锁内加载并返回当前 GeoDB（同一快照供一次画像的两次查询共用，
         G62-05/12）。加载完成后再置 _load_tried；加载中并发查询阻塞在
         锁上，不把“正在加载”误当“无缓存”。GeoDB 构造后只读，持有引用
-        即便后台换库也不受影响。"""
+        即便后台换库也不受影响。
+        fix441 H-R2-L07：文件指纹变化（另一进程换库）即重载快照，
+        存活实例不再永久查询旧快照。"""
         with self._lock:
-            if not self._load_tried and self.path:
+            if self.path:
                 try:
-                    if os.path.exists(self.path):
-                        self.db = GeoDB(self.path)
-                except Exception:
-                    self.db = None  # 损坏文件 -> 当无数据，不抛错
-                self._load_tried = True
+                    _st = os.stat(self.path)
+                    _sig = (_st.st_dev, _st.st_ino, _st.st_mtime_ns,
+                            _st.st_size)
+                except OSError:
+                    _sig = None
+                if not self._load_tried or _sig != self._snap_sig:
+                    try:
+                        if os.path.exists(self.path):
+                            self.db = GeoDB(self.path)
+                            self._load_failed = False
+                        else:
+                            self.db = None
+                    except Exception:
+                        self.db = None  # 损坏文件 -> 当无数据，不抛错
+                        self._load_failed = True
+                    self._snap_sig = _sig
+                    self._load_tried = True
             return self.db
 
     def _stale(self):
@@ -20082,38 +20528,64 @@ class OfflineGeo(object):
         启动检查与置位在锁内（G62-06）；缓存缺失时启动的后台更新在
         atexit 注册有界 join，短命令退出后缓存仍能落地（G62-11）。"""
         with self._lock:
-            if self.no_update or not self.path or self._update_started:
+            # G-04（GPT-B 采纳）：force 只绕环境变量；显式禁更始终有效。
+            if self._explicit_no_update \
+                    or (self._env_no_update and not force) \
+                    or not self.path or self._update_started:
                 return
             if not force and not self._stale():
-                return
+                # fix441 H-R2-M04：mtime 新鲜但加载失败（损坏文件），
+                # 不视为有效缓存——继续走更新修复，而非跳过。
+                if self.snapshot() is not None:
+                    return
+            # GPT-B H-R2-L01：读路径先定，写路径只在本次更新内定——
+            # 发布成功才切活动读路径，失败继续读旧库。
+            _write_dir = self.dir
+            _write_path = self.path
+            _old_path = self.path
+            if self.dir and not _dir_writable(self.dir):
+                _w = _pick_writable_dir()
+                if _w and _w != self.dir:
+                    _write_dir = _w
+                    _write_path = os.path.join(_w, "geo-v1.bin.gz")
             self._update_started = True
-            _missing = not os.path.exists(self.path)
 
         def _run():
-            ok, info = update_geo_file(self.path)
-            if not ok:
-                self.last_update_error = info
-            else:
-                with self._lock:
+            # GPT-B H-R2-L01：只在换写路径时才传 old_path（其余调用保持
+            # 原单参形状，旧测试替身不受影响）。
+            _kw = {"old_path": _old_path} if _old_path != _write_path else {}
+            ok, info = update_geo_file(_write_path, **_kw)
+            # GPT-B G-05：_update_started 只表示“有任务在途”——任务结束
+            # （无论成败）即复位；成功清掉旧错误，成功后由 _stale() 挡
+            # 重复更新；长寿实例七天后仍可刷新。
+            with self._lock:
+                self._update_started = False
+                if ok:
+                    self.last_update_error = None
+                    # 发布成功才切活动读路径（GPT-B H-R2-L01）。
+                    self.dir = _write_dir
+                    self.path = _write_path
                     self._load_tried = False
                     self.db = None
+                    self._snap_sig = None
+                else:
+                    self.last_update_error = info
 
         if background:
             t = threading.Thread(target=_run, daemon=True,
                                  name="acheck-geo-update")
-            t.start()
-            if _missing:
-                _t0 = time.time()
-
-                def _join_at_exit(_t=t, _t0=_t0):
-                    # A62-A1：退出等待有界——冷缓存仍有短暂落地窗口
-                    # （G62-11），但慢下载至多拖住退出 _GEO_EXIT_JOIN_MAX 秒。
-                    _remain = UPDATE_TOTAL_BUDGET - (time.time() - _t0)
-                    _remain = min(_remain, _GEO_EXIT_JOIN_MAX)
-                    if _remain > 0:
-                        _t.join(timeout=_remain)
-
-                atexit.register(_join_at_exit)
+            try:
+                t.start()
+            except Exception as e:  # noqa: BLE001
+                # fix441 H-R2-L06：线程启动失败不得绕过失败记录——
+                # 记 last_update_error 并复位，允许下次重试。
+                self.last_update_error = repr(e)
+                with self._lock:
+                    self._update_started = False
+                return
+            # fix441 H-R2-L02/L04：缺失与过期缓存都有退出落地窗口；
+            # 进程级只注册一次回调，累计等待不超过 _GEO_EXIT_JOIN_MAX 秒。
+            _register_geo_exit_join(t)
         else:
             _run()
 
@@ -20199,7 +20671,8 @@ def main():
     parser.add_argument("--no-geo-update", action="store_true", dest="no_geo_update",
                         help="disable automatic offline geo data updates")
     parser.add_argument("--geo-update", action="store_true", dest="geo_update",
-                        help="force a synchronous offline geo data refresh")
+                        help="force a synchronous offline geo data refresh "
+                             "(not blocked by ACHECK_NO_GEO_UPDATE)")
     parser.add_argument("--batch", metavar="NODES", default=None,
                         help="batch node test, comma-separated host:port or socks5:// URLs")
     parser.add_argument("--zh", action="store_const", const="zh", dest="lang")
@@ -20277,8 +20750,9 @@ def main():
         return
 
     # 04-04：离线 Geo 数据更新——默认允许，后台守护线程执行，绝不 join、
-    # 不阻塞检测；--geo-update 强制同步刷新一次再检测；--no-geo-update
-    # 或环境变量 ACHECK_NO_GEO_UPDATE=1 禁用更新（已有缓存仍可用）。
+    # 不阻塞检测；--geo-update 强制同步刷新一次再检测（显式命令胜过
+    # 环境变量，fix441 G-04）；--no-geo-update 或环境变量
+    # ACHECK_NO_GEO_UPDATE=1 禁用自动更新（已有缓存仍可用）。
     if ns.geo_update:
         _get_offline_geo().maybe_update(background=False, force=True)
     elif not ns.no_geo_update:
@@ -20359,12 +20833,18 @@ def main():
         return
 
     if ns.batch is not None:
+        # fix441 G-08：CLI 路径复用脱敏无效明细（与菜单 run_batch_nodes
+        # 的 r5b-7 同结构），无效规格不再静默丢弃。
         _nodes = []
+        _invalid = []
         if ns.batch.strip():
-            for _spec in ns.batch.split(","):
+            for _i, _spec in enumerate(ns.batch.split(","), 1):
                 _nd = _parse_node_line(_spec)
                 if _nd:
                     _nodes.append(_nd)
+                else:
+                    _invalid.append({"line": _i,
+                                     "reason": _node_line_reason(_spec)})
         if not _nodes:
             print(json.dumps({"error": "no valid nodes"}, ensure_ascii=False)
                   if ns.json else T("no_valid_nodes"))
@@ -20373,9 +20853,16 @@ def main():
             print(_c(C.yellow, _ip_ignored_tpl % "--batch"))
         _res = batch_node_test(_nodes)
         if ns.json:
-            print(json.dumps(_json_safe({"batch": _sanitize_batch_results(_res)}),
-                             ensure_ascii=False))
+            print(json.dumps(_json_safe(
+                {"batch": _sanitize_batch_results(_res),
+                 "partial": bool(_invalid), "invalid_lines": _invalid}),
+                ensure_ascii=False))
         else:
+            if _invalid:
+                for _iv in _invalid:
+                    # GPT-B G-08：无效规格提示走 stderr，不插入 stdout 排名表。
+                    print(T("invalid_input") + " [%s]" % _iv["reason"],
+                          file=sys.stderr)
             _print_batch_results(_res)
             _batch_best_throughput(_res)
         return
