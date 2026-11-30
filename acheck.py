@@ -5268,7 +5268,10 @@ class FreeIPAPI(Provider):
                 return None, None
             # fix441 C4-03：非空错误字典亦不可用（须回退备用端点）——含
             # 顶层 error 键且无 countryName 时视为主端点报错。
-            if "error" in d and "countryName" not in d:
+            # fix441 R23 G-R3-1：只认实际错误——error:false/null/""
+            # 等无错误标记时不回退，记录进下游 F3/r3-4 阳性保留路径
+            #（isProxy 真时保旗标）；真实错误串仍回退备用端点。
+            if d.get("error") and "countryName" not in d:
                 return None, None
             return d, None
 
