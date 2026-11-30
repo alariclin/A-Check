@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-IP 信誉检测 v4.14.39 — 全量修复与并发优化公开版 (零 API Key 依赖)
+IP 信誉检测 v4.14.40 — 全量修复与并发优化公开版 (零 API Key 依赖)
 
 被动模式: 仅凭 IP 地址做公开情报查询，不发起任何指向该 IP 的主动连接。
   适用: 评估尚未启用的候选 IP (如 AWS EIP)。
@@ -26,9 +26,11 @@ IP 信誉检测 v4.14.39 — 全量修复与并发优化公开版 (零 API Key �
     python3 acheck.py --en 54.212.224.104    # 英文输出 (亦支持 --zh-tw / --ja / --ru / --fa)
     python3 acheck.py --explain              # 输出评分规则说明 (支持 6 种语言)
 """
+import array
 import base64
 import bisect
 import csv
+from decimal import Decimal, InvalidOperation
 import errno
 try:
     import fcntl
@@ -45,6 +47,8 @@ import math
 import os
 import platform
 import random
+import secrets
+from string import Formatter
 import re
 import shlex
 import shutil
@@ -62,15 +66,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import weakref
 import zlib
-from concurrent.futures import ThreadPoolExecutor, as_completed, TimeoutError as _CFTimeoutError
+from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
+from decimal import Decimal
 import argparse
 import atexit
 
 # stdio 编码初始化统一在 _init_console() 内进行 (仅主程序运行时), import 本文件不产生副作用。
 
-VERSION = "4.14.39"
+VERSION = "4.14.40"
 
 
 def _init_console():
@@ -132,6 +138,8 @@ STR = {
         "sec_signals6": "信誉信号 (逐源)",
         "v6_score_note": "※ IPv6 评分与 IPv4 同公式, 仅计入支持 IPv6 的数据源 (威胁/声誉数据较少), 为前缀/运营商级估计",
         "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MB, 整段最多约 {max} MB 流量",
+        "speed_budget_note": "※ 本段测速总预算 {cap} MB：达到预算后剩余节点只测延迟，不再下载",
+        "speed_budget_hit": "※ 已达本段测速总预算，后续节点仅测延迟",
         "current_egress6": "当前出口 IPv6",
         "sec_ipv6": "IPv6 双栈检测",
         "v6_leak_warn": "⚠ IPv6 泄漏风险：IPv4 出口为 AS{a4}，IPv6 出口为 AS{a6}，不在同一网络——IPv6 流量很可能未经过代理/VPN，正直连暴露",
@@ -200,6 +208,7 @@ STR = {
         "batch_tp_testing": "测最优节点吞吐中…",
         "batch_tp_ok": "★ 最优节点实测下载: %.1f Mbps (经代理 · %s)",
         "batch_tp_fail": "最优节点吞吐测试失败",
+        "batch_tp_no_usable": "无可用 SOCKS5 节点，跳过吞吐测试",
         "batch_hint": "逐行粘贴节点 (host:port 或 socks5://[user:pass@]host:port)，空行开始测试，b 返回",
         "batch_best": "最优",
         "batch_dead": "不可用",
@@ -356,6 +365,8 @@ STR = {
         "sec_signals6": "Reputation Signals (per source)",
         "v6_score_note": "※ IPv6 scores use the IPv4 formula with IPv6-capable sources only (less threat/reputation data); prefix/operator-level estimates",
         "speed_max_note": "※ {n} nodes in this section, 200 MB download cap each, up to ~{max} MB total traffic",
+        "speed_budget_note": "※ Total download budget for this section: {cap} MB; once reached, remaining nodes measure latency only",
+        "speed_budget_hit": "※ Total download budget reached; remaining nodes measured latency only",
         "v6_prefix_note": "IPv6 data is prefix/operator-level; this tool has no per-address reputation data",
         "v6_op_est": "operator-level estimate",
         "v6_listed": "Listed",
@@ -415,6 +426,7 @@ STR = {
         "batch_tp_testing": "Testing best node throughput…",
         "batch_tp_ok": "★ Best node measured download: %.1f Mbps (via proxy · %s)",
         "batch_tp_fail": "Best-node throughput test failed",
+        "batch_tp_no_usable": "No usable SOCKS5 node, skipping throughput test",
         "batch_hint": "Paste nodes line by line (host:port or socks5://[user:pass@]host:port), empty line to start, b back",
         "batch_best": "Best",
         "batch_dead": "unusable",
@@ -570,6 +582,8 @@ STR = {
         "sec_signals6": "信譽信號 (逐源)",
         "v6_score_note": "※ IPv6 評分與 IPv4 同公式, 僅計入支援 IPv6 的資料源 (威脅/聲譽資料較少), 為前綴/營運商級估計",
         "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MB, 整段最多約 {max} MB 流量",
+        "speed_budget_note": "※ 本段測速總預算 {cap} MB：達到預算後剩餘節點只測延遲，不再下載",
+        "speed_budget_hit": "※ 已達本段測速總預算，後續節點僅測延遲",
         "v6_prefix_note": "IPv6 為前綴/營運商粒度資料，無單一位址的信譽紀錄",
         "v6_op_est": "營運商級估計",
         "v6_listed": "已命中名單",
@@ -630,6 +644,7 @@ STR = {
         "batch_tp_testing": "測最優節點吞吐中…",
         "batch_tp_ok": "★ 最優節點實測下載: %.1f Mbps (經代理 · %s)",
         "batch_tp_fail": "最優節點吞吐測試失敗",
+        "batch_tp_no_usable": "無可用 SOCKS5 節點，跳過吞吐測試",
         "batch_hint": "逐行貼上節點 (host:port 或 socks5://[user:pass@]host:port)，空行開始測試，b 返回",
         "batch_best": "最優",
         "batch_dead": "不可用",
@@ -784,6 +799,8 @@ STR = {
         "sec_signals6": "レピュテーション信号（ソース別）",
         "v6_score_note": "※ IPv6 スコアは IPv4 と同じ式で、IPv6 対応ソースのみから算出 (脅威/評判データは少なめ)。プレフィックス/事業者レベルの推定です",
         "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MB、全体で最大約 {max} MB",
+        "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
+        "speed_budget_hit": "※ 総ダウンロード予算に達しました；残りのノードは遅延のみ測定しました",
         "v6_prefix_note": "IPv6データはプレフィックス/事業者粒度で、アドレス単位の評価記録はありません",
         "v6_op_est": "事業者レベルの推定",
         "v6_listed": "リスト掲載あり",
@@ -845,6 +862,7 @@ STR = {
         "batch_tp_testing": "最速ノードのスループットを測定中…",
         "batch_tp_ok": "★ 最速ノード実測ダウンロード: %.1f Mbps (プロキシ経由 · %s)",
         "batch_tp_fail": "最速ノードのスループット測定に失敗しました",
+        "batch_tp_no_usable": "利用可能な SOCKS5 ノードがないため、スループット測定をスキップします",
         "batch_hint": "ノードを1行ずつ貼り付け (host:port または socks5://[user:pass@]host:port)、空行で開始、b 戻る",
         "batch_best": "最速",
         "batch_dead": "利用不可",
@@ -998,6 +1016,8 @@ STR = {
         "sec_signals6": "Сигналы репутации (по источникам)",
         "v6_score_note": "※ Оценка IPv6 — по формуле IPv4, но только по источникам с поддержкой IPv6 (меньше данных угроз/репутации); уровень префикса/оператора",
         "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МБ на узел, всего до ~{max} МБ трафика",
+        "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МБ; после его исчерпания у остальных узлов измеряется только задержка",
+        "speed_budget_hit": "※ Общий бюджет загрузки исчерпан; у остальных узлов измерена только задержка",
         "v6_prefix_note": "Данные IPv6 — на уровне префикса/оператора; у инструмента нет данных о репутации отдельных адресов",
         "v6_op_est": "оценка на уровне оператора",
         "v6_listed": "В списке",
@@ -1060,6 +1080,7 @@ STR = {
         "batch_tp_testing": "Измерение пропускной способности лучшего узла…",
         "batch_tp_ok": "★ Лучший узел, измеренная загрузка: %.1f Mbps (через прокси · %s)",
         "batch_tp_fail": "Не удалось измерить пропускную способность лучшего узла",
+        "batch_tp_no_usable": "Нет доступных узлов SOCKS5, пропуск теста пропускной способности",
         "batch_hint": "Вставляйте узлы по одному (host:port или socks5://[user:pass@]host:port), пустая строка — старт, b назад",
         "batch_best": "Лучший",
         "batch_dead": "недоступен",
@@ -1212,6 +1233,8 @@ STR = {
         "sec_signals6": "سیگنال‌های اعتبار (به تفکیک منبع)",
         "v6_score_note": "※ امتیاز IPv6 با همان فرمول IPv4 اما فقط از منابع دارای پشتیبانی IPv6 محاسبه می‌شود (داده تهدید/اعتبار کمتر)؛ برآورد سطح پیشوند/اپراتور است",
         "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مگابایت، در مجموع حداکثر حدود {max} مگابایت",
+        "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مگابایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
+        "speed_budget_hit": "※ بودجه کل دانلود به پایان رسید؛ گره‌های باقی‌مانده فقط از نظر تأخیر سنجیده شدند",
         "v6_prefix_note": "داده‌های IPv6 در سطح پیشوند/اپراتور است؛ این ابزار داده سابقه اعتبار برای تک‌آدرس ندارد",
         "v6_op_est": "برآورد سطح اپراتور",
         "v6_listed": "در فهرست هست",
@@ -1275,6 +1298,7 @@ STR = {
         "batch_tp_testing": "در حال اندازه‌گیری توان عملیاتی بهترین گره…",
         "batch_tp_ok": "★ دانلود اندازه‌گیری‌شده بهترین گره: %.1f Mbps (از طریق پروکسی · %s)",
         "batch_tp_fail": "آزمایش توان عملیاتی بهترین گره ناموفق بود",
+        "batch_tp_no_usable": "گره SOCKS5 قابل استفاده‌ای نیست، آزمایش توان عملیاتی رد شد",
         "batch_hint": "گره‌ها را خط به خط وارد کنید (host:port یا socks5://[user:pass@]host:port)، خط خالی شروع، b بازگشت",
         "batch_best": "بهترین",
         "batch_dead": "غیرقابل استفاده",
@@ -1394,21 +1418,64 @@ STR = {
 }
 
 
+_T_WARNED_KEYS = set()
+_T_WARN_LOCK = threading.Lock()
+_T_FORMATTER = Formatter()
+_T_BAD_FIELD = "<?>"
+
+
 def T(key, **kwargs):
-    s = STR.get(LANG, STR["en"]).get(key, STR["en"].get(key, key))
-    if kwargs:
+    en = STR["en"]
+    en_s = en.get(key)
+    s = STR.get(LANG, en).get(key, en_s)
+    if s is None:
+        s = key
+    if not kwargs:
+        return s
+
+    try:
+        return s.format(**kwargs)
+    except Exception:
+        pass
+
+    with _T_WARN_LOCK:
+        warn = key not in _T_WARNED_KEYS
+        if warn:
+            _T_WARNED_KEYS.add(key)
+    if warn:
         try:
-            s = s.format(**kwargs)
+            print(f"[i18n] T({key!r}) format failed, using fallback",
+                  file=sys.stderr)
         except Exception:
-            # fix440g G-042：告警输出本身不得打断模板回退（stderr 已关闭
-            # 时 print 抛 ValueError，执行不到 return s）。
+            pass  # 保留 G-042：告警失败不能打断回退。
+
+    if en_s is not None and en_s != s:
+        try:
+            return en_s.format(**kwargs)
+        except Exception:
+            pass
+
+    # 两个完整模板都不能用：保留本语字面文本和可格式化字段。
+    parts = []
+    try:
+        for literal, field, spec, conv in _T_FORMATTER.parse(s):
+            parts.append(literal)
+            if field is None:
+                continue
+            token = "{" + field
+            if conv is not None:
+                token += "!" + conv
+            if spec:
+                token += ":" + spec
+            token += "}"
             try:
-                print(f"[i18n] T({key!r}) format failed, returning template",
-                      file=sys.stderr)
+                parts.append(token.format(**kwargs))
             except Exception:
-                pass
-            return s
-    return s
+                parts.append(_T_BAD_FIELD)
+    except ValueError:
+        # 模板本身花括号不配对等，不能可靠区分字面量和字段。
+        return _T_BAD_FIELD
+    return "".join(parts)
 
 
 def _L(zh, en, ja, ru, fa, zhtw=None):
@@ -1454,23 +1521,28 @@ class C:
 
 
 def _ru_plural(n, one, few, many):
-    """俄语数量屈折：1 → one；2–4 → few；其余 → many（含 11–14 例外）；小数一律属格单数（1.5 года、5.5 года）。非有限值（NaN/±inf）与超大数（float 转换溢出）落入 fallback，返 many，不抛错。"""
+    """按绝对数值选俄语数量词形；小数返 few，非有限值或转换溢出返 many。"""
     try:
         v = float(n)
     except (TypeError, ValueError, OverflowError):
         return many
     if not math.isfinite(v):
         return many
-    i = int(v)
-    if i % 10 == 1 and i % 100 != 11:
-        form = one
-    elif i % 10 in (2, 3, 4) and i % 100 not in (12, 13, 14):
-        form = few
+
+    if isinstance(n, int):
+        # 已通过原有 float 有限性门槛，但不使用舍入后的末位。
+        i = abs(int(n))
     else:
-        form = many
-    if v != i:
-        form = few
-    return form
+        v = abs(v)
+        if not v.is_integer():
+            return few
+        i = int(v)
+
+    if i % 10 == 1 and i % 100 != 11:
+        return one
+    if i % 10 in (2, 3, 4) and i % 100 not in (12, 13, 14):
+        return few
+    return many
 
 
 def _use_color():
@@ -1481,11 +1553,23 @@ def _use_color():
     return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
 
 
+_BIDI_CTRL = frozenset(
+    "".join(chr(c) for c in
+            list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)) + [0x061C]))
+
+# 源文本清洗：完整 CSI，参数 0x30–0x3f，中间字节 0x20–0x2f。
+_STRIP_CSI_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
+
+
 def _strip_cc(s):
-    """剥离控制字符 (Cc 类，含 ESC/换行/DEL) 与完整 CSI 转义序列，
-    防源端文本注入终端转义或伪造行（只剥 ESC 会残留 "[2J" 字面噪音）。"""
-    s = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", str(s))
-    return "".join(ch for ch in s if unicodedata.category(ch) != "Cc")
+    """从源文本剥离完整 CSI、Cc 和双向控制符子集（U+202A–U+202E、
+    U+2066–U+2069、U+061C）；保留 ZWNJ/ZWJ 与 LRM/RLM（后者为合法方向
+    标记，不得随攻击向量一并剥离）。"""
+    s = _STRIP_CSI_RE.sub("", str(s))
+    return "".join(
+        ch for ch in s
+        if unicodedata.category(ch) != "Cc" and ch not in _BIDI_CTRL
+    )
 
 
 def _clean_str(v):
@@ -1508,9 +1592,15 @@ def _strict_bool(v):
 def _clamp_score(v):
     """风险分清洗 (R4-H-04)：有限数值钳制到 [0, 100]（整值返 int）；
     非数值/非有限数（NaN/Inf/字符串）返 None（未知）。
+    bool 一律拒收（True 不得当成 1 分）；整数先钳制再返回，不经 float
+    （与 _factor_rows 内 _num 的 G-023 同口径，超大整数不抛 OverflowError）。
     字符串一律拒收（含可解析的数字串，如 "85"）：调用点只传数值/None
     （ipquery risk_score 为 JSON 数值；_risk_bar 只传 round()/int() 结果），
     无一处依赖数字串解析；宽松解析会把上游类型异常静默当分值。"""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return max(0, min(100, v))
     if isinstance(v, (str, bytes)):
         return None
     try:
@@ -1526,23 +1616,24 @@ def _clamp_score(v):
 def _coerce_score(v):
     """L7/L8：打印层分值清洗——仅接受有限数值（bool 除外）；缺失/None/
     字符串等非数值一律返 None（未知，印 "—"），不得把未知印成 0 或把
-    字符串原样印成数字（与 _clamp_score 拒收数字串的口径一致）。"""
+    字符串原样印成数字（与 _clamp_score 拒收数字串的口径一致）。
+    越界值钳制到 [0, 100]（int 与 float 分支同口径，与 _clamp_score 一致）。"""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         return None
     # fix440g G-039：整数不经浮点有限性检查（10**309 转 double 抛
     # OverflowError）；只有 float 才查 math.isfinite。
     if isinstance(v, int):
-        return v
+        return max(0, min(100, v))
     if not math.isfinite(v):
         return None
-    return v
+    return max(0.0, min(100.0, v))
 
 
 def _opt_score(v):
     """fix440g G-021：归一化的可选分数——行显示、算术与脚注判断共用此
-    一口径：有限数值返原值，缺失/None/字符串/bool/非有限返 None（未知），
-    超大整数（如 10**400，math.isfinite 会抛 OverflowError）亦返 None
-    而不抛错，保证手造/残缺 res 永远打得出完整报告。"""
+    一口径：有限数值钳制到 [0, 100] 后返原值（越界/超大整数亦钳制到界内，
+    而非返 None），缺失/None/字符串/bool/非有限返 None（未知），
+    保证手造/残缺 res 永远打得出完整报告。"""
     try:
         return _coerce_score(v)
     except Exception:
@@ -1552,7 +1643,10 @@ def _opt_score(v):
 def _clean_coord(v, lo, hi):
     """经纬度清洗 (H-10)：仅接受有限 float 且在范围内；非法（NaN/Infinity/
     1e309→inf、越界、"Sign up to access" 等非数值串）一律置 None。
-    float('nan')/float('inf') 本身不抛错，故须 math.isfinite 显式拦截。"""
+    float('nan')/float('inf') 本身不抛错，故须 math.isfinite 显式拦截。
+    bool 一律拒收（True 不得当成坐标 1.0，与 _coerce_score 同口径）。"""
+    if isinstance(v, bool):
+        return None
     try:
         f = float(v)
     except (TypeError, ValueError, OverflowError):
@@ -1576,6 +1670,23 @@ def _safe_nonneg_int(v):
         return None
     if isinstance(v, int):
         return v if v >= 0 else None
+    if isinstance(v, Decimal):
+        # fix441 H-R3-L02：Decimal 只来自 OTX 的 parse_float 解码，保留
+        # JSON 浮点字面量的十进制原值（如 9007199254740993.0），不经
+        # float() 舍入；整数值 Decimal 精确转 int，非整数/负数/非有限
+        # 返 None。量级先行拦截，避免 int() 物化超大整数（如 1e100000000）。
+        if not v.is_finite() or v < 0:
+            return None
+        if v.is_zero():
+            return 0
+        if v.adjusted() > 4000:
+            return None
+        if v != v.to_integral_value():
+            return None
+        try:
+            return int(v)
+        except (ValueError, OverflowError):
+            return None
     if isinstance(v, float):
         return int(v) if (math.isfinite(v) and v.is_integer() and v >= 0) else None
     if isinstance(v, str):
@@ -1643,9 +1754,15 @@ def _is_zero_width(ch):
     return bool(unicodedata.combining(ch)) or unicodedata.category(ch) in ("Mn", "Me", "Cf")
 
 
+# 宽度：与截断扫描一样，ESC [ 至第一个 final，不校验中间内容；
+# CAN(\x18)/SUB(\x1a) 终止当前 CSI（被取消的序列不吞其后可见文本）。
+# 此行采用“无 final 且无 CAN/SUB 则不识别为一个 CSI”的 EOF 分支。
+_WIDTH_CSI_RE = re.compile(r"\x1b\[[^@-~\x18\x1a]*([@-~]|[\x18\x1a])")
+
+
 def _disp_width(s):
-    """精确计算终端可见字符显示列宽 (兼容中日韩双宽与俄语/波斯语单宽字符)。"""
-    clean = re.sub(r"\033\[[0-9;]*m", "", str(s))
+    """按截断器的 CSI 口径计算显示列宽。"""
+    clean = _WIDTH_CSI_RE.sub("", str(s))
     w = 0
     for ch in clean:
         if _is_zero_width(ch):
@@ -1676,7 +1793,7 @@ def _truncate_disp(s, max_width):
         while i < len(s):
             if s[i] == "\x1b" and i + 1 < len(s) and s[i + 1] == "[":
                 j = i + 2
-                while j < len(s) and not (0x40 <= ord(s[j]) <= 0x7E):
+                while j < len(s) and not (0x40 <= ord(s[j]) <= 0x7E) and s[j] not in ("\x18", "\x1a"):
                     j += 1
                 if j < len(s):
                     seq = s[i:j + 1]
@@ -1707,7 +1824,7 @@ def _truncate_disp(s, max_width):
     while i < len(s):
         if s[i] == "\x1b" and i + 1 < len(s) and s[i + 1] == "[":
             j = i + 2
-            while j < len(s) and not (0x40 <= ord(s[j]) <= 0x7E):
+            while j < len(s) and not (0x40 <= ord(s[j]) <= 0x7E) and s[j] not in ("\x18", "\x1a"):
                 j += 1
             if j < len(s):
                 seq = s[i:j + 1]
@@ -1778,8 +1895,17 @@ UA_BROWSER = (
 # 测速下载专用 UA: 部分测速站 (如 Hetzner) 按 UA 过滤, 浏览器 UA 会被直接断开
 UA_TOOL = "A-Check/" + VERSION + " (+https://github.com/alariclin/A-Check)"
 DL_CAP_BYTES = 200 * 1024 * 1024  # 测速单节点下载上限 (达量即停, 防高带宽节点烧流量)
+# fix441 E-12：测速全程总预算（每段 1 GiB），触顶后剩余节点只测延迟。
+_SPEED_RUN_CAP_BYTES = 1024 * 1024 * 1024
+# G-R5-14：最小有效测速样本（8 KiB）：5 秒窗口下约 0.01 Mbps，是两位
+# 小数 Mbps 能与 0.0 区分的最小量级；更小的样本不发布正常速率，剩余
+# 预算不足此时直接跳过下载（只保留延迟）。
+_SPEED_MIN_SAMPLE_BYTES = 8192
 
-_cache = {}
+_CACHE_TTL = 300
+_CACHE_MAX_ENTRIES = 256
+
+_cache = {}  # key -> (expires_at, data)，按写入顺序（FIFO 逐出）
 _cache_lock = threading.Lock()
 _inflight = {}
 _inflight_lock = threading.Lock()
@@ -2049,17 +2175,29 @@ def http_get(url, headers=None, timeout=10, retries=2, use_cache=True,
     #（取体时默认 1 MiB）与显式 cap 各占独立键，互不串扰。
     key = (url, tuple(sorted(h.items())), cap)
     with _cache_lock:
-        if key in _cache:
-            return True, _cache[key]
+        _ent = _cache.get(key)
+        if _ent is not None:
+            if time.monotonic() < _ent[0]:
+                return True, _ent[1]
+            del _cache[key]
     lk = _per_key_lock(key)
     with lk:
         with _cache_lock:
-            if key in _cache:
-                return True, _cache[key]
+            _ent = _cache.get(key)
+            if _ent is not None:
+                if time.monotonic() < _ent[0]:
+                    return True, _ent[1]
+                del _cache[key]
         ok, data = _http_fetch_uncached(url, h, timeout, retries, cap=cap)
         if ok:
             with _cache_lock:
-                _cache[key] = data
+                _now = time.monotonic()
+                while _cache:
+                    _oldest = next(iter(_cache))
+                    if _cache[_oldest][0] > _now and len(_cache) < _CACHE_MAX_ENTRIES:
+                        break
+                    del _cache[_oldest]
+                _cache[key] = (_now + _CACHE_TTL, data)
         return ok, data
 
 
@@ -2204,10 +2342,22 @@ def parse_any_ip(s):
     return ip, 4
 
 def _parse_asn(val):
-    if val is None:
+    if isinstance(val, bool):
         return None
-    m = re.search(r"(\d+)", str(val))
-    return int(m.group(1)) if m else None
+    if isinstance(val, int):
+        n = val
+    elif isinstance(val, float):
+        if not (0 <= val <= 0xFFFFFFFF and val.is_integer()):
+            return None
+        return int(val)
+    elif isinstance(val, str):
+        m = re.fullmatch(r"(?:[Aa][Ss][ \t]*)?([0-9]{1,10})", val.strip())
+        if m is None:
+            return None
+        n = int(m.group(1))
+    else:
+        return None
+    return n if 0 <= n <= 0xFFFFFFFF else None
 
 
 def now_iso():
@@ -2567,7 +2717,7 @@ def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames
         # 问题段 QNAME 根终止符偏移：压缩 Null MX 指针的合法目标之一
         #（另一类为各答案 RR 属主的终止符，见 _name_terms；B-3-5）。
         _qname_term = 12 + len(_encode_dns_name(domain_q)) - 1
-        tid = random.randint(1, 65534)
+        tid = secrets.randbelow(65534) + 1
         header = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
         question = _encode_dns_name(domain_q) + struct.pack(">HH", qtype, 1)
         pkt = header + question
@@ -2818,7 +2968,8 @@ class Scamalytics(Provider):
         # 标签内的数字（"</h1>" 里的 1）、无关 JSON 的 "score" 均可被误读成
         # 分数，假 100 直接顶满欺诈分。修法：先去 HTML 标签再匹配，分数须
         # 紧邻 "Fraud Score"（仅容冒号/等号/is 与空白）；JSON 分数另须在
-        # 500 字符内邻近 "fraud" 字样（本页即欺诈分页面，正常页恒满足）。
+        # 120 字符内邻近其前的 "fraud" 字样（B4-P3：500 字符双向窗口仍会
+        # 把页眉/页脚 "fraud prevention" 后的无关 "score" 当成欺诈分）。
         m = None
         _fraud_pos = [mm.start() for mm in re.finditer(r"fraud", raw, re.I)]
         # fix440g G-001：JSON 分数须闭引号（或词界）——"100th" 不得取 100。
@@ -2827,8 +2978,34 @@ class Scamalytics(Provider):
         for _sm in re.finditer(r'"score"\s*:\s*"?(\d{1,3})(?:"|\b)', raw):
             _sp = _sm.start()
             _i = bisect.bisect_left(_fraud_pos, _sp)
-            if not ((_i < len(_fraud_pos) and _fraud_pos[_i] - _sp <= 500)
-                    or (_i > 0 and _sp - _fraud_pos[_i - 1] <= 500)):
+            # B4-P3：fraud 须出现在 score 之前且在 120 字符内——分数标题
+            # 在前、值在后的页面结构（正常页）恒满足；页脚措辞在后的无关
+            # "score" 不再背书。
+            # fix441 R23 G-R2-1：同一指标对象内关联——fraud 须落在 score
+            # 所在最近 {} 对象内（前后不限，键序不限），不跨对象借用上一
+            # 条记录的 fraud（如 [{"score":85,"type":"fraud"},
+            # {"score":0,"type":"quality"}] 不得把 0 认作欺诈分）；距离
+            # 仍限 120 字符；无花括号包围时退回旧的在前规则。
+            _open = raw.rfind("{", 0, _sp)
+            _close = -1
+            if _open != -1:
+                # 与 _open 配对的闭括号（深度计数，嵌套对象内亦为准）；
+                # 配不上时退回旧的在前规则。
+                _depth = 0
+                for _j in range(_open, len(raw)):
+                    if raw[_j] == "{":
+                        _depth += 1
+                    elif raw[_j] == "}":
+                        _depth -= 1
+                        if _depth == 0:
+                            _close = _j
+                            break
+            if _open != -1 and _close != -1:
+                _ok = any(_open <= _fp <= _close and abs(_fp - _sp) <= 120
+                          for _fp in _fraud_pos)
+            else:
+                _ok = _i > 0 and 0 <= _sp - _fraud_pos[_i - 1] <= 120
+            if not _ok:
                 continue
             m = _sm
             break
@@ -2874,6 +3051,9 @@ class StopForumSpam(Provider):
                 appears = int(_app_raw)
             except (TypeError, ValueError, OverflowError):
                 return {"ok": False, "err": "invalid appears"}
+            # B4-P1：负数 appears 不是计数——照收会令 _sfs_hit 判阳性。
+            if appears < 0:
+                return {"ok": False, "err": "invalid appears"}
             # 阳性但缺 frequency：频次未知，不填零（填零会把“已举报”抹成“零举报”）；
             # 消费者一律按 (frequency or 0) 取值，None 不得进比较。
             _freq_raw = ip_data.get("frequency")
@@ -2883,8 +3063,25 @@ class StopForumSpam(Provider):
                     isinstance(_freq_raw, bool)
                     or (isinstance(_freq_raw, float) and not _freq_raw.is_integer())):
                 return {"ok": False, "err": "invalid frequency"}
-            freq = None if (appears and _freq_raw in (None, "")) else int(_freq_raw or 0)
-            conf = float(ip_data.get("confidence") or 0.0)
+            # B4-P1：frequency 负数不得入库——负频次会在 score_threat
+            # 里打出负分并稀释综合分；先转 int 再验非负（缺失/"" 仍走旧路）。
+            _freq_v = None
+            if _freq_raw not in (None, ""):
+                try:
+                    _freq_v = int(_freq_raw)
+                except (TypeError, ValueError, OverflowError):
+                    return {"ok": False, "err": "invalid frequency"}
+                if _freq_v < 0:
+                    return {"ok": False, "err": "invalid frequency"}
+            freq = None if (appears and _freq_raw in (None, "")) else (_freq_v if _freq_v is not None else 0)
+            # B4-P2/P7：confidence 是可选展示字段——非数值不得丢整源；
+            # NaN/Infinity 不得透传（非严格 JSON），一律按缺失计 0.0。
+            try:
+                conf = float(ip_data.get("confidence") or 0.0)
+                if not math.isfinite(conf):
+                    conf = 0.0
+            except (TypeError, ValueError, OverflowError):
+                conf = 0.0
             return {
                 "ok": True,
                 "frequency": freq,
@@ -3064,15 +3261,20 @@ class RIPEstat(Provider):
                             # 出现（非 None）才算见过对端计数；缺字段的
                             # timeline 不得把 visibility 抹成 "0"。
                             if "full_peers_seeing" in tl and tl.get("full_peers_seeing") is not None:
-                                _seen_fp = True
-                                fp = tl.get("full_peers_seeing", 0) or 0
-                                # 字符串计数值先规范化：旧版直接比较，字符串
-                                # （如 "2"）致整段路由历史 try 被 TypeError 截断
-                                # （first_seen/visibility 全丢；F04）。
+                                # B4-P6：只认非负计数——bool 与不可解析值视为
+                                # 字段缺失（未知），不得计 1、不得静默变 "0"；
+                                # _seen_fp 须在校验通过后才置位。整数值 float
+                                # （7.9 -> 7）与数字串（"7" -> 7）仍走旧路。
+                                _fp_raw = tl.get("full_peers_seeing")
+                                if isinstance(_fp_raw, bool):
+                                    continue
                                 try:
-                                    fp = int(fp)
+                                    fp = int(_fp_raw)
                                 except (TypeError, ValueError, OverflowError):
-                                    fp = 0
+                                    continue
+                                if fp < 0:
+                                    continue
+                                _seen_fp = True
                                 if fp > max_peers:
                                     max_peers = fp
                 if earliest:
@@ -3131,6 +3333,10 @@ class RIPEstat(Provider):
 # G4：PTR 正向校验全量遍历的单调总截止（秒）。见 PTRCheck.check 内注释。
 _PTR_FWD_BUDGET = 12.0
 
+# B4-P5：PTR 查询阶段总截止（秒）——与正向校验的 12 秒分开计；系统 NS
+# 多且慢时 PTR 阶段 alone 不得超过本预算（G4 只盖了正向阶段）。
+_PTR_PTR_BUDGET = 8.0
+
 
 @register
 class PTRCheck(Provider):
@@ -3152,13 +3358,21 @@ class PTRCheck(Provider):
         # fix440b r2a-A05：记下答出 PTR 的 NS——正向校验须先问它（分视图
         # DNS 下各 NS 答案不同，从 NS A 重启会拿另一视图的答案否掉 FCrDNS）。
         _ptr_ns = None
+        # B4-P5：PTR 查询阶段亦加单调总截止（与正向阶段同款写法）——
+        # 系统 NS 多且均超时时不再逐个问满；单次查询超时按剩余时间封顶；
+        # 截止过期后 1.1.1.1 回退亦跳过，整阶段至多约 8 秒。
+        _ptr_deadline = time.monotonic() + _PTR_PTR_BUDGET
         for _ns in sys_ns_list:
-            ptrs = _dns_query_udp(rev_ip, qtype=12, server=_ns, timeout=2.5)
+            if time.monotonic() >= _ptr_deadline:
+                break
+            ptrs = _dns_query_udp(rev_ip, qtype=12, server=_ns,
+                                  timeout=min(2.5, max(0.1, _ptr_deadline - time.monotonic())))
             if ptrs is not None:
                 _ptr_ns = _ns
                 break
-        if ptrs is None and "1.1.1.1" not in sys_ns_list:
-            ptrs = _dns_query_udp(rev_ip, qtype=12, server="1.1.1.1", timeout=2.5)
+        if ptrs is None and "1.1.1.1" not in sys_ns_list and time.monotonic() < _ptr_deadline:
+            ptrs = _dns_query_udp(rev_ip, qtype=12, server="1.1.1.1",
+                                  timeout=min(2.5, max(0.1, _ptr_deadline - time.monotonic())))
             if ptrs is not None:
                 _ptr_ns = "1.1.1.1"
         if ptrs is None:
@@ -3474,6 +3688,21 @@ _REGION_L10N_HOME = {"Georgia": "US"}
 _ANY_REGION2EN = _any2en(_REGION_L10N)
 _ANY_CITY2EN = _any2en(_CITY_L10N)
 
+# B4-W2：行政区反查表的小写折叠版——_wd_pick_label 的括号剥离须大小写
+# 不敏感；折叠冲突（两键小写后同形且归属不同）时丢弃该键，不静默取其一。
+_ANY_REGION2EN_LOWER = {}
+_dropped_lower = set()
+for _k, _v in _ANY_REGION2EN.items():
+    _lk = _k.lower()
+    if _lk in _dropped_lower:
+        continue
+    if _lk in _ANY_REGION2EN_LOWER and _ANY_REGION2EN_LOWER[_lk] != _v:
+        _ANY_REGION2EN_LOWER.pop(_lk, None)
+        _dropped_lower.add(_lk)
+    else:
+        _ANY_REGION2EN_LOWER.setdefault(_lk, _v)
+del _dropped_lower
+
 
 
 
@@ -3591,7 +3820,7 @@ def _wd_pick_label(ent, langs):
             # _CC_EN/_CC_LOCAL（小写键）。
             _inner = _m.group(1).strip() if _m else ""
             if _m and (_inner.lower() in _WD_PAREN_ANNOTATION
-                       or _inner in _ANY_REGION2EN
+                       or _inner.lower() in _ANY_REGION2EN_LOWER
                        or _inner.lower() in _CC_EN
                        or _inner.lower() in _CC_LOCAL):
                 v = _raw[:_m.start()].strip()
@@ -3633,6 +3862,11 @@ def _wd_label(name, kind, context):
             _calls["n"] += 1
             return http_get(*a, **kw)
 
+        # fix441 R23 G-R2-3：记录哪次检索返回了损坏 JSON（与“检索成功
+        # 但无候选”区分）——仅 context 检索损坏后进入裸名回退时，
+        # _context_ok 才收紧确认门。
+        _search_damaged = []
+
         def _search(term):
             q = urllib.parse.quote(term)
             ok, raw = _wd_get("https://www.wikidata.org/w/api.php?action=wbsearchentities"
@@ -3640,7 +3874,15 @@ def _wd_label(name, kind, context):
                                timeout=5, retries=1, use_cache=False)
             if not ok:
                 return None
-            return [c for c in json.loads(raw).get("search", [])
+            # B4-W1 同机制：检索批畸形 JSON 不得 abort 整次查找——返空表，
+            # 调用方进而走裸名回退（context 检索）或返 None（裸名检索）。
+            try:
+                _sdata = json.loads(raw)
+                _sitems = _sdata.get("search", []) if isinstance(_sdata, dict) else []
+            except Exception:
+                _search_damaged.append(term)
+                return []
+            return [c for c in _sitems
                     if c.get("id") and (
                         (c.get("label") or "").lower() == name.lower()
                         # fix440 GPT G-049：候选英文 label 与完整查询
@@ -3696,6 +3938,7 @@ def _wd_label(name, kind, context):
             return out
 
         _fallback = False
+        _fallback_damaged = False
         cands = _search(context or name)
         if cands is None:
             return None
@@ -3703,6 +3946,9 @@ def _wd_label(name, kind, context):
             # E-430 残留: context 为 "California, US" 式串时
             # wbsearchentities 常返空 (或仅返 "X, USA" 式 label 失配项),
             # 以裸名重查一次; context 命中时不触发 (保留城市消歧收益)。
+            # fix441 R23 G-R2-3：此时 _search_damaged 只含 context 检索
+            # 的损坏记录（裸名检索尚未跑），据此标记损坏后回退。
+            _fallback_damaged = bool(_search_damaged)
             cands = _search(name)
             _fallback = True
             if cands is None:
@@ -3720,7 +3966,15 @@ def _wd_label(name, kind, context):
                            timeout=5, retries=1, use_cache=False)
         if not ok:
             return None
-        entities = json.loads(raw).get("entities", {})
+        # B4-W1：首批 labels|claims 批畸形 JSON 即当次查询无结果，不得
+        # abort 整次查找（随后 _eval 无命中即走裸名回退）。
+        try:
+            _ents0 = json.loads(raw)
+            entities = _ents0.get("entities", {}) if isinstance(_ents0, dict) else {}
+        except Exception:
+            entities = {}
+        if not isinstance(entities, dict):
+            entities = {}
         want = _WD_ADMIN_QIDS if kind == "region" else _WD_PLACE_QIDS
 
         def _context_ok(eid):
@@ -3770,10 +4024,15 @@ def _wd_label(name, kind, context):
             toks = [t for t in toks if t and t.lower() != name.lower()]
             qids = []
             _unresolved = False
+            _unresolved_specific = False
             for tok in toks:
                 _qs = _resolve_qids(tok)
                 if not _qs:
                     _unresolved = True
+                    # fix441 R23 G-R2-3：国家别名以外的成分未解出——州级
+                    # 等具体成分未经验证（“Illinois” 检索无结果即属此）。
+                    if tok.lower() not in _WD_COUNTRY_ALIASES:
+                        _unresolved_specific = True
                 qids.extend(_qs)
             if not qids:
                 return False
@@ -3781,6 +4040,13 @@ def _wd_label(name, kind, context):
             # 州级证据未经验证，不得仅凭国家 QID 通过候选（返回未确认）。
             if _unresolved and _calls["n"] >= _WD_LABEL_MAX_CALLS:
                 return False
+            # fix441 R23 G-R2-3：context 检索损坏后走裸名回退，且有具体
+            # 成分未解出时，仅凭国家 QID 不得通过——美国 Q30 必在任何
+            # 美国实体的 P131 链内，国家级命中在此无区分力；须由已解出
+            # 的非国家成分命中 P131 链才确认（最具体的可解析成分原则）。
+            if _fallback_damaged and _unresolved_specific:
+                _specific = [q for q in qids if q not in countries]
+                return any(q in placed for q in _specific)
             # B-06a-1: 须命中最具体的可解析上下文成分——任一成分命中
             # P131 链（州/省级）即确认；否则任一可解析成分若既非国家亦
             # 非 P131 链成员，说明上下文指明了另一具体行政区（如 Illinois
@@ -3822,7 +4088,15 @@ def _wd_label(name, kind, context):
                                        f"&ids={'|'.join(all_p31[_i:_i + 50])}&props=claims&format=json",
                                        timeout=5, retries=1, use_cache=False)
                     if ok:
-                        for tid, tent in json.loads(raw).get("entities", {}).items():
+                        # B4-W1：P279 批畸形 JSON 不得 abort 整次查找——
+                        # parents 置空，继续走完 _eval（进而走裸名回退）。
+                        try:
+                            _ents = json.loads(raw).get("entities", {})
+                        except Exception:
+                            _ents = {}
+                        if not isinstance(_ents, dict):
+                            _ents = {}
+                        for tid, tent in _ents.items():
                             parents[tid] = _wd_claim_ids(tent, "P279")
             for c in cands:
                 ps = []
@@ -3851,7 +4125,15 @@ def _wd_label(name, kind, context):
                                    f"&languages={'|'.join(langs)}&format=json",
                                    timeout=5, retries=1, use_cache=False)
                 if ok:
-                    entities.update(json.loads(raw).get("entities", {}))
+                    # B4-W1：回退批畸形 JSON 不得 abort——跳过 update，
+                    # 仍用首批 entities 跑 _eval（无该候选条目即无命中）。
+                    try:
+                        _ents2 = json.loads(raw)
+                        _upd = _ents2.get("entities", {}) if isinstance(_ents2, dict) else {}
+                        if isinstance(_upd, dict):
+                            entities.update(_upd)
+                    except Exception:
+                        pass
                     return _eval(cands2)
         return None
     except Exception:
@@ -3920,10 +4202,14 @@ _GEO_INDEX_SIG = {}
 
 def _geo_index(kind):
     """_GEO_EXTRA 按名索引（fix440a r1b-13）：名 -> [(ctx, loc)]；索引随
-    _GEO_EXTRA 内容失效（lang/对象 id/长度任一变化即重建），每次查找
-    不再全表扫描。"""
+    _GEO_EXTRA 内容失效，每次查找不再全表扫描。
+    B4-W3：旧签名 (lang, id(d), len(d)) 在 dict 释放后可被新 dict 重用
+    同一 id 且同长度撞上、返 stale 索引（审计夹具直接换 dict 即复现，
+    只清 _resolve_geo_online 的语言切换签名盖不住该路径）。签名改为
+    内容快照 (lang, tuple(d.items()))——内容任一变化即重建；d 很小
+    （每轮在线兜底至多 6 条），逐次快照开销可忽略。"""
     d = _GEO_EXTRA[kind]
-    sig = (_GEO_EXTRA.get("lang"), id(d), len(d))
+    sig = (_GEO_EXTRA.get("lang"), tuple(d.items()))
     if _GEO_INDEX_SIG.get(kind) != sig:
         idx = {}
         for (name, ctx), loc in d.items():
@@ -4254,7 +4540,11 @@ def _loc_region(text, ctx=None):
 
 _CITY_CTX_COUNTRY_ALIASES = {"usa": "US", "us": "US", "u.s.": "US",
                              "u.s.a.": "US", "america": "US", "uk": "GB",
-                             "great britain": "GB"}
+                             # B4-W4（audit-3 L-04 残留）：补 Britain 与构成国名；
+                             # 显示层统一归 GB（与 uk/great britain 同口径），
+                             # 不得照抄 _WD_COUNTRY_ALIASES 的实体级区分。
+                             "great britain": "GB", "britain": "GB",
+                             "england": "GB", "scotland": "GB", "wales": "GB"}
 
 
 # fix440a L-03：州/省名 -> 国家码（仅静态表守卫用）。由 _REGION_L10N 英文键分组导出。
@@ -4711,8 +5001,9 @@ class IPInfo(Provider):
                 "org": org,
                 "asn": _asn,
                 "country": d.get("country", "") if isinstance(d.get("country"), str) else "",
-                "region": d.get("region", ""),
-                "city": d.get("city", ""),
+                # fix441 C4-01：region/city 走 _clean_str（F4 同机制残留）。
+                "region": _clean_str(d.get("region")),
+                "city": _clean_str(d.get("city")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -4743,7 +5034,8 @@ class SANSISC(Provider):
             return {
                 "ok": True,
                 "attack_count": count,
-                "last_seen": ipinfo.get("maxdate", ""),
+                # fix441 C4-01：last_seen 走 _clean_str（F4 同机制残留）。
+                "last_seen": _clean_str(ipinfo.get("maxdate")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -4914,15 +5206,18 @@ class ProxyCheck(Provider):
                 "compromised": _compromised,
                 "anonymous": _anonymous,
                 "risk": _risk,
+                # fix441 C4-01：confidence/detection_history/attack_history
+                # 无下游消费方、无约定类型，保留上游原值（仅随 --json 透传）。
                 "confidence": det.get("confidence"),
                 "detection_history": d.get("detection_history"),
                 "attack_history": d.get("attack_history"),
-                "usage_type": net.get("type", ""),
+                # fix441 C4-01：自由文本字段走 _clean_str（F4 同机制残留）。
+                "usage_type": _clean_str(net.get("type")),
                 "asn": _parse_asn(net.get("asn")),
-                "provider": net.get("provider", ""),
-                "range": net.get("range", ""),
-                "city": loc.get("city_name", ""),
-                "country": loc.get("country_code", ""),
+                "provider": _clean_str(net.get("provider")),
+                "range": _clean_str(net.get("range")),
+                "city": _clean_str(loc.get("city_name")),
+                "country": _clean_str(loc.get("country_code")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -4976,7 +5271,16 @@ class FreeIPAPI(Provider):
                 d = json.loads(raw)
             except Exception:
                 return None, None
-            return (d if isinstance(d, dict) and d else None), None
+            if not isinstance(d, dict) or not d:
+                return None, None
+            # fix441 C4-03：非空错误字典亦不可用（须回退备用端点）——含
+            # 顶层 error 键且无 countryName 时视为主端点报错。
+            # fix441 R23 G-R3-1：只认实际错误——error:false/null/""
+            # 等无错误标记时不回退，记录进下游 F3/r3-4 阳性保留路径
+            #（isProxy 真时保旗标）；真实错误串仍回退备用端点。
+            if d.get("error") and "countryName" not in d:
+                return None, None
+            return d, None
 
         d, _err1 = _fetch(f"https://free.freeipapi.com/api/json/{_q_ip(ip)}")
         if d is None:
@@ -5233,8 +5537,21 @@ class IPApiIs(Provider):
             # location.country/country_code、asn.asn/asn.org、company.name；
             # 扁平字段仍作回退（老格式不变）。
             loc = _as_dict(d.get("location"))
-            _country = loc.get("country") or d.get("country")
-            _country_code = loc.get("country_code") or d.get("country_code") or ""
+            # fix441 C4-02：嵌套国家先验型再取用——错型真值（如 123）不得
+            # 遮住扁平有效国家；嵌套无效时回退扁平值。
+            # fix441 R23 G-R3-2：国家名与国家码按记录成对选择——嵌套名
+            # 有效取嵌套对，否则取扁平对；码缺失/非字符串时按所选名经
+            # _CC_EN 派生，派生不到留空，绝不跨记录借码（如扁平名 US
+            # 不得配嵌套码 DE，嵌套名 Germany 不得配扁平码 US）。
+            if _valid_country(loc.get("country")):
+                _country = loc.get("country")
+                _cc_raw = loc.get("country_code")
+            else:
+                _country = d.get("country")
+                _cc_raw = d.get("country_code")
+            _country_code = _cc_raw if isinstance(_cc_raw, str) and _cc_raw.strip() \
+                else (_CC_EN.get(_country.strip().lower(), "")
+                      if isinstance(_country, str) else "")
             # fix440b F3：国家只认非空字符串。
             if not _valid_country(_country):
                 return {"ok": False, "err": "empty country"}
@@ -5342,20 +5659,24 @@ class GeoJS(Provider):
             if not _valid_country(d.get("country")):
                 return {"ok": False, "err": "empty country"}
 
+            # fix441 C4-01：自由文本字段走 _clean_str（F4 同机制残留）——
+            # 错型上游值（int/list/dict）不得原样进 --json。org 先清洗再
+            # 回退：错型 organization_name 不得遮住有效的 organization。
+            _org_name = _clean_str(d.get("organization_name"))
             return {
                 "ok": True,
-                "isp": d.get("organization_name") or "",
-                "org": d.get("organization_name") or d.get("organization", ""),
+                "isp": _org_name,
+                "org": _org_name or _clean_str(d.get("organization")),
                 "asn": _parse_asn(d.get("asn")),
-                "country": d.get("country", ""),
-                "country_code": d.get("country_code", ""),
-                "region": d.get("region") or "",
-                "city": d.get("city") or "",
+                "country": _clean_str(d.get("country")),
+                "country_code": _clean_str(d.get("country_code")),
+                "region": _clean_str(d.get("region")),
+                "city": _clean_str(d.get("city")),
                 # fix440b r3-6：经纬度须范围校验（旧 _f 只拦非有限值，
                 # lat 91 / lon 200 照收）；_clean_coord 与 IpapiCo 同口径。
                 "latitude": _clean_coord(d.get("latitude"), -90, 90),
                 "longitude": _clean_coord(d.get("longitude"), -180, 180),
-                "timezone": d.get("timezone", ""),
+                "timezone": _clean_str(d.get("timezone")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -5596,37 +5917,52 @@ class OTX(Provider):
         if not ok:
             return {"ok": False, "err": raw}
         try:
-            d = json.loads(raw)
+            # fix441 H-R3-L02：浮点计数走 Decimal 解码，保留 JSON 浮点
+            # 字面量的十进制原值（如 9007199254740993.0），不得经 float()
+            # 舍入成另一个整数；整数 token 仍走默认 int。
+            # fix441 R23 G-R3-3：单个值转换异常不得拖垮整源——Decimal
+            # 无法表示的指数（如未用字段 1e9999999999999999999）落
+            # None（_safe_nonneg_int 视作未知），可表示的计数仍精确。
+            def _safe_decimal(_s):
+                try:
+                    return Decimal(_s)
+                except Exception:
+                    return None
+
+            d = json.loads(raw, parse_float=_safe_decimal)
             if not isinstance(d, dict):
                 return {"ok": False, "err": "unexpected response"}
             if "reputation" not in d and "pulse_info" not in d:
                 return {"ok": False, "err": "unexpected response"}
             cloud = ""
             # fix440b F1：validation 只认 list，元素只认 dict。
+            # fix441 H-R3-L03：message 只认字符串——非文本值（如 list）
+            # 不得经 str() 取 Python 表示提取伪云厂商。
+            # fix441 H-R3-L04：空 provider= 不覆盖已有非空厂商。
             for v in d.get("validation") if isinstance(d.get("validation"), list) else []:
                 if not isinstance(v, dict):
                     continue
-                msg = str(v.get("message", ""))
-                if "provider=" in msg:
-                    cloud = msg.split("provider=")[-1].strip()
+                msg = v.get("message")
+                if isinstance(msg, str) and "provider=" in msg:
+                    _cand = msg.split("provider=")[-1].strip()
+                    if _cand:
+                        cloud = _cand
             # fix440b F2：reputation/pulses 安全转非负 int——字符串 "10"→10，
             # 非法值/None/bool/负数落 None，整源不丢；缺失字段亦为 None（r3-3），
             # 不得补 0 冒充“已查明为零”（_factor_rows 的 (x or 0) 口径仍安全）。
             _pi = _as_dict(d.get("pulse_info"))
             # fix440g G-062：错型隔离后、完全没有可用数据的响应不得计成功——
-            # reputation/pulses/云厂商/国家/城市/ASN 全空时整源失败，不得
-            # 仅因 pulse_info 键存在即 ok（缺失字段仍为 None，r3-3 不变）。
-            # fix440-merge：G-062 全空门与 F2 的边界——门只在“无合规期望字段”
-            # 时才触发：reputation 键在位、或 pulse_info 为 dict，即为合规响应
-            # 形态（值非法/None 仍按 F2 落 None、整源不丢）；仅当两者皆无
-            # （如 pulse_info 为 list 错型且无 reputation 键）时，全空才判失败。
+            # reputation/pulses/云厂商/国家/城市/ASN 全空时整源失败。
+            # fix441 H-OTX-W01：收紧为值级门——pulse_info 为 dict 本身不
+            # 再算合规形态（空 dict / 全错型 dict 不得仅凭“键在位”绕过）；
+            # 仅 reputation 键在位仍保留整源（fix440-merge R2 边界：非法
+            # 值落 None、整源不丢），无 rep 键时全值为空即判失败。
             _rep = _safe_nonneg_int(d["reputation"]) if "reputation" in d else None
             _pul = _safe_nonneg_int(_pi["count"]) if "count" in _pi else None
             _country = _clean_str(d.get("country_name"))
             _city = _clean_str(d.get("city"))
             _asn = _parse_asn(d.get("asn"))
-            _wellformed = ("reputation" in d) or isinstance(d.get("pulse_info"), dict)
-            if not _wellformed and _rep is None and _pul is None and not cloud \
+            if "reputation" not in d and _rep is None and _pul is None and not cloud \
                     and not _country and not _city and _asn is None:
                 return {"ok": False, "err": "unexpected response"}
             return {
@@ -6024,6 +6360,7 @@ def _build_unified_profile(s, ip=None):
     ip：目标 IP（str）；给出时在线源全部留空的 country / country_code /
     asn 字段由离线 Geo 库兜底（04-04，只填空、永不覆盖在线值，来源记
     geo_source="offline-geo"）；不给时不做离线兜底。"""
+    s = _source_dicts(s)
     wi = s.get("ipwhois", {}) if s.get("ipwhois", {}).get("ok") else {}
     ii = s.get("ipinfo", {}) if s.get("ipinfo", {}).get("ok") else {}
     pc = s.get("proxycheck", {}) if s.get("proxycheck", {}).get("ok") else {}
@@ -6216,7 +6553,7 @@ def _build_unified_profile(s, ip=None):
 
 SCORING_RULES = {
     "zh": """
-评分规则 (v4.14.39 免 Key 公开版):
+评分规则 (v4.14.40 免 Key 公开版):
   [威胁行为 0-100] 实际恶意行为证据
     StopForumSpam 垃圾举报命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻击记录 (5 + count//5, 上限25)
@@ -6248,7 +6585,7 @@ SCORING_RULES = {
     主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测
 """,
     "zh-TW": """
-評分規則 (v4.14.39 免 Key 公開版):
+評分規則 (v4.14.40 免 Key 公開版):
   [威脅行為 0-100] 實際惡意行為證據
     StopForumSpam 垃圾舉報命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻擊記錄 (5 + count//5, 上限25)
@@ -6280,7 +6617,7 @@ SCORING_RULES = {
     主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測
 """,
     "en": """
-Scoring rules (v4.14.39 Keyless Public Edition):
+Scoring rules (v4.14.40 Keyless Public Edition):
   [Threat 0-100] Evidence of malicious behavior
     StopForumSpam abuse hits (+3 each, max 25)
     SANS ISC honeypot attacks (5 + count//5, max 25)
@@ -6313,7 +6650,7 @@ Scoring rules (v4.14.39 Keyless Public Edition):
     Active mode is dual-stack: IPv6 egress/leak check, per-stack streaming & speed
 """,
     "ja": """
-スコアリングルール (v4.14.39 キー不要公開版):
+スコアリングルール (v4.14.40 キー不要公開版):
   [脅威行為 0-100] 悪意ある活動の証拠
     StopForumSpam スパム報告 (+3/件, 最大25)
     SANS ISC ハニーポット攻撃記録 (5 + count//5, 最大25)
@@ -6345,7 +6682,7 @@ Scoring rules (v4.14.39 Keyless Public Edition):
     アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測
 """,
     "ru": """
-Правила оценки (v4.14.39 Публичная версия без ключей):
+Правила оценки (v4.14.40 Публичная версия без ключей):
   [Угрозы 0-100] Доказательства вредоносной активности
     StopForumSpam жалобы (+3 за каждую, макс. 25)
     SANS ISC атаки (5 + count//5, макс. 25)
@@ -6377,7 +6714,7 @@ Scoring rules (v4.14.39 Keyless Public Edition):
     Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам
 """,
     "fa": """
-قوانین امتیازدهی (نسخه عمومی بدون کلید v4.14.39):
+قوانین امتیازدهی (نسخه عمومی بدون کلید v4.14.40):
   [رفتار تهدید 0-100] شواهد فعالیت مخرب
     StopForumSpam گزارش اسپم (+3 هر مورد، حداکثر 25)
     SANS ISC حملات ثبت‌شده (5 + count//5، حداکثر 25)
@@ -6411,35 +6748,97 @@ Scoring rules (v4.14.39 Keyless Public Edition):
 }
 
 
+def _source_dicts(s):
+    """D-01：源表归一化——s 非 dict 返 {}；任一源值非 dict 视为空对象。
+    全为 dict 时原样返回原表（正常输入零开销、零行为变化）。"""
+    if not isinstance(s, dict):
+        return {}
+    if all(isinstance(v, dict) for v in s.values()):
+        return s
+    return {k: _as_dict(v) for k, v in s.items()}
+
+
+def _sfs_num(v):
+    """D-02/D-03：SFS 计数字段解析——bool 折 0/1；其余经 _safe_nonneg_int
+    （int/整数 float/纯数字串才认）；缺失/非法/负数/小数一律返 None（未知）。"""
+    if isinstance(v, bool):
+        return int(v)
+    return _safe_nonneg_int(v)
+
+
+def _sfs_vote(sf):
+    """D-03：SFS 三态票——appears/frequency 各自解析：任一 ≥1/>0 即 True；
+    全缺或任一在场但非法即 None（未知）；其余 False。缺失与非法严格区分。"""
+    votes = []
+    if sf.get("appears") is not None:
+        _a = _sfs_num(sf.get("appears"))
+        votes.append(None if _a is None else _a >= 1)
+    if sf.get("frequency") is not None:
+        _f = _sfs_num(sf.get("frequency"))
+        votes.append(None if _f is None else _f > 0)
+    if any(v is True for v in votes):
+        return True
+    if not votes or any(v is None for v in votes):
+        return None
+    return False
+
+
+def _sfs_effective_count(sf):
+    """D-04：SFS 有效计数——与 _sfs_vote 共用同一解析：frequency 解析值
+    >0 即取之；frequency 在场但非法（负数/小数/非数字串）时数据不可
+    信，不回落 appears——B4-P1 纵深防御（手造负频次须得 0 分，审计
+    B4-P1 例 appears=1/frequency=-1 的“下限钳制”即此义）；frequency
+    缺失/为 None/解析为 0 时才按 appears 解析值 ≥1 折 1 次；其余 0。"""
+    _f = _sfs_num(sf.get("frequency"))
+    if _f:
+        return _f
+    if ("frequency" in sf and sf.get("frequency") is not None
+            and _sfs_num(sf.get("frequency")) is None):
+        return 0
+    _a = _sfs_num(sf.get("appears"))
+    return 1 if (_a is not None and _a >= 1) else 0
+
+
+def _shodan_vuln_count(sh):
+    """D-04：Shodan 漏洞数——只认 list；错型一律按 0 计，不做字符计数。"""
+    vulns = sh.get("vulns")
+    return len(vulns) if isinstance(vulns, list) else 0
+
+
 def _sfs_hit(sf):
     """StopForumSpam 阳性谓词 (M-06): appears>=1 即阳性, frequency 缺失
     不得抹成干净；score_threat / _print_streaming_inference / _factor_rows
     三处消费端共用此一谓词。"""
-    return bool(sf.get("appears")) or (sf.get("frequency") or 0) > 0
+    return _sfs_vote(sf) is True
 
 
 def score_threat(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     f = s.get("stopforumspam", {})
-    if f.get("ok") and _sfs_hit(f):
-        eff_freq = f.get("frequency") or (1 if f.get("appears") else 0)
-        add = min(eff_freq * 3, 25)
+    # D-04（_sfs_effective_count 安全解析：非法/负数/小数频率一律 None，
+    # 不抛错）；B4-P1 纵深防御保留：频次下限钳制为 0。
+    eff_freq = _sfs_effective_count(f) if f.get("ok") else 0
+    if eff_freq:
+        add = min(max(eff_freq, 0) * 3, 25)
         pts += add
         ev.append(f"SFS {eff_freq} hits +{add}")
     si = s.get("sansisc", {})
-    if si.get("ok") and (si.get("attack_count") or 0) > 0:
-        cnt = si["attack_count"]
+    cnt = _safe_nonneg_int(si.get("attack_count")) if si.get("ok") else None
+    if cnt:
         add = min(5 + cnt // 5, 25)
         pts += add
         ev.append(f"SANS {cnt} attacks +{add}")
     sh = s.get("shodan_idb", {})
     if sh.get("ok"):
-        if sh.get("vulns"):
-            add = min(len(sh["vulns"]) * 5, 20)
+        n_vulns = _shodan_vuln_count(sh)
+        if n_vulns:
+            add = min(n_vulns * 5, 20)
             pts += add
-            ev.append(f"Shodan {len(sh['vulns'])} vulns +{add}")
+            ev.append(f"Shodan {n_vulns} vulns +{add}")
+        _tags = sh.get("tags")
         bad_tags = {"compromised", "malware", "c2", "botnet", "scanner"} & {
-            str(t).lower() for t in (sh.get("tags") or [])
+            str(t).lower() for t in (_tags if isinstance(_tags, (list, tuple)) else [])
         }
         if bad_tags:
             pts += 15
@@ -6467,14 +6866,16 @@ def score_fraud(s):
     """欺诈分融合口径 (2026-10-22 八样本实测后定): Scamalytics 为主 (行为导向);
     proxycheck 的 risk 对机房段是类型先验 (普通主机恒 66), 故仅 Tor (名单事实)
     全额计入, 其余半额计入, 再与主分取较高者。"""
+    s = _source_dicts(s)
     pts, ev = 0, []
     sc = s.get("scamalytics", {})
-    if sc.get("ok"):
-        pts = sc["fraud_score"]
+    sc_score = _coerce_score(sc.get("fraud_score")) if sc.get("ok") else None
+    if sc_score is not None:
+        pts = sc_score
         ev.append(f"Scamalytics {pts}/100")
     pc = s.get("proxycheck", {})
-    if pc.get("ok") and (pc.get("risk") or 0) > 0:
-        r_score = pc["risk"]
+    r_score = _coerce_score(pc.get("risk")) if pc.get("ok") else None
+    if r_score is not None and r_score > 0:
         # R4-H-04：type 经 check() 已清洗为字符串，手造 sources 仍以 str() 兜底，
         # 防 list/dict type 在 .upper() 抛错。
         if pc.get("tor") or (str(pc.get("type") or "").upper() == "TOR"):
@@ -6489,16 +6890,19 @@ def score_fraud(s):
 
 
 def score_reputation(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     u = s.get("urlscan", {})
-    if u.get("ok") and u.get("total", 0) > 0:
-        add = min(u["total"] * 5, 15)
+    total = _safe_nonneg_int(u.get("total")) if u.get("ok") else None
+    if total:
+        add = min(total * 5, 15)
         pts += add
-        ev.append(f"urlscan malicious {u['total']} +{add}")
+        ev.append(f"urlscan malicious {total} +{add}")
     r = s.get("ripestat", {})
-    if r.get("ok") and r.get("age_years") is not None and r["age_years"] < 1.0:
+    age = _coerce_score(r.get("age_years")) if r.get("ok") else None
+    if age is not None and 0 <= age < 1.0:
         pts += 10
-        ev.append(f"BGP {r['age_years']}yr (<1yr) +10")
+        ev.append(f"BGP {age}yr (<1yr) +10")
     p = s.get("ptr", {})
     if p.get("ok") and not p.get("ptr"):
         pts += 5
@@ -6589,6 +6993,7 @@ def is_residential_isp(isp, org):
 
 
 def score_platform(s):
+    s = _source_dicts(s)
     pts, ev = 0, []
     prof = _build_unified_profile(s)
     wi = s.get("ipwhois", {})
@@ -6678,13 +7083,23 @@ def _bar_label_width():
     return max(_disp_width(x) for x in labels) + 2
 
 
+def _bar_cells(v, width):
+    """H-R4-L06：格数精确下取整——整数用整数算术；浮点用 as_integer_ratio
+    精确算术，不经 float 除法（v=29, width=100 时 29/100*100==28.999…
+    不得截成 28）。"""
+    if isinstance(v, int):
+        return v * width // 100
+    n, d = v.as_integer_ratio()
+    return n * width // (100 * d)
+
+
 def _risk_bar(v, width=30):
     # R4-H-04：入口兜底——非数值/非有限数守 0，越界钳制到 [0, 100]，
     # 条长恒为 width，不溢出、不抛错。
     v = _clamp_score(v)
     if v is None:
         v = 0
-    filled = int(v / 100 * width)
+    filled = _bar_cells(v, width)
     bar = "█" * filled + "░" * (width - filled)
     if v < 25:
         lvl, col = T("risk_low"), C.green
@@ -6701,7 +7116,7 @@ def _good_bar(v, width=30):
     # C-05：与 _risk_bar 对齐——入口钳制到 [0, 100]，条长恒为 width；
     # 非数值守 0。今日调用方恒传界内值（加固）。
     v = _clamp_score(v) or 0
-    filled = int(v / 100 * width)
+    filled = _bar_cells(v, width)
     bar = "█" * filled + "░" * (width - filled)
     col = C.green if v >= 70 else (C.yellow if v >= 40 else C.red)
     return _c(col, bar)
@@ -6732,6 +7147,227 @@ _V6_POOL = None  # run_passive6 同上
 _CG_COLLECT_GRACE = 0.5  # G-G1/G-G4：回收时在途任务完成清理的宽限（秒）；
 # 任务内工作截止于提交点 +4 秒，宽限只覆盖 finally 清理与 Future 回执，
 # 调用方等待上界为 4.5 秒。
+
+
+_COLLECT_SLICE = 0.25  # H-R5-KI01：采集轮询切片（秒）——主线程每片醒一次，
+# 跨线程 SIGINT（raise_signal）不再等到下个 future 完成才递送。
+
+
+def _short_err(e):
+    """L02b：异常文本安全截断——str(e) 本身可抛错，永不让它逃出采集层。"""
+    try:
+        _m = str(e) or "error"
+    except Exception:
+        _m = "error"
+    return _m[:80]
+
+
+class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
+    """H-R5-M04：worker 线程须为 daemon——否则单轮 CLI 在 run_passive 返回
+    后仍被挂起的 provider 线程拖住、进程不退出。ThreadPoolExecutor 无
+    daemon 开关；仅覆写 _adjust_thread_count（CPython 3.12 实测结构），
+    其余逻辑全部继承；内部结构不符时回落父类实现（非 daemon 线程）。
+    只设 daemon 不够：concurrent.futures 的 _python_exit（解释器退出
+    钩子）会 join _threads_queues 里的全部池线程（含 daemon），挂起
+    worker 照样拖住退出（实测：只设 daemon 仍在 45 秒超时内不退出）。
+    _threads_queues 在 CPython 3.12 仅 _python_exit 消费，故此处刻意
+    不注册——daemon 线程随解释器退出而死，不再被 join；shutdown()
+    仍走工作队列本身，不依赖该注册表。"""
+
+    def _adjust_thread_count(self):
+        try:
+            from concurrent.futures.thread import _worker
+            if self._idle_semaphore.acquire(timeout=0):
+                return
+
+            def weakref_cb(_, q=self._work_queue):
+                q.put(None)
+
+            num_threads = len(self._threads)
+            if num_threads < self._max_workers:
+                thread_name = '%s_%d' % (self._thread_name_prefix or self,
+                                         num_threads)
+                th = threading.Thread(
+                    name=thread_name, target=_worker,
+                    args=(weakref.ref(self, weakref_cb),
+                          self._work_queue,
+                          self._initializer,
+                          self._initargs))
+                th.daemon = True
+                th.start()
+                self._threads.add(th)
+                # 见类 docstring：不注册 _threads_queues，否则 _python_exit
+                # 会在解释器退出时 join 挂起的 daemon worker。
+        except Exception:
+            super()._adjust_thread_count()
+
+
+def _pool_starved(_ex):
+    """D-09：饿死探测——向共享池投一个空操作 future，1 秒内无 worker 空闲
+    即判池被上一轮挂起的任务占满。只认真实 ThreadPoolExecutor（桩执行器
+    无工作队列语义，跳过探测、按不饿死处理）。"""
+    if not isinstance(_ex, ThreadPoolExecutor):
+        return False
+    try:
+        _probe = _ex.submit(lambda: None)
+        try:
+            _probe.result(timeout=1.0)
+            return False
+        except _CFTimeoutError:
+            _probe.cancel()
+            return True
+    except Exception:
+        return False
+
+
+def _purge_cancelled(_ex):
+    """H-R5-M03：Future.cancel() 只改状态、不出队；把已取消的 _WorkItem
+    从共享池工作队列里摘掉，防多轮累积。队列私有（_work_queue），取不到
+    或结构不符时静默跳过；其余排队项原样放回（顺序近似保持）。"""
+    try:
+        q = getattr(_ex, "_work_queue", None)
+        if q is None:
+            return
+        _kept = []
+        try:
+            while True:
+                _kept.append(q.get_nowait())
+        except Exception:
+            pass
+        for _it in _kept:
+            try:
+                _fut = getattr(_it, "future", None)
+                if _fut is not None and _fut.cancelled():
+                    continue
+            except Exception:
+                pass
+            q.put(_it)
+    except Exception:
+        pass
+
+
+def _close_out_sources(_futs, sources, cancelled=None):
+    """H-R5-M01/L02b：超时收尾——单次 result(timeout=0) 判定（Future 内部
+    状态锁下原子读），不用 done()/running() 两次读：已完成即取真实结果；
+    未完成时只认 cancel() 返回 True 才标 skipped（否则再读一次 result，
+    取到即取、仍未完成标 timeout）；done 的 future 抛真实异常时保留原错，
+    不得一律改写成 timeout。
+    fix441 G-R4-7：确认取消成功的 key 另记入 cancelled 集合（调用方据
+    此生成 skipped 名单）；err 文案只作诊断，不再是名单来源——provider
+    自行返回 err="skipped" 不得冒充从未启动。cancelled 为 None 时只写
+    sources（兼容旧调用）。"""
+    def _skipped(_k):
+        sources[_k] = {"ok": False, "err": "skipped"}
+        if cancelled is not None:
+            cancelled.add(_k)
+
+    for _f, _p in _futs.items():
+        if _p.key in sources:
+            continue
+        try:
+            _k2, _v2 = _f.result(timeout=0)
+        except _CFTimeoutError:
+            if _f.cancel():
+                _skipped(_p.key)
+            else:
+                try:
+                    _k2, _v2 = _f.result(timeout=0)
+                except _CFTimeoutError:
+                    sources[_p.key] = {"ok": False, "err": "timeout"}
+                except CancelledError:
+                    _skipped(_p.key)
+                except Exception as _e:
+                    sources[_p.key] = {"ok": False, "err": _short_err(_e)}
+                else:
+                    sources[_p.key] = _v2
+        except CancelledError:
+            _skipped(_p.key)
+        except Exception as _e:
+            sources[_p.key] = {"ok": False, "err": _short_err(_e)}
+        else:
+            sources[_p.key] = _v2
+
+
+def _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout, _cancelled=None):
+    """H-R5-KI01/L01/L02a：采集轮次——逐个提交（中途失败回滚已提交）、短切
+    片轮询 as_completed（主线程每 ≤0.25 秒醒一次，跨线程 SIGINT 不再等到
+    下个 future 完成才递送）、逐源隔离 result()。超时仍走 fix440 r5a-6
+    口径（超时处理不得取 _progress_lock）。
+    fix441 G-R4-7：_cancelled（可选集合）透传给 _close_out_sources，收
+    集确认取消成功的 provider key，调用方据此生成 skipped 名单。"""
+    _futs = {}
+    # fix441 G-R4-4：同一外层 try/finally 覆盖提交+等待+收尾——提交
+    # 失败原先在第一个 try 里直接 raise，绕过置 progress_closed 的
+    # finally，已运行 worker 稍后仍可渲染进度。_purge_cancelled 原先
+    # 在提交失败分支里显式调用，现由外层 finally 统一执行，不再重复。
+    try:
+        try:
+            for _p in _submit:
+                _futs[_ex.submit(_query_one, _p)] = _p
+        except Exception:
+            for _f in _futs:
+                _f.cancel()
+            raise
+        try:
+            _deadline = time.monotonic() + _collect_timeout
+            # fix441 G-R4-8：单独维护 pending——每切片只对未交付项建
+            # as_completed，已交付立即移除；原先每轮重传全部 _futs，
+            # 已完成 future 每切片被重读一次（快源在慢源 pending 期间
+            # 每 0.25 秒重写一次 sources）。传快照（不把 _pending 本身
+            # 交给 as_completed，避免动它内部正在用的集合）；_futs 保
+            # 留原样供取消与收尾用。
+            _pending = set(_futs)
+            _done_all = False
+            while not _done_all:
+                if time.monotonic() >= _deadline:
+                    raise _CFTimeoutError()
+                _slice = min(_deadline - time.monotonic(), _COLLECT_SLICE)
+                _t0 = time.monotonic()
+                try:
+                    for _f in as_completed(set(_pending), timeout=_slice):
+                        _pending.discard(_f)
+                        try:
+                            _k, _v = _f.result()
+                        except CancelledError:
+                            raise KeyboardInterrupt
+                        except Exception as _e:
+                            sources[_futs[_f].key] = {
+                                "ok": False, "err": _short_err(_e)}
+                            continue
+                        sources[_k] = _v
+                    _done_all = True
+                except _CFTimeoutError:
+                    # 切片到时再轮询（KI 在此醒来递送）。瞬间即抛的
+                    # TimeoutError 不可能来自真实切片等待——等待本身被
+                    # 拒绝/桩化时才发生，按最终超时处理，不空转 30 秒。
+                    if time.monotonic() - _t0 < 0.05:
+                        raise
+                    continue
+        except _CFTimeoutError:
+            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
+            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
+            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
+            progress_closed[0] = True
+            _timed_out[0] = True
+            # fix440g G-019/G-022：超时后不再换池——旧 r5a-7 换池让每轮超时的
+            # 运行中 worker 各占一个旧池、无上限跨轮累积。改为复用单池：
+            # 滞留 worker 总数恒 ≤ max_workers，排队 future 由收尾循环
+            # cancel（永不启动）；残留风险只剩饿死（见 D-09 降级采集）。
+        except KeyboardInterrupt:
+            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
+            # 后重新抛出（finally 复位进度状态）。短切片轮询保证中断在
+            # 下个切片（≤0.25 秒）内递送，worker 尚忙时取消即生效。
+            for _f in _futs:
+                _f.cancel()
+            raise
+        _close_out_sources(_futs, sources, _cancelled)
+    finally:
+        # r5a-6：同上，无锁赋值。
+        # fix441 G-R4-4：外层 finally——提交失败亦经此置 progress_closed
+        # 并 purge 已取消项（见函数头注释）。
+        progress_closed[0] = True
+        _purge_cancelled(_ex)
 
 
 def _fetch_coordgeo(latitude, longitude, deadline=None):
@@ -6787,11 +7423,24 @@ def _is_rate_limited_err(err):
     return isinstance(err, str) and err.startswith("HTTP 429")
 
 
+def _source_names(value):
+    """D-08：源名表归一化——非空字符串视作单个源名；list/tuple 只留非空
+    字符串成员；其余一律视为空表。"""
+    if isinstance(value, str):
+        return [value] if value else []
+    if isinstance(value, (list, tuple)):
+        return [n for n in value if isinstance(n, str) and n]
+    return []
+
+
 def _failed_display_names(c):
     """04-01：失败列表展示名——限流的源加语言无关的 \" (429)\" 后缀，与
     连接/解析失败区分；c 无 rate_limited 键（旧 JSON）时原样返回。"""
-    _rl = set(c.get("rate_limited") or [])
-    return [f"{n} (429)" if n in _rl else n for n in (c.get("failed") or [])]
+    _rl = set(_source_names(c.get("rate_limited")))
+    _sk = set(_source_names(c.get("skipped")))
+    return [f"{n} (429)" if n in _rl else
+            (f"{n} (skipped)" if n in _sk else n)
+            for n in _source_names(c.get("failed"))]
 
 
 def run_passive(ip, json_mode=False):
@@ -6807,13 +7456,25 @@ def run_passive(ip, json_mode=False):
         try:
             res = p.check(ip_s)
         except Exception as e:
-            res = {"ok": False, "err": str(e)[:80]}
+            res = {"ok": False, "err": _short_err(e)}
+        if not isinstance(res, dict):
+            # fix441 E-10 v4 同型：provider 返回非 dict 即崩——入口守卫，
+            # 与 run_passive6 同口径，按失败记。
+            res = {"ok": False, "err": "bad result type"}
+        # H-R5-M02：进度渲染不得阻塞结果交付——JSON 模式根本不渲染，
+        # 不取锁；非 JSON 模式限时取锁（0.5 秒），取不到即跳过渲染
+        # （计数滞后是外观问题），结果照常返回。
+        if json_mode:
+            return p.key, res
         try:
-            with _progress_lock:
-                done_cnt[0] += 1
-                if not progress_closed[0]:
-                    _render_progress_locked(done_cnt[0], total_p, p.name,
-                                            json_mode=json_mode)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    done_cnt[0] += 1
+                    if not progress_closed[0]:
+                        _render_progress_locked(done_cnt[0], total_p, p.name,
+                                                json_mode=json_mode)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
         return p.key, res
@@ -6822,69 +7483,51 @@ def run_passive(ip, json_mode=False):
     if _V4_POOL is None:
         with _POOL_LOCK:
             if _V4_POOL is None:
-                _V4_POOL = ThreadPoolExecutor(max_workers=14)
+                _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
     _ex = _V4_POOL
-    try:
-        _futs = {_ex.submit(_query_one, p): p for p in avail_providers}
-        try:
-            for _f in as_completed(_futs, timeout=30):
-                _k, _v = _f.result()
-                sources[_k] = _v
-        except _CFTimeoutError:
-            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
-            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
-            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
-            progress_closed[0] = True
-            _timed_out[0] = True
-            # fix440g G-019：超时后不再换池——旧 r5a-7 换池让每轮超时的
-            # 运行中 worker 各占一个旧池、无上限跨轮累积（shutdown
-            # (wait=False) 只取消排队任务，不停运行中任务）。改为复用
-            # 单池：滞留 worker 总数恒 ≤ max_workers（14），排队 future
-            # 由下方循环 cancel（永不启动）；coordgeo 仍提交在同一 _ex
-            # 上。残留风险：若全部 worker 同时被挂起的 provider 占满，
-            # 后续轮次的快源须等 worker 释放才执行；但排队中从未启动的
-            # 源在下方收尾循环标 skipped、不误标 timeout（g05a case 7），
-            # 误标本身已消除。彻底根治须 provider 侧可取消/超时，此处
-            # 不展开。正常完成时不动池。
-        except KeyboardInterrupt:
-            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
-            # 后重新抛出（finally 复位进度状态）。
-            for _f in _futs:
-                _f.cancel()
-            raise
-        for _f, _p in _futs.items():
-            if _p.key not in sources:
-                # fix440-merge：超时收尾须分三态，不得一律标 timeout——
-                # (1) 已完成但 as_completed 超时前未来得及取回：取真实结果；
-                # (2) 从未启动（池被上一轮挂起的 worker 占满、排队中）：
-                # 标 skipped 而非 timeout（g05a case 7：从未执行的源不得
-                # 误标 timeout），cancel 后永不启动；(3) 运行中未完成：
-                # 仍标 timeout。单池复用（G-019/G-022）的残留风险只剩
-                # 快源须等 worker 释放才执行，误标本身已消除。
-                if _f.done() and not _f.cancelled():
-                    try:
-                        _k2, _v2 = _f.result()
-                        sources[_p.key] = _v2
-                        continue
-                    except Exception:
-                        sources[_p.key] = {"ok": False, "err": "timeout"}
-                        continue
-                if not _f.running():
-                    sources[_p.key] = {"ok": False, "err": "skipped"}
-                else:
-                    sources[_p.key] = {"ok": False, "err": "timeout"}
-                _f.cancel()
-    finally:
-        # r5a-6：同上，无锁赋值。
-        progress_closed[0] = True
-        # 共享池平时不 shutdown（复用方持有）；超时换池见上 r5a-7。
+    # D-09 追补（容量型修法：全局换池）——饿死探测到共享池被上一轮挂
+    # 起的任务占满时，换一座新池：旧池 worker 全忙，新任务排队永无
+    # worker，缩窗口只会让快源早点报 skipped；新池有空闲 worker，本轮
+    # 快源立即跑。旧池不 shutdown（shutdown 不停运行中任务）：只丢引
+    # 用，其 daemon 线程随任务结束自灭，且因不注册 _threads_queues，
+    # 解释器退出时不被 join（M04 口径）。后续轮次继续用新池；若新池
+    # 日后再饿死，同法再换。换池须持 _POOL_LOCK 且重验全局仍是旧池—
+    # —并发另一线程可能已换过，那时直接用它换好的新池。窗口恒为 30
+    # 秒：新池是干净的，10 秒缩窗口（会丢 10–30 秒带）随半修一并废
+    # 除。不设 core-only 过滤：h05 Test B 要求饿死刚缓解时非核心快
+    # 源仍能跑。
+    if _pool_starved(_ex):
+        with _POOL_LOCK:
+            if _V4_POOL is _ex:
+                _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
+            _ex = _V4_POOL
+    _collect_timeout = 30
+    _submit = avail_providers
+    total_p = len(_submit)
+    # fix441 G-R4-7：确认取消成功的 provider key（见 _collect_round），
+    # skipped 名单按此集合生成，不再按 err 文案判定。
+    _cancelled_keys = set()
+    _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout, _cancelled_keys)
 
     # fix440g G-018：超时后清行不得再取 _progress_lock——卡住的进度渲染
     # 可能正持有它（见上），取锁即把报告卡住；超时轮次直接不清行
-    # （残留进度行仅为 cosmetic），未超时时仍按旧口径持锁清行。
+    # （残留进度行仅为 cosmetic）。
+    # fix441 G-R4-1：未超时清行亦须限时取锁——上一轮迟到 worker（打印
+    # 阻塞，H-R5-M02 场景）持有 _progress_lock 时，本轮 worker 限时取锁
+    # 失败即跳过渲染、采集 0.5 秒内完成，无超时的 `with _progress_lock:`
+    # 会永久挂住（基线同设置 31.5 秒返回）。限时 0.5 秒（与 worker 渲染
+    # 取锁同口径），拿不到即跳过清行（残留进度行仅为 cosmetic）。
+    # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
-        with _progress_lock:
-            print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        try:
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+                finally:
+                    _progress_lock.release()
+        except Exception:
+            pass
 
     # OPT-4：画像只读 sources（score_* 亦只读、不写 sources），故 _prof
     # 可前移到评分之前；逆地理随即提交到共享池，与评分/完整度/verdict
@@ -6913,6 +7556,13 @@ def run_passive(ip, json_mode=False):
     rate_limited = [p.name for p in avail_providers
                     if not sources.get(p.key, {}).get("ok")
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
+    # D-09：从未启动即记 skipped 的源，供文本报告区分展示（与 429 后缀
+    # 同机制）；JSON 侧为新增键，旧消费方忽略即可。
+    # fix441 G-R4-7：名单按收尾确认取消的 key 集合生成——provider 自行
+    # 返回 err="skipped" 不得冒充从未启动；err 文案仍保留在 sources 内
+    # 作诊断。
+    skipped = [p.name for p in avail_providers
+               if p.key in _cancelled_keys]
     completeness = int(ok_count / total * 100) if total else 0
 
     # 核心情报源权重: (ipwhois 或 ipinfo), scamalytics, proxycheck, ripestat
@@ -6963,6 +7613,7 @@ def run_passive(ip, json_mode=False):
             "total": total,
             "failed": failed,
             "rate_limited": rate_limited,
+            "skipped": skipped,
             "confidence": confidence,
         },
         "verdict": verdict,
@@ -6991,7 +7642,7 @@ def _section(title, sub=False):
 
 def _type_block(t):
     """类型彩色块，兼容全部 6 种语言。返回 (着色文本, 可见标签)。"""
-    if not t:
+    if not isinstance(t, str) or not t:
         lbl = T("unknown")
         return _c(C.dim, f" {lbl} "), lbl
     low = t.lower()
@@ -7025,7 +7676,7 @@ def _type_block(t):
 
 def _print_streaming_inference(res):
     # L1：print_report 缺 sources 时亦不得在此崩。
-    s = res.get("sources") or {}
+    s = _source_dicts(res.get("sources"))
     prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
     _section(T("sec_stream_passive"))
     country = prof.get("country", "") or ""
@@ -7096,7 +7747,7 @@ def _print_streaming_inference(res):
 
     sc = s.get("scamalytics", {})
     # F17：欺诈源失败时保留 None，不当作实际零分。
-    sc_score = sc.get("fraud_score") if sc.get("ok") else None
+    sc_score = _coerce_score(sc.get("fraud_score")) if sc.get("ok") else None
     # 欺诈闸门只认 Scamalytics 本尊: proxycheck 的 risk 是代理风险分,
     # 对云厂商 IP 系统性偏高 (实测 AWS 悉尼 IP risk=66 而 Scamalytics=3),
     # 拿它当欺诈证据会让代理误标二次生效, 故不纳入。
@@ -7175,7 +7826,7 @@ def _print_streaming_inference(res):
         (fe.get("ok") and fe.get("listed"))
         or (et.get("ok") and et.get("listed"))
         or (sp.get("ok") and sp.get("listed"))
-        or (sh.get("ok") and len(sh.get("vulns") or []) > 0)
+        or (sh.get("ok") and _shodan_vuln_count(sh) > 0)
     )
     is_tor_exit = te.get("ok") and te.get("is_tor_exit")
 
@@ -7258,7 +7909,11 @@ def _print_streaming_inference(res):
                    if isinstance(_s, dict) and _s.get("ok"))
     # B-8-3: 按注释口径, 三类门查的须是可用证据而非源级 ok——代理/VPN 门
     # 须至少一源投出真实布尔票 (字段缺失/非布尔皆为弃权, 不是证据)；欺诈门
-    # 须 scamalytics 给出 fraud_score (ok 但分数缺失即无欺诈证据)。
+    # 须 scamalytics 给出可解析的 fraud_score (ok 但分数缺失/不可解析
+    # 即无欺诈证据)。
+    # fix441 G-R4-5：与风险共用清洗值 sc_score——原先置信门查原值存在
+    # 性，fraud_score="abc"（清洗为 None、不构成风险）仍解锁高置信。
+    _fraud_ok = sc_score is not None
     _proxy_vote_ok = any(
         isinstance(_s, dict) and _s.get("ok")
         and (_strict_bool(_s.get("proxy")) is not None
@@ -7268,8 +7923,6 @@ def _print_streaming_inference(res):
         # 它是唯一真实票时也不得因此把 high 置信判为不可达。
         isinstance(xv, dict) and xv.get("ok")
         and _strict_bool(xv.get("listed")) is not None)
-    _fraud_ok = bool(isinstance(sc, dict) and sc.get("ok")
-                     and sc.get("fraud_score") is not None)
     _threat_ok = any(isinstance(_s, dict) and _s.get("ok")
                      for _s in (fe, et, sp, sh, sf))
 
@@ -7435,12 +8088,13 @@ def _print_completeness(res):
     # 但合法的 0 不得被掩盖（须用 `is None` 判别，不用 `or`）。
     _q = lambda v: "?" if v is None else v
     print(f"  {T('success_query')}: {_q(c.get('ok', '?'))}/{_q(c.get('total', '?'))} ({_q(c.get('pct', '?'))}%)")
-    if c.get("failed"):
+    _failed = _failed_display_names(c)
+    if _failed:
         # 04-01：限流的源加 " (429)" 后缀；04-08：>=2 个源同时限流时
         # 加共享出口配额耗尽提示（不改变评分）。
-        print(f"  {T('failed_sources')}: {', '.join(_failed_display_names(c))}")
+        print(f"  {T('failed_sources')}: {', '.join(_failed)}")
     print(f"  {_c(C.dim, T('fail_note'))}")
-    if len(c.get("rate_limited") or []) >= 2:
+    if len(_source_names(c.get("rate_limited"))) >= 2:
         print(f"  {_c(C.dim, T('rate_limit_hint'))}")
     print(f"  {T('confidence')}: {_q(c.get('confidence', '?'))}/100")
 
@@ -7750,7 +8404,7 @@ def _factor_rows(s, wi_server, v6=False):
     """v4/v6 共用因子行构造：每行 6 列 [proxy, vpn, tor, server, blacklist, malicious]。
     单元格 True/False 为已判定，None 为未覆盖/未知（聚合时不计入分母）。
     v6=True 时排除仅 IPv4 名单源（stopforumspam/feodo/et/tor_exit 等不跑 v6，恒未命中会伪造完整度）；
-    其余 13 行与 v4 同源（此前 v6 独立维护的 6 行漏了 iplocate/ipquery/2ip/X4BNet/IPsum/blocklist.de/OTX，
+    其余 12 行与 v4 同源（此前 v6 独立维护的 6 行漏了 iplocate/ipquery/2ip/X4BNet/IPsum/blocklist.de/OTX，
     致 v6 因子百分比系统性偏低，如 X4BNet listed 时 VPN 因子误显 0%）。
     Shodan 漏洞不计入恶意列（漏洞暴露≠恶意行为；漏洞证据仍在威胁分与信号区）。"""
     def _num(v):
@@ -7780,6 +8434,14 @@ def _factor_rows(s, wi_server, v6=False):
         return None if _n is None else _n > n
 
     def _ge(v, n):
+        # H-R4-L05：数字串先经 Decimal 原文比较——float("1.99999999999999999")
+        # 会舍入成 2.0 越过阈值；Decimal 不舍入。int/float 仍走 _num。
+        if isinstance(v, str):
+            try:
+                _d = Decimal(v.strip())
+            except (ValueError, InvalidOperation):
+                return None
+            return None if not _d.is_finite() else _d >= n
         _n = _num(v)
         return None if _n is None else _n >= n
 
@@ -7798,7 +8460,7 @@ def _factor_rows(s, wi_server, v6=False):
         # r5a-4：cond 为值或零参可调用——失败源（ok 非真）不求值即返 None，
         # 本应跳过的失败源不再因实参求值抛错；cond 为 None 表示判定字段
         # 缺失（r5a-3），返 None（未知，不计入分母），不得计成否定票。
-        if not d.get("ok"):
+        if d.get("ok") is not True:
             return None
         if callable(cond):
             cond = cond()
@@ -7806,87 +8468,108 @@ def _factor_rows(s, wi_server, v6=False):
             return None
         return True if cond else False
 
+    def _hb(d, v):
+        # D-03：strict-bool 三态——_strict_bool 为 None（缺失/不可解析）
+        # 即未知，不经 `is True` 折叠成决定 False。
+        _b = _strict_bool(v)
+        return None if _b is None else _h(d, _b)
+
+    def _il_server():
+        # D-03：iplocate server 双字段三态或——缺失字段不入票，在场但非法
+        # 计未知票；任一 True 即 True；无票或有未知票即 None；其余 False。
+        votes = []
+        if il.get("hosting") is not None:
+            votes.append(_strict_bool(il.get("hosting")))
+        _asn = il.get("asn_type")
+        if _asn is not None:
+            votes.append(_asn == "hosting" if isinstance(_asn, str) else None)
+        if any(v is True for v in votes):
+            return True
+        if not votes or any(v is None for v in votes):
+            return None
+        return False
+
     # fix440g G-025：显式为 None 的源须按缺失处理——`s.get(k, {})` 只处理
     # 缺键，键存在而值为 None 时仍得 None、随后 `.get()` 抛 AttributeError；
     # 此处归一化后再传矩阵。
-    sf = s.get("stopforumspam") or {}
-    us = s.get("urlscan") or {}
-    sa = s.get("sansisc") or {}
-    gn = s.get("greynoise") or {}
-    fe = s.get("feodo") or {}
-    et = s.get("et_compromised") or {}
-    sp = s.get("spamhaus") or {}
-    te = s.get("tor_exit") or {}
-    pc = s.get("proxycheck") or {}
-    wi = s.get("ipwhois") or {}
-    fp = s.get("freeipapi") or {}
-    il = s.get("iplocate") or {}
-    iq = s.get("ipquery") or {}
-    ti = s.get("twoip") or {}
-    xv = s.get("x4bvpn") or {}
-    isum = s.get("ipsum") or {}
-    bd = s.get("blocklistde") or {}
-    ox = s.get("otx") or {}
+    s = _as_dict(s)
+    sf = _as_dict(s.get("stopforumspam"))
+    us = _as_dict(s.get("urlscan"))
+    sa = _as_dict(s.get("sansisc"))
+    gn = _as_dict(s.get("greynoise"))
+    fe = _as_dict(s.get("feodo"))
+    et = _as_dict(s.get("et_compromised"))
+    sp = _as_dict(s.get("spamhaus"))
+    te = _as_dict(s.get("tor_exit"))
+    pc = _as_dict(s.get("proxycheck"))
+    wi = _as_dict(s.get("ipwhois"))
+    fp = _as_dict(s.get("freeipapi"))
+    il = _as_dict(s.get("iplocate"))
+    iq = _as_dict(s.get("ipquery"))
+    ti = _as_dict(s.get("twoip"))
+    xv = _as_dict(s.get("x4bvpn"))
+    isum = _as_dict(s.get("ipsum"))
+    bd = _as_dict(s.get("blocklistde"))
+    ox = _as_dict(s.get("otx"))
     rows = [
         ("StopForumSpam", [None, None, None, None,
-                           _h(sf, _sfs_hit(sf)), None]),
+                           _h(sf, lambda: _sfs_vote(sf)), None]),
         ("urlscan.io", [None, None, None, None, None,
                         _h(us, lambda: None if us.get("total") is None
                             else _gt(us.get("total"), 0))]),
         ("SANS ISC", [None, None, None, None, None,
-                      None if sa.get("attack_count") is None else _h(sa, bool(sa.get("attack_count")))]),
+                      _h(sa, lambda: _gt(sa.get("attack_count"), 0))]),
         ("Shodan", [None, None, None, None, None, None]),
         ("GreyNoise", [None, None, None, None, None,
-                       _h(gn, lambda: None if gn.get("classification") is None
+                       _h(gn, lambda: None if not isinstance(gn.get("classification"), str)
                            else gn.get("classification") == "malicious")]),
         ("Feodo", [None, None, None, None,
-                   _h(fe, lambda: None if fe.get("listed") is None
-                       else _strict_bool(fe.get("listed")) is True), None]),
+                   _hb(fe, fe.get("listed")), None]),
         ("EmergingThreats", [None, None, None, None,
-                             _h(et, lambda: None if et.get("listed") is None
-                                 else _strict_bool(et.get("listed")) is True), None]),
+                             _hb(et, et.get("listed")), None]),
         ("Spamhaus DROP", [None, None, None, None,
-                           _h(sp, lambda: None if sp.get("listed") is None
-                               else _strict_bool(sp.get("listed")) is True), None]),
-        ("Tor Exit", [None, None, _h(te, lambda: None if te.get("is_tor_exit") is None
-                      else _strict_bool(te.get("is_tor_exit")) is True),
+                           _hb(sp, sp.get("listed")), None]),
+        ("Tor Exit", [None, None, _hb(te, te.get("is_tor_exit")),
                       None, None, None]),
         ("proxycheck", [
-            None if pc.get("proxy") is None else _h(pc, _strict_bool(pc.get("proxy")) is True),
-            None if pc.get("vpn") is None else _h(pc, _strict_bool(pc.get("vpn")) is True),
-            None if pc.get("type") is None else _h(pc, str(pc.get("type") or "").upper() == "TOR"),
-            None if pc.get("type") is None else _h(pc, "hosting" in str(pc.get("type")).lower()),
+            _hb(pc, pc.get("proxy")),
+            _hb(pc, pc.get("vpn")),
+            _h(pc, lambda: None if not isinstance(pc.get("type"), str)
+                else pc.get("type").upper() == "TOR"),
+            _h(pc, lambda: None if not isinstance(pc.get("type"), str)
+                else "hosting" in pc.get("type").lower()),
             None, None]),
         ("ipwho.is", [
-            wi.get("proxy") if wi.get("ok") else None,
-            wi.get("vpn") if wi.get("ok") else None,
-            wi.get("tor") if wi.get("ok") else None,
-            wi_server, None, None]),
+            _hb(wi, wi.get("proxy")),
+            _hb(wi, wi.get("vpn")),
+            _hb(wi, wi.get("tor")),
+            # fix441 G-R4-6：server 列亦走 _hb——原先直接取
+            # _strict_bool(wi_server)，ok 非 True 的源在此列仍投肯定票，
+            # 与同行 proxy/vpn/tor 列的弃权口径分母不一致。
+            _hb(wi, wi_server), None, None]),
         ("freeipapi", [
-            None if fp.get("proxy") is None else _h(fp, _strict_bool(fp.get("proxy")) is True),
+            _hb(fp, fp.get("proxy")),
             None, None, None, None, None]),
         ("iplocate.io", [
-            None if il.get("proxy") is None else _h(il, _strict_bool(il.get("proxy")) is True),
-            None if il.get("vpn") is None else _h(il, _strict_bool(il.get("vpn")) is True),
-            None if il.get("tor") is None else _h(il, _strict_bool(il.get("tor")) is True),
-            None if (il.get("hosting") is None and il.get("asn_type") is None)
-            else _h(il, _strict_bool(il.get("hosting")) is True or il.get("asn_type") == "hosting"),
+            _hb(il, il.get("proxy")),
+            _hb(il, il.get("vpn")),
+            _hb(il, il.get("tor")),
+            _h(il, _il_server),
             None,
-            None if il.get("is_abuser") is None else _h(il, _strict_bool(il.get("is_abuser")) is True)]),
+            _hb(il, il.get("is_abuser"))]),
         ("ipquery.io", [
-            None if iq.get("proxy") is None else _h(iq, _strict_bool(iq.get("proxy")) is True),
-            None if iq.get("vpn") is None else _h(iq, _strict_bool(iq.get("vpn")) is True),
-            None if iq.get("tor") is None else _h(iq, _strict_bool(iq.get("tor")) is True),
-            None if iq.get("datacenter") is None else _h(iq, _strict_bool(iq.get("datacenter")) is True),
+            _hb(iq, iq.get("proxy")),
+            _hb(iq, iq.get("vpn")),
+            _hb(iq, iq.get("tor")),
+            _hb(iq, iq.get("datacenter")),
             None, None]),
         ("2ip.io", [
             None, None, None,
-            None if ti.get("hosting") is None else _h(ti, _strict_bool(ti.get("hosting")) is True),
+            _hb(ti, ti.get("hosting")),
             None, None]),
         ("X4BNet VPN", [
             None,
-            _h(xv, lambda: None if xv.get("listed") is None
-                else _strict_bool(xv.get("listed")) is True),
+            _hb(xv, xv.get("listed")),
             None, None, None, None]),
         ("IPsum", [
             None, None, None, None,
@@ -7916,7 +8599,9 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
                  tail_completeness=True, dns_rec=False, footnote="passive"):
     try:
         _sec_begin()
-        s = res.get("sources") or {}
+        s = _source_dicts(res.get("sources"))
+        if s is not res.get("sources"):
+            res = {**res, "sources": s}
         prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
         scs = res.get("scores") or {}
         ip = res.get("ip", "?")
@@ -8135,13 +8820,25 @@ def run_passive6(ip, json_mode=False):
         try:
             res = p.check(ip_s)
         except Exception as e:
-            res = {"ok": False, "err": str(e)[:80]}
+            res = {"ok": False, "err": _short_err(e)}
+        if not isinstance(res, dict):
+            # fix441 E-10：provider 返回非 dict 即崩——入口守卫，
+            # 按失败记，不让非 dict 值流入 sources.get().get()。
+            res = {"ok": False, "err": "bad result type"}
+        # H-R5-M02：进度渲染不得阻塞结果交付——JSON 模式根本不渲染，
+        # 不取锁；非 JSON 模式限时取锁（0.5 秒），取不到即跳过渲染
+        # （计数滞后是外观问题），结果照常返回。
+        if json_mode:
+            return p.key, res
         try:
-            with _progress_lock:
-                done_cnt[0] += 1
-                if not progress_closed[0]:
-                    _render_progress_locked(done_cnt[0], total_p, p.name,
-                                            json_mode=json_mode)
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    done_cnt[0] += 1
+                    if not progress_closed[0]:
+                        _render_progress_locked(done_cnt[0], total_p, p.name,
+                                                json_mode=json_mode)
+                finally:
+                    _progress_lock.release()
         except Exception:
             pass
         return p.key, res
@@ -8150,62 +8847,36 @@ def run_passive6(ip, json_mode=False):
     if _V6_POOL is None:
         with _POOL_LOCK:
             if _V6_POOL is None:
-                _V6_POOL = ThreadPoolExecutor(max_workers=10)
+                _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
     _ex = _V6_POOL
-    try:
-        _futs = {_ex.submit(_query_one, p): p for p in avail}
-        try:
-            for _f in as_completed(_futs, timeout=30):
-                _k, _v = _f.result()
-                sources[_k] = _v
-        except _CFTimeoutError:
-            # r5a-6：超时处理不得取 _progress_lock——卡住的进度渲染
-            # 可能正持有它，取锁即把超时处理本身卡住；单元素列表赋值
-            # 是 GIL 原子的，无锁亦安全（迟到渲染最多多打一行）。
-            progress_closed[0] = True
-            _timed_out[0] = True
-            # fix440g G-022：与 run_passive 的 G-019 同根——超时后不再换池，
-            # 改为复用单池（滞留 worker 总数恒 ≤ max_workers（10），排队
-            # future 由下方循环 cancel）；旧换池每轮留 10 个运行中线程，
-            # 三轮即 30 个。残留风险同 v4（见 run_passive 注释）。
-        except KeyboardInterrupt:
-            # r5a-8：中断后排队查询不得再启动——全部 pending future 取消
-            # 后重新抛出（finally 复位进度状态）。
-            for _f in _futs:
-                _f.cancel()
-            raise
-        for _f, _p in _futs.items():
-            if _p.key not in sources:
-                # fix440-merge：超时收尾须分三态，不得一律标 timeout——
-                # (1) 已完成但 as_completed 超时前未来得及取回：取真实结果；
-                # (2) 从未启动（池被上一轮挂起的 worker 占满、排队中）：
-                # 标 skipped 而非 timeout（g05a case 7：从未执行的源不得
-                # 误标 timeout），cancel 后永不启动；(3) 运行中未完成：
-                # 仍标 timeout。单池复用（G-019/G-022）的残留风险只剩
-                # 快源须等 worker 释放才执行，误标本身已消除。
-                if _f.done() and not _f.cancelled():
-                    try:
-                        _k2, _v2 = _f.result()
-                        sources[_p.key] = _v2
-                        continue
-                    except Exception:
-                        sources[_p.key] = {"ok": False, "err": "timeout"}
-                        continue
-                if not _f.running():
-                    sources[_p.key] = {"ok": False, "err": "skipped"}
-                else:
-                    sources[_p.key] = {"ok": False, "err": "timeout"}
-                _f.cancel()
-    finally:
-        # r5a-6：同上，无锁赋值。
-        progress_closed[0] = True
-        # 共享池平时不 shutdown（复用方持有）；超时换池见上 r5a-7。
+    # D-09 追补（v6 同口径：全局换池，见 v4 注释）。
+    if _pool_starved(_ex):
+        with _POOL_LOCK:
+            if _V6_POOL is _ex:
+                _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
+            _ex = _V6_POOL
+    _collect_timeout = 30
+    _submit = avail
+    total_p = len(_submit)
+    # fix441 G-R4-7（v6 同口径）：确认取消成功的 provider key。
+    _cancelled_keys = set()
+    _collect_round(_ex, _submit, _query_one, sources, progress_closed,
+                   _timed_out, _collect_timeout, _cancelled_keys)
 
     # fix440g G-018（v6 同口径）：超时后清行不得再取 _progress_lock，
-    # 超时轮次直接不清行，未超时时仍按旧口径持锁清行。
+    # 超时轮次直接不清行。
+    # fix441 G-R4-1（v6 同口径）：未超时清行亦须限时取锁（0.5 秒，与
+    # worker 渲染取锁同口径），拿不到即跳过——见 run_passive 同款注释。
+    # H-R5-L03：清行失败不得丢掉整轮返回值——打印异常就地吞掉。
     if not json_mode and not _timed_out[0]:
-        with _progress_lock:
-            print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+        try:
+            if _progress_lock.acquire(timeout=0.5):
+                try:
+                    print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
+                finally:
+                    _progress_lock.release()
+        except Exception:
+            pass
 
     total = len(avail)
     ok_count = sum(1 for p in avail if sources.get(p.key, {}).get("ok"))
@@ -8214,6 +8885,10 @@ def run_passive6(ip, json_mode=False):
     rate_limited = [p.name for p in avail
                     if not sources.get(p.key, {}).get("ok")
                     and _is_rate_limited_err(sources.get(p.key, {}).get("err"))]
+    # D-09（v6）：同 run_passive，从未启动即记 skipped 的源。
+    # fix441 G-R4-7（v6 同口径）：名单按收尾确认取消的 key 集合生成。
+    skipped = [p.name for p in avail
+               if p.key in _cancelled_keys]
     completeness = int(ok_count / total * 100) if total else 0
 
     _prof = _build_unified_profile(sources, ip=ip_s)
@@ -8278,6 +8953,7 @@ def run_passive6(ip, json_mode=False):
             "total": total,
             "failed": failed,
             "rate_limited": rate_limited,
+            "skipped": skipped,
             "confidence": _confidence6,
         },
         "verdict": _verdict6,
@@ -8292,15 +8968,17 @@ def _print_report6_tail(res):
     # fix440g G-067（v6）：同 _print_completeness——显式 None 亦映射为 "?"。
     _q = lambda v: "?" if v is None else v
     print(f"  {T('success_query')}: {_q(c.get('ok', '?'))}/{_q(c.get('total', '?'))} ({_q(c.get('pct', '?'))}%)")
-    if c.get("failed"):
+    _failed = _failed_display_names(c)
+    if _failed:
         # 04-01 / 04-08（v6）：同 _print_completeness。
-        print(f"  {T('failed_sources')}: {', '.join(_failed_display_names(c))}")
+        print(f"  {T('failed_sources')}: {', '.join(_failed)}")
     # O1（上一版）：v6 尾巴与 v4 _print_completeness 同口径，补 [无法核实] 脚注
     # （失败源不计入风险分，不代表干净）；被动 print_report6 与主动
     # 调用方共用此尾巴，一并受益，v4 不动。
     print(f"  {_c(C.dim, T('fail_note'))}")
-    if len(c.get("rate_limited") or []) >= 2:
+    if len(_source_names(c.get("rate_limited"))) >= 2:
         print(f"  {_c(C.dim, T('rate_limit_hint'))}")
+    print(f"  {T('confidence')}: {_q(c.get('confidence', '?'))}/100")
     print(f"  {_c(C.dim, T('v6_stream_note'))}")
     print()
     for _dl in T('disclaimer').split("\n"):
@@ -8311,7 +8989,9 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
     if not embedded:
         _sec_begin()
     try:
-        s = res.get("sources") or {}
+        s = _source_dicts(res.get("sources"))
+        if s is not res.get("sources"):
+            res = {**res, "sources": s}
         prof = res.get("profile") or _build_unified_profile(s, ip=res.get("ip"))
         ip = res.get("ip", "?")
 
@@ -8417,15 +9097,16 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                 print(f"  {_pad('Scamalytics', _lw)}[{_risk_bar(_v)[0]}] {_v} {_c(C.dim, '(' + T('v6_op_est') + ')')}")
         else:
             print(f"  {_pad('Scamalytics', _lw)}[{_risk_bar(0)[0]}] {_c(C.dim, '—')}")
-        if pc.get("ok") and pc.get("risk") is not None:
-            _v = pc.get("risk")
+        _v = _opt_score(pc.get("risk")) if pc.get("ok") else None
+        if _v is not None:
             print(f"  {_pad('proxycheck', _lw)}[{_risk_bar(_v)[0]}] {_v}")
         else:
             print(f"  {_pad('proxycheck', _lw)}[{_risk_bar(0)[0]}] {_c(C.dim, '—')}")
         _iq6s = (s.get("ipquery") or {})
         if _iq6s.get("ok") and _iq6s.get("risk_score") is not None:
-            _v = _iq6s["risk_score"]
-            print(f"  {_pad('ipquery', _lw)}[{_risk_bar(_v)[0]}] {_v}")
+            _v = _opt_score(_iq6s["risk_score"])
+            _text = _c(C.dim, "—") if _v is None else _v
+            print(f"  {_pad('ipquery', _lw)}[{_risk_bar(_v)[0]}] {_text}")
         if sp.get("ok"):
             # fix440g G-066：listed 三分——True 命中、False 未命中、未知
             # （None/非布尔）印 "—"，不得把未知显示成绿色未命中。
@@ -8484,6 +9165,9 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                 _pl6, _pcol6 = T("purity_bad"), C.red
             _srows6.append((T("combined"), _comb6, _risk_bar(_comb6)[1]))
             _srows6.append((T("purity"), _pur6, _pl6))
+        else:
+            _srows6.append((T("combined"), None, ""))
+            _srows6.append((T("purity"), None, ""))
         _lw6 = _bar_label_width()
         for _n6, _v6, _e6 in _srows6:
             if _v6 is None:
@@ -8837,7 +9521,9 @@ def _resolve_public_ips(host):
     except ValueError:
         pass
     try:
-        _infos = socket.getaddrinfo(host, None, socket.AF_UNSPEC,
+        # fix441 E-09：走带超时的 _getaddrinfo_timed，DNS 失联
+        # 不再无限阻塞（超时按解析失败返 None）。
+        _infos = _getaddrinfo_timed(host, None, socket.AF_UNSPEC,
                                     socket.SOCK_STREAM)
     except Exception:
         return None
@@ -9092,7 +9778,14 @@ def _get_opener_safe():
     return _opener_safe
 
 
-CHALLENGE_MARKERS = ("just a moment", "cf-chl", "cf_chl", "challenge-platform", "turnstile", "captcha", "enable javascript and cookies to continue")
+# G-R5-3：强标记本身即挑战结构证据，全文任意位置命中即算；弱标记
+# （通用词）常见于休眠脚本配置/未启用模板（如 captchaSiteKey），须
+# 第二项独立信号才判挑战。
+_STRONG_CHALLENGE_MARKERS = ("just a moment", "cf-chl", "cf_chl",
+                             "challenge-platform",
+                             "enable javascript and cookies to continue")
+_WEAK_CHALLENGE_MARKERS = ("captcha", "turnstile")
+CHALLENGE_MARKERS = _STRONG_CHALLENGE_MARKERS + _WEAK_CHALLENGE_MARKERS
 
 
 def _lower_headers(h):
@@ -9125,8 +9818,23 @@ def _body_is_challenge(body):
         return False
     bl = body.lower()
     # 剥离 HTML 注释（re.S 兼容多行；(?:-->|$) 处理未闭合注释），避免注释中 captcha 等词误命中
-    bl = re.sub(r"<!--.*?(?:-->|$)", "", bl, flags=re.S)[:4096]
-    return any(m in bl for m in CHALLENGE_MARKERS)
+    # fix441 E-05：全文扫描——[:4096] 会漏 4 KiB 后的挑战标记。
+    bl = re.sub(r"<!--.*?(?:-->|$)", "", bl, flags=re.S)
+    if any(m in bl for m in _STRONG_CHALLENGE_MARKERS):
+        return True
+    # G-R5-3：弱标记须第二项独立信号才判挑战——(a) 出现在脚本/样式/
+    # 未启用模板之外的可见 markup 里，或 (b) 全文出现两个不同的弱标
+    # 记。单个弱标记只藏在脚本配置里（如 captchaSiteKey）是休眠组
+    # 件，不算挑战；E-05 的全文覆盖保留，强标记仍全文命中。
+    _weak_hit = [m for m in _WEAK_CHALLENGE_MARKERS if m in bl]
+    if not _weak_hit:
+        return False
+    if len(_weak_hit) >= 2:
+        return True
+    _vis = _strip_hidden_html(bl)
+    _vis = re.sub(r"<template\b[^>]*>.*?(?:</template\s*>|$)", " ",
+                  _vis, flags=re.S)
+    return _weak_hit[0] in _vis
 
 
 def _is_challenge(code, body, headers=None):
@@ -9346,6 +10054,25 @@ def _resp_complete(raw, headers, cap=_STREAM_CAP, total_len=None):
     此时 raw 为解压后采样、长度单位不同，不得用 len(raw) 核对 CL）。"""
     cl = None
     if headers is not None:
+        # fix441 E-06：重复 Content-Length 值冲突时判不完整，与
+        # _content_length_valid 同口径（后者遇矛盾值即判非法）；只取首
+        # 值的旧口径会把截断正文判完整。等值重复折为一个，不劣于现状。
+        try:
+            if hasattr(headers, "get_all"):
+                _vals = list(headers.get_all("Content-Length") or [])
+                _nums = []
+                for _v in _vals:
+                    _v = str(_v).strip()
+                    if not (_v.isascii() and _v.isdigit()):
+                        return False
+                    try:
+                        _nums.append(int(_v))
+                    except (ValueError, OverflowError):
+                        return False
+                if len(set(_nums)) > 1:
+                    return False
+        except Exception:
+            pass
         try:
             v = headers.get("Content-Length")
         except Exception:
@@ -9892,13 +10619,75 @@ def _strip_hidden_html(body):
     return "".join(out)
 
 
+_NUMREF_RE = re.compile(r"&#(x[0-9a-fA-F]+|[0-9]+);")
+
+
+def _safe_unescape(_t):
+    """有界解码 HTML 实体（G-R5-5）：数字字符引用先去前导零、按 Unicode
+    码点范围处理，超长/超范围的引用只丢弃该引用（换空格），不让
+    html.unescape 内的 int() 在 >4300 位数字上抛 ValueError 掀翻整页；
+    其余实体仍走标准库 unescape。"""
+    import html as _html
+
+    def _one(_m):
+        _num = _m.group(1)
+        try:
+            if _num[0] in "xX":
+                _digits = _num[1:].lstrip("0") or "0"
+                if len(_digits) > 6:
+                    return " "
+                _cp = int(_digits, 16)
+            else:
+                _digits = _num.lstrip("0") or "0"
+                if len(_digits) > 7:
+                    return " "
+                _cp = int(_digits, 10)
+        except ValueError:
+            return " "
+        if _cp > 0x10FFFF:
+            return _m.group(0)
+        try:
+            return chr(_cp)
+        except (ValueError, OverflowError):
+            return " "
+    _t = _NUMREF_RE.sub(_one, _t)
+    try:
+        return _html.unescape(_t)
+    except ValueError:
+        return _t
+
+
+def _strip_tags_linear(_t):
+    """单次向前去标签（G-R5-4）：旧 re.sub(r"<[^>]*>", ...) 在游离 <
+    （无后续 >）处每处重扫剩余文本，二次方耗时；现每字符只扫一遍，
+    无闭合的尾部标签一次丢弃并结束。"""
+    _out = []
+    _i = 0
+    _n = len(_t)
+    while _i < _n:
+        _lt = _t.find("<", _i)
+        if _lt < 0:
+            _out.append(_t[_i:])
+            break
+        _out.append(_t[_i:_lt])
+        _gt = _t.find(">", _lt + 1)
+        if _gt < 0:
+            break
+        _out.append(" ")
+        _i = _gt + 1
+    return "".join(_out)
+
+
 def _visible_text(body):
     """可见文本（G-028）：剥离 script/style/注释与全部标签后余下的
-    文本，标签以空格代换防粘连。JS/JSON 里的锁区文案不是可见提示，
-    不得据此判 blocked；正文散文里的明确锁区句仍算（D-09a）。"""
+    文本，标签以空格代换防粘连；HTML 实体解码（&nbsp; 等须还原为空格，
+    否则锁区短语匹配被实体隔断）。unescape 只把 &nbsp; 还原为不换行
+    空格 \xa0，须再换成 ASCII 空格才命中字面短语。JS/JSON 里的锁区
+    文案不是可见提示，不得据此判 blocked；正文散文里的明确锁区句仍
+    算（D-09a）。"""
     _t = _strip_hidden_html(body or "")
-    _t = re.sub(r"<[^>]*>", " ", _t)
-    return _t.lower()
+    _t = _strip_tags_linear(_t)
+    return _safe_unescape(_t).replace("\xa0", " ").lower()
 
 
 def _denied_error_page(body):
@@ -9937,12 +10726,6 @@ def _url_path_has_nsfw(final_url):
         return False
 
 
-_NETFLIX_UI_LANGS = frozenset({
-    "en", "pt", "es", "fr", "de", "it", "nl", "ja", "zh", "ko", "ar",
-    "hi", "tr", "pl", "ru", "uk", "sv", "da", "fi", "nb", "nn", "no",
-    "cs", "sk", "hu", "ro", "bg", "hr", "sr", "sl", "et", "lv", "lt",
-    "el", "he", "id", "ms", "th", "vi", "fa", "ur", "bn",
-})
 
 
 def _netflix_region_from_url(final_url):
@@ -9968,6 +10751,18 @@ def _netflix_region_from_url(final_url):
         return ""
     _codes = set(_CC_EN.values())
     if "-" in _seg:
+        _parts = _seg.split("-")
+        if len(_parts) == 3:
+            # G-R5-12：先验证整个 language-script-region 段形（语言
+            # 两字母、脚本四字母），再用 _codes 验证地区——普通路由
+            # （如 2025-series-us）末尾的国家码不再被误报为服务地区。
+            _c = _parts[2]
+            if (len(_parts[0]) == 2 and _parts[0].isalpha()
+                    and len(_parts[1]) == 4 and _parts[1].isalpha()
+                    and len(_c) == 2 and _c.isalpha()
+                    and _c.upper() in _codes):
+                return _c.upper()
+            return ""
         _a, _b = _seg.split("-", 1)
         if len(_a) == 2 and len(_b) == 2:
             _a_ok = _a.isalpha() and _a.upper() in _codes
@@ -9984,18 +10779,36 @@ def _netflix_region_from_url(final_url):
 
 
 def _scoped_object_text(body, scope):
-    """取正文中 "scope": {...} 对象的花括号配对文本（G-031）：从首个
-    "scope": { 起按花括号计数取到配对右括号；找不到或括号不配对时
-    返回 ""。只做花括号计数，不解析字符串内容——对象内字符串值含
-    花括号时可能提前截断，调用方仍有首个匹配回落。"""
+    """取正文中 "scope": {...} 对象的花括号配对文本（G-031；fix441
+    E-01/H-R6-L04）：从首个 "scope": { 起按花括号计数取到配对右括号；
+    找不到或括号不配对时返回 ""。字符串感知：字符串内的 { } 不计数，
+    转义引号不结束字符串——字符串含 } 不再提前截断、含 { 不再越过
+    作用域右边界读入兄弟对象。G-R5-6：记录实际引号定界符，单引号
+    JS 字符串里的 " 不再被当成开引号（只允许同类未转义引号结束
+    字符串）。"""
     m = re.search(r'"' + re.escape(scope) + r'"\s*:\s*\{', body or "")
     if not m:
         return ""
     _start = m.end() - 1
     _depth = 0
+    _in_str = False
+    _q = None
+    _esc = False
     for _i in range(_start, len(body)):
         _ch = body[_i]
-        if _ch == "{":
+        if _in_str:
+            if _esc:
+                _esc = False
+            elif _ch == "\\":
+                _esc = True
+            elif _ch == _q:
+                _in_str = False
+                _q = None
+            continue
+        if _ch in ("'", '"'):
+            _in_str = True
+            _q = _ch
+        elif _ch == "{":
             _depth += 1
         elif _ch == "}":
             _depth -= 1
@@ -10004,38 +10817,95 @@ def _scoped_object_text(body, scope):
     return ""
 
 
-def _scoped_json_field(body, field):
-    """JSON 正文字段取值（fix440 r4-20；G-031）：viewer/user 等观看者
-    作用域内的字段优先（如 {"viewer":{"region":"US"}}），避免内容作者等
-    其他对象的同名字段冒充服务地区；无作用域字段时回落首个匹配。
-    G-031：旧正则 [^}]{0,400}? 不能越过嵌套右花括号，viewer 内有空
-    对象（如 "geo":{}）时跳过真正的 viewer.region、误取 video.user
-    的同名字段。现先按 JSON 解析整段正文（viewer 优先于其他作用
-    域），非 JSON 正文再用花括号配对扫描作用域对象，仍无时回落首
-    个匹配。"""
+_SCOPED_FIELD_SCOPES = ("viewer", "currentUser", "profile", "account",
+                          "user")
+
+
+def _scoped_json_field(body, field, extra_scopes=()):
+    """JSON 正文字段取值（fix440 r4-20；G-031；fix441 E-01/E-02/L02/L03）：
+    viewer/user 等观看者作用域内的字段优先（如 {"viewer":{"region":"US"}}），
+    避免内容作者等其他对象的同名字段冒充服务地区；无作用域字段时回落
+    首个匹配。field 可为单个字段名或字段名元组（多字段时按给定顺序取，
+    且作用域优先级高于字段顺序）；extra_scopes 为调用方指定的补充作用
+    域名（如 YouTube 的 "player"、PrimeVideo 的 "main"），优先级低于
+    通用观看者作用域。G-031：旧正则 [^}]{0,400}? 不能越过嵌套右花括号，
+    viewer 内有空对象（如 "geo":{}）时跳过真正的 viewer.region、误取
+    video.user 的同名字段。现先按 JSON 解析整段正文（viewer 优先于其他
+    作用域），非 JSON 正文再用花括号配对扫描作用域对象，仍无时回落首
+    个匹配。L03：JSON 分支递归查嵌套作用域（state.viewer 优先于顶层
+    user；同作用域并列时顶层优先，先记录者胜）。L02：取值大小写不敏感，
+    返回前 .upper()。"""
+    _fields = (field,) if isinstance(field, str) else tuple(field)
+    _scopes = _SCOPED_FIELD_SCOPES + tuple(extra_scopes or ())
     b = body or ""
     if not b:
         return ""
-    _scopes = ("viewer", "currentUser", "profile", "account", "user")
     try:
         _d = json.loads(b)
     except Exception:
         _d = None
     if isinstance(_d, dict):
-        for _s in _scopes:
-            _v = _d.get(_s)
-            if isinstance(_v, dict):
-                _f = _v.get(field)
-                if isinstance(_f, str) and re.fullmatch(r"[A-Z]{2}", _f):
-                    return _f
+        _found = {}
+        _stack = [_d]
+        _budget = 10000
+        while _stack and _budget > 0:
+            _node = _stack.pop()
+            _budget -= 1
+            if isinstance(_node, dict):
+                for _k, _v in _node.items():
+                    if _k in _scopes and isinstance(_v, dict):
+                        for _f in _fields:
+                            _fv = _v.get(_f)
+                            if isinstance(_fv, str) and re.fullmatch(
+                                    r"[A-Za-z]{2}", _fv):
+                                _found.setdefault(_k, _fv.upper())
+                                break
+                for _v in reversed(list(_node.values())):
+                    if isinstance(_v, (dict, list)):
+                        _stack.append(_v)
+            elif isinstance(_node, list):
+                for _v in reversed(_node):
+                    if isinstance(_v, (dict, list)):
+                        _stack.append(_v)
+        if _found:
+            if not _stack:
+                # 遍历完成：已找到的最高优先级作用域即定论。
+                for _s in _scopes:
+                    if _s in _found:
+                        return _found[_s]
+            # G-R5-7：预算耗尽（栈仍有未访节点）时不直接发布低优先级
+            # 候选——先对每个更高优先级作用域做有界文本回落（正文是
+            # 合法 JSON，文本扫描能完整确认该作用域有无/值多少）；
+            # 更高优先级均确认无有效值后，才返回已找到的候选；无候
+            # 选时落到下方全文回落。
+            _best = next(_s for _s in _scopes if _s in _found)
+            for _s in _scopes:
+                if _s == _best:
+                    break
+                if _s in _found:
+                    continue
+                _obj = _scoped_object_text(b, _s)
+                if _obj:
+                    for _f in _fields:
+                        m = re.search(r'"' + re.escape(_f) +
+                                      r'"\s*:\s*"([A-Za-z]{2})"', _obj)
+                        if m:
+                            return m.group(1).upper()
+            return _found[_best]
     for _s in _scopes:
         _obj = _scoped_object_text(b, _s)
         if _obj:
-            m = re.search(r'"' + field + r'"\s*:\s*"([A-Z]{2})"', _obj)
-            if m:
-                return m.group(1)
-    m = re.search(r'"' + field + r'"\s*:\s*"([A-Z]{2})"', b)
-    return m.group(1) if m else ""
+            for _f in _fields:
+                m = re.search(r'"' + re.escape(_f) +
+                              r'"\s*:\s*"([A-Za-z]{2})"', _obj)
+                if m:
+                    return m.group(1).upper()
+    for _f in _fields:
+        m = re.search(r'"' + re.escape(_f) +
+                      r'"\s*:\s*"([A-Za-z]{2})"', b)
+        if m:
+            return m.group(1).upper()
+    return ""
 
 
 def test_tiktok(local_ip=None):
@@ -10060,45 +10930,68 @@ def test_tiktok(local_ip=None):
 
 def _disney_url_blocked(final_url):
     """Disney+ 锁区 URL 信号（R4-H-01）：最终 URL 来自重定向链，不受正文
-    截断影响。fix440 D-08：只看路径段（/unavailable 或其子路径），
-    查询串（如 ?next=/unavailable）不算；旧第二条件
-    preview.disneyplus.com/unavailable 已被路径条件完全包含，删除。"""
+    截断影响。fix440 D-08：只看路径段，查询串（如 ?next=/unavailable）
+    不算；旧第二条件 preview.disneyplus.com/unavailable 已被路径条件
+    完全包含，删除。fix441 H-R6-L05：unavailable 须为路径末段、且其
+    前各段须为 locale 形（如 en-gb、zh-hant-tw），/help/ 等内容路由的
+    同名段与影片名恰为该段时不算。fix441 H-R6-L06：比较前按原始分段
+    逐段 unquote（%75navailable 即 unavailable；先分段再解码，%2F
+    不会变成路由分隔符）。"""
     try:
-        _p = urllib.parse.urlparse(final_url or "").path.lower()
+        _p = urllib.parse.urlparse(final_url or "").path
     except Exception:
         return False
-    # G-076：按解析后路径分段匹配，unavailable 是任一完整路径段即
-    # 算（/en-gb/unavailable/ 的前置 locale 段不得把它排除）。
-    return "unavailable" in [s for s in _p.split("/") if s]
+    # G-076：按解析后路径分段匹配；前置 locale 段不得把末段排除。
+    # G-R5-9：先按原始 / 分段、每段 unquote(s).lower() 后再比较——
+    # 先小写后解码会把 %47%42 解成大写 GB 而漏判；先分段再解码，
+    # %2F 不会变成路由分隔符。
+    _segs = [urllib.parse.unquote(s).lower() for s in _p.split("/") if s]
+    if not _segs or _segs[-1] != "unavailable":
+        return False
+    # G-R5-10：脚本与地区作独立可选子段，地区支持两字母或三位数字
+    # （BCP47：zh-Hant 语言-脚本、es-419 语言-UN M.49 数字地区）。
+    return all(re.fullmatch(r"[a-z]{2}(-[a-z]{4})?(-([a-z]{2}|[0-9]{3}))?",
+                            _s) is not None for _s in _segs[:-1])
+
+
+_DISNEY_LOCKOUT_PHRASES = (
+    "not available in your region",
+    "not available in your country",
+    "in deiner region nicht verfügbar",
+    "in ihrer region nicht verfügbar",
+    "in deinem land nicht verfügbar",
+    "pas disponible dans votre région",
+    "pas disponible dans votre pays",
+    "n'est pas disponible dans votre région",
+    "no está disponible en tu región",
+    "no disponible en tu región",
+    "no está disponible en tu país",
+    "não está disponível na sua região",
+    "não disponível na sua região",
+    "non è disponibile nella tua regione",
+    "non disponibile nella tua regione",
+)
+_DISNEY_LOCKOUT_RE = "|".join(
+    "\\s+".join(re.escape(_w) for _w in _p.split(" "))
+    for _p in _DISNEY_LOCKOUT_PHRASES)
 
 
 def _disney_head_blocked(body):
-    """Disney+ 锁区正文信号（R4-H-01）：只认 <title> 或前 8 KiB 头部里的
-    明确锁区短语。页脚法律文案（如 "Not available in U.S. territories."）
-    在 512 KiB 采样深处，不在此列，不得误判。fix440 D-10：除英文外
-    另认德/法/西/葡/意五语的“在你地区不可用”对应短语（探针发
-    Accept-Language: en-US，服务端应回英文，多语为纵深）。"""
+    """Disney+ 锁区正文信号（R4-H-01；fix441 H-R6-M01/M02/M03）：只认
+    <title>/<h1> 标题结构里的明确锁区短语（全文扫描，锁区 <h1> 在 8 KiB
+    之后亦算），或前 8 KiB 头部散文里的明确锁区短语。页脚法律文案（如
+    "Not available in U.S. territories."）在 512 KiB 采样深处，不在标题
+    结构里、也不在 8 KiB 前缀内，不得误判。fix440 D-10：除英文外另认德/
+    法/西/葡/意五语的“在你地区不可用”对应短语（探针发 Accept-Language:
+    en-US，服务端应回英文，多语为纵深）。M02：裸 "disney+ is not
+    available" 不带地区限定词（如 "… offline in browsers" 是功能限制
+    不是锁区），已删除；带限定词的同句由通用短语覆盖。M03：标题不再用
+    正则全文搜，改走 _error_title_or_h1 的 find 定位。"""
     b = _strip_hidden_html(body or "")
-    head = b[:8192]
-    m = re.search(r"<title[^>]*>(.*?)</title>", b, re.IGNORECASE | re.DOTALL)
-    title = m.group(1) if m else ""
-    hay = (head + "\n" + title).lower()
-    return ("disney+ is not available" in hay
-            or "not available in your region" in hay
-            or "not available in your country" in hay
-            or "in deiner region nicht verfügbar" in hay
-            or "in ihrer region nicht verfügbar" in hay
-            or "in deinem land nicht verfügbar" in hay
-            or "pas disponible dans votre région" in hay
-            or "pas disponible dans votre pays" in hay
-            or "n'est pas disponible dans votre région" in hay
-            or "no está disponible en tu región" in hay
-            or "no disponible en tu región" in hay
-            or "no está disponible en tu país" in hay
-            or "não está disponível na sua região" in hay
-            or "não disponível na sua região" in hay
-            or "non è disponibile nella tua regione" in hay
-            or "non disponibile nella tua regione" in hay)
+    hay = b[:8192].lower()
+    if any(_p in hay for _p in _DISNEY_LOCKOUT_PHRASES):
+        return True
+    return _error_title_or_h1(b, _DISNEY_LOCKOUT_RE)
 
 
 def test_disney(local_ip=None):
@@ -10127,7 +11020,58 @@ def test_disney(local_ip=None):
     return T("blocked"), "", None
 
 
-def _error_title_or_h1(body, phrase):
+def _find_tag_end(_bl, _start):
+    """起标签闭合 > 的位置（fix441 H-R6-L07）：跳过单/双引号属性值
+    内的 >（如 <h1 title="a>b">）；引号未闭合时回退到第一个 >。"""
+    _q = None
+    _i = _start
+    while _i < len(_bl):
+        _ch = _bl[_i]
+        if _q is None:
+            if _ch in ("'", '"'):
+                _q = _ch
+            elif _ch == ">":
+                return _i
+        elif _ch == _q:
+            _q = None
+        _i += 1
+    return _bl.find(">", _start)
+
+
+_TITLE_BREAK_TAGS = frozenset({
+    "br", "p", "div", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul",
+    "ol", "tr", "td", "th", "table", "hr", "section", "article",
+    "header", "footer", "blockquote", "pre", "dl", "dt", "dd",
+    "figure", "figcaption",
+})
+
+
+def _strip_title_tags(_raw):
+    """标题内层标签剥离（fix441 H-R6-L08）：换行/块级标签换一个空格，
+    行内标签（如 <b>/<span>）删空——前者不断词、后者不拆词，与浏览器
+    渲染一致。G-R5-11：与外层共用引号感知的标签边界扫描
+    （_find_tag_end），属性值里的 > 不再提前截断标签、把属性剩余
+    部分漏进可见文本。"""
+    _out = []
+    _i = 0
+    _n = len(_raw)
+    while _i < _n:
+        _lt = _raw.find("<", _i)
+        if _lt < 0:
+            _out.append(_raw[_i:])
+            break
+        _out.append(_raw[_i:_lt])
+        _gt = _find_tag_end(_raw, _lt + 1)
+        if _gt < 0:
+            break
+        _inner = _raw[_lt + 1:_gt].strip().lstrip("/")
+        _name = _inner.split(None, 1)[0].rstrip("/").lower() if _inner else ""
+        _out.append(" " if _name in _TITLE_BREAK_TAGS else "")
+        _i = _gt + 1
+    return "".join(_out)
+
+
+def _error_title_or_h1(body, phrase, strip_negated=False):
     """错误页结构信号（B-10-3）：短语须出现在 <title> 或 <h1> 里才算
     锁区/拒绝信号；正文散文、JS 代码、JSON 值里的裸短语不算。
     phrase 为正则片段（调用方自定，如 r"not\\s+available"），匹配
@@ -10159,25 +11103,36 @@ def _error_title_or_h1(body, phrase):
             _open = _bl.find(_open_tag, _pos)
             if _open < 0:
                 break
-            _gt = _bl.find(">", _open + len(_open_tag))
+            _gt = _find_tag_end(_bl, _open + len(_open_tag))
             if _gt < 0:
                 break
             _close = _bl.find(_close_tag, _gt + 1)
             if _close < 0:
-                _pos = _gt + 1
-                continue
-            _text = re.sub(r"<[^>]*>", "", _bl[_gt + 1:_close])
+                # fix441 H-R6-M03：闭标签缺失时直接结束本标签扫描——
+                # 该起标签之后已无闭标签，后续起标签同样无闭合；旧
+                # "只越过一个起标签继续" 会让每一起标签重扫同一尾部，
+                # O(tags x body)。
+                break
+            _text = _strip_title_tags(_bl[_gt + 1:_close])
+            if strip_negated:
+                # fix441 H-R6-L09：先剥离否定跨度（not/never/n't blocked），
+                # 再匹配——"You are not blocked" 不算，否定与真实并存仍算。
+                _text = _NEGATED_BLOCKED_RE.sub(" ", _text)
             if re.search(phrase, _text, re.IGNORECASE):
                 return True
             _pos = _close + len(_close_tag)
     return False
 
 
+_NEGATED_BLOCKED_RE = re.compile(
+    r"\b(?:not|never)\s+blocked\b|\b\w+n't\s+blocked\b")
+
+
 def _reddit_blocked(body):
     """Reddit 锁区信号（B-10-3）："Blocked" 须在 <title>/<h1> 里；
     JS 代码（如 isBlocked=false）与散文提及不算。fix440 D 腿（D-04/
     r4-17）：词界 \b 限定，"unblocked" 不得命中 "blocked"。"""
-    return _error_title_or_h1(body, r"\bblocked\b")
+    return _error_title_or_h1(body, r"\bblocked\b", strip_negated=True)
 
 
 def _claude_unavailable(body):
@@ -10276,15 +11231,16 @@ def test_youtube(local_ip=None):
         # G-027：标题分支须要求主语是 YouTube 本身——"YouTube Premium
         # is not available ..." 的主语是 Premium，不算；标题须形如
         # "YouTube is not available ..." 才判 blocked。
-        _low = body.lower()
-        if ("youtube is not available in your country" in _low
-                or "youtube is not available in your region" in _low
+        _vis = _visible_text(body)
+        if ("youtube is not available in your country" in _vis
+                or "youtube is not available in your region" in _vis
                 or _error_title_or_h1(
                     body, r"youtube\s+(is\s+)?not\s+available"
                           r"|youtube\s+is\s+unavailable")):
             return T("blocked"), "", None
-        m = re.search(r'"countryCode"\s*:\s*"([A-Z]{2})"', body) or re.search(r'"GL"\s*:\s*"([A-Z]{2})"', body)
-        region = f"[{m.group(1)}]" if m else ""
+        _country = _scoped_json_field(body, ("countryCode", "GL"),
+                                    ("player",))
+        region = f"[{_country}]" if _country else ""
         return T("unlocked"), region, get_unlock_type("www.youtube.com", local_ip)
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -10312,10 +11268,9 @@ def test_primevideo(local_ip=None):
         if ("not available in your region" in _vis
                 or "not available in your country" in _vis):
             return T("blocked"), "", None
-        m = re.search(r'"currentTerritory"\s*:\s*"([A-Z]{2})"', body) or re.search(
-            r'"territory"\s*:\s*"([A-Z]{2})"', body
-        )
-        region = f"[{m.group(1)}]" if m else ""
+        _terr = _scoped_json_field(body, ("currentTerritory", "territory"),
+                                 ("main",))
+        region = f"[{_terr}]" if _terr else ""
         return T("reachable"), region, None
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -10386,12 +11341,51 @@ def test_chatgpt(local_ip=None):
     #（非 :false 形式）；D-07b 的 "unsupported_country: ..." 裸文本
     # 仍算肯定。
     _api_low = api_body.lower()
-    _blocked_neg = re.search(r'"blocked"\s*:\s*"?false"?\b', _api_low) is not None
-    _unsup_neg = re.search(r'"unsupported_country"\s*:\s*"?false"?\b',
-                           _api_low) is not None
-    _blocked_yes = "blocked" in _api_low and not _blocked_neg
-    _unsup_yes = "unsupported_country" in _api_low and not _unsup_neg
-    if api_code == 403 and (_unsup_yes or _blocked_yes):
+    # fix441 E-07：否定守卫扩为假值全集（false/0/null/""，含字符串形），
+    # 肯定证据改用词界匹配——"blocked": 0/null 与 "unblocked" 子串不再
+    # 判 blocked；D-07b 的裸文本肯定证据（"unsupported_country: ..."）
+    # 仍保留。
+    # G-R5-1：error.code 精确匹配已知地区拒绝码集（词界匹配漏掉 _ 后缀
+    # 扩展码，如 unsupported_country_region_territory）；G-R5-2：假值
+    # 否定只压住其自身键值对的跨度，不压住另一对象的独立肯定证据——
+    # 对有效 JSON 优先看 error.code / error.message 等错误字段。
+    _CHATGPT_REGION_CODES = ("unsupported_country",
+                             "unsupported_country_region_territory")
+    _api_code_blocked = False
+    try:
+        _api_json = json.loads(api_body)
+    except Exception:
+        _api_json = None
+    if isinstance(_api_json, dict):
+        _err = _api_json.get("error")
+        if isinstance(_err, dict):
+            _code = str(_err.get("code") or "").strip().lower()
+            if _code in _CHATGPT_REGION_CODES:
+                _api_code_blocked = True
+            _msg = str(_err.get("message") or "").lower()
+            if re.search(r"\bblocked\b|\bunsupported_country\b", _msg):
+                _api_code_blocked = True
+
+    def _falsy_span(_body, _key):
+        _mm = re.search(r'"' + _key + r'"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,\}]+)',
+                        _body)
+        if not _mm:
+            return None
+        if _mm.group(1).strip('"').lower() in ("false", "0", "null", ""):
+            return _mm.span()
+        return None
+
+    def _yes_outside(_pat, _span):
+        for _m in re.finditer(_pat, _api_low):
+            if _span is None or _m.end() <= _span[0] or _m.start() >= _span[1]:
+                return True
+        return False
+    _blocked_neg_span = _falsy_span(_api_low, "blocked")
+    _unsup_neg_span = _falsy_span(_api_low, "unsupported_country")
+    _blocked_yes = _yes_outside(r"\bblocked\b", _blocked_neg_span)
+    _unsup_yes = _yes_outside(r"\bunsupported_country(?:_[a-z]+)*\b",
+                              _unsup_neg_span)
+    if api_code == 403 and (_api_code_blocked or _unsup_yes or _blocked_yes):
         return T("blocked"), f"[{loc}]" if loc else "", None
     # fix440 D-07：403 正文既无 unsupported_country 也无 blocked
     # （如限流、CF 1020 类正文）不是锁区证据，判 unknown——与首探针
@@ -10428,7 +11422,7 @@ def test_gemini(local_ip=None):
     # unknown；完整正文上的短语仍按旧口径判 blocked。
     if code == 200 and not complete and not _url_path_has_faq(final_url):
         return T("unknown"), "", None
-    if code == 200 and not _url_path_has_faq(final_url) and "isn't currently supported" not in body.lower():
+    if code == 200 and not _url_path_has_faq(final_url) and "isn't currently supported" not in _visible_text(body):
         return T("unlocked"), "", get_unlock_type("gemini.google.com", local_ip)
     # M-07：3xx 先验命中锁区 URL（faq）仍判 blocked，须排在 fallthrough 之前。
     if 300 <= code <= 399 and _url_path_has_faq(final_url):
@@ -10896,13 +11890,19 @@ def _open_bounded(open_fn, deadline, register=None):
 
 
 def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
-                      cap_box=None, settled=None):
+                      cap_box=None, settled=None, cap_bytes=None,
+                      read_total=None):
+    # fix441 E-12：本节点下载配额（默认单节点上限 DL_CAP_BYTES）。
+    _cap = cap_bytes if cap_bytes is not None else DL_CAP_BYTES
     """直连下载计数 worker: 在 stop 前循环拉流累计字节 (urllib)。
     单次失败不放弃: 连续 3 次失败才退出 (抗瞬时抖动)。
     打开阶段超时按窗口剩余封顶（固定 10s 会拖过窗口），窗口后禁发新请求；
     打开阶段另经 _open_bounded 纳入 stop 绝对截止，迟到响应由打开线程自行关闭（CONF-11.3）；
     已打开的响应登记入 registry，供 measure 在窗口尽时统一关闭。
-    settled 未传时用本 worker 的已结算计数（直接调用亦不把他流预留当已下载）。"""
+    settled 未传时用本 worker 的已结算计数（直接调用亦不把他流预留当已下载）。
+    G-R5-13：read_total（[0]）另计实际从 socket 读走的字节——窗口内
+    测速字节（settled）与预算应扣流量字节分开记，跨窗丢弃块不进
+    settled、但进 read_total。"""
     if settled is None:
         settled = [0]
     fails = 0
@@ -10924,6 +11924,8 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             _r = _open_bounded(_do_open, stop)
             if _r is None:
                 break  # 打开阶段已触及窗口截止，放弃本轮
+            _saw = False  # fix441 E-08：本轮打开是否读到过数据
+            _eof_fail = False
             with _r as r:
                 _resp = r
                 try:
@@ -10934,7 +11936,7 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                         # CONF-11.4: 锁内预留额度再读，读完归还未用部分并按实读累计；
                         # 旧“锁外读、锁内重算”会使多流同读一室时超读且漏计。
                         with lock:
-                            room = DL_CAP_BYTES - counter[0]
+                            room = _cap - counter[0]
                             if room <= 0:
                                 # 已持锁内直接退登记（锁非重入，不可再加锁）；
                                 # 否则 return 跳过块后 discard，响应滞留 registry。
@@ -10950,16 +11952,27 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                             with lock:
                                 counter[0] -= _take
                             raise
-                        if chunk is None or not chunk:
+                        if chunk is None:
                             with lock:
                                 counter[0] -= _take
-                            break  # 窗口已尽未返回，或 EOF：归还预留
+                            break  # 窗口已尽未返回：归还预留，不计失败
+                        if not chunk:
+                            with lock:
+                                counter[0] -= _take
+                            if not _saw:
+                                _eof_fail = True  # 零字节 EOF：计一次失败
+                            break  # EOF：归还预留
                         # 6-4：读后 stop 检查与锁内结算必须原子化。旧“锁外
                         # 检查、锁内结算”下，横跨 stop 的迭代可在主线程
                         # 窗口后读数之后才结算，致 Mbps／字节数漏计；故在
                         # 同一锁内复核 stop，过期则丢弃该块、不结算。
                         _past_stop = False
                         with lock:
+                            # G-R5-13：这块字节已从 socket 读走，无论是否
+                            # 跨窗丢弃，都计入预算应扣流量（read_total）；
+                            # 只有窗口内的才进测速分子（settled）。
+                            if read_total is not None:
+                                read_total[0] += min(len(chunk), _take)
                             if time.monotonic() >= stop:
                                 counter[0] -= _take
                                 _past_stop = True
@@ -10968,12 +11981,13 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                                 settled[0] += min(len(chunk), _take)
                                 # CONF-15.1: 锁内记录首次触顶时间作有效计时终点；
                                 # 触顶判定只看已结算字节（counter 仍含他流在途预留）。
-                                if (settled[0] >= DL_CAP_BYTES and cap_box is not None
+                                if (settled[0] >= _cap and cap_box is not None
                                         and cap_box[0] is None):
                                     cap_box[0] = time.monotonic()
                         if _past_stop:
                             break  # 停滞读在 stop 后才结算时不计入窗口字节
-                        if settled[0] >= DL_CAP_BYTES:
+                        _saw = True  # fix441 E-08：读到数据，EOF 后不计失败
+                        if settled[0] >= _cap:
                             if registry is not None:
                                 with lock:
                                     registry.discard(r)
@@ -10983,7 +11997,15 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             if registry is not None and _resp is not None:
                 with lock:
                     registry.discard(_resp)
-            fails = 0
+            if _eof_fail:
+                # fix441 E-08：服务端立即 EOF 时指数退避（按剩余窗口
+                # 封顶），3 次失败即退出，不再 tight loop 重连。
+                fails += 1
+                _rem2 = stop - time.monotonic()
+                if _rem2 > 0:
+                    time.sleep(min(0.2 * (2 ** (fails - 1)), _rem2))
+            else:
+                fails = 0
         except Exception:
             if registry is not None and _resp is not None:
                 with lock:
@@ -10992,13 +12014,14 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             time.sleep(0.2)
 
 
-def measure_download_direct(url, duration=5, streams=3, family=0):
+def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None):
     """多连接并发下载测速 (直连), 返回 (Mbps 或 None, 下载字节数)。
-    单节点下载量受 DL_CAP_BYTES 上限约束。"""
+    单节点下载量受 cap_bytes（默认 DL_CAP_BYTES）上限约束。"""
     counter, lock = [0], threading.Lock()
     registry = set()
     cap_box = [None]  # CONF-15.1：首次触顶时间（锁内记录）
     settled = [0]  # 只增不减的已结算字节：触顶判定与速率分子只看它（不含在途预留）
+    read_total = [0]  # G-R5-13：实际读走的字节（含跨窗丢弃块），作预算扣减与 nbytes
     t0 = time.monotonic()
     stop = t0 + duration
     ex = ThreadPoolExecutor(max_workers=streams)
@@ -11008,7 +12031,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0):
         _op = _pinned_opener(family) if family else urllib.request.build_opener(
             urllib.request.ProxyHandler({}))
         futs = [ex.submit(_dl_direct_worker, url, stop, counter, lock, _op, registry,
-                      cap_box, settled)
+                      cap_box, settled, cap_bytes, read_total)
                 for _ in range(streams)]
         for f in futs:
             try:
@@ -11039,9 +12062,20 @@ def measure_download_direct(url, duration=5, streams=3, family=0):
         # B-11a-2：与触顶分支同款修正——未触顶路径亦用真实 elapsed，仅以
         # 极小值防除零；原 max(0.1, ...) 下限使 50ms 窗口速率报一半。
         elapsed = max(1e-6, min(time.monotonic() - t0, duration or 1e9))
-    if settled[0] == 0:
-        return None, 0
-    return round((settled[0] * 8 / 1e6) / elapsed, 2), settled[0]
+    # fix441 R8-B2（GPT 速率门收窄）：settled <= 1 字节不报速率（elapsed
+    # 取 min(实耗时, duration)，1 字节快窗也可能 round 出非 0 值，故不
+    # 能只靠 round==0.0）；其余样本仅在 round 到 0.0 时不报。8192 字节
+    # 门已删。nbytes 取两者较大值——真实 worker 下 read_total >=
+    # settled 恒成立，生产行为与 G-R5-13 一致；旧 mock 只写 settled
+    # 时补回其实读量。
+    sample = settled[0]
+    nbytes = max(sample, read_total[0])
+    if sample <= 1:
+        return None, nbytes
+    mbps = round((sample * 8 / 1e6) / elapsed, 2)
+    if mbps == 0.0:
+        return None, nbytes
+    return mbps, nbytes
 
 
 def regional_speed_test(duration=5, on_result=None, family=0):
@@ -11064,12 +12098,19 @@ def regional_speed_test(duration=5, on_result=None, family=0):
 
     with ThreadPoolExecutor(max_workers=14) as _ex:
         _tps = list(_ex.map(_probe, _targets))
+    _spent = 0  # fix441 E-12：本段累计已下载字节
     for (name, host, _url), tp in zip(_targets, _tps):
         lat = tp["avg_ms"] if tp.get("ok") else None
-        if tp.get("ok"):
+        # G-R5-14：剩余额度不足一个最小有效样本时跳过下载（只保留延迟），
+        # 不给下一节点分配 1 字节之类的无意义尾部配额。
+        if (tp.get("ok") and _SPEED_RUN_CAP_BYTES - _spent
+                >= _SPEED_MIN_SAMPLE_BYTES):
+            # 每节点配额 = min(单节点上限, 剩余预算)，总和精确触顶预算
+            _allot = min(DL_CAP_BYTES, _SPEED_RUN_CAP_BYTES - _spent)
             mbps, nbytes = measure_download_direct(_url,
                                                    duration=duration, streams=3,
-                                                   family=family)
+                                                   family=family, cap_bytes=_allot)
+            _spent += nbytes
         else:
             mbps, nbytes = None, 0
         row = {"region": name, "host": host,
@@ -11236,7 +12277,7 @@ def _dns_test_ok(d, tid, qpkt):
         # R3-L-03(b)：链裁决与 _dns_query_udp 对齐（fail-closed）——从查询名
         # 出发的 CNAME 链畸形（目标解码失败或未恰好消费整个 RDATA）、成环
         # 或 16 跳未终结时，即便另有直接目标记录也判 False；不可达的畸形
-        # CNAME 不污染结论。逐跳取首条的口径与严格解析侧逐字一致。
+        # CNAME 不污染结论。逐跳检查当前 owner 的所有 IN CNAME；沿首个有效目标前进。
         _cur = (qname_q or "").lower().rstrip(".")
         _seen = {_cur}
         _broken = False
@@ -11248,9 +12289,10 @@ def _dns_test_ok(d, tid, qpkt):
                     _tgt, _tend = _decode_dns_name(d, _oroff)
                     if _tgt is None or _tend - _oroff != _ordlen:
                         _bad = True
-                    elif _tgt:
+                        break  # 已确定当前链畸形，可以提前失败
+                    if _tgt and _nxt is None:
                         _nxt = _tgt.lower().rstrip(".")
-                    break
+                    # 成功时不 break：还须检查当前 owner 的其余 IN CNAME
             if _bad:
                 _broken = True
                 break
@@ -11287,12 +12329,30 @@ def _dns_test_ok(d, tid, qpkt):
         and qt == qt_q and qc == qc_q
 
 
+def _udp_addr_key(text, scope=0):
+    host, sep, zone = text.partition("%")
+    a = ipaddress.ip_address(host)
+    if sep:
+        if a.version != 6 or not zone or "%" in zone:
+            raise ValueError("invalid IPv6 zone")
+        idx = (int(zone) if zone.isascii() and zone.isdecimal()
+               else socket.if_nametoindex(zone))
+        if scope and scope != idx:
+            raise ValueError("conflicting IPv6 scopes")
+        scope = idx
+    return a.packed, scope
+
+
 def _udp_recv_from(sock, ip, timeout, tid=None):
     """UDP 接收并验源：只接受来自 (ip, 53) 的报文；来自他源的报文继续等，
     直至总超时耗尽返 None（避免冒名响应被当成目标服务器的答复）。
     tid 给定时还须事务 ID 匹配，不匹配报文继续等（不重置总超时）；
     tid 缺省时沿旧语义（只验源）。"""
     deadline = time.monotonic() + timeout
+    try:
+        wanted = _udp_addr_key(ip)
+    except (ValueError, OSError, OverflowError):
+        return None
     while True:
         remain = deadline - time.monotonic()
         if remain <= 0:
@@ -11307,11 +12367,18 @@ def _udp_recv_from(sock, ip, timeout, tid=None):
         # 不得当成功（与 recv 前检查用同一 >= 截止口径）。
         if time.monotonic() >= deadline:
             return None
-        if addr[0] == ip and addr[1] == 53:
-            if tid is not None:
-                if len(d) < 2 or struct.unpack(">H", d[:2])[0] != tid:
-                    continue
-            return d
+        if addr[1] != 53:
+            continue
+        try:
+            # AF_INET6 的 sockaddr 第四项是 scope_id，不是第三项 flowinfo。
+            got = _udp_addr_key(addr[0], addr[3] if len(addr) >= 4 else 0)
+        except (ValueError, OSError, OverflowError):
+            continue
+        if got != wanted:
+            continue
+        if tid is not None and (len(d) < 2 or struct.unpack(">H", d[:2])[0] != tid):
+            continue
+        return d
 
 
 def _connect_host(host, port, timeout, family=socket.AF_UNSPEC):
@@ -11380,7 +12447,7 @@ def _recv_exact(ss, n, dl):
 def test_dns_servers(timeout=3):
     """测试全品类公共 DNS (传统 UDP53 / DoH / DoT)。"""
     def _bq():
-        tid = random.randint(1, 65534)
+        tid = secrets.randbelow(65534) + 1
         hdr = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
         qn = _encode_dns_name("google.com")
         return tid, hdr + qn + struct.pack(">HH", 1, 1)
@@ -11418,6 +12485,9 @@ def test_dns_servers(timeout=3):
             )
             with _pinned_opener(4).open(rq, timeout=timeout + 2) as rp:
                 try:
+                    status = getattr(rp, "status", None)
+                    if status is not None and status != 200:
+                        raise ValueError("DoH: HTTP status %s" % status)
                     d = _read_limited(rp, timeout=timeout + 2)
                 finally:
                     _resp_shutdown(rp)
@@ -11463,11 +12533,17 @@ def test_dns_servers(timeout=3):
 
     res = {"plain": [], "doh": [], "dot": []}
     with ThreadPoolExecutor(max_workers=24) as ex:
-        plain_futs = [ex.submit(_tp, n, ips[0]) for n, ips in DNS_SERVERS_PLAIN]
+        plain_futs = [
+            [ex.submit(_tp, name, ip) for ip in ips]
+            for name, ips in DNS_SERVERS_PLAIN
+        ]
         doh_futs = [ex.submit(_th, n, u) for n, u in DNS_SERVERS_DOH]
         dot_futs = [ex.submit(_tt, n, ip, sni) for n, ip, sni in DNS_SERVERS_DOT]
-        for f in plain_futs:
-            res["plain"].append(f.result())
+        for group in plain_futs:
+            rows = [f.result() for f in group]
+            best = min((r for r in rows if r["ok"]),
+                       key=lambda r: r["rtt_ms"], default=rows[0])
+            res["plain"].append(best)
         for f in doh_futs:
             res["doh"].append(f.result())
         for f in dot_futs:
@@ -11547,7 +12623,7 @@ def test_dns_servers6(timeout=3):
     """IPv6 通道 DNS 测试: 对公共解析器的 IPv6 地址钉栈测 UDP53 / DoT853 / DoH,
     报文与判定与 test_dns_servers 相同, 仅传输走 IPv6。"""
     def _bq():
-        tid = random.randint(1, 65534)
+        tid = secrets.randbelow(65534) + 1
         hdr = struct.pack(">HHHHHH", tid, 0x0100, 1, 0, 0, 0)
         qn = _encode_dns_name("google.com")
         return tid, hdr + qn + struct.pack(">HH", 1, 1)
@@ -11981,6 +13057,10 @@ def print_speed_section(json_mode=False, family=0, gated=False):
         print(f"  {_c(C.dim, T('speed_max_note').format(n=len(_sn), max=len(_sn) * (DL_CAP_BYTES // 1048576)))}")
     except Exception:
         pass
+    try:
+        print(f"  {_c(C.dim, T('speed_budget_note').format(cap=_SPEED_RUN_CAP_BYTES // 1048576))}")
+    except Exception:
+        pass
     hdr = ("  " + _pad(T("speed_col_region"), 22) + " "
            + _pad(T("speed_col_latency"), 10) + " " + T("speed_col_down"))
     print(_c(C.cyan, hdr))
@@ -12002,6 +13082,11 @@ def print_speed_section(json_mode=False, family=0, gated=False):
     _total_mb = sum(r.get("dl_bytes", 0) for r in rows) / 1e6
     if _total_mb >= 0.5:
         print(f"  {_c(C.yellow, T('speed_traffic').format(mb=int(round(_total_mb))))}")
+    if _total_mb >= _SPEED_RUN_CAP_BYTES / 1e6:
+        try:
+            print(f"  {_c(C.yellow, T('speed_budget_hit'))}")
+        except Exception:
+            pass
     return rows
 
 
@@ -13122,9 +14207,25 @@ _SOCKS5_ERRORS = {
 
 
 class _SocksRetryable(OSError):
-    """F38：CONNECT 应答表明该目标地址不可达，可换下一地址重试。
-    仅地址相关 rep（0x01/0x03/0x04/0x05）用此类；0x02/0x07/0x08 等
-    非地址错误仍走普通 OSError，立即停止。"""
+    """CONNECT 失败，但可继续尝试本地解析的下一候选地址。
+    0x01/0x03/0x04/0x05 沿用原策略；本地解析域名时，0x08 也允许
+    继续，以便尝试其他 ATYP。0x02/0x07 等仍立即停止。
+    G-R6-1/G-R6-2：携带 REP，供调用方区分目标 CONNECT 失败（换端点/
+    换地址）与代理接入/认证/协议失败（立即停）。"""
+
+    def __init__(self, message, rep=None):
+        super().__init__(message)
+        self.rep = rep
+
+
+class _SocksConnectError(OSError):
+    """CONNECT 失败（代理已回 REP），但不可在本地解析的下一候选上重试：
+    0x02/0x06/0x07，以及 rdns/IP 单次路径上的 0x08。失败在代理到目标
+    的一段，不代表代理接入/认证/协议有问题（G-R6-1：调用方可换端点）。"""
+
+    def __init__(self, message, rep=None):
+        super().__init__(message)
+        self.rep = rep
 
 
 def _sock_readn(s, n, deadline=None):
@@ -13212,6 +14313,8 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
     if bool(username) != bool(password):
         raise ValueError("proxy auth needs both username and password "
                          "(one-sided auth is not silently downgraded)")
+    if not dh:
+        raise OSError("empty target hostname")
     t0 = time.perf_counter()
     _dl = time.monotonic() + timeout
     _has_auth = bool(username) and bool(password)
@@ -13272,8 +14375,16 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
                 raise OSError("username/password too long for SOCKS5")
             if len(u) < 1 or len(p) < 1:
                 raise OSError("username/password empty for SOCKS5")
-            s.sendall(b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p)
-            if _sock_readn(s, 2, deadline=_dl) != b"\x01\x00":
+            auth_req = b"\x01" + bytes([len(u)]) + u + bytes([len(p)]) + p
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise socket.timeout("SOCKS5 handshake deadline exceeded")
+            s.settimeout(_rem)
+            s.sendall(auth_req)
+            _aver, _astat = _sock_readn(s, 2, deadline=_dl)
+            if _aver != 0x01:
+                raise OSError("invalid SOCKS5 auth version")
+            if _astat != 0x00:
                 raise OSError("authentication failed")
         # 3. CONNECT 请求
         if time.monotonic() >= _dl:
@@ -13281,13 +14392,18 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
         s.settimeout(max(0.001, _dl - time.monotonic()))
         s.sendall(req + struct.pack(">H", dp))
         # 4. 解析响应
-        ver, rep, _ = _sock_readn(s, 3, deadline=_dl)
-        if ver != 0x05 or rep != 0x00:
+        ver, rep, rsv = _sock_readn(s, 3, deadline=_dl)
+        if ver != 0x05:
+            raise OSError("invalid SOCKS version")
+        if rsv != 0x00:
+            raise OSError("invalid SOCKS5 RSV %#04x" % rsv)
+        if rep != 0x00:
             _msg = ("CONNECT failed: %s (%#04x)"
                     % (_SOCKS5_ERRORS.get(rep, "unknown"), rep))
-            if rep in (0x01, 0x03, 0x04, 0x05):
-                raise _SocksRetryable(_msg)
-            raise OSError(_msg)
+            if (rep in (0x01, 0x03, 0x04, 0x05)
+                    or (rep == 0x08 and not rdns and not _is_ip)):
+                raise _SocksRetryable(_msg, rep=rep)
+            raise _SocksConnectError(_msg, rep=rep)
         # 5. 排空 BND.ADDR (长度随 ATYP 变化, 不读掉会污染后续数据流)
         atyp = _sock_readn(s, 1, deadline=_dl)[0]
         if atyp == 0x01:
@@ -13345,9 +14461,23 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
     if not _infos:
         raise OSError("DNS resolution failed: %s" % dh)
     _last = None
+    # G-R6-2：REP 0x08 拒绝的是地址类型（ATYP）而非该地址——后续同 ATYP
+    # 候选注定同错，跳过它们（省掉每次重建完整代理会话的握手与截止消耗），
+    # 直到另一地址族的候选；0x03/0x04/0x05 等地址级失败仍逐地址重试。
+    _rejected_atyps = set()
     for _fam, _typ, _proto, _canon, _sa in _infos:
         if time.monotonic() >= _dl:
-            break
+            if _last is None:
+                raise OSError(
+                    "CONNECT deadline exceeded before any address was tried: %s" % dh
+                ) from None
+            raise OSError(
+                "CONNECT deadline exceeded before remaining addresses were tried: %s"
+                % dh
+            ) from _last
+        _atyp = 4 if _fam == socket.AF_INET6 else 1
+        if _atyp in _rejected_atyps:
+            continue
         if _fam == socket.AF_INET6:
             _req = (b"\x05\x01\x00\x04"
                     + socket.inet_pton(socket.AF_INET6, _sa[0]))
@@ -13359,28 +14489,28 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
             return s, (time.perf_counter() - t0) * 1000
         except _SocksRetryable as _e:
             _last = _e
+            if getattr(_e, "rep", None) == 0x08:
+                _rejected_atyps.add(_atyp)
             continue
     raise OSError("CONNECT failed for all addresses: %s" % dh) from _last
 
 
 
 
+_PROBE_FIELD_LINE = re.compile(
+    rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t\x20-\x7e\x80-\xff]*\r\n"
+)
+
+
 def _probe_headers_complete(s, deadline=None):
-    """B-13-2：204 兼容校验——读满头块至空行才算完整响应；EOF、超 32 行
-    或无 CRLF 截断皆不认（与 _probe_body_empty 对 200 的要求一致，
-    仅不校验 Content-Length：204 无体、无 CL 亦可完整）。"""
-    try:
-        for _ in range(32):
-            ln = _sock_readline(s, deadline=deadline)
-            if ln == b"\r\n":
-                return True  # 头块完整：见终止空行
-            if ln == b"":
-                return False  # EOF：头块不完整
-            if not ln.endswith(b"\r\n"):
-                return False  # 超限截断的无 CRLF 片段（见 _probe_body_empty）
-        return False  # 32 行未见空行：头块不完整
-    except OSError:
-        return False
+    """204 / 临时响应：验证字段行并读到空行；读取异常交调用方报告。"""
+    for _ in range(32):
+        ln = _sock_readline(s, deadline=deadline)
+        if ln == b"\r\n":
+            return True
+        if _PROBE_FIELD_LINE.fullmatch(ln) is None:
+            return False
+    return False
 
 
 def socks5_probe(ph, pp, username=None, password=None, timeout=8):
@@ -13393,7 +14523,8 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
                                   timeout=timeout, rdns=True)
     except Exception as e:
         return {"ok": False, "error": str(e),
-                "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
+                "latency_ms": None, "handshake_ms": None,
+                "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
     try:
         # M-08(b)：握手结束时 _sock_readn 按剩余时间重设过超时，残留值可
         # 近乎为零；发探测前先恢复到完整 timeout，否则 sendall/recv
@@ -13405,35 +14536,71 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
         # 严格验状态行：协议版本 + 三位状态码（子串匹配会把 b"garbage200xx" 当成功）。
         # /generate_204 优先 204；200 兼容须另验预期内容（此处为空体：CL=0）。
         _deadline = time.monotonic() + timeout
-        line = _sock_readline(s, deadline=_deadline)
-        m = re.match(rb"HTTP/\d\.\d (\d{3})(?:[ \t].*)?\r\n$", line)
         ok = False
-        if m and m.group(1) == b"204":
-            # B-13-2：仅状态行不算完整响应，须读满头块至空行（与 200
-            # 分支经 _probe_body_empty 的要求一致）；对端只发状态行
-            # 即关闭时不得报代理可用。
-            ok = _probe_headers_complete(s, deadline=_deadline)
-        elif m and m.group(1) == b"200":
-            ok = _probe_body_empty(s, deadline=_deadline)
+        line = b""
+        n_info = 0
+        while True:
+            line = _sock_readline(s, deadline=_deadline)
+            m = re.match(rb"HTTP/\d\.\d (\d{3})(?:[ \t].*)?\r\n$", line)
+            if not m:
+                break
+            code = m.group(1)
+            if code == b"200":
+                ok = _probe_body_empty(s, deadline=_deadline)
+                break
+            if code == b"101":
+                break  # 本请求没有要求 Upgrade；不能再按 HTTP 状态行往下读
+            interim = code.startswith(b"1")
+            if not interim and code != b"204":
+                break
+            if interim and n_info >= 8:
+                break  # 已消费 8 个临时响应；第 9 个判失败
+            try:
+                complete = _probe_headers_complete(s, deadline=_deadline)
+            except OSError as e:
+                return {"ok": False, "error": "header read failed: %s" % e,
+                        "latency_ms": round(hs_ms, 1),
+                        "handshake_ms": round(hs_ms, 1),
+                        "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
+            if not complete:
+                break
+            if not interim:  # 此处唯一的最终状态是 204
+                ok = True
+                break
+            n_info += 1
         return {"ok": ok, "latency_ms": round(hs_ms, 1),
                 "handshake_ms": round(hs_ms, 1),
                 "total_ms": round((time.perf_counter() - t0) * 1000, 1),
                 "error": None if ok else "unexpected response: %r" % line[:80]}
     except Exception as e:
         return {"ok": False, "error": str(e),
-                "latency_ms": round((time.perf_counter() - t0) * 1000, 1)}
+                "latency_ms": round(hs_ms, 1),
+                "handshake_ms": round(hs_ms, 1),
+                "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
     finally:
         s.close()
 
 
+class _SocksStageError(str):
+    """socks5_connect 调用阶段失败；错误内容仍是原字符串。"""
+
+
 def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
-    """经 SOCKS5 代理向单个端点查出口 IP。返回 (ip, None) 或 (None, error)。"""
+    """经 SOCKS5 代理向单个端点查出口 IP。返回 (ip, None) 或 (None, error)。
+    G-R6-1：目标 CONNECT 失败（_SocksRetryable/_SocksConnectError）返普通
+    错误，调用方可换端点重试；代理接入/认证/协议失败才返 _SocksStageError，
+    调用方立即返回。兜底：未走结构化异常的 "CONNECT failed: ..." 文案
+    同样按目标失败处理。"""
     try:
         s, _ = socks5_connect(ph, pp, host, 443,
                               username=username, password=password,
                               timeout=timeout, rdns=True)
-    except Exception as e:
+    except (_SocksRetryable, _SocksConnectError) as e:
         return None, str(e)
+    except Exception as e:
+        if str(e).startswith("CONNECT failed:"):
+            return None, str(e)
+        return None, _SocksStageError(str(e))
     try:
         # M-08(b)：握手残留超时可近乎为零，TLS 握手前先恢复完整 timeout。
         s.settimeout(timeout)
@@ -13496,13 +14663,17 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
 def proxy_egress_ip(ph, pp, username=None, password=None, timeout=10):
     """经 SOCKS5 代理获取出口 IP。
     先查 api.ipify.org，失败时回退到双栈端点 api64.ipify.org（纯 IPv6
-    出口只有后者可达）。返回 (ip, None) 或 (None, error)。"""
+    出口只有后者可达）。返回 (ip, None) 或 (None, error)。
+    G-R6-1：仅代理接入/认证/协议失败（_SocksStageError）立即返回；
+    目标 CONNECT 失败（首端点不可达等）继续试下一端点。"""
     _last_err = None
     for _host in ("api.ipify.org", "api64.ipify.org"):
         _ip, _err = _proxy_egress_ip_once(ph, pp, username, password,
                                           timeout, _host)
         if _ip is not None:
             return _ip, None
+        if isinstance(_err, _SocksStageError):
+            return None, str(_err)
         _last_err = _err
     return None, _last_err
 
@@ -13918,23 +15089,84 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
     也会如此），不等于证实泄漏；反之 ASN 相同也不等于证明无泄漏。
     require_egress=True 时 egress_ip 为空直接判未知, 不回退直连出口
     (代理诊断场景: 代理出口未知时拿直连出口做基准会误报为一致)。"""
-    if egress_ip:
-        egress = egress_ip
-    elif require_egress:
+    deadline = time.monotonic() + timeout
+    if not egress_ip and require_egress:
         return None, {"error": "egress unknown", "egress": None,
                       "resolvers": []}
-    else:
-        egress = get_egress_ip()
-    resolvers = get_resolver_ips(timeout=timeout)
-    if not egress or not resolvers:
-        return None, {"error": "query failed", "egress": egress,
-                      "resolvers": resolvers}
-    e_asn, e_org, e_cc = _ip_asn_org(egress, timeout=timeout)
+
+    def left():
+        return max(0.0, deadline - time.monotonic())
+
+    ex = ThreadPoolExecutor(max_workers=4)  # 一个出口 + 最多三个解析器
+
+    def submit(call, missing):
+        if not left():
+            return None
+
+        def work():
+            t = left()                     # 开工时取剩余时间，不用入队时的旧值
+            if not t:
+                return missing
+            value = call(t)
+            return value if left() else missing
+
+        return ex.submit(work)
+
+    def take(f, missing):
+        if f is not None:
+            done, _ = wait((f,), timeout=left())
+            if done:
+                return f.result()
+            f.cancel()
+        return missing
+
+    na = (None, None, None)
+    jobs = {}
+
+    def _submit_asn(ip):
+        # G-R6-4：已知 IP 立即提交 ASN 查询，与剩余解析器探测重叠执行，
+        # 而不是等三轮探测全结束才提交（慢探测会饿死已齐备的 ASN 比较）。
+        # submit 返 None（预算已尽）时也登记，take(None) 即返 na。
+        if ip not in jobs:
+            jobs[ip] = submit(lambda t, ip=ip: _ip_asn_org(ip, timeout=t),
+                              na)
+
+    try:
+        # G-R6-3：出口查询接受同一剩余预算（get_egress_ip(budget=...)，
+        # 另见横幅调用点先例）。旧 lambda 丢弃 t，超时后查询仍在池线程
+        # 里跑满 5 秒以上；传预算后查询在截止前自行收尾，不再滞留。
+        # get_egress_ip 内部打开/读阶段均经 _open_bounded/daemon 线程
+        # 按预算 join，迟到响应自行关闭，故无需跨调用限流或复用。
+        egress = egress_ip or take(submit(lambda t: get_egress_ip(budget=t),
+                                          None), None)
+        if egress:
+            _submit_asn(egress)
+
+        resolvers = []
+        for _ in range(3):
+            if not left():
+                break
+            ips = take(submit(lambda t: get_resolver_ips(probes=1, timeout=t),
+                              []), [])
+            for ip in ips:
+                if ip not in resolvers:
+                    resolvers.append(ip)
+                    _submit_asn(ip)
+
+        if not egress or not resolvers:
+            return None, {"error": "query failed", "egress": egress,
+                          "resolvers": resolvers}
+
+        # ASN 查询已在发现 IP 时陆续提交；此处只取结果，仍共用原截止。
+        info = {ip: take(f, na) for ip, f in jobs.items()}
+    finally:
+        ex.shutdown(wait=False)
+    e_asn, e_org, e_cc = info[egress]
     results = []
     asn_mismatch = False
     unknown = e_asn is None
     for rip in resolvers:
-        r_asn, r_org, r_cc = _ip_asn_org(rip, timeout=timeout)
+        r_asn, r_org, r_cc = info[rip]
         if r_asn is None or e_asn is None:
             same = None  # 未知: 查询失败, 不下结论
             unknown = True
@@ -13988,8 +15220,12 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
     ok_n = len(samples)
     loss = round((count - ok_n) / count * 100, 1) if count else 100.0
     if not samples:
-        return {"ok": False, "sent": count, "ok_count": 0,
-                "loss_pct": loss, "total_ms": round(total_ms, 1)}
+        sent = count if addrs and count > 0 else 0
+        return {"ok": False, "sent": sent, "ok_count": 0,
+                "loss_pct": loss if sent else None,
+                "total_ms": round(total_ms, 1),
+                "min_ms": None, "avg_ms": None, "max_ms": None,
+                "jitter_ms": None, "samples": []}
     avg = statistics.mean(samples)
     jit = (statistics.pstdev(samples) if len(samples) > 1 else 0.0)
     return {"ok": True, "sent": count, "ok_count": ok_n,
@@ -14158,8 +15394,8 @@ def _parse_host_port_strict(spec):
     显式拒绝含 @（裸 userinfo 账密）、/（scheme 残留）、空白符或控制字符
     （ord < 32 或 == 127）的 host——socks5://user:pass@host:port 此前靠
     附带冒号检查才被拒，此处改为显式拦截。
-    注意与 _parse_node_line 的行为差异：后者只拦 Cc/Cf 控制字符与 @，
-    空格（Unicode Zs 类）不拦；本函数明确拦截一切空白符。
+    注意与 _parse_node_line 的行为差异：两个解析器均拒绝 host 中的空白；
+    `_parse_node_line` 另保留 Cc/Cf 检查。
     返回 (host, port) 或 None。"""
     s = (spec or "").strip()
     if not s:
@@ -14170,9 +15406,16 @@ def _parse_host_port_strict(spec):
             if hend + 1 >= len(s) or s[hend + 1] != ":":
                 return None
             host = s[1:hend]
-            port = int(s[hend + 2:])
+            _p = s[hend + 2:]
+            # fix441 G-10：端口段须为 ASCII 纯数字——拒 int() 的
+            # "1_0"/"+80"/" 80" 等宽松写法（与 _node_line_reason 同款）。
+            if not _p.isascii() or not _p.isdigit():
+                return None
+            port = int(_p)
         else:
             host, _p = s.rsplit(":", 1)
+            if not _p.isascii() or not _p.isdigit():
+                return None
             port = int(_p)
             if ":" in host:
                 return None  # 裸 IPv6 须用 [v6]:port
@@ -14232,9 +15475,9 @@ def _parse_node_line(line):
         return None
     if "@" in host:
         return None  # 非 socks5 解析后 host 仍含 @：裸 userinfo 账密不得落入 host/标签
-    if any(unicodedata.category(ch) in ("Cc", "Cf") or ord(ch) == 0x7f
+    if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
            for ch in host):
-        return None  # host 含终端控制字符：拒，防批量表原样打印注入终端序列
+        return None  # host 含空白、终端控制字符或格式字符：拒
     return {"host": host, "port": port, "proto": proto,
             "user": user, "pass": pwd, "raw": s}
 
@@ -14431,6 +15674,8 @@ def _batch_best_throughput(results):
             # r5b-8：测速抛错/无结果时须有最终状态，不得止于 testing 行。
             print(_c(C.red, T("batch_tp_fail")))
         return
+    # fix441 G-09：无可用 SOCKS5 节点时循环零输出——补最终状态行。
+    print(f"  {_c(C.dim, T('batch_tp_no_usable'))}")
 
 
 def run_batch_nodes(json_mode=False):
@@ -14724,10 +15969,23 @@ def _banner_net_info():
                     raise ValueError("ipwho.is query failed")
                 conn = d.get("connection") if isinstance(d.get("connection"), dict) else {}
                 sec = d.get("security") if isinstance(d.get("security"), dict) else {}
-                org = (conn.get("org") or conn.get("isp") or "").strip()
+                # fix441 G-07：填充层与渲染层同口径——org/country/city
+                # 非字符串一律归一为空串（渲染侧 _banner_geo_text 同款），
+                # 不再因 org 非字符串致整步失败、不缓存。
+                # fix441 G-R7-17：org/isp 各自先做字符串类型检查+strip，
+                # 再取第一个非空值——非字符串 org 不得遮住有效 isp，也
+                # 不得把空 org 固化进缓存。
+                _o = conn.get("org")
+                _o = _o.strip() if isinstance(_o, str) else ""
+                if not _o:
+                    _o = conn.get("isp")
+                    _o = _o.strip() if isinstance(_o, str) else ""
+                org = _o
                 # 缓存只存原始字段，本地化推迟到渲染时（切语言不失效缓存）
-                info["geo_country"] = d.get("country") or ""
-                info["geo_city"] = d.get("city") or ""
+                info["geo_country"] = d.get("country") \
+                    if isinstance(d.get("country"), str) else ""
+                info["geo_city"] = d.get("city") \
+                    if isinstance(d.get("city"), str) else ""
                 # M-11: 保留机房标记精度。r5b-3：机房判定执行声明的字段
                 # 优先级 security＞connection＞启发式，与 IPWhoIs.check
                 # 的 _b 同口径（按 security＞connection 取第一个布尔值，
@@ -15317,8 +16575,8 @@ def check_update():
         cause = "unknown"
     if not isinstance(tag, str):
         tag = ""
-    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.14.39" 剥成
-    # "4.14.39" 当作新版本；留一个 "v" 后 _parse_version 失败，走
+    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.14.40" 剥成
+    # "4.14.40" 当作新版本；留一个 "v" 后 _parse_version 失败，走
     # cause 'response'（响应侧错误）。
     latest = tag[1:] if tag.startswith("v") else tag
     if latest and _parse_version(latest) is None:
@@ -18976,9 +20234,42 @@ RIR_URLS = {
 
 
 # ---------------------------------------------------------------- 基础工具
+# fix441 G 腿：离线 Geo 国家码合法集——_COUNTRY_NAMES 各语表键的并集
+# （即 ISO 3166-1 alpha-2 全集；"XX"/"ZZ"/"EU"/"AP" 等占位码不在其中）。
+_GEO_CC_OK = frozenset().union(*_COUNTRY_NAMES.values())
+
+
+def _norm_cc(cc):
+    """国家码归一化：strip + 大写；合法（双字母 ASCII 且在 ISO 全集内）
+    即返大写码，否则返 None（解析层逐行丢弃该行）。"""
+    if not isinstance(cc, str):
+        return None
+    # fix441 G-R7-16：先对原字符验长度/ASCII/字母，再大写——"ß".upper()
+    # == "SS" 会把非法单字符变成合法码（南苏丹）。
+    cc = cc.strip()
+    if len(cc) != 2 or not cc.isascii() or not cc.isalpha():
+        return None
+    cc = cc.upper()
+    return cc if cc in _GEO_CC_OK else None
+
+
 def _ipv4int(s):
-    a, b, c, d = s.split(".")
-    return (int(a) << 24) | (int(b) << 16) | (int(c) << 8) | int(d)
+    # fix441 G-02：严格校验——4 段、每段 ASCII 纯数字、0–255；int() 的
+    # 下划线/空白/加号等宽松语义一律拒（"1_0"、" 1"、"+1" 均 ValueError）。
+    parts = s.split(".")
+    if len(parts) != 4:
+        raise ValueError("bad ipv4: %r" % s)
+    n = 0
+    for p in parts:
+        if not p.isascii() or not p.isdigit():
+            raise ValueError("bad ipv4 octet: %r" % p)
+        if len(p) > 1 and p.startswith("0"):
+            raise ValueError("leading zero octet: %r" % p)
+        v = int(p)
+        if v > 255:
+            raise ValueError("ipv4 octet out of range: %r" % p)
+        n = (n << 8) | v
+    return n
 
 
 def _ipv6int(s):
@@ -19010,6 +20301,9 @@ def _merge(ranges):
     重叠且按 start 有序，故只与最后一段比较即足够。"""
     out = []
     for s, e, p in ranges:
+        # fix441 H-R1-M04：倒置段（start > end）直接丢弃，不进入输出表。
+        if s > e:
+            continue
         if out and s <= out[-1][1]:
             s = out[-1][1] + 1
             if s > e:
@@ -19036,16 +20330,24 @@ def parse_dbip_country(raw_gz_bytes):
     """DB-IP Lite country CSV.gz -> (v4, v6)，元素 (start, end, 'CC')。"""
     text = _gunzip_limited(raw_gz_bytes).decode("utf-8", "replace")
     v4, v6 = [], []
-    for line in text.splitlines():
-        if not line:
+    # GPT-B G-01：csv.reader 解引用——带引号字段不再被 split(",") 误丢；
+    # 逐行容错不变。fix441 G-R7-8：csv.Error（字段超限/未闭合引号失步）
+    # 无法安全恢复记录边界，不得返回已收前缀——整份数据失败（与
+    # parse_dbip_asn 同款 fail-closed），调用方回退备用源。
+    for row in csv.reader(io.StringIO(text, newline="")):
+        if len(row) != 3:
             continue
-        a, b, cc = line.split(",")
-        if len(cc) != 2 or cc == "ZZ":
-            continue  # A62-A34：未知码与畸形码当未命中（与 parse_rir 同款）
-        if "." in a:
-            v4.append((_ipv4int(a), _ipv4int(b), cc))
-        else:
-            v6.append((_ipv6int(a), _ipv6int(b), cc))
+        a, b, cc = row
+        try:
+            cc = _norm_cc(cc)
+            if cc is None:
+                continue  # A62-A34：未知码与畸形码当未命中
+            if ":" in a:
+                v6.append((_ipv6int(a), _ipv6int(b), cc))
+            else:
+                v4.append((_ipv4int(a), _ipv4int(b), cc))
+        except (ValueError, socket.error):
+            continue
     v4.sort()
     v6.sort()
     return _merge(v4), _merge(v6)
@@ -19060,16 +20362,32 @@ def parse_dbip_asn(raw_gz_bytes):
             continue
         a, b = row[0], row[1]
         try:
-            n = int(row[2])
-        except ValueError:
+            # fix441 G-01/H-R1-M03：端点解析与 ASN 数字同处逐行 try 内，
+            # 任一非法只丢该行；H-R1-M02：含冒号即判 IPv6。
+            # A-L2/C4-04 同款：ASN 须 ASCII 纯十进制、长度 1–10（拒 int() 的
+            # "1_0"/"+5" 写法与超长数字串）。
+            _sn = row[2].strip()
+            if not (1 <= len(_sn) <= 10 and _sn.isascii() and _sn.isdecimal()):
+                continue
+            n = int(_sn)
+            if n > 0xFFFFFFFF:
+                continue
+            if ":" in a:
+                v6.append((_ipv6int(a), _ipv6int(b), n))
+            else:
+                v4.append((_ipv4int(a), _ipv4int(b), n))
+        except (ValueError, socket.error):
             continue
-        if "." in a:
-            v4.append((_ipv4int(a), _ipv4int(b), n))
-        else:
-            v6.append((_ipv6int(a), _ipv6int(b), n))
     v4.sort()
     v6.sort()
     return _merge(v4), _merge(v6)
+
+
+def _rir_uint(s):
+    """RIR 数字字段严格解析：ASCII 纯数字（拒 int() 的 "1_2"/"+5" 写法）。"""
+    if not isinstance(s, str) or not s.isascii() or not s.isdigit():
+        raise ValueError("bad rir number: %r" % (s,))
+    return int(s)
 
 
 def parse_rir(text):
@@ -19083,19 +20401,47 @@ def parse_rir(text):
         p = line.split("|")
         if len(p) < 7 or p[1] == "*":
             continue
-        cc = p[1]
-        if len(cc) != 2 or cc == "ZZ":
+        # fix441 H-R1-L01：只收 allocated/assigned 状态行；available/
+        # reserved 行不得进入国家段。H-R1-M05：国家码与 DB-IP 同标准。
+        if (p[6] or "").strip().lower() not in ("allocated", "assigned"):
+            continue
+        cc = _norm_cc(p[1])
+        if cc is None:
             continue
         try:
             if p[2] == "ipv4":
+                # fix441 H-R1-M04：count >= 1 且 end 不超地址族上限。
                 s = _ipv4int(p[3])
-                v4.append((s, s + int(p[4]) - 1, cc))
+                _cnt = _rir_uint(p[4])
+                if _cnt < 1:
+                    continue
+                _e = s + _cnt - 1
+                if _e > 0xFFFFFFFF:
+                    continue
+                v4.append((s, _e, cc))
             elif p[2] == "ipv6":
+                # fix441 H-R1-M01：前缀 0–128、起点须按前缀对齐、
+                # end 不超 2**128-1；非法即弃行。
                 s = _ipv6int(p[3])
-                v6.append((s, s + (1 << (128 - int(p[4]))) - 1, cc))
+                _pre = _rir_uint(p[4])
+                if _pre < 0 or _pre > 128:
+                    continue
+                _step = 1 << (128 - _pre)
+                if s % _step:
+                    continue
+                _e = s + _step - 1
+                if _e >= (1 << 128):
+                    continue
+                v6.append((s, _e, cc))
             elif p[2] == "asn":
-                s = int(p[3])
-                asn.append((s, s + int(p[4]) - 1, cc))
+                s = _rir_uint(p[3])
+                _cnt = _rir_uint(p[4])
+                if s < 0 or _cnt < 1:
+                    continue
+                _e = s + _cnt - 1
+                if _e > 0xFFFFFFFF:
+                    continue
+                asn.append((s, _e, cc))
         except (ValueError, socket.error):
             continue
     v4.sort()
@@ -19115,22 +20461,41 @@ def _pack_section(ranges, v6, payload_fmt):
         buf.append(b"".join(struct.pack(">I", s) for s, _, _ in ranges))
         buf.append(b"".join(struct.pack(">I", e) for _, e, _ in ranges))
     if payload_fmt == "2s":
+        # fix441 H-R1-L02：变长 payload 拒绝入段——"2s" 段每个 payload
+        # 必须恰为 2 字节，否则产出的文件自身格式不符（建成功、加载失败）。
+        for _, _, p in ranges:
+            if not isinstance(p, str) or len(p) != 2:
+                raise ValueError("bad 2s payload: %r" % (p,))
         buf.append(b"".join(p.encode("ascii") for _, _, p in ranges))
     else:
         buf.append(b"".join(struct.pack(">I", p) for _, _, p in ranges))
     return b"".join(buf)
 
 
-def build_geo_bytes(v4c, v6c, v4a, v6a, source, built_ts=None):
+def build_geo_bytes(v4c, v6c, v4a, v6a, source, built_ts=None,
+                    asn_built_v4=None, asn_built_v6=None):
+    # GPT-B H-R1-L03：打包前精确预检——按段长公式算总字节，超限即拒，
+    # 不先拼出 64MiB+ 产物再丢（写侧峰值保护）。
+    # fix441 G-R7-5：meta 按地址族记 ASN 自身的来源日期（unix ts）——
+    # 继承段时原样继承，只在该族实际得到新数据时更新；族为空时不记。
+    _meta = {"source": source,
+             "built": int(built_ts or time.time())}
+    if asn_built_v4 is not None:
+        _meta["asn_built_v4"] = int(asn_built_v4)
+    if asn_built_v6 is not None:
+        _meta["asn_built_v6"] = int(asn_built_v6)
+    meta = json.dumps(_meta, separators=(",", ":")).encode()
+    _total = (14 + len(meta) + 4 * 4 + 10 * len(v4c) + 34 * len(v6c)
+              + 12 * len(v4a) + 36 * len(v6a))
+    if _total > _GEO_MAX_DECOMPRESSED_BYTES:
+        raise ValueError("geo file too large (>%d bytes)"
+                         % _GEO_MAX_DECOMPRESSED_BYTES)
     body = b"".join([
         _pack_section(v4c, False, "2s"),
         _pack_section(v6c, True, "2s"),
         _pack_section(v4a, False, "I"),
         _pack_section(v6a, True, "I"),
     ])
-    meta = json.dumps({"source": source,
-                       "built": int(built_ts or time.time())},
-                      separators=(",", ":")).encode()
     header = _GEO_MAGIC + struct.pack(">HI", _GEO_FORMAT_VERSION, len(meta)) + meta
     return header + body
 
@@ -19155,20 +20520,43 @@ def _unpack_section(buf, off, v6, payload_fmt):
     if payload_fmt == "2s":
         payload_raw = buf[off:off + n * 2]
         off += n * 2
-        payloads = [payload_raw[i * 2:(i + 1) * 2].decode("ascii")
-                    for i in range(n)]
+        # fix441 H-R1-M07：payloads 不再物化每行 str——保留拼接 bytes，
+        # 查找时按下标切片解码（见 GeoDB._lookup）。G-R7-7：整段一次
+        # isascii() 校验，恢复原有 ASCII 完整性保证（非 ASCII 损坏段
+        # 在加载时即拒，不得留到查询命中才抛 UnicodeDecodeError）。
+        payloads = bytes(payload_raw)
+        if not payloads.isascii():
+            raise ValueError("non-ascii country payload")
     else:
         payload_raw = buf[off:off + n * 4]
         off += n * 4
-        payloads = list(struct.unpack(">%dI" % n, payload_raw)) if n else []
+        payloads = array.array("I", struct.unpack(">%dI" % n, payload_raw)) \
+            if n else array.array("I")
     if v6:
+        # 128 位地址装不进 array("Q")，v6 段保持 int 列表（v6 表远小于
+        # v4 表，内存大头在 v4；见 H-R1-M07）。
         starts = [int.from_bytes(starts_raw[i * 16:(i + 1) * 16], "big")
                   for i in range(n)]
         ends = [int.from_bytes(ends_raw[i * 16:(i + 1) * 16], "big")
                 for i in range(n)]
     else:
-        starts = list(struct.unpack(">%dI" % n, starts_raw)) if n else []
-        ends = list(struct.unpack(">%dI" % n, ends_raw)) if n else []
+        # fix441 H-R1-M07（续）：v4 地址 32 位，用 array("I") 而非
+        # array("Q")——实测 20 万段库由 1.74x 原始字节降至 ~1.0x，
+        # 与 GPT 的延迟解码方案同量级，且查询仍是直接下标、无逐次
+        # unpack（bisect/array 均支持 int 序列）。
+        starts = array.array("I", struct.unpack(">%dI" % n, starts_raw)) \
+            if n else array.array("I")
+        ends = array.array("I", struct.unpack(">%dI" % n, ends_raw)) \
+            if n else array.array("I")
+    # fix441 H-R1-M06：只验段长不够——校验索引不变量：starts 严格递增、
+    # 每段 ends[i] >= starts[i]、相邻段不重叠；违者整表作废（调用方重下）。
+    for i in range(n):
+        if ends[i] < starts[i]:
+            raise ValueError("inverted range at %d" % i)
+        if i and starts[i] <= starts[i - 1]:
+            raise ValueError("starts not strictly increasing at %d" % i)
+        if i and starts[i] <= ends[i - 1]:
+            raise ValueError("overlapping ranges at %d" % i)
     return (starts, ends, payloads), off
 
 
@@ -19201,6 +20589,10 @@ class GeoDB(object):
         if i < 0:
             return None
         if starts[i] <= ip <= ends[i]:
+            # fix441 H-R1-M07："2s" 段 payloads 为拼接 bytes，按下标解码；
+            # "I" 段为 array("I")，下标即 int。
+            if isinstance(payloads, (bytes, bytearray)):
+                return payloads[i * 2:(i + 1) * 2].decode("ascii")
             return payloads[i]
         return None
 
@@ -19222,28 +20614,60 @@ class GeoDB(object):
 
 
 # ---------------------------------------------------------------- 下载与更新
-def _fetch(url, timeout_total=READ_TIMEOUT):
+def _read1_bounded(read1, n, remaining):
+    """有界读一次：read1 在守护线程里跑，主线程 join(remaining)；
+    超时即 TimeoutError，不等一次无视 socket 超时的慢读返回
+    （fix441 H-R2-M08：read1 本身须受剩余期限约束）。
+    读到的数据/异常经 box 回传；超时后线程被抛弃（daemon）。"""
+    box = {}
+
+    def _go():
+        try:
+            box["chunk"] = read1(n)
+        except BaseException as e:  # noqa: BLE001
+            box["err"] = e
+
+    _t = threading.Thread(target=_go, daemon=True)
+    _t.start()
+    _t.join(timeout=remaining)
+    if _t.is_alive():
+        raise TimeoutError("read timeout (read1 exceeded remaining %.1fs)"
+                           % remaining)
+    if "err" in box:
+        raise box["err"]
+    return box.get("chunk", b"")
+
+
+def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
     """带总时限的下载；任何失败都以异常形式交给调用方（更新器会吞掉）。
     期限按块检查：read1 每次至多返回一次底层读到的数据，慢滴响应也能
     在期限内中断（G62-02）；无 read1 的旧版则每次读前把 socket 超时
-    设为剩余期限再读。另有总字节上限 _FETCH_MAX_BYTES（A62-A23）。"""
+    设为剩余期限再读。另有总字节上限 _FETCH_MAX_BYTES（A62-A23）。
+    deadline（fix441 G-03）：整轮更新截止（monotonic）；本次调用的
+    有效时限取 min(timeout_total, deadline - now)。"""
     req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
     with urllib.request.urlopen(req, timeout=CONNECT_TIMEOUT) as r:
         if r.status != 200:
             raise urllib.error.HTTPError(url, r.status, "HTTP %d" % r.status,
                                          r.headers, None)
-        deadline = time.time() + timeout_total
+        _budget = timeout_total
+        if deadline is not None:
+            _budget = min(_budget, deadline - time.monotonic())
+        if _budget <= 0:
+            raise TimeoutError("geo update total budget exceeded for %s"
+                               % url)
+        deadline = time.monotonic() + _budget
         chunks = []
         total = 0
         read1 = getattr(r, "read1", None)
         if not callable(read1):
             read1 = getattr(getattr(r, "fp", None), "read1", None)
         while True:
-            remaining = deadline - time.time()
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("read timeout for %s" % url)
             if callable(read1):
-                chunk = read1(1 << 20)
+                chunk = _read1_bounded(read1, 1 << 20, remaining)
             else:
                 try:
                     _raw = getattr(getattr(r, "fp", None), "raw", None)
@@ -19261,19 +20685,54 @@ def _fetch(url, timeout_total=READ_TIMEOUT):
     return b"".join(chunks)
 
 
-def _try_dbip(fetcher=_fetch):
+def _fetch_bounded(fetcher, url, deadline):
+    """按剩余预算调 fetcher：生产 _fetch 走 timeout_total=min(60, 剩余)；
+    外部/测试 fetcher（只接受 url、不理超时）放守护线程里跑，主线程
+    join(remaining)——单次调用也不能把整轮推出预算之外（fix441 G-03
+    硬截止；线程化是唯一能约束不合作 fetcher 的办法，超时后线程被
+    抛弃、不阻塞返回）。"""
+    if deadline is None:
+        return fetcher(url)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("geo update total budget exceeded")
+    if fetcher is _fetch:
+        return fetcher(url, timeout_total=min(READ_TIMEOUT, remaining),
+                       deadline=deadline)
+    _box = {}
+
+    def _run():
+        try:
+            _box["ok"] = fetcher(url)
+        except BaseException as e:  # noqa: BLE001
+            _box["err"] = e
+
+    _t = threading.Thread(target=_run, daemon=True)
+    _t.start()
+    _t.join(timeout=remaining)
+    if _t.is_alive():
+        raise TimeoutError("geo update total budget exceeded")
+    if "err" in _box:
+        raise _box["err"]
+    return _box["ok"]
+
+
+def _try_dbip(fetcher=_fetch, deadline=None):
     """主源：DB-IP Lite 当月 -> 上月。返回 (v4c, v6c, v4a, v6a, source)。
     两次尝试共用同一 gmtime 基准，跨午夜不重复请求同一个月（G62-Lx）。
     月回退只用于 404（本月未发布）；503/超时等暂时性错误立即抛，不以
     更旧月份覆盖已有较新缓存（A62-A11）。ASN 双栈皆空视为本月数据损
-    坏，同样立即抛，不回退、不发布无 ASN 新库（A62-A3）。"""
+    坏，同样立即抛，不回退、不发布无 ASN 新库（A62-A3）。
+    deadline（fix441 G-03）：每次 fetch 前查剩余预算，耗尽即放弃。"""
     last_err = None
     _base = time.gmtime()
     for off in (0, 1):
         ym = _ym(off, _base)
         try:
-            raw_c = fetcher(DBIP_COUNTRY_URL.format(ym=ym))
-            raw_a = fetcher(DBIP_ASN_URL.format(ym=ym))
+            raw_c = _fetch_bounded(fetcher,
+                                   DBIP_COUNTRY_URL.format(ym=ym), deadline)
+            raw_a = _fetch_bounded(fetcher,
+                                   DBIP_ASN_URL.format(ym=ym), deadline)
             v4c, v6c = parse_dbip_country(raw_c)
             v4a, v6a = parse_dbip_asn(raw_a)
             if not v4c or not v6c:
@@ -19291,45 +20750,49 @@ def _try_dbip(fetcher=_fetch):
     raise RuntimeError("DB-IP Lite failed: %r" % (last_err,))
 
 
-def _try_rir(fetcher=_fetch):
+def _try_rir(fetcher=_fetch, deadline=None):
     """备用源：五份 RIR delegated 文件（并发拉取，任一文件失败则整轮
     备用源失败，与原型 fail-fast 语义一致）。返回 (v4c, v6c, [], [], source)。
     daemon 线程 + 失败事件：首个失败即抛错、不等其余任务，CLI 退出时亦
-    不被未完成拉取拖住（G62-01）。"""
-    # 04-04：5 文件并发拉取（顺序拉取约 44 秒，并发约 15 秒；同款超时）。
-    _results = {}
-    _err = []
-    _fail = threading.Event()
-    _lock = threading.Lock()
+    不被未完成拉取拖住（G62-01）。
+    deadline（fix441 G-03）：协调循环同样受整轮预算约束。"""
+    # GPT-B H-R2-M01：worker 经无界队列报终态（成功或 BaseException），
+    # 协调端 q.get(timeout=剩余预算)——只加总期限，不轮询 is_alive。
+    import queue as _queue
+    _q = _queue.Queue()
 
     def _one(name, url):
         try:
-            data = fetcher(url).decode("latin-1")
-        except Exception as e:  # noqa: BLE001 -- 记下首个失败即 fail-fast
-            with _lock:
-                if not _err:
-                    _err.append(e)
-            _fail.set()
-            return
-        with _lock:
-            _results[name] = data
+            data = _fetch_bounded(fetcher, url, deadline).decode("latin-1")
+            _q.put((name, True, data))
+        except BaseException as e:  # noqa: BLE001
+            _q.put((name, False, e))
 
     _threads = [threading.Thread(target=_one, args=(name, url), daemon=True,
                                  name="acheck-rir-%s" % name)
                 for name, url in RIR_URLS.items()]
     for _t in _threads:
         _t.start()
-    while True:
-        if _fail.is_set():
-            raise RuntimeError("RIR fetch failed: %r" % (_err[0],))
-        with _lock:
-            if len(_results) == len(RIR_URLS):
-                break
-        _fail.wait(0.05)
+    _results = {}
+    while len(_results) < len(RIR_URLS):
+        _remaining = None
+        if deadline is not None:
+            _remaining = deadline - time.monotonic()
+            if _remaining <= 0:
+                raise TimeoutError("geo update total budget exceeded (rir)")
+        try:
+            _name, _ok, _payload = _q.get(timeout=_remaining)
+        except _queue.Empty:
+            raise TimeoutError("geo update total budget exceeded (rir)")
+        if not _ok:
+            raise RuntimeError("RIR fetch failed: %r" % (_payload,))
+        _results[_name] = _payload
     v4, v6, asn = [], [], []
     for name in RIR_URLS:
         a, b, c = parse_rir(_results[name])
-        if not (a or b or c):
+        # fix441 H-R2-M06：单文件验收要求 a 或 b 非空——只有 ASN 行的
+        # 文件不得充数（最终不发布的数据不算有效贡献）。
+        if not (a or b):
             # A62-A4：每份 RIR 文件单独校验——空正文/错误页不得靠其余
             # 四份合计蒙混过关。
             raise ValueError("empty RIR table: %s" % name)
@@ -19345,12 +20808,57 @@ def _try_rir(fetcher=_fetch):
                                                             time.gmtime())
 
 
-def data_dir():
-    """数据文件目录：XDG_CACHE_HOME > ~/.cache/acheck/geo；均不可写时用
-    脚本同目录（若可写）否则 tempfile。绝不抛错（返 None 表示无处可放，
-    此时离线功能静默关闭）。
-    两遍扫描（G62-08）：第一遍只看可读缓存——有效缓存所在只读目录可
-    用于查询；第二遍写探测，选更新写入目录。"""
+def _tmp_geo_dir():
+    """用户隔离的临时缓存目录（GPT-B H-R2-M03 采纳）：共享 /tmp 下 0700
+    私有目录；复用时拒绝链接、核对属主与权限，不可信即抛错（调用方跳过
+    该候选）。与 GPT 原案一处不同：已存在且属本人的宽松目录就地收紧
+    为 0700 而非拒绝（旧版建出的 0755 目录仍可用，不破坏既有安装）。
+    fix441 G-R7-10：独占 mkdir——创建成功即本人新建；遇 FileExistsError
+    必须转入已有目录的完整校验，不得以 exist_ok 绕过；目录在检查与
+    创建之间消失又出现时重试。"""
+    try:
+        _uid = os.getuid()
+    except AttributeError:
+        _uid = None
+    _name = ".acheck-geo-" + (str(_uid) if _uid is not None else
+                               (os.environ.get("USERNAME")
+                                or os.environ.get("USER") or "user"))
+    _d = os.path.join(tempfile.gettempdir(), _name)
+    for _ in range(3):
+        try:
+            os.mkdir(_d, 0o700)
+        except FileExistsError:
+            pass
+        else:
+            # 新建成功：umask 可能已放宽模式，就地收紧为 0700。
+            _st = os.stat(_d)
+            if _st.st_mode & 0o077:
+                try:
+                    os.chmod(_d, 0o700)
+                except OSError:
+                    raise ValueError("untrusted tmp geo dir (mode): %s" % _d)
+            return _d
+        if os.path.islink(_d):
+            raise ValueError("untrusted tmp geo dir (symlink): %s" % _d)
+        if not os.path.exists(_d):
+            continue  # 检查与创建之间消失了：重试独占创建
+        _st = os.stat(_d)
+        if not os.path.isdir(_d):
+            raise ValueError("untrusted tmp geo dir (not a dir): %s" % _d)
+        if _uid is not None and _st.st_uid != _uid:
+            raise ValueError("untrusted tmp geo dir (owner): %s" % _d)
+        if _st.st_mode & 0o077:
+            try:
+                os.chmod(_d, 0o700)
+            except OSError:
+                raise ValueError("untrusted tmp geo dir (mode): %s" % _d)
+        return _d
+    raise ValueError("untrusted tmp geo dir (unstable): %s" % _d)
+
+
+def _geo_candidates():
+    """缓存目录候选（优先级序）：XDG_CACHE_HOME > ~/.cache/acheck/geo；
+    均不可写时用脚本同目录（若可写）否则用户隔离的 tempfile 目录。"""
     cands = []
     xdg = os.environ.get("XDG_CACHE_HOME")
     if xdg:
@@ -19362,33 +20870,125 @@ def data_dir():
         cands.append(os.path.join(here, ".acheck-geo"))
     except Exception:
         pass
-    import tempfile
     try:
-        cands.append(os.path.join(tempfile.gettempdir(), ".acheck-geo"))
+        cands.append(_tmp_geo_dir())
     except Exception:
         pass  # 无可用临时目录：跳过该候选，绝不抛错（G62-13）
-    for d in cands:
+    return cands
+
+
+def _dir_writable(d):
+    """目录是否真可写：特权用户（root）先看属主写位（只读挂载/555 目录
+    在 root 下探针也会成功，位检查才拦得住；fix441 H-R2-L01），再做写
+    探针。探针文件无论成败都删除（fix441 G-06/H-R2-L05）。
+    fix441 G-R7-11：属主写位不代表当前用户的写权限——普通用户可能靠
+    组写位写入，位检查会误拒；普通用户跳过位检查、以实际探针为准。"""
+    try:
+        _euid = os.geteuid()
+    except AttributeError:
+        _euid = None
+    if _euid == 0:
         try:
-            p = os.path.join(d, "geo-v1.bin.gz")
-            if os.path.isfile(p) and os.access(p, os.R_OK):
-                return d
-        except Exception:
-            continue
-    for d in cands:
+            if not (os.stat(d).st_mode & 0o200):
+                return False
+        except OSError:
+            pass
+    try:
+        # A62-A9：独占创建唯一临时文件作写探针——不截断目录里已有
+        # 的 .write-test，也不与并发进程互删误判。
+        _fd, probe = tempfile.mkstemp(prefix=".write-test-", dir=d)
         try:
-            os.makedirs(d, exist_ok=True)
-            # A62-A9：独占创建唯一临时文件作写探针——不截断目录里已有
-            # 的 .write-test，也不与并发进程互删误判。
-            _fd, probe = tempfile.mkstemp(prefix=".write-test-", dir=d)
             try:
                 os.write(_fd, b"ok")
             finally:
                 os.close(_fd)
-            os.unlink(probe)
-            return d
+        finally:
+            try:
+                os.unlink(probe)
+            except OSError:
+                pass
+        return True
+    except Exception:
+        return False
+
+
+def _pick_writable_dir(cands=None, require_lock=False):
+    """首个可写候选目录（建目录 + 写探针）；无一可写即 None。
+    require_lock=True（fix441 G-R7-12）时还要求该目录的发布锁可打开，
+    否则更新会在发布阶段失败——直接跳过该候选。"""
+    for d in (cands if cands is not None else _geo_candidates()):
+        try:
+            os.makedirs(d, exist_ok=True)
         except Exception:
             continue
+        if _dir_writable(d):
+            if require_lock and not _geo_lock_usable(
+                    os.path.join(d, "geo-v1.bin.gz.lock")):
+                continue
+            return d
     return None
+
+
+# fix441 G-R7-14：data_dir() 验证时已完整加载过一次的 GeoDB，供
+# OfflineGeo.snapshot() 复用（同一文件、同一指纹才复用；指纹变化即
+# 重载）。只保留最新一项；取用即弹出，不长期持有。普通 CLI 启动因此
+# 只加载一次，不再是验证一遍、快照又一遍。
+_GEO_VALIDATED = {}
+
+
+def _geo_validated_publish(path, entry):
+    _GEO_VALIDATED.clear()
+    _GEO_VALIDATED[os.fspath(path)] = entry
+
+
+def _geo_validated_take(path, sig):
+    _entry = _GEO_VALIDATED.get(os.fspath(path))
+    if _entry is None or _entry[0] != sig:
+        return None
+    del _GEO_VALIDATED[os.fspath(path)]
+    return _entry[1]
+
+
+def data_dir():
+    """数据文件目录：XDG_CACHE_HOME > ~/.cache/acheck/geo；均不可写时用
+    脚本同目录（若可写）否则用户隔离的 tempfile 目录。绝不抛错（返 None
+    表示无处可放，此时离线功能静默关闭）。
+    两遍扫描（G62-08）：第一遍只看可读缓存——有效缓存所在只读目录可
+    用于查询；第二遍写探测，选更新写入目录。
+    fix441 H-R2-M04：第一遍改为试读——损坏文件跳过、继续扫低优先候选，
+    不让损坏缓存遮住其后的有效缓存。"""
+    cands = _geo_candidates()
+    # GPT-B H-R2-L01（重启）：可加载候选中先选新鲜的；全过期才按优先
+    # 序取第一个（避免重启后又只认过期只读库、不用次选的新库）。
+    _first_loadable = None
+    _validated = {}  # path -> (fingerprint, GeoDB)，只发布返回目录那一项
+    for d in cands:
+        try:
+            p = os.path.join(d, "geo-v1.bin.gz")
+            if os.path.isfile(p) and os.access(p, os.R_OK):
+                try:
+                    _db = GeoDB(p)
+                except Exception:
+                    continue  # 损坏文件：跳过，继续扫下一候选
+                _validated[p] = (_file_fingerprint(p), _db)
+                if _first_loadable is None:
+                    _first_loadable = d
+                try:
+                    _fresh = (time.time() - os.path.getmtime(p)
+                              <= STALE_AFTER_SECONDS)
+                except OSError:
+                    _fresh = False
+                if _fresh:
+                    _geo_validated_publish(p, _validated[p])
+                    return d
+        except Exception:
+            continue
+    if _first_loadable is not None:
+        _p = os.path.join(_first_loadable, "geo-v1.bin.gz")
+        if _p in _validated:
+            _geo_validated_publish(_p, _validated[_p])
+        return _first_loadable
+    return _pick_writable_dir(cands)
 
 
 def _atomic_write_gz(path, data_bytes):
@@ -19408,29 +21008,266 @@ def _atomic_write_gz(path, data_bytes):
         raise
 
 
-def update_geo_file(data_path, fetcher=_fetch):
+def _file_fingerprint(path):
+    """文件指纹（dev, ino, mtime_ns, size），不存在即 None——发布前复核用。
+    GPT-B H-R2-L07：同 mtime 同大小的替换仍可凭文件标识检出。"""
+    try:
+        _st = os.stat(path)
+        return (_st.st_dev, _st.st_ino, _st.st_mtime_ns, _st.st_size)
+    except OSError:
+        return None
+
+
+def _geo_lock_usable(lock_path):
+    """锁文件是否可打开（fix441 G-R7-12 选址探针）：O_RDWR|O_CREAT
+    打开即视为可用，失败（权限等）即不可用。探针会创建尚不存在的锁
+    文件——发布本来就会创建它；绝不删除、重建锁文件。"""
+    try:
+        _fd = os.open(os.fspath(lock_path), os.O_RDWR | os.O_CREAT, 0o660)
+    except OSError:
+        return False
+    try:
+        try:
+            os.fchmod(_fd, 0o660)
+        except (OSError, AttributeError, NotImplementedError):
+            pass
+        return True
+    finally:
+        os.close(_fd)
+
+
+def _geo_publish_lock(lock_path, timeout=10.0):
+    """跨进程发布锁（GPT-B H-R2-M02 采纳）：固定旁路锁文件 + 限时互斥，
+    拿不到即放弃本轮。锁文件永不删除。
+    fix441 G-R7-1：平台锁后端抽象——POSIX 用 fcntl.flock；无 fcntl 的
+    平台先试 msvcrt（原生 Windows 字节锁，随进程死亡自动释放）；两者
+    皆无时用独占 mkdir 互斥（原子创建 + 限时自旋）。三者均为同等互斥＋
+    限时语义，不再无条件 import fcntl。
+    fix441 G-R7-12：锁文件以 0660 创建并尽力 fchmod 0660，使可信共享
+    组内后来的发布者也能打开；已存在且属他人的锁文件改不动模式时静默
+    保持原样（不删、不重建）。"""
+    import contextlib
+    lock_path = os.fspath(lock_path)
+    if fcntl is not None:
+        @contextlib.contextmanager
+        def _flock():
+            _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
+            try:
+                try:
+                    os.fchmod(_fd, 0o660)
+                except (OSError, AttributeError, NotImplementedError):
+                    pass
+                _dl = time.monotonic() + timeout
+                while True:
+                    try:
+                        fcntl.flock(_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= _dl:
+                            raise TimeoutError("geo publish lock timeout")
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        fcntl.flock(_fd, fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+            finally:
+                os.close(_fd)
+
+        return _flock()
+    try:
+        import msvcrt
+    except ImportError:
+        msvcrt = None
+    if msvcrt is not None:
+        @contextlib.contextmanager
+        def _msvcrt_lock():
+            _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
+            try:
+                try:
+                    os.fchmod(_fd, 0o660)
+                except (OSError, AttributeError, NotImplementedError):
+                    pass
+                os.lseek(_fd, 0, os.SEEK_SET)
+                _dl = time.monotonic() + timeout
+                while True:
+                    try:
+                        msvcrt.locking(_fd, msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError as e:
+                        if e.errno not in (errno.EACCES, errno.EDEADLK):
+                            raise
+                        if time.monotonic() >= _dl:
+                            raise TimeoutError("geo publish lock timeout")
+                        time.sleep(0.05)
+                try:
+                    yield
+                finally:
+                    try:
+                        os.lseek(_fd, 0, os.SEEK_SET)
+                        msvcrt.locking(_fd, msvcrt.LK_UNLCK, 1)
+                    except OSError:
+                        pass
+            finally:
+                os.close(_fd)
+
+        return _msvcrt_lock()
+    # 既无 fcntl 又无 msvcrt：独占 mkdir 互斥（创建原子、限时自旋）。
+    # 已知局限：持有者崩溃会残留互斥目录，后续更新须等人工清理——仍远
+    # 好于以前无条件 import fcntl 致全平台失败。
+    _mutex_dir = lock_path + ".d"
+
+    @contextlib.contextmanager
+    def _mkdir_lock():
+        _dl = time.monotonic() + timeout
+        while True:
+            try:
+                os.mkdir(_mutex_dir, 0o700)
+                break
+            except FileExistsError:
+                if time.monotonic() >= _dl:
+                    raise TimeoutError("geo publish lock timeout")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            try:
+                os.rmdir(_mutex_dir)
+            except OSError:
+                pass
+
+    return _mkdir_lock()
+
+
+def _is_structural_geo_error(e):
+    """旧库读失败是否属于“结构已验证损坏、无可继承数据”（fix441 G-R7-2）：
+    gzip 结构错、段校验错、解压错即损坏；其余 OSError（权限、IO、文件
+    消失）视为暂时性读失败，仍受 H-R2-L03 保护（保留旧文件并中止）。
+    注意 gzip.BadGzipFile 是 OSError 子类，须先判。"""
+    if isinstance(e, gzip.BadGzipFile):
+        return True
+    return isinstance(e, (ValueError, EOFError, struct.error, zlib.error))
+
+
+def update_geo_file(data_path, fetcher=_fetch, old_path=None):
     """拉取并重建数据文件。成功返 (True, source)；任何失败返 (False, 原因)，
     绝不抛错、绝不 touches 旧文件。
     新库 ASN 段为空且旧文件可解析且有 ASN 时，把旧 ASN 段并入新库再写盘
-    （G62-07：一次 DB-IP 暂故障不让已有 ASN 兜底消失七天）。"""
+    （G62-07：一次 DB-IP 暂故障不让已有 ASN 兜底消失七天）。
+    old_path（GPT-B H-R2-L01）：旧 ASN 的来源路径——写路径已换新目录时
+    仍从原读路径取旧 ASN；缺省即 data_path。"""
     try:
+        # fix441 G-R7-13：路径入口统一规范化——pathlib.Path 与 str 同形，
+        # 旁路锁名拼接（data_path + ".lock"）不得在发布阶段才报 TypeError。
+        data_path = os.fspath(data_path)
+        if old_path is not None:
+            old_path = os.fspath(old_path)
+        # fix441 G-03：整轮预算——入口算 deadline，向下传递。
+        _deadline = time.monotonic() + UPDATE_TOTAL_BUDGET
+        # fix441 H-R2-M02：记发布前指纹，写盘前复核——另一进程已换库
+        # 即放弃本次发布，不覆盖他人新库。
+        _before = _file_fingerprint(data_path)
         try:
-            v4c, v6c, v4a, v6a, source = _try_dbip(fetcher)
+            v4c, v6c, v4a, v6a, source = _try_dbip(fetcher, _deadline)
         except Exception as e_dbip:
             try:
-                v4c, v6c, v4a, v6a, source = _try_rir(fetcher)
+                v4c, v6c, v4a, v6a, source = _try_rir(fetcher, _deadline)
             except Exception as e_rir:
                 return False, "dbip: %r; rir: %r" % (e_dbip, e_rir)
-        if not v4a and not v6a:
-            try:
-                _old = GeoDB(data_path)
-                if _old.v4a[0] or _old.v6a[0]:
-                    v4a = list(zip(_old.v4a[0], _old.v4a[1], _old.v4a[2]))
-                    v6a = list(zip(_old.v6a[0], _old.v6a[1], _old.v6a[2]))
-            except Exception:
-                pass  # 旧文件缺失/损坏/无 ASN：按新库原样写盘
-        blob = build_geo_bytes(v4c, v6c, v4a, v6a, source)
-        _atomic_write_gz(data_path, blob)
+        _read_path = old_path or data_path
+        # GPT-B H-R2-M02：下载在锁外；合并 + 建表 + 写盘在发布锁内，
+        # 锁内重读代次——下载期间他人已发布即放弃，不覆盖他人新库。
+        with _geo_publish_lock(data_path + ".lock"):
+            if _file_fingerprint(data_path) != _before:
+                return False, ("geo file changed during update; "
+                               "refusing to overwrite")
+            _carried = False
+            _carried_dates = []  # 本次继承的各族 ASN 来源日期（unix ts）
+            _asn_built_v4 = None
+            _asn_built_v6 = None
+            if not v4a or not v6a:
+                # fix441 H-R2-M05：按地址族合并——新表缺哪族才补旧哪族，
+                # 有数据的族不被清空。
+                # G-R7-3：继承来源是读路径 + 发布目标本身——分目录时目标
+                # 独有的 ASN 不得被覆盖丢掉；按地址族选可用且较新的段。
+                # G-R7-2：区分“结构已验证损坏、无可继承数据”（跳过该源，
+                # 允许发布已验收新库）与“有效旧库暂时读不到”（H-R2-L03
+                # 保护对象，保留旧文件并中止）。
+                _srcs = []
+                for _p in (_read_path, data_path):
+                    if _p and _p not in _srcs:
+                        _srcs.append(_p)
+                _best = {}  # family -> (asn_ts, segments)
+                for _p in _srcs:
+                    if not os.path.exists(_p):
+                        continue
+                    try:
+                        _old = GeoDB(_p)
+                    except Exception as e:  # noqa: BLE001
+                        if _is_structural_geo_error(e):
+                            continue
+                        return False, "cannot read old geo file: %r" % (e,)
+                    _meta = _old.meta or {}
+                    _built = _meta.get("built")
+                    _built = _built if isinstance(_built, int) else 0
+                    for _fam, _attr in (("v4", "v4a"), ("v6", "v6a")):
+                        _segs = getattr(_old, _attr)
+                        if not _segs[0]:
+                            continue
+                        # G-R7-5：该族 ASN 自身的来源日期——新格式文件
+                        # 直接取 asn_built_<fam>，旧格式文件退回 built。
+                        _ats = _meta.get("asn_built_" + _fam)
+                        _ats = _ats if isinstance(_ats, int) else _built
+                        _prev = _best.get(_fam)
+                        if _prev is None or _ats > _prev[0]:
+                            _best[_fam] = (_ats, _segs)
+                if not v4a and "v4" in _best:
+                    _ats, _segs = _best["v4"]
+                    v4a = list(zip(_segs[0], _segs[1], _segs[2]))
+                    _asn_built_v4 = _ats
+                    _carried = True
+                    _carried_dates.append(_ats)
+                if not v6a and "v6" in _best:
+                    _ats, _segs = _best["v6"]
+                    v6a = list(zip(_segs[0], _segs[1], _segs[2]))
+                    _asn_built_v6 = _ats
+                    _carried = True
+                    _carried_dates.append(_ats)
+                if _carried:
+                    # fix441 H-R2-M07：沿用旧 ASN 不得冒充新鲜——来源标注
+                    # 继承的 ASN 中最旧的日期（保守口径）。
+                    _old_date = time.strftime(
+                        "%Y-%m-%d", time.gmtime(min(_carried_dates)))
+                    source = source + "+asn-" + _old_date
+            # 本次写盘各族 ASN 的来源日期：新数据取本次 built，继承取原
+            # 日期（G-R7-5：连续继承不再逐次前移）。
+            _built_now = int(time.time())
+            if v4a and _asn_built_v4 is None:
+                _asn_built_v4 = _built_now
+            if v6a and _asn_built_v6 is None:
+                _asn_built_v6 = _built_now
+            blob = build_geo_bytes(v4c, v6c, v4a, v6a, source,
+                                   built_ts=_built_now,
+                                   asn_built_v4=_asn_built_v4,
+                                   asn_built_v6=_asn_built_v6)
+            # 锁内第二次复核（紧贴写盘）：锁只挡遵守锁的发布者，build
+            # 期间不走锁的写入者仍须由指纹发现——否则 fx03 M02 的
+            # mid-build 换库会被覆盖。
+            if _file_fingerprint(data_path) != _before:
+                return False, ("geo file changed during update; "
+                               "refusing to overwrite")
+            _atomic_write_gz(data_path, blob)
+            # fix441 G-R7-4/G-R7-6：不再把新文件 mtime 拨回旧库时间——
+            # 国家表更新时间（文件 mtime）、各族 ASN 数据日期（meta 的
+            # asn_built_<fam>）、最近更新尝试时间（OfflineGeo 实例上记）
+            # 三者分开记。旧 ASN 继续显示为旧（来源后缀），但不抹掉国家
+            # 表的成功发布时间（否则发布后立即 _stale()、每次运行都重下；
+            # 重启后 data_dir 也会选回过期只读旧库），重试间隔仍由
+            # _stale() 按国家表发布时间守。删掉替换后 os.utime 后，
+            # os.replace 成为唯一的发布动作，内容与新鲜度一次发布
+            # （G-R7-6 的竞态与吞错随之消失）。
         return True, source
     except Exception as e:  # noqa: BLE001 -- 更新路径上任何异常都只记失败
         return False, repr(e)
@@ -19441,6 +21278,42 @@ def _env_no_update():
     禁用（G62-L1）；'0' 等其它值不断更新。"""
     return os.environ.get(ENV_NO_UPDATE, "").strip().lower() in (
         "1", "true", "yes")
+
+
+# fix441 H-R2-L04：进程级退出落地登记——多 OfflineGeo 实例共享一次
+# atexit 回调，回调内按注册顺序 join 各后台更新线程，累计等待不超
+# _GEO_EXIT_JOIN_MAX 秒（5 秒是进程累计上限，不是每实例上限）。
+_GEO_EXIT_LOCK = threading.Lock()
+_GEO_EXIT_THREADS = []
+_GEO_EXIT_JOIN_REGISTERED = False
+
+
+def _register_geo_exit_join(t):
+    """登记一个后台更新线程的退出 join（进程级只注册一次回调）。"""
+    global _GEO_EXIT_JOIN_REGISTERED
+    with _GEO_EXIT_LOCK:
+        # fix441 G-R7-15：登记时于锁内清理已结束项，只保留活跃线程；
+        # 已结束的线程无需 join（join 已结束线程本就是空操作），直接
+        # 不登记——长寿进程多次后台刷新不再按历史任务总数增长。
+        _GEO_EXIT_THREADS[:] = [th for th in _GEO_EXIT_THREADS
+                                if th.is_alive()]
+        if t.is_alive():
+            _GEO_EXIT_THREADS.append(t)
+        if _GEO_EXIT_JOIN_REGISTERED:
+            return
+        _GEO_EXIT_JOIN_REGISTERED = True
+
+    def _join_all():
+        # A62-A1：退出等待有界——冷缓存仍有短暂落地窗口（G62-11），
+        # 但慢下载至多拖住退出 _GEO_EXIT_JOIN_MAX 秒（累计）。
+        _deadline = time.monotonic() + _GEO_EXIT_JOIN_MAX
+        for _th in list(_GEO_EXIT_THREADS):
+            _remain = _deadline - time.monotonic()
+            if _remain <= 0:
+                break
+            _th.join(timeout=_remain)
+
+    atexit.register(_join_all)
 
 
 class OfflineGeo(object):
@@ -19455,15 +21328,40 @@ class OfflineGeo(object):
     """
 
     def __init__(self, data_path=None, no_update=False):
-        self.no_update = no_update or _env_no_update()
+        # G-04（GPT-B 采纳，分开记）：显式禁更与环境禁更分开——
+        # force 只绕环境变量，不绕显式 no_update=True。
+        # no_update 是 property（合并值，见下），赋值改显式禁更——
+        # 旧代码曾直接改此属性放行（fix438 G62-06 夹具），须保持兼容。
+        self._explicit_no_update = no_update
+        self._env_no_update = _env_no_update()
         self.dir = os.path.dirname(data_path) if data_path else data_dir()
         self.path = data_path or (
             os.path.join(self.dir, "geo-v1.bin.gz") if self.dir else None)
         self.db = None
         self._load_tried = False
         self._update_started = False
-        self._lock = threading.Lock()
+        # fix441：RLock——maybe_update 锁内调 snapshot()（修复用加载
+        # 状态判断），同一线程须可重入。
+        self._lock = threading.RLock()
         self.last_update_error = None
+        # fix441 G-R7-4：最近更新尝试时间（wall clock，成功/失败都记，
+        # 与 last_update_error 同类诊断状态）。重试间隔仍由 _stale()
+        # 按国家表发布时间守，本字段不作节流门。
+        self.last_update_attempt = None
+        # fix441 H-R2-L07：已加载文件的指纹（dev, ino, mtime_ns, size），变化即重载。
+        self._snap_sig = None
+        # fix441 H-R2-M04：最近一次加载是否失败（损坏文件 -> 触发修复更新）。
+        self._load_failed = False
+
+    @property
+    def no_update(self):
+        """合并禁更值（显式或环境）；赋值改显式禁更（兼容直接改属性
+        的旧调用方，见 G-04 合并说明）。"""
+        return self._explicit_no_update or self._env_no_update
+
+    @no_update.setter
+    def no_update(self, value):
+        self._explicit_no_update = bool(value)
 
     def _load(self):
         self.snapshot()
@@ -19472,15 +21370,37 @@ class OfflineGeo(object):
         """锁内加载并返回当前 GeoDB（同一快照供一次画像的两次查询共用，
         G62-05/12）。加载完成后再置 _load_tried；加载中并发查询阻塞在
         锁上，不把“正在加载”误当“无缓存”。GeoDB 构造后只读，持有引用
-        即便后台换库也不受影响。"""
+        即便后台换库也不受影响。
+        fix441 H-R2-L07：文件指纹变化（另一进程换库）即重载快照，
+        存活实例不再永久查询旧快照。"""
         with self._lock:
-            if not self._load_tried and self.path:
+            if self.path:
                 try:
-                    if os.path.exists(self.path):
-                        self.db = GeoDB(self.path)
-                except Exception:
-                    self.db = None  # 损坏文件 -> 当无数据，不抛错
-                self._load_tried = True
+                    _st = os.stat(self.path)
+                    _sig = (_st.st_dev, _st.st_ino, _st.st_mtime_ns,
+                            _st.st_size)
+                except OSError:
+                    _sig = None
+                if not self._load_tried or _sig != self._snap_sig:
+                    try:
+                        if os.path.exists(self.path):
+                            # fix441 G-R7-14：data_dir() 验证时已加载过
+                            # 同一文件同一指纹的 GeoDB，直接复用，不再
+                            # 同步构造第二遍；指纹对不上即正常重载。
+                            _reuse = _geo_validated_take(self.path, _sig)
+                            if _reuse is not None:
+                                self.db = _reuse
+                                self._load_failed = False
+                            else:
+                                self.db = GeoDB(self.path)
+                                self._load_failed = False
+                        else:
+                            self.db = None
+                    except Exception:
+                        self.db = None  # 损坏文件 -> 当无数据，不抛错
+                        self._load_failed = True
+                    self._snap_sig = _sig
+                    self._load_tried = True
             return self.db
 
     def _stale(self):
@@ -19499,38 +21419,70 @@ class OfflineGeo(object):
         启动检查与置位在锁内（G62-06）；缓存缺失时启动的后台更新在
         atexit 注册有界 join，短命令退出后缓存仍能落地（G62-11）。"""
         with self._lock:
-            if self.no_update or not self.path or self._update_started:
+            # G-04（GPT-B 采纳）：force 只绕环境变量；显式禁更始终有效。
+            if self._explicit_no_update \
+                    or (self._env_no_update and not force) \
+                    or not self.path or self._update_started:
                 return
             if not force and not self._stale():
-                return
+                # fix441 H-R2-M04：mtime 新鲜但加载失败（损坏文件），
+                # 不视为有效缓存——继续走更新修复，而非跳过。
+                if self.snapshot() is not None:
+                    return
+            # GPT-B H-R2-L01：读路径先定，写路径只在本次更新内定——
+            # 发布成功才切活动读路径，失败继续读旧库。
+            _write_dir = self.dir
+            _write_path = self.path
+            _old_path = self.path
+            # fix441 G-R7-12：换目录只看目录写探针不够——锁文件不可用
+            # （如他人建的 0600 锁）时更新同样会在发布阶段失败；锁不
+            # 可用也换目录，备选目录同样须锁可用。
+            if self.dir and (not _dir_writable(self.dir)
+                             or not _geo_lock_usable(
+                                 os.path.join(self.dir, "geo-v1.bin.gz.lock"))):
+                _w = _pick_writable_dir(require_lock=True)
+                if _w and _w != self.dir:
+                    _write_dir = _w
+                    _write_path = os.path.join(_w, "geo-v1.bin.gz")
             self._update_started = True
-            _missing = not os.path.exists(self.path)
 
         def _run():
-            ok, info = update_geo_file(self.path)
-            if not ok:
-                self.last_update_error = info
-            else:
-                with self._lock:
+            # GPT-B H-R2-L01：只在换写路径时才传 old_path（其余调用保持
+            # 原单参形状，旧测试替身不受影响）。
+            _kw = {"old_path": _old_path} if _old_path != _write_path else {}
+            ok, info = update_geo_file(_write_path, **_kw)
+            # GPT-B G-05：_update_started 只表示“有任务在途”——任务结束
+            # （无论成败）即复位；成功清掉旧错误，成功后由 _stale() 挡
+            # 重复更新；长寿实例七天后仍可刷新。
+            with self._lock:
+                self._update_started = False
+                self.last_update_attempt = time.time()
+                if ok:
+                    self.last_update_error = None
+                    # 发布成功才切活动读路径（GPT-B H-R2-L01）。
+                    self.dir = _write_dir
+                    self.path = _write_path
                     self._load_tried = False
                     self.db = None
+                    self._snap_sig = None
+                else:
+                    self.last_update_error = info
 
         if background:
             t = threading.Thread(target=_run, daemon=True,
                                  name="acheck-geo-update")
-            t.start()
-            if _missing:
-                _t0 = time.time()
-
-                def _join_at_exit(_t=t, _t0=_t0):
-                    # A62-A1：退出等待有界——冷缓存仍有短暂落地窗口
-                    # （G62-11），但慢下载至多拖住退出 _GEO_EXIT_JOIN_MAX 秒。
-                    _remain = UPDATE_TOTAL_BUDGET - (time.time() - _t0)
-                    _remain = min(_remain, _GEO_EXIT_JOIN_MAX)
-                    if _remain > 0:
-                        _t.join(timeout=_remain)
-
-                atexit.register(_join_at_exit)
+            try:
+                t.start()
+            except Exception as e:  # noqa: BLE001
+                # fix441 H-R2-L06：线程启动失败不得绕过失败记录——
+                # 记 last_update_error 并复位，允许下次重试。
+                self.last_update_error = repr(e)
+                with self._lock:
+                    self._update_started = False
+                return
+            # fix441 H-R2-L02/L04：缺失与过期缓存都有退出落地窗口；
+            # 进程级只注册一次回调，累计等待不超过 _GEO_EXIT_JOIN_MAX 秒。
+            _register_geo_exit_join(t)
         else:
             _run()
 
@@ -19556,6 +21508,24 @@ _OFFLINE_GEO = None  # 惰性单例：import 本文件不产生副作用，首�
 _OFFLINE_GEO_LOCK = threading.Lock()
 
 
+def _geo_init_background():
+    """启动期离线 Geo 后台初始化（fix441 R8 候选 B/GPT）：实例构造（含
+    data_dir 全量试读）与普通自动更新都在守护线程内完成，主线程只提交
+    任务、不阻塞；--geo-update 的同步分支不受影响。任务纳入退出清理
+    （_register_geo_exit_join），短命令退出后缓存仍有落地窗口。"""
+    def _run():
+        try:
+            _get_offline_geo().maybe_update(background=False)
+        except Exception:
+            pass  # 后台初始化绝不向主线程抛错（geo 不可用即静默降级）
+    _t = threading.Thread(target=_run, daemon=True, name="acheck-geo-init")
+    try:
+        _t.start()
+    except Exception:
+        return
+    _register_geo_exit_join(_t)
+
+
 def _get_offline_geo(no_update=False):
     """取离线 Geo 单例（首次调用时才建实例、才碰文件系统）。
     单例创建加模块级锁，并发首次调用只构造一个实例（G62-12）。"""
@@ -19579,7 +21549,7 @@ def _geo_attribution(prof):
 
 
 
-def main():
+def _main_impl():
     global LANG, _FORCE_STACK, _NO_SPEED, _FORCE_SPEED
     _init_console()
 
@@ -19616,7 +21586,8 @@ def main():
     parser.add_argument("--no-geo-update", action="store_true", dest="no_geo_update",
                         help="disable automatic offline geo data updates")
     parser.add_argument("--geo-update", action="store_true", dest="geo_update",
-                        help="force a synchronous offline geo data refresh")
+                        help="force a synchronous offline geo data refresh "
+                             "(not blocked by ACHECK_NO_GEO_UPDATE)")
     parser.add_argument("--batch", metavar="NODES", default=None,
                         help="batch node test, comma-separated host:port or socks5:// URLs")
     parser.add_argument("--zh", action="store_const", const="zh", dest="lang")
@@ -19694,12 +21665,15 @@ def main():
         return
 
     # 04-04：离线 Geo 数据更新——默认允许，后台守护线程执行，绝不 join、
-    # 不阻塞检测；--geo-update 强制同步刷新一次再检测；--no-geo-update
-    # 或环境变量 ACHECK_NO_GEO_UPDATE=1 禁用更新（已有缓存仍可用）。
+    # 不阻塞检测；--geo-update 强制同步刷新一次再检测（显式命令胜过
+    # 环境变量，fix441 G-04）；--no-geo-update 或环境变量
+    # ACHECK_NO_GEO_UPDATE=1 禁用自动更新（已有缓存仍可用）。
+    # fix441 R8 候选 B/GPT：普通自动检查只提交后台任务（实例构造也在
+    # 任务内，主线程不阻塞）；--geo-update 仍同步、受 main() 守卫保护。
     if ns.geo_update:
         _get_offline_geo().maybe_update(background=False, force=True)
     elif not ns.no_geo_update:
-        _get_offline_geo().maybe_update(background=True)
+        _geo_init_background()
 
     # 模式冲突告警：按既有优先级链（active > speed > proxy > batch），
     # 后者被静默丢弃时告警（--help/--explain 为元选项，不参与）。
@@ -19776,12 +21750,18 @@ def main():
         return
 
     if ns.batch is not None:
+        # fix441 G-08：CLI 路径复用脱敏无效明细（与菜单 run_batch_nodes
+        # 的 r5b-7 同结构），无效规格不再静默丢弃。
         _nodes = []
+        _invalid = []
         if ns.batch.strip():
-            for _spec in ns.batch.split(","):
+            for _i, _spec in enumerate(ns.batch.split(","), 1):
                 _nd = _parse_node_line(_spec)
                 if _nd:
                     _nodes.append(_nd)
+                else:
+                    _invalid.append({"line": _i,
+                                     "reason": _node_line_reason(_spec)})
         if not _nodes:
             print(json.dumps({"error": "no valid nodes"}, ensure_ascii=False)
                   if ns.json else T("no_valid_nodes"))
@@ -19790,9 +21770,16 @@ def main():
             print(_c(C.yellow, _ip_ignored_tpl % "--batch"))
         _res = batch_node_test(_nodes)
         if ns.json:
-            print(json.dumps(_json_safe({"batch": _sanitize_batch_results(_res)}),
-                             ensure_ascii=False))
+            print(json.dumps(_json_safe(
+                {"batch": _sanitize_batch_results(_res),
+                 "partial": bool(_invalid), "invalid_lines": _invalid}),
+                ensure_ascii=False))
         else:
+            if _invalid:
+                for _iv in _invalid:
+                    # GPT-B G-08：无效规格提示走 stderr，不插入 stdout 排名表。
+                    print(T("invalid_input") + " [%s]" % _iv["reason"],
+                          file=sys.stderr)
             _print_batch_results(_res)
             _batch_best_throughput(_res)
         return
@@ -19962,6 +21949,19 @@ def main():
         _banner_net_join()
         sys.exit(130)
     _banner_net_join()
+
+
+def main():
+    """公开入口（fix441 R8 候选 B/GPT）：主体包在取消守卫内——import 后
+    直接调 main() 与脚本启动有相同的启动期取消语义。菜单循环内的 KI
+    仍由其自身处理器先捕获；SystemExit(130) 直接穿过本层，不重复打印
+    “已取消”。"""
+    try:
+        _main_impl()
+    except (KeyboardInterrupt, EOFError):
+        print(f"\n  {T('cancelled')}", file=sys.stderr)
+        _banner_net_join()
+        sys.exit(130)
 
 
 if __name__ == "__main__":
