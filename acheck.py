@@ -14154,6 +14154,10 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
     if not _infos:
         raise OSError("DNS resolution failed: %s" % dh)
     _last = None
+    # G-R6-2：REP 0x08 拒绝的是地址类型（ATYP）而非该地址——后续同 ATYP
+    # 候选注定同错，跳过它们（省掉每次重建完整代理会话的握手与截止消耗），
+    # 直到另一地址族的候选；0x03/0x04/0x05 等地址级失败仍逐地址重试。
+    _rejected_atyps = set()
     for _fam, _typ, _proto, _canon, _sa in _infos:
         if time.monotonic() >= _dl:
             if _last is None:
@@ -14164,6 +14168,9 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
                 "CONNECT deadline exceeded before remaining addresses were tried: %s"
                 % dh
             ) from _last
+        _atyp = 4 if _fam == socket.AF_INET6 else 1
+        if _atyp in _rejected_atyps:
+            continue
         if _fam == socket.AF_INET6:
             _req = (b"\x05\x01\x00\x04"
                     + socket.inet_pton(socket.AF_INET6, _sa[0]))
@@ -14175,6 +14182,8 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
             return s, (time.perf_counter() - t0) * 1000
         except _SocksRetryable as _e:
             _last = _e
+            if getattr(_e, "rep", None) == 0x08:
+                _rejected_atyps.add(_atyp)
             continue
     raise OSError("CONNECT failed for all addresses: %s" % dh) from _last
 
