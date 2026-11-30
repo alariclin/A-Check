@@ -12062,11 +12062,20 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
         # B-11a-2：与触顶分支同款修正——未触顶路径亦用真实 elapsed，仅以
         # 极小值防除零；原 max(0.1, ...) 下限使 50ms 窗口速率报一半。
         elapsed = max(1e-6, min(time.monotonic() - t0, duration or 1e9))
-    if settled[0] < _SPEED_MIN_SAMPLE_BYTES:
-        # G-R5-14：极小样本不发布正常速率——0 < settled < 8 KiB 时
-        # down_mbps 为 None（与 0 字节失败区分：dl_bytes 仍为实读量）。
-        return None, read_total[0]
-    return round((settled[0] * 8 / 1e6) / elapsed, 2), read_total[0]
+    # fix441 R8-B2（GPT 速率门收窄）：settled <= 1 字节不报速率（elapsed
+    # 取 min(实耗时, duration)，1 字节快窗也可能 round 出非 0 值，故不
+    # 能只靠 round==0.0）；其余样本仅在 round 到 0.0 时不报。8192 字节
+    # 门已删。nbytes 取两者较大值——真实 worker 下 read_total >=
+    # settled 恒成立，生产行为与 G-R5-13 一致；旧 mock 只写 settled
+    # 时补回其实读量。
+    sample = settled[0]
+    nbytes = max(sample, read_total[0])
+    if sample <= 1:
+        return None, nbytes
+    mbps = round((sample * 8 / 1e6) / elapsed, 2)
+    if mbps == 0.0:
+        return None, nbytes
+    return mbps, nbytes
 
 
 def regional_speed_test(duration=5, on_result=None, family=0):
