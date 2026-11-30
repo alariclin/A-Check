@@ -10495,6 +10495,65 @@ def _strip_hidden_html(body):
     return "".join(out)
 
 
+_NUMREF_RE = re.compile(r"&#(x[0-9a-fA-F]+|[0-9]+);")
+
+
+def _safe_unescape(_t):
+    """有界解码 HTML 实体（G-R5-5）：数字字符引用先去前导零、按 Unicode
+    码点范围处理，超长/超范围的引用只丢弃该引用（换空格），不让
+    html.unescape 内的 int() 在 >4300 位数字上抛 ValueError 掀翻整页；
+    其余实体仍走标准库 unescape。"""
+    import html as _html
+
+    def _one(_m):
+        _num = _m.group(1)
+        try:
+            if _num[0] in "xX":
+                _digits = _num[1:].lstrip("0") or "0"
+                if len(_digits) > 6:
+                    return " "
+                _cp = int(_digits, 16)
+            else:
+                _digits = _num.lstrip("0") or "0"
+                if len(_digits) > 7:
+                    return " "
+                _cp = int(_digits, 10)
+        except ValueError:
+            return " "
+        if _cp > 0x10FFFF:
+            return _m.group(0)
+        try:
+            return chr(_cp)
+        except (ValueError, OverflowError):
+            return " "
+    _t = _NUMREF_RE.sub(_one, _t)
+    try:
+        return _html.unescape(_t)
+    except ValueError:
+        return _t
+
+
+def _strip_tags_linear(_t):
+    """单次向前去标签（G-R5-4）：旧 re.sub(r"<[^>]*>", ...) 在游离 <
+    （无后续 >）处每处重扫剩余文本，二次方耗时；现每字符只扫一遍，
+    无闭合的尾部标签一次丢弃并结束。"""
+    _out = []
+    _i = 0
+    _n = len(_t)
+    while _i < _n:
+        _lt = _t.find("<", _i)
+        if _lt < 0:
+            _out.append(_t[_i:])
+            break
+        _out.append(_t[_i:_lt])
+        _gt = _t.find(">", _lt + 1)
+        if _gt < 0:
+            break
+        _out.append(" ")
+        _i = _gt + 1
+    return "".join(_out)
+
+
 def _visible_text(body):
     """可见文本（G-028）：剥离 script/style/注释与全部标签后余下的
     文本，标签以空格代换防粘连；HTML 实体解码（&nbsp; 等须还原为空格，
@@ -10502,10 +10561,9 @@ def _visible_text(body):
     空格 \xa0，须再换成 ASCII 空格才命中字面短语。JS/JSON 里的锁区
     文案不是可见提示，不得据此判 blocked；正文散文里的明确锁区句仍
     算（D-09a）。"""
-    import html as _html
     _t = _strip_hidden_html(body or "")
-    _t = re.sub(r"<[^>]*>", " ", _t)
-    return _html.unescape(_t).replace("\xa0", " ").lower()
+    _t = _strip_tags_linear(_t)
+    return _safe_unescape(_t).replace("\xa0", " ").lower()
 
 
 def _denied_error_page(body):
