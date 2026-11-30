@@ -20638,6 +20638,11 @@ def update_geo_file(data_path, fetcher=_fetch, old_path=None):
     old_path（GPT-B H-R2-L01）：旧 ASN 的来源路径——写路径已换新目录时
     仍从原读路径取旧 ASN；缺省即 data_path。"""
     try:
+        # fix441 G-R7-13：路径入口统一规范化——pathlib.Path 与 str 同形，
+        # 旁路锁名拼接（data_path + ".lock"）不得在发布阶段才报 TypeError。
+        data_path = os.fspath(data_path)
+        if old_path is not None:
+            old_path = os.fspath(old_path)
         # fix441 G-03：整轮预算——入口算 deadline，向下传递。
         _deadline = time.monotonic() + UPDATE_TOTAL_BUDGET
         # fix441 H-R2-M02：记发布前指纹，写盘前复核——另一进程已换库
@@ -20725,7 +20730,13 @@ def _register_geo_exit_join(t):
     """登记一个后台更新线程的退出 join（进程级只注册一次回调）。"""
     global _GEO_EXIT_JOIN_REGISTERED
     with _GEO_EXIT_LOCK:
-        _GEO_EXIT_THREADS.append(t)
+        # fix441 G-R7-15：登记时于锁内清理已结束项，只保留活跃线程；
+        # 已结束的线程无需 join（join 已结束线程本就是空操作），直接
+        # 不登记——长寿进程多次后台刷新不再按历史任务总数增长。
+        _GEO_EXIT_THREADS[:] = [th for th in _GEO_EXIT_THREADS
+                                if th.is_alive()]
+        if t.is_alive():
+            _GEO_EXIT_THREADS.append(t)
         if _GEO_EXIT_JOIN_REGISTERED:
             return
         _GEO_EXIT_JOIN_REGISTERED = True
