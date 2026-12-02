@@ -7142,6 +7142,9 @@ def _verdict_label(combined, core_ok, completeness, malicious_listed):
 _POOL_LOCK = threading.Lock()
 _V4_POOL = None  # run_passive 跨调用复用：每调用新建池 + cancel 不停运行中任务会累积线程
 _V6_POOL = None  # run_passive6 同上
+_POOL_MAX_GENS = 3  # fix442 D-09：每族池最多 3 代（初始＋2 次换池）
+_V4_POOL_GENS = 0  # fix442 D-09：v4 池已建代数，_POOL_LOCK 内读写
+_V6_POOL_GENS = 0  # fix442 D-09：v6 同口径
 
 
 _CG_COLLECT_GRACE = 0.5  # G-G1/G-G4：回收时在途任务完成清理的宽限（秒）；
@@ -7479,11 +7482,12 @@ def run_passive(ip, json_mode=False):
             pass
         return p.key, res
 
-    global _V4_POOL
+    global _V4_POOL, _V4_POOL_GENS
     if _V4_POOL is None:
         with _POOL_LOCK:
             if _V4_POOL is None:
                 _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
+                _V4_POOL_GENS = 1
     _ex = _V4_POOL
     # D-09 追补（容量型修法：全局换池）——饿死探测到共享池被上一轮挂
     # 起的任务占满时，换一座新池：旧池 worker 全忙，新任务排队永无
@@ -7491,15 +7495,19 @@ def run_passive(ip, json_mode=False):
     # 快源立即跑。旧池不 shutdown（shutdown 不停运行中任务）：只丢引
     # 用，其 daemon 线程随任务结束自灭，且因不注册 _threads_queues，
     # 解释器退出时不被 join（M04 口径）。后续轮次继续用新池；若新池
-    # 日后再饿死，同法再换。换池须持 _POOL_LOCK 且重验全局仍是旧池—
-    # —并发另一线程可能已换过，那时直接用它换好的新池。窗口恒为 30
-    # 秒：新池是干净的，10 秒缩窗口（会丢 10–30 秒带）随半修一并废
-    # 除。不设 core-only 过滤：h05 Test B 要求饿死刚缓解时非核心快
-    # 源仍能跑。
+    # 日后再饿死，同法再换（fix442 D-09：最多 3 代，见下）。换池须持
+    # _POOL_LOCK 且重验全局仍是旧池——并发另一线程可能已换过，那时直
+    # 接用它换好的新池。窗口恒为 30 秒：新池是干净的，10 秒缩窗口
+    # （会丢 10–30 秒带）随半修一并废除。不设 core-only 过滤：h05
+    # Test B 要求饿死刚缓解时非核心快源仍能跑。
     if _pool_starved(_ex):
         with _POOL_LOCK:
-            if _V4_POOL is _ex:
+            # fix442 D-09：代数已到上限时不再换池——已建三代池，再换只
+            # 会让线程数无上限增长；本轮直接用当前池跑，provider 超时/
+            # 记 skipped，不再新建线程池。
+            if _V4_POOL is _ex and _V4_POOL_GENS < _POOL_MAX_GENS:
                 _V4_POOL = _DaemonThreadPoolExecutor(max_workers=14)
+                _V4_POOL_GENS += 1
             _ex = _V4_POOL
     _collect_timeout = 30
     _submit = avail_providers
@@ -8843,17 +8851,20 @@ def run_passive6(ip, json_mode=False):
             pass
         return p.key, res
 
-    global _V6_POOL
+    global _V6_POOL, _V6_POOL_GENS
     if _V6_POOL is None:
         with _POOL_LOCK:
             if _V6_POOL is None:
                 _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
+                _V6_POOL_GENS = 1
     _ex = _V6_POOL
-    # D-09 追补（v6 同口径：全局换池，见 v4 注释）。
+    # D-09 追补（v6 同口径：全局换池，见 v4 注释；fix442 D-09：最多 3 代）。
     if _pool_starved(_ex):
         with _POOL_LOCK:
-            if _V6_POOL is _ex:
+            # fix442 D-09：代数已到上限时不再换池（v4 同口径）。
+            if _V6_POOL is _ex and _V6_POOL_GENS < _POOL_MAX_GENS:
                 _V6_POOL = _DaemonThreadPoolExecutor(max_workers=10)
+                _V6_POOL_GENS += 1
             _ex = _V6_POOL
     _collect_timeout = 30
     _submit = avail
