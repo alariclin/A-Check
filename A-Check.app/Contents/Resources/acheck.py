@@ -14567,7 +14567,7 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
             line = _sock_readline(s, deadline=_deadline)
             m = re.match(rb"HTTP/\d\.\d (\d{3})(?:[ \t].*)?\r\n$", line)
             if not m:
-                break
+                code = b""; break
             code = m.group(1)
             if code == b"200":
                 ok = _probe_body_empty(s, deadline=_deadline)
