@@ -14561,7 +14561,7 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
         # /generate_204 优先 204；200 兼容须另验预期内容（此处为空体：CL=0）。
         _deadline = time.monotonic() + timeout
         ok = False
-        line = b""
+        line = b""; code = b""
         n_info = 0
         while True:
             line = _sock_readline(s, deadline=_deadline)
@@ -14598,7 +14598,7 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
                 "total_ms": round((time.perf_counter() - t0) * 1000, 1),
                 "auth_unused": bool(ok and username and password
                                     and auth_box == [0x00]),
-                "error": None if ok else "unexpected response: %r" % line[:80]}
+                "error": None if ok else ("unexpected HTTP status %s" % code.decode("ascii", "replace") if code else "unexpected response")}
     except Exception as e:
         return {"ok": False, "error": str(e), "auth_unused": False,
                 "latency_ms": round(hs_ms, 1),
