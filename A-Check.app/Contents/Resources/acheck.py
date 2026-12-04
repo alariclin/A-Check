@@ -245,6 +245,7 @@ STR = {
         "prompt_choice2": "请求下发执行代号 [0-13]: ",
         "diag_socks5_testing": "正在测试 SOCKS5 握手 %s:%s...",
         "diag_socks5_ok": "✓ SOCKS5 握手成功，延迟 %.1f ms",
+        "diag_socks5_auth_unused": "已提供账密 ***，但服务器选择无认证，未使用账密；连接仍成功。",
         "diag_socks5_fail": "✗ SOCKS5 握手失败: %s",
         "diag_egress_testing": "正在获取代理出口 IP...",
         "diag_egress_ok": "出口 IP: %s",
@@ -463,6 +464,7 @@ STR = {
         "prompt_choice2": "Enter command code [0-13]: ",
         "diag_socks5_testing": "Testing SOCKS5 handshake %s:%s...",
         "diag_socks5_ok": "✓ SOCKS5 handshake OK, latency %.1f ms",
+        "diag_socks5_auth_unused": "Credentials *** provided but unused: server chose no auth; connection succeeded.",
         "diag_socks5_fail": "✗ SOCKS5 handshake failed: %s",
         "diag_egress_testing": "Getting proxy egress IP...",
         "diag_egress_ok": "Egress IP: %s",
@@ -681,6 +683,7 @@ STR = {
         "prompt_choice2": "請求下發執行代號 [0-13]: ",
         "diag_socks5_testing": "正在測試 SOCKS5 握手 %s:%s...",
         "diag_socks5_ok": "✓ SOCKS5 握手成功，延遲 %.1f ms",
+        "diag_socks5_auth_unused": "已提供帳密 ***，但伺服器選擇不驗證，未使用帳密；連線仍成功。",
         "diag_socks5_fail": "✗ SOCKS5 握手失敗: %s",
         "diag_egress_testing": "正在獲取代理出口 IP...",
         "diag_egress_ok": "出口 IP: %s",
@@ -899,6 +902,7 @@ STR = {
         "prompt_choice2": "実行コードを入力 [0-13]: ",
         "diag_socks5_testing": "SOCKS5ハンドシェイクをテスト中 %s:%s...",
         "diag_socks5_ok": "✓ SOCKS5ハンドシェイク成功、遅延 %.1f ms",
+        "diag_socks5_auth_unused": "認証情報 *** は提供されましたが、サーバーが認証なしを選んだため未使用です。接続は成功しました。",
         "diag_socks5_fail": "✗ SOCKS5ハンドシェイク失敗: %s",
         "diag_egress_testing": "プロキシ出口IPを取得中...",
         "diag_egress_ok": "出口IP: %s",
@@ -1117,6 +1121,7 @@ STR = {
         "prompt_choice2": "Введите код команды [0-13]: ",
         "diag_socks5_testing": "Тестирование SOCKS5 %s:%s...",
         "diag_socks5_ok": "✓ SOCKS5 рукопожатие успешно, задержка %.1f мс",
+        "diag_socks5_auth_unused": "Данные *** заданы; сервер выбрал режим без аутентификации. Подключились без них.",
         "diag_socks5_fail": "✗ Ошибка SOCKS5: %s",
         "diag_egress_testing": "Получение исходящего IP прокси...",
         "diag_egress_ok": "Исходящий IP: %s",
@@ -1335,6 +1340,7 @@ STR = {
         "prompt_choice2": "کد دستور را وارد کنید [0-13]: ",
         "diag_socks5_testing": "در حال تست دست‌دهی SOCKS5 %s:%s...",
         "diag_socks5_ok": "✓ دست‌دهی SOCKS5 موفق بود، تأخیر %.1f میلی‌ثانیه",
+        "diag_socks5_auth_unused": "اطلاعات ورود *** داده شد؛ سرور «بدون احراز هویت» را برگزید. اتصال بدون آن برقرار شد.",
         "diag_socks5_fail": "✗ دست‌دهی SOCKS5 ناموفق بود: %s",
         "diag_egress_testing": "در حال دریافت IP خروجی پروکسی...",
         "diag_egress_ok": "IP خروجی: %s",
@@ -14310,10 +14316,12 @@ def _probe_body_empty(s, deadline=None):
 
 
 def socks5_connect(ph, pp, dh, dp, username=None, password=None,
-                   timeout=8, rdns=True, sock_box=None):
+                   timeout=8, rdns=True, sock_box=None, auth_box=None):
     """SOCKS5 CONNECT (RFC 1928/1929)。返回 (socket, 握手延迟 ms)。
     rdns=True 即 socks5h: 域名发给代理端解析, 本地不做 DNS。
     sock_box 非空时建连成功即登记 socket，供窗口清理关断握手中的连接。
+    auth_box 非空时仅在握手成功后写入 [服务端选定的方法]，供调用方
+    判断账密是否未被使用（fix443：服务端选 0x00 时账密未用）。
     F36：代理主机亦经 _getaddrinfo_timed 限时解析、逐地址连接，不再以
     域名调 create_connection。F37：建连+握手共享单调时钟截止 _dl，
     _sock_readn 每次读前按剩余重设超时。F38：rdns=False 时对解析结果
@@ -14426,12 +14434,15 @@ def socks5_connect(ph, pp, dh, dp, username=None, password=None,
                         deadline=_dl)
         else:
             raise OSError("invalid ATYP %#04x" % atyp)
+        return method
 
     def _attempt(req):
         """建一次代理会话并握手；成功返 socket，失败关闭会话后抛错。"""
         s = _open_proxy()
         try:
-            _handshake(s, req)
+            method = _handshake(s, req)
+            if auth_box is not None:
+                auth_box[:] = [method]
             return s
         except Exception:
             try:
@@ -14528,12 +14539,14 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
     """SOCKS5 握手冒烟测试: 对 clients3.google.com:80 做 CONNECT,
     发 HTTP 探测, 200/204 即代理可用。返回 dict。"""
     t0 = time.perf_counter()
+    auth_box = []
     try:
         s, hs_ms = socks5_connect(ph, pp, "clients3.google.com", 80,
                                   username=username, password=password,
-                                  timeout=timeout, rdns=True)
+                                  timeout=timeout, rdns=True,
+                                  auth_box=auth_box)
     except Exception as e:
-        return {"ok": False, "error": str(e),
+        return {"ok": False, "error": str(e), "auth_unused": False,
                 "latency_ms": None, "handshake_ms": None,
                 "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
     try:
@@ -14570,6 +14583,7 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
                 complete = _probe_headers_complete(s, deadline=_deadline)
             except OSError as e:
                 return {"ok": False, "error": "header read failed: %s" % e,
+                        "auth_unused": False,
                         "latency_ms": round(hs_ms, 1),
                         "handshake_ms": round(hs_ms, 1),
                         "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
@@ -14582,9 +14596,11 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
         return {"ok": ok, "latency_ms": round(hs_ms, 1),
                 "handshake_ms": round(hs_ms, 1),
                 "total_ms": round((time.perf_counter() - t0) * 1000, 1),
+                "auth_unused": bool(ok and username and password
+                                    and auth_box == [0x00]),
                 "error": None if ok else "unexpected response: %r" % line[:80]}
     except Exception as e:
-        return {"ok": False, "error": str(e),
+        return {"ok": False, "error": str(e), "auth_unused": False,
                 "latency_ms": round(hs_ms, 1),
                 "handshake_ms": round(hs_ms, 1),
                 "total_ms": round((time.perf_counter() - t0) * 1000, 1)}
@@ -15299,6 +15315,8 @@ def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
     out["socks5"] = sp
     if sp["ok"]:
         _note(_c(C.green, T("diag_socks5_ok") % sp["latency_ms"]))
+        if sp.get("auth_unused"):
+            _note(_c(C.yellow, T("diag_socks5_auth_unused")))
     else:
         _note(_c(C.red, T("diag_socks5_fail") % sp.get("error", "?")))
 
@@ -15601,6 +15619,7 @@ def _print_batch_results(results):
            + " " + _pad(_truncate_disp(T("batch_col_loss"), 7), 7) + " " + T("batch_col_proto"))
     print(_c(C.cyan, hdr))
     best_marked = False
+    _auth_unused_rows = []  # fix443：账密未被使用的行号，表末统一脚注告警
     for i, r in enumerate(results, 1):
         r = r or {}
         nd = r.get("node") or {}
@@ -15618,7 +15637,11 @@ def _print_batch_results(results):
         else:
             avg = jit = loss = "-"
         if nd.get("proto") == "socks5":
-            hs = T("bn_ok") if (r.get("socks5") or {}).get("ok") else "✗"
+            _sp = r.get("socks5") or {}
+            hs = T("bn_ok") if _sp.get("ok") else "✗"
+            if _sp.get("auth_unused"):
+                hs += " [no-auth]"
+                _auth_unused_rows.append(i)
         else:
             hs = "-"
         # r5b-1：SOCKS5 节点握手结果缺失时不得按可用计——否则同节点
@@ -15637,6 +15660,8 @@ def _print_batch_results(results):
             print(_c(C.dim, line + "  " + T("batch_dead")))
         else:
             print(line)
+    if _auth_unused_rows:
+        print(_c(C.yellow, "  " + T("diag_socks5_auth_unused")))
     print()
 
 
