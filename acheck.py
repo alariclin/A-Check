@@ -2234,7 +2234,7 @@ def _read_limited(resp, cap=1048576, timeout=10):
                     b"".join(buf),
                     _expected - total)
             break
-        if len(chunk) > _want:
+        if _expected is not None and len(chunk) > _want:
             chunk = chunk[:_want]
         total += len(chunk)
         if total > cap:
@@ -21013,7 +21013,7 @@ def _fetch_worker(url, deadline, box):
                     chunk = r.read(_want)
                 if not chunk:
                     break
-                if len(chunk) > _want:
+                if _expected is not None and len(chunk) > _want:
                     chunk = chunk[:_want]
                 # 先查上限再聚合进 bytearray：大量小传输块若逐块
                 # 留 bytes 对象，内存可放大数十倍于正文（fix444）。
