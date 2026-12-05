@@ -2052,23 +2052,23 @@ def _chunked_framed(resp):
 
 def _declared_body_length(resp):
     """响应声明正文长度（fix445）：返回 int（合法 Content-Length）、
-    None（无 CL 关闭定界 / 实际 chunked 解帧定界 / 204、304、1xx
-    无正文，不做长度核对）或 False（CL 非法或重复值冲突、TE 含
-    chunked 字样但读取器未实际解帧，调用方须判失败）。
+    None（无 CL 关闭定界 / 实际 chunked 解帧定界 / 204、304、1xx 无正文，
+    不做长度核对）或 False（CL 非法/重复冲突、TE 含 chunked 字样但
+    读取器未实际解帧、头解析丢头类缺陷，调用方须判失败）。
     合法性口径与 _content_length_valid / _http_content_length 一致：
-    纯 ASCII 数字串；重复出现（含单行逗号并列）各值须完全一致，
-    等值重复折为一个（RFC 9110 允许的等值重复），冲突/非法不得按
-    关闭定界或首值收体——截断正文会冒充完整体（RIR 部分表静默
-    发布、出口 IP 切半八位组被接受）。实际解帧时 CL 按 RFC 9112
-    忽略，完整性由严格解帧读器保证（_StrictChunkedReader）。
-    TE 仅 gzip 等无 chunked 字样时 CL 核对照常；TE 含 chunked
-    子串但非恰 chunked（gzip,chunked / 重复 gzip+chunked /
-    xchunked / 尾空格）属编码链不受支持/字段歧义，判失败（C1）。
-    前导零先剥除再转换，超长数值以归一化字符串判等值、哨兵值
-    返长度，不靠 int 位数异常判非法（C4）。"""
-    if _no_body_status(resp):
-        return None
-    if _chunked_framed(resp):
+    纯 ASCII 数字串；重复出现（含单行逗号并列）各值须完全一致，等值
+    重复折为一个（RFC 9110），冲突/非法不得按关闭定界或首值收体——
+    截断正文会冒充完整体。实际解帧时 CL 按 RFC 9112 忽略，完整性由
+    严格解帧读器保证。TE 仅 gzip 等无 chunked 字样时 CL 核对照常；
+    TE 含 chunked 子串但非恰 chunked（gzip,chunked / 重复 / xchunked /
+    尾空格）判失败（C1）。前导零先剥除再转换，超长数值以归一化
+    字符串判等值、哨兵值返长度（C4）。D2：defects 含丢头类缺陷
+    （MissingHeaderBodySeparator/InvalidHeader）判失败——坏行后头全丢、CL 被吞不得当无声明关闭定界收体；其他 defect 不一刀切。"""
+    if any(type(_d).__name__ in ("MissingHeaderBodySeparatorDefect", "InvalidHeaderDefect")
+           for _src in (getattr(resp, "headers", None), getattr(resp, "msg", None))
+           for _d in getattr(_src, "defects", None) or []):
+        return False
+    if _no_body_status(resp) or _chunked_framed(resp):
         return None
     for _te in _header_values(resp, "Transfer-Encoding"):
         if "chunked" in str(_te).lower():
@@ -2100,7 +2100,7 @@ class _StrictChunkedReader:
     任一处 EOF/半行/坏格式抛 IncompleteRead。read(n) 聚合多块至多
     交付 n 字节（与 resp.read(amt) 同语义，免小块逐块起限时读
     线程），b"" 只在终止块与 trailer 全部收齐后返回；cap/截止仍
-    由调用方循环约束。chunk-ext、大写十六进制、前导零块长均合法。"""
+    由调用方循环约束。chunk-ext、大写十六进制、前导零块长均合法；巨大块长 expected 传 None 免 str(exc) 超 int 位数限（D6）。"""
     _MAX_LINE = 65536
     _MAX_TRAILER = 1048576
 
@@ -2163,7 +2163,7 @@ class _StrictChunkedReader:
             else:
                 data = self._fp.read(_want)
             if not data:
-                raise http.client.IncompleteRead(b"", self._left)
+                raise http.client.IncompleteRead(b"", self._left if self._left <= 1 << 62 else None)
             if len(data) > _want:
                 data = data[:_want]
             self._left -= len(data)
@@ -2201,21 +2201,21 @@ def _read_limited(resp, cap=1048576, timeout=10):
     时 stdlib 内部 length=None 按关闭定界读，边界须由此处兑现）。
     C3：实际 chunked 解帧时改走严格解帧读器（块长半行判失败），
     无原始 fp 的假对象回退 resp.read。"""
+    _expected = _declared_body_length(resp)
+    if _expected is False:
+        raise http.client.IncompleteRead(b"", None)
     if _no_body_status(resp):
         return b""
     buf = []
     total = 0
     deadline = time.monotonic() + timeout
-    _expected = _declared_body_length(resp)
-    if _expected is False:
-        raise http.client.IncompleteRead(b"", None)
     _reader = resp
     if _chunked_framed(resp):
         _raw = _chunked_raw_fp(resp)
         if _raw is not None:
             _reader = _StrictChunkedReader(_raw)
-    while True:
-        if _expected is not None and total >= _expected:
+    while True:  # D5：CL0 须在截止前才算收齐；非空体收齐恰在截止仍成功
+        if _expected is not None and total >= _expected and (total or time.monotonic() < deadline):
             break
         remain = deadline - time.monotonic()
         if remain <= 0:
