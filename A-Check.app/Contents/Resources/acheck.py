@@ -20672,6 +20672,45 @@ def _response_sock(resp):
     return getattr(raw, "_sock", None)
 
 
+def _geo_conn_class(base, box):
+    """connect() 一完成就把 socket 发布给协调方：响应头阶段
+    （含 100 Continue 临时响应滴漏）卡住时协调方也能 shutdown
+    唤醒 worker，不必等 opener.open() 返回。"""
+
+    class _GeoConnection(base):
+        def connect(self):
+            super().connect()
+            if self.sock is not None:
+                box["sock"] = self.sock
+
+    return _GeoConnection
+
+
+class _GeoHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, box):
+        super().__init__()
+        self._box = box
+
+    def http_open(self, req):
+        return self.do_open(
+            _geo_conn_class(http.client.HTTPConnection, self._box), req)
+
+
+class _GeoHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, box):
+        super().__init__()
+        self._box = box
+
+    def https_open(self, req):
+        kwargs = {"context": self._context}
+        check = getattr(self, "_check_hostname", None)
+        if check is not None:  # Python <= 3.11 的处理器才有此属性
+            kwargs["check_hostname"] = check
+        return self.do_open(
+            _geo_conn_class(http.client.HTTPSConnection, self._box),
+            req, **kwargs)
+
+
 class _GeoRedirectHandler(urllib.request.HTTPRedirectHandler):
     """跟随跳转前查截止（过期不再打开下一跳），并把新一跳的 socket
     发布给协调方（超时 shutdown 用）。"""
@@ -20700,12 +20739,14 @@ def _fetch_worker(url, deadline, box):
     """_fetch 的 I/O 工作线程：独占响应的打开/读取/关闭全生命周期
     (fix444 G-R7-9)。协调方只限时等待结果——读停滞时关闭响应会在
     本线程内阻塞到 socket 超时，不再拖住调用方越过截止；协调方
-    超时还会 shutdown 已发布的 socket，唤醒卡在 trailer 滴漏等
-    无空闲超时场景里的本线程，使其及时退出释放资源。"""
+    超时还会 shutdown 已发布的 socket，唤醒卡在 trailer/100
+    Continue 滴漏等无空闲超时场景里的本线程。结果发布与取消由
+    box 锁仲裁：已取消则不拼接、不发布，避免大正文滞留至循环 GC。"""
     try:
         req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
         _opener = urllib.request.build_opener(
-            _GeoRedirectHandler(deadline, box))
+            _GeoRedirectHandler(deadline, box),
+            _GeoHTTPHandler(box), _GeoHTTPSHandler(box))
         with _opener.open(req, timeout=CONNECT_TIMEOUT) as r:
             sock = _response_sock(r)
             if sock is not None:
@@ -20739,7 +20780,12 @@ def _fetch_worker(url, deadline, box):
                     raise ValueError(
                         "download too large (>%d bytes) for %s"
                         % (_FETCH_MAX_BYTES, url))
-        box["data"] = b"".join(chunks)
+        if box.get("cancelled") or time.monotonic() >= deadline:
+            return
+        data = b"".join(chunks)
+        with box["lock"]:
+            if not box.get("cancelled"):
+                box["data"] = data
     except BaseException as e:  # noqa: BLE001
         # 断引用环：异常 traceback -> 本帧 -> box/chunks 会把最多
         # _FETCH_MAX_BYTES 的已下载数据留到循环 GC；类型与消息保留。
@@ -20748,7 +20794,9 @@ def _fetch_worker(url, deadline, box):
                 e.close()
             except Exception:
                 pass
-        box["err"] = e.with_traceback(None)
+        with box["lock"]:
+            if not box.get("cancelled"):
+                box["err"] = e.with_traceback(None)
 
 
 def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
@@ -20766,12 +20814,14 @@ def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
         _deadline = min(_deadline, deadline)
     if _deadline <= _now:
         raise TimeoutError("geo update total budget exceeded for %s" % url)
-    box = {}
+    box = {"lock": threading.Lock(), "cancelled": False}
     _t = threading.Thread(target=_fetch_worker,
                           args=(url, _deadline, box), daemon=True)
     _t.start()
     _t.join(timeout=max(0.0, _deadline - time.monotonic()))
     if _t.is_alive():
+        with box["lock"]:
+            box["cancelled"] = True
         sock = box.get("sock")
         if sock is not None:
             try:
@@ -20786,9 +20836,11 @@ def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
     err = box.pop("err", None)
     data = box.pop("data", None)
     del box
+    if time.monotonic() > _deadline:
+        raise TimeoutError("read timeout for %s" % url)
     if err is not None:
         raise err
-    if time.monotonic() > _deadline:
+    if data is None:
         raise TimeoutError("read timeout for %s" % url)
     return data
 
