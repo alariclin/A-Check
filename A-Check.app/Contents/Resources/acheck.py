@@ -2051,30 +2051,38 @@ def _chunked_framed(resp):
 
 
 def _swallowed_payload(_src):
-    """头对象 payload 是否含被吞头文本（fix445 E1）：裸 CR 被 email
-    当换行、紧随 CRLF 当空行，其后头行落入 payload 且无丢头
-    defect——非空 str/bytes payload 即被吞文本；正常/obs-fold/
-    204/chunked payload 为 ''。message/rfc822 等 list payload：
-    子消息带头字段或非空 payload 同为被吞，空子消息放行。无
-    get_payload 的假对象与取 payload 异常返 False，不新增失败面。"""
-    _get = getattr(_src, "get_payload", None)
-    if not callable(_get):
+    """头对象 payload 是否含被吞头文本（fix445 E1/F1）：裸 CR 被
+    email 当换行、紧随 CRLF 当空行，其后头行落入 payload 且无
+    丢头 defect——非空 str/bytes payload 即被吞文本；正常/
+    obs-fold/204/chunked payload 为 ''。message/rfc822 等 list
+    payload：子消息带头字段或非空 payload 同为被吞，空子消息
+    放行。multipart 的 preamble/epilogue strip 后非空同为被吞
+    头文本（F1：CL 落入 preamble/epilogue、payload 为空子消息
+    list 时旧查漏检）；纯空白/None/'' 放行。无 get_payload 的
+    假对象与取 payload 异常返 False，不新增失败面。"""
+    if not callable(getattr(_src, "get_payload", None)):
         return False
     try:
-        _stack = [_get()]
+        _stack = [_src]
         while _stack:
-            _p = _stack.pop()
-            if isinstance(_p, (str, bytes)) and _p:
-                return True
-            elif isinstance(_p, list):
-                _stack.extend(_p)
-            else:
-                _items = getattr(_p, "items", None)
-                if callable(_items) and _items():
+            _m = _stack.pop()
+            for _attr in ("preamble", "epilogue"):
+                _v = getattr(_m, _attr, None)
+                if isinstance(_v, (str, bytes)) and _v.strip():
                     return True
-                _sg = getattr(_p, "get_payload", None)
-                if callable(_sg):
-                    _stack.append(_sg())
+            _get = getattr(_m, "get_payload", None)
+            if not callable(_get):
+                continue
+            _p = _get()
+            if isinstance(_p, (str, bytes)):
+                if _p:
+                    return True
+            elif isinstance(_p, list):
+                for _sub in _p:
+                    _items = getattr(_sub, "items", None)
+                    if callable(_items) and _items():
+                        return True
+                    _stack.append(_sub)
     except Exception:
         return False
     return False
