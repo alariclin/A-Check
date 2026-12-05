@@ -2118,20 +2118,34 @@ def _declared_body_length(resp):
     _vals = _header_values(resp, "Content-Length")
     if not _vals:
         return None
-    _norms = []
+    # M2：巨量等值 CL 的同步解析 CPU 在截止检查之前——总量/token
+    # 数设界（合法服务商不会发数千 token），超界判失败，解析
+    # 耗时有界；流式比对首值、冲突早退，不建全表。
+    if sum(len(str(_v)) for _v in _vals) > 65536:
+        return False
+    _norm = None
+    _ntok = 0
     for _v in _vals:
-        for _tok in str(_v).split(","):
-            _tok = _tok.strip()
+        # M1：obs-fold 先展开（CRLF+WSP），token 只剥 SP/HTAB——
+        # Unicode strip 会剥 NBSP/VT 把非法并列 CL 洗成合法边界。
+        _v = str(_v).replace("\r\n ", " ").replace("\r\n\t", "\t")
+        for _tok in _v.split(","):
+            _ntok += 1
+            if _ntok > 1000:
+                return False
+            _tok = _tok.strip(" \t")
             if not (_tok.isascii() and _tok.isdigit()):
                 return False
-            _norms.append(_tok.lstrip("0") or "0")
-    if len(set(_norms)) > 1:
-        return False
-    if len(_norms[0]) > 18:
+            _n = _tok.lstrip("0") or "0"
+            if _norm is None:
+                _norm = _n
+            elif _n != _norm:
+                return False
+    if len(_norm) > 18:
         # 真正巨大的声明长：哨兵值使读路径按未收齐处理（EOF 短读
         # 抛错、cap/截止先行），不把合法语法判非法。
         return 1 << 62
-    return int(_norms[0])
+    return int(_norm)
 
 
 class _StrictChunkedReader:
