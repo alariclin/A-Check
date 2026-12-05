@@ -2144,7 +2144,11 @@ def _declared_body_length(resp):
             # 采用（基线按关闭定界读完整体），剥零归一化不得把
             # 裸 CR 洗白的非法头提升为读取边界——一律判失败
             # （回收 C4 长前导零接受面，fail-closed）。
-            if len(_tok) > 4300:
+            _maxd = 4300
+            _getmax = getattr(sys, "get_int_max_str_digits", None)
+            if _getmax is not None:
+                _maxd = min(4300, _getmax() or 4300)
+            if len(_tok) > _maxd:
                 return False
             if not (_tok.isascii() and _tok.isdigit()):
                 return False
