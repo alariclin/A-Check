@@ -20767,7 +20767,7 @@ def _fetch_worker(url, deadline, box):
     超时还会 shutdown 已发布的 socket，唤醒卡在 trailer/100
     Continue 滴漏等无空闲超时场景里的本线程。结果发布与取消由
     box 锁仲裁：已取消则不拼接、不发布，避免大正文滞留至循环 GC。"""
-    chunks = []
+    buf = bytearray()
     try:
         if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
             raise urllib.error.URLError(
@@ -20782,7 +20782,6 @@ def _fetch_worker(url, deadline, box):
             if r.status != 200:
                 raise urllib.error.HTTPError(
                     url, r.status, "HTTP %d" % r.status, r.headers, None)
-            total = 0
             read1 = getattr(r, "read1", None)
             if not callable(read1):
                 read1 = getattr(getattr(r, "fp", None), "read1", None)
@@ -20801,24 +20800,25 @@ def _fetch_worker(url, deadline, box):
                     chunk = r.read(1 << 20)
                 if not chunk:
                     break
-                chunks.append(chunk)
-                total += len(chunk)
-                if total > _FETCH_MAX_BYTES:
+                # 先查上限再聚合进 bytearray：大量小传输块若逐块
+                # 留 bytes 对象，内存可放大数十倍于正文（fix444）。
+                if len(buf) + len(chunk) > _FETCH_MAX_BYTES:
                     raise ValueError(
                         "download too large (>%d bytes) for %s"
                         % (_FETCH_MAX_BYTES, url))
+                buf.extend(chunk)
         if box.get("cancelled") or time.monotonic() >= deadline:
             return
-        data = b"".join(chunks)
-        chunks.clear()
+        data = bytes(buf)
+        buf.clear()
         with box["lock"]:
             if not box.get("cancelled"):
                 box["data"] = data
     except BaseException as e:  # noqa: BLE001
         # 断引用环：异常 traceback（含 cause/context 链）-> 本帧 ->
-        # box/chunks 会把最多 _FETCH_MAX_BYTES 的已下载数据留到循环
+        # box/buf 会把最多 _FETCH_MAX_BYTES 的已下载数据留到循环
         # GC；清缓冲并逐个清链上 traceback，类型与消息保留。
-        chunks.clear()
+        buf.clear()
         _seen = set()
         _cur = e
         while _cur is not None and id(_cur) not in _seen:
