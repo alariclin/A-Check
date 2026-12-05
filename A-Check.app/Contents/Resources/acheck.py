@@ -2207,6 +2207,10 @@ class _StrictChunkedReader:
             if self._left == 0:
                 self._need_crlf = True
             out += data
+            # 一批正文即返回（read1 语义，fix445 G）：调用方循环
+            # 得以逐批查截止/cap，慢滴漏不攒满 n 才返回——否则
+            # 超限错误被拖到截止且类型变 TimeoutError。
+            break
         return bytes(out)
 
 
