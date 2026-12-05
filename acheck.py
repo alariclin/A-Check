@@ -2140,6 +2140,12 @@ def _declared_body_length(resp):
             if _ntok > 1000:
                 return False
             _tok = _tok.strip(" \t")
+            # 九轮：总位数超 stdlib int 上限的 CL 声明 stdlib 未
+            # 采用（基线按关闭定界读完整体），剥零归一化不得把
+            # 裸 CR 洗白的非法头提升为读取边界——一律判失败
+            # （回收 C4 长前导零接受面，fail-closed）。
+            if len(_tok) > 4300:
+                return False
             if not (_tok.isascii() and _tok.isdigit()):
                 return False
             _n = _tok.lstrip("0") or "0"
