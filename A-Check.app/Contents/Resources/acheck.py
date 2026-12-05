@@ -20742,6 +20742,12 @@ class _GeoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def http_error_302(self, req, fp, code, msg, headers):
         if time.monotonic() >= self._deadline:
             raise TimeoutError("geo fetch deadline exceeded at redirect")
+        # 只跟随 http/https：ftp 等协议不经自定义处理器，socket
+        # 无法发布给协调方取消，且不受字节上限约束。
+        _loc = headers.get("Location") or headers.get("URI") or ""
+        if urllib.parse.urlsplit(_loc).scheme not in ("http", "https", ""):
+            raise urllib.error.URLError(
+                "redirect to non-http(s) URL refused: %s" % _loc)
         resp = super().http_error_302(
             req, _GeoRedirectBody(fp), code, msg, headers)
         if resp is not None:
@@ -20763,6 +20769,9 @@ def _fetch_worker(url, deadline, box):
     box 锁仲裁：已取消则不拼接、不发布，避免大正文滞留至循环 GC。"""
     chunks = []
     try:
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise urllib.error.URLError(
+                "non-http(s) URL refused: %s" % url)
         req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
         _opener = urllib.request.build_opener(
             _GeoRedirectHandler(deadline, box),
