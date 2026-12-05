@@ -20650,75 +20650,239 @@ class GeoDB(object):
 
 
 # ---------------------------------------------------------------- 下载与更新
-def _read1_bounded(read1, n, remaining):
-    """有界读一次：read1 在守护线程里跑，主线程 join(remaining)；
-    超时即 TimeoutError，不等一次无视 socket 超时的慢读返回
-    （fix441 H-R2-M08：read1 本身须受剩余期限约束）。
-    读到的数据/异常经 box 回传；超时后线程被抛弃（daemon）。"""
-    box = {}
+class _GeoRedirectBody:
+    """重定向中间响应体包装：read() 直接返空 (fix444)。标准库
+    HTTPRedirectHandler 跟随跳转前无界 fp.read() 整段中间正文，
+    绕过 _FETCH_MAX_BYTES 上限且停滞中间体能拖死整次下载；
+    本工具不复用连接，关闭即可，不必读。"""
 
-    def _go():
-        try:
-            box["chunk"] = read1(n)
-        except BaseException as e:  # noqa: BLE001
-            box["err"] = e
+    def __init__(self, fp):
+        self._fp = fp
 
-    _t = threading.Thread(target=_go, daemon=True)
-    _t.start()
-    _t.join(timeout=remaining)
-    if _t.is_alive():
-        raise TimeoutError("read timeout (read1 exceeded remaining %.1fs)"
-                           % remaining)
-    if "err" in box:
-        raise box["err"]
-    return box.get("chunk", b"")
+    def __getattr__(self, name):
+        return getattr(self._fp, name)
+
+    def read(self, *args, **kwargs):
+        return b""
+
+
+def _response_sock(resp):
+    """尽力取响应底层 socket（协调方超时时 shutdown 唤醒 worker）。"""
+    raw = getattr(getattr(resp, "fp", None), "raw", None)
+    return getattr(raw, "_sock", None)
+
+
+def _publish_sock(box, deadline, sock):
+    """锁仲裁 socket 发布：已取消/已过期则关闭新 socket 并中止，
+    不让迟到建连的 worker 继续读响应头（协调方已拿不到它）。"""
+    if sock is None:
+        return
+    with box["lock"]:
+        if not box.get("cancelled") and time.monotonic() < deadline:
+            box["sock"] = sock
+            return
+    try:
+        sock.close()
+    except Exception:
+        pass
+    raise TimeoutError("geo fetch deadline exceeded")
+
+
+def _geo_conn_class(base, box, deadline):
+    """connect() 一完成就把 socket 发布给协调方：响应头阶段
+    （含 100 Continue 临时响应滴漏）卡住时协调方也能 shutdown
+    唤醒 worker，不必等 opener.open() 返回。"""
+
+    class _GeoConnection(base):
+        def connect(self):
+            super().connect()
+            _publish_sock(box, deadline, self.sock)
+
+    return _GeoConnection
+
+
+class _GeoHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, box, deadline):
+        super().__init__()
+        self._box = box
+        self._deadline = deadline
+
+    def http_open(self, req):
+        return self.do_open(
+            _geo_conn_class(http.client.HTTPConnection, self._box,
+                            self._deadline), req)
+
+
+class _GeoHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, box, deadline):
+        super().__init__()
+        self._box = box
+        self._deadline = deadline
+
+    def https_open(self, req):
+        kwargs = {"context": self._context}
+        check = getattr(self, "_check_hostname", None)
+        if check is not None:  # Python <= 3.11 的处理器才有此属性
+            kwargs["check_hostname"] = check
+        return self.do_open(
+            _geo_conn_class(http.client.HTTPSConnection, self._box,
+                            self._deadline),
+            req, **kwargs)
+
+
+class _GeoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """跟随跳转前查截止（过期不再打开下一跳），并把新一跳的 socket
+    发布给协调方（超时 shutdown 用）。"""
+
+    def __init__(self, deadline, box):
+        super().__init__()
+        self._deadline = deadline
+        self._box = box
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        if time.monotonic() >= self._deadline:
+            raise TimeoutError("geo fetch deadline exceeded at redirect")
+        # 只跟随 http/https：ftp 等协议不经自定义处理器，socket
+        # 无法发布给协调方取消，且不受字节上限约束。
+        _loc = headers.get("Location") or headers.get("URI") or ""
+        if urllib.parse.urlsplit(_loc).scheme not in ("http", "https", ""):
+            raise urllib.error.URLError(
+                "redirect to non-http(s) URL refused: %s" % _loc)
+        resp = super().http_error_302(
+            req, _GeoRedirectBody(fp), code, msg, headers)
+        if resp is not None:
+            _publish_sock(self._box, self._deadline,
+                          _response_sock(resp))
+        return resp
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_302
+    if hasattr(urllib.request.HTTPRedirectHandler, "http_error_308"):
+        http_error_308 = http_error_302
+
+
+def _fetch_worker(url, deadline, box):
+    """_fetch 的 I/O 工作线程：独占响应的打开/读取/关闭全生命周期
+    (fix444 G-R7-9)。协调方只限时等待结果——读停滞时关闭响应会在
+    本线程内阻塞到 socket 超时，不再拖住调用方越过截止；协调方
+    超时还会 shutdown 已发布的 socket，唤醒卡在 trailer/100
+    Continue 滴漏等无空闲超时场景里的本线程。结果发布与取消由
+    box 锁仲裁：已取消则不拼接、不发布，避免大正文滞留至循环 GC。"""
+    buf = bytearray()
+    try:
+        if urllib.parse.urlsplit(url).scheme not in ("http", "https"):
+            raise urllib.error.URLError(
+                "non-http(s) URL refused: %s" % url)
+        req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
+        _opener = urllib.request.build_opener(
+            _GeoRedirectHandler(deadline, box),
+            _GeoHTTPHandler(box, deadline),
+            _GeoHTTPSHandler(box, deadline))
+        with _opener.open(req, timeout=CONNECT_TIMEOUT) as r:
+            _publish_sock(box, deadline, _response_sock(r))
+            if r.status != 200:
+                raise urllib.error.HTTPError(
+                    url, r.status, "HTTP %d" % r.status, r.headers, None)
+            read1 = getattr(r, "read1", None)
+            if not callable(read1):
+                read1 = getattr(getattr(r, "fp", None), "read1", None)
+            while True:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("read timeout for %s" % url)
+                if callable(read1):
+                    chunk = read1(1 << 20)
+                else:
+                    try:
+                        _raw = getattr(getattr(r, "fp", None), "raw", None)
+                        _raw._sock.settimeout(
+                            max(0.1, deadline - time.monotonic()))
+                    except Exception:
+                        pass
+                    chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                # 先查上限再聚合进 bytearray：大量小传输块若逐块
+                # 留 bytes 对象，内存可放大数十倍于正文（fix444）。
+                if len(buf) + len(chunk) > _FETCH_MAX_BYTES:
+                    raise ValueError(
+                        "download too large (>%d bytes) for %s"
+                        % (_FETCH_MAX_BYTES, url))
+                buf.extend(chunk)
+        if box.get("cancelled") or time.monotonic() >= deadline:
+            return
+        data = bytes(buf)
+        buf.clear()
+        with box["lock"]:
+            if not box.get("cancelled"):
+                box["data"] = data
+    except BaseException as e:  # noqa: BLE001
+        # 断引用环：异常 traceback（含 cause/context 链）-> 本帧 ->
+        # box/buf 会把最多 _FETCH_MAX_BYTES 的已下载数据留到循环
+        # GC；清缓冲并逐个清链上 traceback，类型与消息保留。
+        buf.clear()
+        _seen = set()
+        _cur = e
+        while _cur is not None and id(_cur) not in _seen:
+            _seen.add(id(_cur))
+            _cur.with_traceback(None)
+            _cur = _cur.__cause__ or _cur.__context__
+        if isinstance(e, urllib.error.HTTPError):
+            try:
+                e.close()
+            except Exception:
+                pass
+        with box["lock"]:
+            if not box.get("cancelled"):
+                box["err"] = e
 
 
 def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
     """带总时限的下载；任何失败都以异常形式交给调用方（更新器会吞掉）。
-    期限按块检查：read1 每次至多返回一次底层读到的数据，慢滴响应也能
-    在期限内中断（G62-02）；无 read1 的旧版则每次读前把 socket 超时
-    设为剩余期限再读。另有总字节上限 _FETCH_MAX_BYTES（A62-A23）。
-    deadline（fix441 G-03）：整轮更新截止（monotonic）；本次调用的
-    有效时限取 min(timeout_total, deadline - now)。"""
-    req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
-    with urllib.request.urlopen(req, timeout=CONNECT_TIMEOUT) as r:
-        if r.status != 200:
-            raise urllib.error.HTTPError(url, r.status, "HTTP %d" % r.status,
-                                         r.headers, None)
-        _budget = timeout_total
-        if deadline is not None:
-            _budget = min(_budget, deadline - time.monotonic())
-        if _budget <= 0:
-            raise TimeoutError("geo update total budget exceeded for %s"
-                               % url)
-        deadline = time.monotonic() + _budget
-        chunks = []
-        total = 0
-        read1 = getattr(r, "read1", None)
-        if not callable(read1):
-            read1 = getattr(getattr(r, "fp", None), "read1", None)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("read timeout for %s" % url)
-            if callable(read1):
-                chunk = _read1_bounded(read1, 1 << 20, remaining)
-            else:
-                try:
-                    _raw = getattr(getattr(r, "fp", None), "raw", None)
-                    _raw._sock.settimeout(remaining)
-                except Exception:
-                    pass
-                chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total += len(chunk)
-            if total > _FETCH_MAX_BYTES:
-                raise ValueError("download too large (>%d bytes) for %s"
-                                 % (_FETCH_MAX_BYTES, url))
-    return b"".join(chunks)
+    有效截止取 min(now + timeout_total, deadline)，且覆盖全部阶段
+    （建连/响应头/读体/关闭）：I/O 在守护工作线程里跑，协调方 join
+    至截止即抛 TimeoutError 并 shutdown 已发布 socket 唤醒 worker
+    （fix444 G-R7-9：旧版 read1 超时后 with 退栈关闭响应又阻塞到
+    socket 超时，3 秒截止实测 5.04 秒才返回）。另有总字节上限
+    _FETCH_MAX_BYTES（A62-A23）。
+    deadline（fix441 G-03）：整轮更新截止（monotonic）。"""
+    _now = time.monotonic()
+    _deadline = _now + timeout_total
+    if deadline is not None:
+        _deadline = min(_deadline, deadline)
+    if _deadline <= _now:
+        raise TimeoutError("geo update total budget exceeded for %s" % url)
+    box = {"lock": threading.Lock(), "cancelled": False}
+    _t = threading.Thread(target=_fetch_worker,
+                          args=(url, _deadline, box), daemon=True)
+    _t.start()
+    _t.join(timeout=max(0.0, _deadline - time.monotonic()))
+    if _t.is_alive():
+        with box["lock"]:
+            box["cancelled"] = True
+            sock = box.pop("sock", None)
+            box.pop("data", None)
+            box.pop("err", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+            try:
+                sock.close()
+            except Exception:
+                pass
+        raise TimeoutError("read timeout for %s" % url)
+    if time.monotonic() > _deadline:
+        box.clear()
+        del box
+        raise TimeoutError("read timeout for %s" % url)
+    err = box.pop("err", None)
+    data = box.pop("data", None)
+    del box
+    if err is not None:
+        raise err
+    if data is None:
+        raise TimeoutError("read timeout for %s" % url)
+    return data
 
 
 def _fetch_bounded(fetcher, url, deadline):
