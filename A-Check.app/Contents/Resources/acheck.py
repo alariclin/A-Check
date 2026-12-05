@@ -20672,7 +20672,23 @@ def _response_sock(resp):
     return getattr(raw, "_sock", None)
 
 
-def _geo_conn_class(base, box):
+def _publish_sock(box, deadline, sock):
+    """锁仲裁 socket 发布：已取消/已过期则关闭新 socket 并中止，
+    不让迟到建连的 worker 继续读响应头（协调方已拿不到它）。"""
+    if sock is None:
+        return
+    with box["lock"]:
+        if not box.get("cancelled") and time.monotonic() < deadline:
+            box["sock"] = sock
+            return
+    try:
+        sock.close()
+    except Exception:
+        pass
+    raise TimeoutError("geo fetch deadline exceeded")
+
+
+def _geo_conn_class(base, box, deadline):
     """connect() 一完成就把 socket 发布给协调方：响应头阶段
     （含 100 Continue 临时响应滴漏）卡住时协调方也能 shutdown
     唤醒 worker，不必等 opener.open() 返回。"""
@@ -20680,26 +20696,28 @@ def _geo_conn_class(base, box):
     class _GeoConnection(base):
         def connect(self):
             super().connect()
-            if self.sock is not None:
-                box["sock"] = self.sock
+            _publish_sock(box, deadline, self.sock)
 
     return _GeoConnection
 
 
 class _GeoHTTPHandler(urllib.request.HTTPHandler):
-    def __init__(self, box):
+    def __init__(self, box, deadline):
         super().__init__()
         self._box = box
+        self._deadline = deadline
 
     def http_open(self, req):
         return self.do_open(
-            _geo_conn_class(http.client.HTTPConnection, self._box), req)
+            _geo_conn_class(http.client.HTTPConnection, self._box,
+                            self._deadline), req)
 
 
 class _GeoHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, box):
+    def __init__(self, box, deadline):
         super().__init__()
         self._box = box
+        self._deadline = deadline
 
     def https_open(self, req):
         kwargs = {"context": self._context}
@@ -20707,7 +20725,8 @@ class _GeoHTTPSHandler(urllib.request.HTTPSHandler):
         if check is not None:  # Python <= 3.11 的处理器才有此属性
             kwargs["check_hostname"] = check
         return self.do_open(
-            _geo_conn_class(http.client.HTTPSConnection, self._box),
+            _geo_conn_class(http.client.HTTPSConnection, self._box,
+                            self._deadline),
             req, **kwargs)
 
 
@@ -20725,9 +20744,9 @@ class _GeoRedirectHandler(urllib.request.HTTPRedirectHandler):
             raise TimeoutError("geo fetch deadline exceeded at redirect")
         resp = super().http_error_302(
             req, _GeoRedirectBody(fp), code, msg, headers)
-        sock = _response_sock(resp) if resp is not None else None
-        if sock is not None:
-            self._box["sock"] = sock
+        if resp is not None:
+            _publish_sock(self._box, self._deadline,
+                          _response_sock(resp))
         return resp
 
     http_error_301 = http_error_303 = http_error_307 = http_error_302
@@ -20742,19 +20761,18 @@ def _fetch_worker(url, deadline, box):
     超时还会 shutdown 已发布的 socket，唤醒卡在 trailer/100
     Continue 滴漏等无空闲超时场景里的本线程。结果发布与取消由
     box 锁仲裁：已取消则不拼接、不发布，避免大正文滞留至循环 GC。"""
+    chunks = []
     try:
         req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
         _opener = urllib.request.build_opener(
             _GeoRedirectHandler(deadline, box),
-            _GeoHTTPHandler(box), _GeoHTTPSHandler(box))
+            _GeoHTTPHandler(box, deadline),
+            _GeoHTTPSHandler(box, deadline))
         with _opener.open(req, timeout=CONNECT_TIMEOUT) as r:
-            sock = _response_sock(r)
-            if sock is not None:
-                box["sock"] = sock
+            _publish_sock(box, deadline, _response_sock(r))
             if r.status != 200:
                 raise urllib.error.HTTPError(
                     url, r.status, "HTTP %d" % r.status, r.headers, None)
-            chunks = []
             total = 0
             read1 = getattr(r, "read1", None)
             if not callable(read1):
@@ -20783,12 +20801,21 @@ def _fetch_worker(url, deadline, box):
         if box.get("cancelled") or time.monotonic() >= deadline:
             return
         data = b"".join(chunks)
+        chunks.clear()
         with box["lock"]:
             if not box.get("cancelled"):
                 box["data"] = data
     except BaseException as e:  # noqa: BLE001
-        # 断引用环：异常 traceback -> 本帧 -> box/chunks 会把最多
-        # _FETCH_MAX_BYTES 的已下载数据留到循环 GC；类型与消息保留。
+        # 断引用环：异常 traceback（含 cause/context 链）-> 本帧 ->
+        # box/chunks 会把最多 _FETCH_MAX_BYTES 的已下载数据留到循环
+        # GC；清缓冲并逐个清链上 traceback，类型与消息保留。
+        chunks.clear()
+        _seen = set()
+        _cur = e
+        while _cur is not None and id(_cur) not in _seen:
+            _seen.add(id(_cur))
+            _cur.with_traceback(None)
+            _cur = _cur.__cause__ or _cur.__context__
         if isinstance(e, urllib.error.HTTPError):
             try:
                 e.close()
@@ -20796,7 +20823,7 @@ def _fetch_worker(url, deadline, box):
                 pass
         with box["lock"]:
             if not box.get("cancelled"):
-                box["err"] = e.with_traceback(None)
+                box["err"] = e
 
 
 def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
@@ -20822,7 +20849,9 @@ def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
     if _t.is_alive():
         with box["lock"]:
             box["cancelled"] = True
-        sock = box.get("sock")
+            sock = box.pop("sock", None)
+            box.pop("data", None)
+            box.pop("err", None)
         if sock is not None:
             try:
                 sock.shutdown(socket.SHUT_RDWR)
@@ -20833,11 +20862,13 @@ def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
             except Exception:
                 pass
         raise TimeoutError("read timeout for %s" % url)
+    if time.monotonic() > _deadline:
+        box.clear()
+        del box
+        raise TimeoutError("read timeout for %s" % url)
     err = box.pop("err", None)
     data = box.pop("data", None)
     del box
-    if time.monotonic() > _deadline:
-        raise TimeoutError("read timeout for %s" % url)
     if err is not None:
         raise err
     if data is None:
