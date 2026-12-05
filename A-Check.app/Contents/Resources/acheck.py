@@ -1997,72 +1997,196 @@ def _resp_shutdown(r):
             pass
 
 
-def _declared_body_length(resp):
-    """响应声明正文长度（fix445）：返回 int（合法 Content-Length）、
-    None（无 CL 关闭定界 / chunked 解帧定界 / 204、304、1xx 无正文，
-    不做长度核对）或 False（CL 非法或重复值冲突，调用方须判失败）。
-    合法性口径与 _content_length_valid / _http_content_length 一致：
-    纯 ASCII 数字串；重复出现（含单行逗号并列）各值须完全一致，
-    等值重复折为一个（RFC 9110 允许的等值重复），冲突/非法不得按
-    关闭定界或首值收体——截断正文会冒充完整体（RIR 部分表静默
-    发布、出口 IP 切半八位组被接受）。chunked 时 CL 按 RFC 9112
-    忽略，完整性由 http.client 解帧保证（截断抛 IncompleteRead）。"""
-    try:
-        _status = getattr(resp, "status", None)
-        if _status is None:
-            _status = getattr(resp, "code", None)
-        if _status is not None and (
-                100 <= int(_status) < 200 or int(_status) in (204, 304)):
-            return None
-    except Exception:
-        pass
+def _header_values(resp, name):
+    """取响应头全部值（重复头全取）：headers.get_all 优先，dict 型头
+    大小写不敏感兜底，无 headers 时退 getheader；取头异常返空表
+    （不新增失败面）。"""
     _hdrs = getattr(resp, "headers", None)
     if _hdrs is None:
         _hdrs = getattr(resp, "msg", None)
-
-    def _values(name):
+    try:
         if _hdrs is not None and hasattr(_hdrs, "get_all"):
             return list(_hdrs.get_all(name) or [])
         if _hdrs is not None:
             _v = _hdrs.get(name)
             if _v is not None:
                 return [_v]
-            try:
-                return [val for key, val in _hdrs.items()
-                        if str(key).lower() == name.lower()]
-            except Exception:
-                return []
+            return [val for key, val in _hdrs.items()
+                    if str(key).lower() == name.lower()]
         _gh = getattr(resp, "getheader", None)
         if callable(_gh):
             _v = _gh(name)
             return [] if _v is None else [_v]
+    except Exception:
         return []
+    return []
 
+
+def _no_body_status(resp):
+    """204/304/1xx 无正文状态（F01 口径）：不做长度核对、不读体
+    （204 带 TE: chunked 时 stdlib read 仍按 chunked 解帧读 EOF
+    抛 IncompleteRead 误杀，须在此拦下）。"""
     try:
-        for _te in _values("Transfer-Encoding"):
-            if "chunked" in str(_te).lower():
-                return None
+        _status = getattr(resp, "status", None)
+        if _status is None:
+            _status = getattr(resp, "code", None)
+        return _status is not None and (
+            100 <= int(_status) < 200 or int(_status) in (204, 304))
     except Exception:
-        pass
-    try:
-        _vals = _values("Content-Length")
-    except Exception:
+        return False
+
+
+def _chunked_framed(resp):
+    """读取器是否实际按 chunked 解帧（fix445 C1）：优先 http.client
+    begin() 设置的 resp.chunked 真值（首个 TE 值大小写归一恰为
+    chunked 才置真）；无此属性的假对象回退同一判定（不 strip——
+    尾空格形态 stdlib 不解帧）。子串判定（gzip,chunked / xchunked /
+    重复头）会跳过 CL 核对而 stdlib 按关闭定界收体，截断体冒充
+    完整体，故不得用。"""
+    _c = getattr(resp, "chunked", None)
+    if _c is not None:
+        return bool(_c)
+    _tes = _header_values(resp, "Transfer-Encoding")
+    return bool(_tes) and str(_tes[0]).lower() == "chunked"
+
+
+def _declared_body_length(resp):
+    """响应声明正文长度（fix445）：返回 int（合法 Content-Length）、
+    None（无 CL 关闭定界 / 实际 chunked 解帧定界 / 204、304、1xx
+    无正文，不做长度核对）或 False（CL 非法或重复值冲突、TE 含
+    chunked 字样但读取器未实际解帧，调用方须判失败）。
+    合法性口径与 _content_length_valid / _http_content_length 一致：
+    纯 ASCII 数字串；重复出现（含单行逗号并列）各值须完全一致，
+    等值重复折为一个（RFC 9110 允许的等值重复），冲突/非法不得按
+    关闭定界或首值收体——截断正文会冒充完整体（RIR 部分表静默
+    发布、出口 IP 切半八位组被接受）。实际解帧时 CL 按 RFC 9112
+    忽略，完整性由严格解帧读器保证（_StrictChunkedReader）。
+    TE 仅 gzip 等无 chunked 字样时 CL 核对照常；TE 含 chunked
+    子串但非恰 chunked（gzip,chunked / 重复 gzip+chunked /
+    xchunked / 尾空格）属编码链不受支持/字段歧义，判失败（C1）。
+    前导零先剥除再转换，超长数值以归一化字符串判等值、哨兵值
+    返长度，不靠 int 位数异常判非法（C4）。"""
+    if _no_body_status(resp):
         return None
+    if _chunked_framed(resp):
+        return None
+    for _te in _header_values(resp, "Transfer-Encoding"):
+        if "chunked" in str(_te).lower():
+            return False
+    _vals = _header_values(resp, "Content-Length")
     if not _vals:
         return None
-    _nums = []
+    _norms = []
     for _v in _vals:
         for _tok in str(_v).split(","):
             _tok = _tok.strip()
             if not (_tok.isascii() and _tok.isdigit()):
                 return False
-            try:
-                _nums.append(int(_tok))
-            except (ValueError, OverflowError):
-                return False
-    if len(set(_nums)) > 1:
+            _norms.append(_tok.lstrip("0") or "0")
+    if len(set(_norms)) > 1:
         return False
-    return _nums[0]
+    if len(_norms[0]) > 18:
+        # 真正巨大的声明长：哨兵值使读路径按未收齐处理（EOF 短读
+        # 抛错、cap/截止先行），不把合法语法判非法。
+        return 1 << 62
+    return int(_norms[0])
+
+
+class _StrictChunkedReader:
+    """chunked 严格解帧读器（fix445 C3）：直读原始 fp，块长行须以
+    CRLF 完整终止后才解释数值——http.client 对 EOF 前裸行 b"0"
+    做 int(...,16)=0 当终止块，块长 01 截断于首字节 0 时后续正文
+    丢失仍交付切半体。块数据后须 CRLF，终止块后 trailer 读至空行，
+    任一处 EOF/半行/坏格式抛 IncompleteRead。read(n) 聚合多块至多
+    交付 n 字节（与 resp.read(amt) 同语义，免小块逐块起限时读
+    线程），b"" 只在终止块与 trailer 全部收齐后返回；cap/截止仍
+    由调用方循环约束。chunk-ext、大写十六进制、前导零块长均合法。"""
+    _MAX_LINE = 65536
+    _MAX_TRAILER = 1048576
+
+    def __init__(self, fp):
+        self._fp = fp
+        self._left = None  # 当前块剩余字节；None=待读块长行
+        self._need_crlf = False
+        self._done = False
+
+    def _line(self):
+        line = self._fp.readline(self._MAX_LINE + 1)
+        if not line.endswith(b"\r\n"):
+            # EOF 半行 / 裸 LF / 超长行：一律判失败，不解释数值。
+            raise http.client.IncompleteRead(b"", None)
+        return line[:-2]
+
+    def _exact(self, n):
+        out = bytearray()
+        while len(out) < n:
+            chunk = self._fp.read(n - len(out))
+            if not chunk:
+                raise http.client.IncompleteRead(b"", None)
+            out += chunk
+        return bytes(out)
+
+    def read(self, n=-1):
+        if self._done or n == 0:
+            return b""
+        if n is None or n < 0:
+            n = 65536
+        out = bytearray()
+        while len(out) < n:
+            if self._need_crlf:
+                if self._exact(2) != b"\r\n":
+                    raise http.client.IncompleteRead(b"", None)
+                self._need_crlf = False
+                self._left = None
+            if self._left is None:
+                _tok = self._line().split(b";", 1)[0].strip(b" \t")
+                if not _tok or any(
+                        c not in b"0123456789abcdefABCDEF" for c in _tok):
+                    raise http.client.IncompleteRead(b"", None)
+                _size = int(_tok, 16)
+                if _size == 0:
+                    _total = 0
+                    while True:
+                        _tline = self._line()
+                        if _tline == b"":
+                            break
+                        _total += len(_tline) + 2
+                        if _total > self._MAX_TRAILER:
+                            raise http.client.IncompleteRead(b"", None)
+                    self._done = True
+                    break
+                self._left = _size
+            _want = min(n - len(out), self._left)
+            _read1 = getattr(self._fp, "read1", None)
+            if callable(_read1):
+                data = _read1(_want)
+            else:
+                data = self._fp.read(_want)
+            if not data:
+                raise http.client.IncompleteRead(b"", self._left)
+            if len(data) > _want:
+                data = data[:_want]
+            self._left -= len(data)
+            if self._left == 0:
+                self._need_crlf = True
+            out += data
+        return bytes(out)
+
+
+def _chunked_raw_fp(resp):
+    """取 chunked 严格解帧的原始 fp：HTTPResponse.fp 为
+    BufferedReader；HTTPError.fp 为内层 HTTPResponse，再下一层才是
+    原始流。无可用 fp（假对象）返 None，调用方回退 resp.read。"""
+    cur = resp
+    for _ in range(4):
+        fp = getattr(cur, "fp", None)
+        if fp is None or not hasattr(fp, "readline"):
+            return None
+        if hasattr(fp, "chunked"):
+            cur = fp
+            continue
+        return fp
+    return None
 
 
 def _read_limited(resp, cap=1048576, timeout=10):
@@ -2071,18 +2195,35 @@ def _read_limited(resp, cap=1048576, timeout=10):
     F01：有有效 Content-Length 且非 chunked 时，EOF 核对实际长度，不足即抛
     http.client.IncompleteRead（截断体不得当成功）；无长度、以关闭定界的
     合法响应仍允许正常 EOF；204/304/1xx 无正文状态不做长度核对。
-    fix445：CL 非法/重复冲突亦抛 IncompleteRead，不再按关闭定界/首值收体。"""
+    fix445：CL 非法/重复冲突亦抛 IncompleteRead，不再按关闭定界/首值收体。
+    C2：已接受的声明长落实为读取边界——每次至多读剩余声明字节，
+    收齐即停（不等待 FIN），超长实发只交付声明长（逗号等值 CL
+    时 stdlib 内部 length=None 按关闭定界读，边界须由此处兑现）。
+    C3：实际 chunked 解帧时改走严格解帧读器（块长半行判失败），
+    无原始 fp 的假对象回退 resp.read。"""
+    if _no_body_status(resp):
+        return b""
     buf = []
     total = 0
     deadline = time.monotonic() + timeout
     _expected = _declared_body_length(resp)
     if _expected is False:
         raise http.client.IncompleteRead(b"", None)
+    _reader = resp
+    if _chunked_framed(resp):
+        _raw = _chunked_raw_fp(resp)
+        if _raw is not None:
+            _reader = _StrictChunkedReader(_raw)
     while True:
+        if _expected is not None and total >= _expected:
+            break
         remain = deadline - time.monotonic()
         if remain <= 0:
             raise TimeoutError("response read deadline exceeded")
-        chunk = _read_timed(resp, 65536, remain)
+        _want = 65536
+        if _expected is not None:
+            _want = min(_want, _expected - total)
+        chunk = _read_timed(_reader, _want, remain)
         if chunk is None:
             raise TimeoutError("response read deadline exceeded")
         if not chunk:
@@ -2093,6 +2234,8 @@ def _read_limited(resp, cap=1048576, timeout=10):
                     b"".join(buf),
                     _expected - total)
             break
+        if len(chunk) > _want:
+            chunk = chunk[:_want]
         total += len(chunk)
         if total > cap:
             raise ValueError("response exceeds size cap")
@@ -20829,19 +20972,37 @@ def _fetch_worker(url, deadline, box):
                     url, r.status, "HTTP %d" % r.status, r.headers, None)
             # fix445：声明长度核对——CL 定界干净 FIN 截断时 read1
             # 返 b"" 静默收尾，EOF 后须核对实收字节数；CL 非法/
-            # 重复冲突直接判失败。无 CL 关闭定界与 chunked（解帧
-            # 截断自抛 IncompleteRead）不核对，合法路径不变。
+            # 重复冲突直接判失败。无 CL 关闭定界不核对，合法路径
+            # 不变。C2：声明长落实为读取边界（至多读剩余声明
+            # 字节、收齐即停、超长只交付声明长，read1 回退同
+            # 约束）；C3：实际 chunked 解帧改走严格解帧读器
+            # （块长半行判失败），无原始 fp 回退 r.read。
             _expected = _declared_body_length(r)
             if _expected is False:
                 raise http.client.IncompleteRead(b"", None)
+            _chunked = _chunked_framed(r)
+            _strict = None
+            if _chunked:
+                _raw_fp = _chunked_raw_fp(r)
+                if _raw_fp is not None:
+                    _strict = _StrictChunkedReader(_raw_fp)
             read1 = getattr(r, "read1", None)
             if not callable(read1):
                 read1 = getattr(getattr(r, "fp", None), "read1", None)
             while True:
                 if time.monotonic() >= deadline:
                     raise TimeoutError("read timeout for %s" % url)
-                if callable(read1):
-                    chunk = read1(1 << 20)
+                _want = 1 << 20
+                if _expected is not None:
+                    if len(buf) >= _expected:
+                        break
+                    _want = min(_want, _expected - len(buf))
+                if _strict is not None:
+                    chunk = _strict.read(_want)
+                elif _chunked:
+                    chunk = r.read(_want)
+                elif callable(read1):
+                    chunk = read1(_want)
                 else:
                     try:
                         _raw = getattr(getattr(r, "fp", None), "raw", None)
@@ -20849,9 +21010,11 @@ def _fetch_worker(url, deadline, box):
                             max(0.1, deadline - time.monotonic()))
                     except Exception:
                         pass
-                    chunk = r.read(1 << 20)
+                    chunk = r.read(_want)
                 if not chunk:
                     break
+                if len(chunk) > _want:
+                    chunk = chunk[:_want]
                 # 先查上限再聚合进 bytearray：大量小传输块若逐块
                 # 留 bytes 对象，内存可放大数十倍于正文（fix444）。
                 if len(buf) + len(chunk) > _FETCH_MAX_BYTES:
