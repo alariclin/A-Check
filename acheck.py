@@ -2169,7 +2169,13 @@ class _StrictChunkedReader:
             out += chunk
         return bytes(out)
 
-    def read(self, n=-1):
+    def read1(self, n=-1):
+        # 一批正文即返回（_fetch 逐批查 cap/截止，fix445 G）
+        return self.read(n, _prompt=True)
+
+    def read(self, n=-1, _prompt=False):
+        # 默认聚合至 n（_read_limited 每批起读线程，小块逐批返回
+        # 会线程爆炸误杀合法体，fix445 H1）；_prompt 时一批即返回
         if self._done or n == 0:
             return b""
         if n is None or n < 0:
@@ -2207,10 +2213,8 @@ class _StrictChunkedReader:
             if self._left == 0:
                 self._need_crlf = True
             out += data
-            # 一批正文即返回（read1 语义，fix445 G）：调用方循环
-            # 得以逐批查截止/cap，慢滴漏不攒满 n 才返回——否则
-            # 超限错误被拖到截止且类型变 TimeoutError。
-            break
+            if _prompt:
+                break
         return bytes(out)
 
 
@@ -2265,7 +2269,7 @@ def _read_limited(resp, cap=1048576, timeout=10):
         remain = deadline - time.monotonic()
         if remain <= 0:
             raise TimeoutError("response read deadline exceeded")
-        _want = 65536
+        _want = min(65536, cap - total + 1)
         if _expected is not None:
             _want = min(_want, _expected - total)
         chunk = _read_timed(_reader, _want, remain)
@@ -21043,7 +21047,7 @@ def _fetch_worker(url, deadline, box):
                         break
                     _want = min(_want, _expected - len(buf))
                 if _strict is not None:
-                    chunk = _strict.read(_want)
+                    chunk = _strict.read1(_want)
                 elif _chunked:
                     chunk = r.read(_want)
                 elif callable(read1):
