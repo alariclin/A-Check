@@ -2118,6 +2118,12 @@ def _declared_body_length(resp):
     _vals = _header_values(resp, "Content-Length")
     if not _vals:
         return None
+    # N1：裸 CR 拆字段把非法头洗成合法重复 CL（解析后与合法两行
+    # 不可区分）——逗号并列/重复 CL 一律判失败（fail-closed，
+    # 回收 C2 接受面；合法服务商极少发重复 CL，代价是该源降级
+    # 而非错误结论）。
+    if len(_vals) > 1 or any("," in str(_v) for _v in _vals):
+        return False
     # M2：巨量等值 CL 的同步解析 CPU 在截止检查之前——总量/token
     # 数设界（合法服务商不会发数千 token），超界判失败，解析
     # 耗时有界；流式比对首值、冲突早退，不建全表。
