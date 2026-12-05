@@ -1997,50 +1997,87 @@ def _resp_shutdown(r):
             pass
 
 
+def _declared_body_length(resp):
+    """响应声明正文长度（fix445）：返回 int（合法 Content-Length）、
+    None（无 CL 关闭定界 / chunked 解帧定界 / 204、304、1xx 无正文，
+    不做长度核对）或 False（CL 非法或重复值冲突，调用方须判失败）。
+    合法性口径与 _content_length_valid / _http_content_length 一致：
+    纯 ASCII 数字串；重复出现（含单行逗号并列）各值须完全一致，
+    等值重复折为一个（RFC 9110 允许的等值重复），冲突/非法不得按
+    关闭定界或首值收体——截断正文会冒充完整体（RIR 部分表静默
+    发布、出口 IP 切半八位组被接受）。chunked 时 CL 按 RFC 9112
+    忽略，完整性由 http.client 解帧保证（截断抛 IncompleteRead）。"""
+    try:
+        _status = getattr(resp, "status", None)
+        if _status is None:
+            _status = getattr(resp, "code", None)
+        if _status is not None and (
+                100 <= int(_status) < 200 or int(_status) in (204, 304)):
+            return None
+    except Exception:
+        pass
+    _hdrs = getattr(resp, "headers", None)
+    if _hdrs is None:
+        _hdrs = getattr(resp, "msg", None)
+
+    def _values(name):
+        if _hdrs is not None and hasattr(_hdrs, "get_all"):
+            return list(_hdrs.get_all(name) or [])
+        if _hdrs is not None:
+            _v = _hdrs.get(name)
+            if _v is not None:
+                return [_v]
+            try:
+                return [val for key, val in _hdrs.items()
+                        if str(key).lower() == name.lower()]
+            except Exception:
+                return []
+        _gh = getattr(resp, "getheader", None)
+        if callable(_gh):
+            _v = _gh(name)
+            return [] if _v is None else [_v]
+        return []
+
+    try:
+        for _te in _values("Transfer-Encoding"):
+            if "chunked" in str(_te).lower():
+                return None
+    except Exception:
+        pass
+    try:
+        _vals = _values("Content-Length")
+    except Exception:
+        return None
+    if not _vals:
+        return None
+    _nums = []
+    for _v in _vals:
+        for _tok in str(_v).split(","):
+            _tok = _tok.strip()
+            if not (_tok.isascii() and _tok.isdigit()):
+                return False
+            try:
+                _nums.append(int(_tok))
+            except (ValueError, OverflowError):
+                return False
+    if len(set(_nums)) > 1:
+        return False
+    return _nums[0]
+
+
 def _read_limited(resp, cap=1048576, timeout=10):
     """带尺寸上限与全程硬时限的响应体读取：超限或超时抛错，调用方按失败处理。
     时限为硬上限：每块读经限时单次读按剩余时间 join，超时即抛 TimeoutError。
     F01：有有效 Content-Length 且非 chunked 时，EOF 核对实际长度，不足即抛
     http.client.IncompleteRead（截断体不得当成功）；无长度、以关闭定界的
-    合法响应仍允许正常 EOF；204/304/1xx 无正文状态不做长度核对。"""
+    合法响应仍允许正常 EOF；204/304/1xx 无正文状态不做长度核对。
+    fix445：CL 非法/重复冲突亦抛 IncompleteRead，不再按关闭定界/首值收体。"""
     buf = []
     total = 0
     deadline = time.monotonic() + timeout
-    # 预期长度：仅 CL 有效且非 chunked 时核对（chunked 由 http.client 解帧）。
-    _expected = None
-    try:
-        _status = getattr(resp, "status", None)
-        if _status is None:
-            _status = getattr(resp, "code", None)
-        _no_body = _status is not None and (
-            100 <= int(_status) < 200 or int(_status) in (204, 304))
-    except Exception:
-        _no_body = False
-    if not _no_body:
-        try:
-            _te = None
-            _gh = getattr(resp, "getheader", None)
-            if callable(_gh):
-                _te = _gh("Transfer-Encoding")
-            if _te is None:
-                _hdrs = getattr(resp, "headers", None)
-                if _hdrs is not None:
-                    _te = _hdrs.get("Transfer-Encoding")
-            _chunked = bool(_te) and "chunked" in str(_te).lower()
-            if not _chunked:
-                _cl = None
-                if callable(_gh):
-                    _cl = _gh("Content-Length")
-                if _cl is None:
-                    _hdrs = getattr(resp, "headers", None)
-                    if _hdrs is not None:
-                        _cl = _hdrs.get("Content-Length")
-                if _cl is not None:
-                    _v = str(_cl).strip()
-                    if _v.isdigit():
-                        _expected = int(_v)
-        except Exception:
-            _expected = None
+    _expected = _declared_body_length(resp)
+    if _expected is False:
+        raise http.client.IncompleteRead(b"", None)
     while True:
         remain = deadline - time.monotonic()
         if remain <= 0:
@@ -9265,9 +9302,15 @@ def get_egress_ip(budget=None):
                 # 故读线程按剩余预算 join，超时即弃该源（与 _open_bounded 同法）。
                 _rbox = {}
 
-                def _do_read(_rbox=_rbox):
+                def _do_read(_rbox=_rbox, _dl=_src_dl):
                     try:
-                        _rbox["raw"] = r.read(512)
+                        # fix445：完整性核对读替代单次 read(512)——CL
+                        # 截断切半的 IP 不得当出口结论，CL 非法/冲突
+                        # 同样判失败；时限仍由每源截止与外层 join 双重
+                        # 约束，截止语义不变。
+                        _rbox["raw"] = _read_limited(
+                            r, cap=8192,
+                            timeout=max(0.0, _dl - time.monotonic()))
                     except Exception as _e:
                         _rbox["err"] = _e
 
@@ -9492,12 +9535,14 @@ def get_egress_ip6():
                 raise TimeoutError("egress6 open deadline exceeded")
             with _r6 as r:
                 try:
-                    _b6 = _read_timed(r, 512,
-                                      max(0.0, _dl6 - time.monotonic()))
+                    # fix445：同 get_egress_ip，完整性核对读替代单次
+                    # read(512)；截断/非法 CL/超时均抛错，进
+                    # _https_get_pinned6 备用路径。
+                    _b6 = _read_limited(
+                        r, cap=8192,
+                        timeout=max(0.0, _dl6 - time.monotonic()))
                 finally:
                     _resp_shutdown(r)
-                if _b6 is None:
-                    raise TimeoutError("egress6 read deadline exceeded")
                 raw = _b6.decode("utf-8", errors="replace")
         except Exception:
             raw = _https_get_pinned6(host, path)
@@ -20782,6 +20827,13 @@ def _fetch_worker(url, deadline, box):
             if r.status != 200:
                 raise urllib.error.HTTPError(
                     url, r.status, "HTTP %d" % r.status, r.headers, None)
+            # fix445：声明长度核对——CL 定界干净 FIN 截断时 read1
+            # 返 b"" 静默收尾，EOF 后须核对实收字节数；CL 非法/
+            # 重复冲突直接判失败。无 CL 关闭定界与 chunked（解帧
+            # 截断自抛 IncompleteRead）不核对，合法路径不变。
+            _expected = _declared_body_length(r)
+            if _expected is False:
+                raise http.client.IncompleteRead(b"", None)
             read1 = getattr(r, "read1", None)
             if not callable(read1):
                 read1 = getattr(getattr(r, "fp", None), "read1", None)
@@ -20807,6 +20859,11 @@ def _fetch_worker(url, deadline, box):
                         "download too large (>%d bytes) for %s"
                         % (_FETCH_MAX_BYTES, url))
                 buf.extend(chunk)
+            if _expected is not None and len(buf) < _expected:
+                # partial 传空：已下载正文不随异常滞留（fix444 引用
+                # 环纪律），调用方只看异常类型。
+                raise http.client.IncompleteRead(
+                    b"", _expected - len(buf))
         if box.get("cancelled") or time.monotonic() >= deadline:
             return
         data = bytes(buf)
