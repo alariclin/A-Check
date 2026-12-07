@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-IP 信誉检测 v4.14.43 — 全量修复与并发优化公开版 (零 API Key 依赖)
+IP 信誉检测 v4.15.0 — 全量修复与并发优化公开版 (零 API Key 依赖)
 
 被动模式: 仅凭 IP 地址做公开情报查询，不发起任何指向该 IP 的主动连接。
   适用: 评估尚未启用的候选 IP (如 AWS EIP)。
@@ -74,7 +74,7 @@ import atexit
 
 # stdio 编码初始化统一在 _init_console() 内进行 (仅主程序运行时), import 本文件不产生副作用。
 
-VERSION = "4.14.43"
+VERSION = "4.15.0"
 
 
 def _init_console():
@@ -5249,12 +5249,12 @@ class IPWhoIs(Provider):
                 return {"ok": False, "err": _clean_str(d.get("message")) or "query failed"}
             # fix440b F1：connection 只认 dict（真值非 dict 不得进 .get()）。
             conn = _as_dict(d.get("connection"))
-            # v4150 Top3-3：security 子对象缺失/改名时安全旗标全 None
-            # 静默弃权、完整度仍计满——与 Shodan/SANS 同口径 fail-closed；
-            # connection 内嵌旗标（旧形态）仍可作证据保留。
-            if not isinstance(d.get("security"), dict) and not any(
-                    k in conn for k in ("proxy", "hosting", "vpn", "tor")):
-                return {"ok": False, "err": "missing security field"}
+            # v4150 Top3-3 集成修正：S1 实测（2026-12-07）ipwho.is 免费
+            # 响应本无 security 子对象，fail-closed 会整源误杀地理/ASN
+            # 证据；旗标缺失按弃权（None）处理，与共识投票口径一致，
+            # 空壳响应仍由下方国家/证据门拦截。security 在位时仍
+            # 照常读旗标（见 _b），connection 内嵌旗标亦可作证据。
+            # （原 fail-closed 守卫已撤，理由见上。）
             sec = d.get("security") if isinstance(d.get("security"), dict) else {}
 
             def _b(k):
@@ -5369,9 +5369,9 @@ class SANSISC(Provider):
             # fix440b F8a/r2b-3：count 严格转非负整数——"abc" 不得抛错丢整
             # 源（落 None 保其余字段），bool/小数/负数不得当计数。
             count = _safe_nonneg_int(ipinfo.get("count"))
-            # v4150 Top3-2：ip 对象在但 count 缺失/改名时 attack_count
-            # 静默 None 计成功——无计数证据即整源失败（{} 已由上方守卫）。
-            if count is None:
+            # v4150 Top3-2：count 键缺失/改名即整源失败；S1 实测
+            # （2026-12-07）干净 IP count 合法为 null，落 None 不误杀。
+            if "count" not in ipinfo:
                 return {"ok": False, "err": "missing count field"}
             return {
                 "ok": True,
@@ -6945,7 +6945,7 @@ def _build_unified_profile(s, ip=None):
 
 SCORING_RULES = {
     "zh": """
-评分规则 (v4.14.43 免 Key 公开版):
+评分规则 (v4.15.0 免 Key 公开版):
   [威胁行为 0-100] 实际恶意行为证据
     StopForumSpam 垃圾举报命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻击记录 (5 + count//5, 上限25)
@@ -6976,7 +6976,7 @@ SCORING_RULES = {
     主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测
 """,
     "zh-TW": """
-評分規則 (v4.14.43 免 Key 公開版):
+評分規則 (v4.15.0 免 Key 公開版):
   [威脅行為 0-100] 實際惡意行為證據
     StopForumSpam 垃圾舉報命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻擊記錄 (5 + count//5, 上限25)
@@ -7007,7 +7007,7 @@ SCORING_RULES = {
     主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測
 """,
     "en": """
-Scoring rules (v4.14.43 Keyless Public Edition):
+Scoring rules (v4.15.0 Keyless Public Edition):
   [Threat 0-100] Evidence of malicious behavior
     StopForumSpam abuse hits (+3 each, max 25)
     SANS ISC honeypot attacks (5 + count//5, max 25)
@@ -7042,7 +7042,7 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     Active mode is dual-stack: IPv6 egress consistency check, per-stack streaming & speed
 """,
     "ja": """
-スコアリングルール (v4.14.43 キー不要公開版):
+スコアリングルール (v4.15.0 キー不要公開版):
   [脅威行為 0-100] 悪意ある活動の証拠
     StopForumSpam スパム報告 (+3/件, 最大25)
     SANS ISC ハニーポット攻撃記録 (5 + count//5, 最大25)
@@ -7073,7 +7073,7 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測
 """,
     "ru": """
-Правила оценки (v4.14.43 Публичная версия без ключей):
+Правила оценки (v4.15.0 Публичная версия без ключей):
   [Угрозы 0-100] Доказательства вредоносной активности
     StopForumSpam жалобы (+3 за каждую, макс. 25)
     SANS ISC атаки (5 + count//5, макс. 25)
@@ -7104,7 +7104,7 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам
 """,
     "fa": """
-قوانین امتیازدهی (نسخه عمومی بدون کلید v4.14.43):
+قوانین امتیازدهی (نسخه عمومی بدون کلید v4.15.0):
   [رفتار تهدید 0-100] شواهد فعالیت مخرب
     StopForumSpam گزارش اسپم (+3 هر مورد، حداکثر 25)
     SANS ISC حملات ثبت‌شده (5 + count//5، حداکثر 25)
@@ -17857,8 +17857,8 @@ def check_update():
         cause = "unknown"
     if not isinstance(tag, str):
         tag = ""
-    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.14.43" 剥成
-    # "4.14.43" 当作新版本；留一个 "v" 后 _parse_version 失败，走
+    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.15.0" 剥成
+    # "4.15.0" 当作新版本；留一个 "v" 后 _parse_version 失败，走
     # cause 'response'（响应侧错误）。
     latest = tag[1:] if tag.startswith("v") else tag
     if latest and _parse_version(latest) is None:
