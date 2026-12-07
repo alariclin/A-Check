@@ -30,7 +30,7 @@ IP 檢測報告（示例輸出，資料為虛構）：
 
 ![檢測報告](docs/showcase-report-zh-TW.png)
 
-IPv6 報告（前綴粒度：地理 / ASN / 類型 / 逐源信譽信號 + 同公式評分（前綴級估計））：
+IPv6 報告（前綴粒度：地理 / ASN / 類型 / 逐源信譽信號 + 同權重同閾值評分，威脅/聲譽按 IPv6 資料源較少校準（前綴級估計））：
 
 ![IPv6 報告](docs/showcase-ipv6-zh-TW.png)
 
@@ -44,13 +44,13 @@ IPv6 報告（前綴粒度：地理 / ASN / 類型 / 逐源信譽信號 + 同公
 
 ## 這是什麼
 
-A-Check 是一個單檔案 Python 腳本（`acheck.py`，僅標準庫、零外部依賴），用於評估一個 IP 位址的**信譽與純淨度**，並檢測本機網路的**出口品質**。它向 32 個公開資料來源查詢並交叉核對，彙總為一份報告。所有評分均為多源聚合，單一來源不決定結論。
+A-Check 是一個單檔案 Python 腳本（`acheck.py`，僅標準庫、零外部依賴），用於評估一個 IP 位址的**信譽與純淨度**，並檢測本機網路的**出口品質**。它向 32 個公開資料來源查詢並交叉核對，彙總為一份報告。評分均為多源聚合，但單個高危訊號仍可改變結論——例如 Scamalytics 欺詐分很高，或命中惡意 IP 名單（強制至少判為輕微風險）；這是刻意設置的安全底線，不是投票。
 
 ## 雙模式
 
 | 模式 | 用途 | 行為 |
 |---|---|---|
-| **本機自檢（主動）** | 檢查你目前的出口 IP 與本機網路 | 檢測出口 IP 全量信譽、本機系統/硬體、串流實測解鎖、DNS 洩漏與推薦、25 連接埠連通、多地區測速 |
+| **本機自檢（主動）** | 檢查你目前的出口 IP 與本機網路 | 檢測出口 IP 全量信譽、本機系統/硬體、串流實測解鎖、DNS 測試與推薦、25 連接埠連通、多地區測速 |
 | **查詢任意 IP（被動）** | 買 VPS / 租代理前先查對方 IP 乾不乾淨 | 只呼叫公開情報介面，**不向目標 IP 發送任何封包** |
 
 ## 報告結構
@@ -76,8 +76,8 @@ A-Check 是一個單檔案 Python 腳本（`acheck.py`，僅標準庫、零外�
 | 4 | 系統資訊與 IO 測試 | 系統 / CPU / 記憶體 / 磁碟資訊與磁碟讀寫測速 |
 | 5 | 切換語言 / Language | 簡體中文 / 繁體中文 / English / 日本語 / Русский / فارسی |
 | 6 | 檢查更新 | 對比 GitHub 最新 Release 提示新版本 |
-| 7 | 代理診斷 (SOCKS5) | 六步：握手 → 代理出口 IP → 出口信譽 → DNS 洩漏 → TCP 延遲 → 經代理吞吐（5 個地區樞紐取最快） |
-| 8 | DNS 出口一致性檢測 | 對比系統解析器與直連解析結果，判斷 DNS 是否走漏。WebRTC/DNS 洩漏檢測請用瀏覽器工具複核。 |
+| 7 | 代理診斷 (SOCKS5) | 六步：握手 → 代理出口 IP → 出口信譽 → DNS 出口一致性 → TCP 延遲 → 經代理吞吐（5 個地區樞紐取最快） |
+| 8 | DNS 出口一致性檢測 | 對比系統解析器出口 ASN 與直連出口 ASN（僅 DNS 出口一致性；不測代理內 DNS、UDP、IPv6 或 WebRTC）。WebRTC/DNS 洩漏檢測請用瀏覽器工具複核。 |
 | 9 | TCP 延遲測試 | 對任意 host:port 測延遲 / 抖動 / 丟包（min / avg / max） |
 | 10 | 評分規則說明 | 評分維度、扣分項與等級劃分的完整說明 |
 | 11 | 批次節點測速優選 | 貼上多個 host:port 或 SOCKS5 代理，並發測延遲與可用性，排名輸出、最優標綠，並對最優代理實測下載吞吐 |
@@ -113,7 +113,7 @@ curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.42/A-Check
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.14.42/A-Check-v4.14.42-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -Force; cd acheck-win; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.14.42/A-Check-v4.14.42-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
 ```
 
 任意系統（單一檔案，需 Python 3.8+）：
@@ -169,11 +169,11 @@ python3 acheck.py [IP] [選項]
 - **離線地理兜底**：IP Geolocation by DB-IP (https://db-ip.com)，僅用於補全線上結果缺失的國家代碼或 ASN，不覆蓋已有值。備用源為 RIR delegated 統計（APNIC、RIPE NCC、ARIN、AFRINIC、LACNIC）。
 - **威脅與名單**：Spamhaus DROP、Feodo Tracker、Emerging Threats、Tor 出口節點名單、IPsum、X4BNet VPN ranges
 
-每個因子與分數都由多源投票得出；單一來源的誤報不會直接決定結論。
+因子與分數均為多源聚合，只有一個刻意的例外：單個高危訊號（Scamalytics 欺詐分很高，或命中惡意名單）可憑一己之力抬高結論，作為安全底線；因此單一來源的誤報也可能影響結論，請核對報告中的逐源證據。
 
 ## 注意事項
 
-- 被動查詢支援公網 IPv4 與 IPv6；內網 / 保留位址會被拒絕並說明原因。IPv6 為前綴/營運商粒度報告（地理/ASN/類型/名單、逐源信譽信號與同公式評分（前綴級估計））。本機自檢為雙棧：偵測到 IPv6 出口時與 IPv4 一併檢測，兩出口不在同一網路時給出洩漏警告
+- 被動查詢支援公網 IPv4 與 IPv6；內網 / 保留位址會被拒絕並說明原因。IPv6 為前綴/營運商粒度報告（地理/ASN/類型/名單、逐源信譽信號與同權重同閾值評分，威脅/聲譽按 IPv6 資料源較少校準（前綴級估計））。本機自檢為雙棧：偵測到 IPv6 出口時與 IPv4 一併檢測，兩出口不在同一網路時給出洩漏警告
 - 推測模式（查任意 IP 的串流可用性）基於信譽訊號推斷，與實測可能有出入，請以報告標註的信心度為準
 - 測速為多連接峰值口徑，反映鏈路峰值能力，不等同於單連接持續速度
 - 測速會產生真實下載流量：互動自檢會先詢問確認，單節點上限 200 MB，每段結束印出實際流量，`--no-speed` 可完全跳過

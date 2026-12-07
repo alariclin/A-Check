@@ -61,7 +61,15 @@ fi
 # 再剥掉 'x'，最后剥掉恰好一个换行——那是命令自身输出的终止符，
 # 不是名字的一部分（名字末尾若本有换行，剥一层后仍在）。
 _SRC="$0"
+# fix446 N-13：跳数上限 40——a->b->a 环链接每跳 readlink 都成功，
+# 无上限即忙等死循环；超 40 跳报错退出（内核 MAXSYMLINKS 同量级）。
+_HOPS=0
 while [ -L "$_SRC" ]; do
+    _HOPS=$((_HOPS + 1))
+    if [ "$_HOPS" -gt 40 ]; then
+        echo "run.sh: 符号链接跳数超过 40，疑似环路：$0" >&2
+        exit 1
+    fi
     _DIR="$(dirname "$_SRC"; printf 'x')"; _DIR="${_DIR%x}"; _DIR="${_DIR%$'\n'}"
     _TGT="$(readlink "$_SRC"; printf 'x')"; _TGT="${_TGT%x}"; _TGT="${_TGT%$'\n'}"
     # A62-A18：readlink 失败（缺失/损坏/环路过深）时命令替换得空串；

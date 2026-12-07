@@ -46,6 +46,7 @@ import json
 import math
 import os
 import platform
+import queue
 import random
 import secrets
 from string import Formatter
@@ -68,7 +69,7 @@ import urllib.request
 import uuid
 import weakref
 import zlib
-from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
+from concurrent.futures import CancelledError, Executor, Future, ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
 from decimal import Decimal
 import argparse
@@ -136,7 +137,7 @@ STR = {
         "coord_country": "经纬度识别",
         "sec_fraud": "欺诈与维度评分",
         "sec_signals6": "信誉信号 (逐源)",
-        "v6_score_note": "※ IPv6 评分与 IPv4 同公式, 仅计入支持 IPv6 的数据源 (威胁/声誉数据较少), 为前缀/运营商级估计",
+        "v6_score_note": "※ IPv6 评分与 IPv4 同权重同阈值, 威胁分按 ×5/3、声誉分按 ×2 校准 (IPv6 数据源较少), 为前缀/运营商级估计",
         "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MB, 整段最多约 {max} MB 流量",
         "speed_budget_note": "※ 本段测速总预算 {cap} MB：达到预算后剩余节点只测延迟，不再下载",
         "speed_budget_hit": "※ 已达本段测速总预算，后续节点仅测延迟",
@@ -210,6 +211,7 @@ STR = {
         "batch_tp_fail": "最优节点吞吐测试失败",
         "batch_tp_no_usable": "无可用 SOCKS5 节点，跳过吞吐测试",
         "batch_hint": "逐行粘贴节点 (host:port 或 socks5://[user:pass@]host:port)，空行开始测试，b 返回",
+        "batch_echo_unavailable": "[错误] 无法关闭终端回显，已中止输入以免明文显示节点账密；请改用 --batch 或管道输入。",
         "batch_best": "最优",
         "batch_dead": "不可用",
         "batch_col_node": "节点",
@@ -253,9 +255,10 @@ STR = {
         "diag_reputation_testing": "正在检测出口 IP 信誉...",
         "diag_reputation_fail": "信誉检测失败: %s",
         "diag_dns_testing": "正在检测 DNS 出口一致性...",
-        "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN ≠ 出口 ASN（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
+        "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN/国家 ≠ 出口 ASN/国家（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
         "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 与出口 ASN 相同",
         "diag_dns_unknown": "[无法核实] DNS 出口一致性检测失败",
+        "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与代理出口 ASN；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在测试 TCP 延迟 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms, 抖动 %.1f ms, 丢包 %.1f%%",
         "diag_tcp_fail": "✗ TCP 连接失败",
@@ -364,7 +367,7 @@ STR = {
         "stack_prompt": "Choose [1-3] (Enter=Auto, b=Back): ",
         "egress6_fail": "No IPv6 egress detected (this host may be IPv4-only)",
         "sec_signals6": "Reputation Signals (per source)",
-        "v6_score_note": "※ IPv6 scores use the IPv4 formula with IPv6-capable sources only (less threat/reputation data); prefix/operator-level estimates",
+        "v6_score_note": "※ IPv6 scores use the IPv4 weights/thresholds with threat calibrated x5/3 and reputation x2 (fewer IPv6 sources); prefix/operator-level estimates",
         "speed_max_note": "※ {n} nodes in this section, 200 MB download cap each, up to ~{max} MB total traffic",
         "speed_budget_note": "※ Total download budget for this section: {cap} MB; once reached, remaining nodes measure latency only",
         "speed_budget_hit": "※ Total download budget reached; remaining nodes measured latency only",
@@ -429,6 +432,7 @@ STR = {
         "batch_tp_fail": "Best-node throughput test failed",
         "batch_tp_no_usable": "No usable SOCKS5 node, skipping throughput test",
         "batch_hint": "Paste nodes line by line (host:port or socks5://[user:pass@]host:port), empty line to start, b back",
+        "batch_echo_unavailable": "[Error] Could not disable terminal echo; input aborted so node credentials are not shown in plain text. Use --batch or piped input instead.",
         "batch_best": "Best",
         "batch_dead": "unusable",
         "batch_col_node": "Node",
@@ -472,9 +476,10 @@ STR = {
         "diag_reputation_testing": "Checking egress IP reputation...",
         "diag_reputation_fail": "Reputation check failed: %s",
         "diag_dns_testing": "Checking DNS egress consistency...",
-        "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN ≠ egress ASN (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
+        "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN/country ≠ egress ASN/country (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
         "diag_dns_clean": "✓ DNS egress consistent: resolver ASN matches egress ASN",
         "diag_dns_unknown": "[Unverifiable] DNS egress consistency check failed",
+        "diag_dns_scope": "※ Scope: this step only compares the ASN of the host's IPv4 system DNS resolver egress with the proxy egress ASN; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
         "diag_tcp_testing": "Testing TCP latency %s:%s...",
         "diag_tcp_ok": "avg %.1f ms, jitter %.1f ms, loss %.1f%%",
         "diag_tcp_fail": "✗ TCP connection failed",
@@ -582,7 +587,7 @@ STR = {
         "egress6_fail": "未檢測到 IPv6 出口 (本機可能只有 IPv4)",
         "geo_group": "地理位置",
         "sec_signals6": "信譽信號 (逐源)",
-        "v6_score_note": "※ IPv6 評分與 IPv4 同公式, 僅計入支援 IPv6 的資料源 (威脅/聲譽資料較少), 為前綴/營運商級估計",
+        "v6_score_note": "※ IPv6 評分與 IPv4 同權重同閾值, 威脅分按 ×5/3、聲譽分按 ×2 校準 (IPv6 資料源較少), 為前綴/營運商級估計",
         "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MB, 整段最多約 {max} MB 流量",
         "speed_budget_note": "※ 本段測速總預算 {cap} MB：達到預算後剩餘節點只測延遲，不再下載",
         "speed_budget_hit": "※ 已達本段測速總預算，後續節點僅測延遲",
@@ -648,6 +653,7 @@ STR = {
         "batch_tp_fail": "最優節點吞吐測試失敗",
         "batch_tp_no_usable": "無可用 SOCKS5 節點，跳過吞吐測試",
         "batch_hint": "逐行貼上節點 (host:port 或 socks5://[user:pass@]host:port)，空行開始測試，b 返回",
+        "batch_echo_unavailable": "[錯誤] 無法關閉終端回顯，已中止輸入以免明文顯示節點帳密；請改用 --batch 或管道輸入。",
         "batch_best": "最優",
         "batch_dead": "不可用",
         "batch_col_node": "節點",
@@ -691,9 +697,10 @@ STR = {
         "diag_reputation_testing": "正在檢測出口 IP 信譽...",
         "diag_reputation_fail": "信譽檢測失敗: %s",
         "diag_dns_testing": "正在檢測 DNS 出口一致性...",
-        "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN ≠ 出口 ASN（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
+        "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN/國家 ≠ 出口 ASN/國家（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
         "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 與出口 ASN 相同",
         "diag_dns_unknown": "[無法核實] DNS 出口一致性檢測失敗",
+        "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與代理出口 ASN；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在測試 TCP 延遲 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms, 抖動 %.1f ms, 丟包 %.1f%%",
         "diag_tcp_fail": "✗ TCP 連接失敗",
@@ -800,7 +807,7 @@ STR = {
         "sec_type": "IPタイプ属性",
         "sec_loc": "複数ソース位置比較",
         "sec_signals6": "レピュテーション信号（ソース別）",
-        "v6_score_note": "※ IPv6 スコアは IPv4 と同じ式で、IPv6 対応ソースのみから算出 (脅威/評判データは少なめ)。プレフィックス/事業者レベルの推定です",
+        "v6_score_note": "※ IPv6 スコアは IPv4 と同じ重み・閾値で、脅威を ×5/3、評判を ×2 に校正 (IPv6 ソース少なめ)。プレフィックス/事業者レベルの推定です",
         "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MB、全体で最大約 {max} MB",
         "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
         "speed_budget_hit": "※ 総ダウンロード予算に達しました；残りのノードは遅延のみ測定しました",
@@ -867,6 +874,7 @@ STR = {
         "batch_tp_fail": "最速ノードのスループット測定に失敗しました",
         "batch_tp_no_usable": "利用可能な SOCKS5 ノードがないため、スループット測定をスキップします",
         "batch_hint": "ノードを1行ずつ貼り付け (host:port または socks5://[user:pass@]host:port)、空行で開始、b 戻る",
+        "batch_echo_unavailable": "[エラー] ターミナルのエコーを無効化できないため、ノード認証情報が平文表示されないよう入力を中止しました。--batch またはパイプ入力を使ってください。",
         "batch_best": "最速",
         "batch_dead": "利用不可",
         "batch_col_node": "ノード",
@@ -910,9 +918,10 @@ STR = {
         "diag_reputation_testing": "出口IPのレピュテーションを確認中...",
         "diag_reputation_fail": "レピュテーション確認失敗: %s",
         "diag_dns_testing": "DNS 出口一致性を確認中...",
-        "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN ≠ 出口 ASN（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
+        "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN/国 ≠ 出口 ASN/国（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
         "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN と出口 ASN が一致",
         "diag_dns_unknown": "[確認不可] DNS 出口一致性確認失敗",
+        "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口 ASN とプロキシ出口 ASN のみを比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
         "diag_tcp_testing": "TCP遅延をテスト中 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms、ジッタ %.1f ms、損失 %.1f%%",
         "diag_tcp_fail": "✗ TCP接続失敗",
@@ -1018,7 +1027,7 @@ STR = {
         "sec_basic": "Основная информация и ASN/BGP",
         "sec_type": "Атрибуты типа IP",
         "sec_signals6": "Сигналы репутации (по источникам)",
-        "v6_score_note": "※ Оценка IPv6 — по формуле IPv4, но только по источникам с поддержкой IPv6 (меньше данных угроз/репутации); уровень префикса/оператора",
+        "v6_score_note": "※ Оценка IPv6 — те же веса/пороги, что IPv4; угроза калибруется x5/3, репутация x2 (меньше источников IPv6); уровень префикса/оператора",
         "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МБ на узел, всего до ~{max} МБ трафика",
         "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МБ; после его исчерпания у остальных узлов измеряется только задержка",
         "speed_budget_hit": "※ Общий бюджет загрузки исчерпан; у остальных узлов измерена только задержка",
@@ -1086,6 +1095,7 @@ STR = {
         "batch_tp_fail": "Не удалось измерить пропускную способность лучшего узла",
         "batch_tp_no_usable": "Нет доступных узлов SOCKS5, пропуск теста пропускной способности",
         "batch_hint": "Вставляйте узлы по одному (host:port или socks5://[user:pass@]host:port), пустая строка — старт, b назад",
+        "batch_echo_unavailable": "[Ошибка] Не удалось отключить эхо терминала; ввод прерван, чтобы учётные данные узлов не отображались открытым текстом. Используйте --batch или ввод через канал.",
         "batch_best": "Лучший",
         "batch_dead": "недоступен",
         "batch_col_node": "Узел",
@@ -1129,9 +1139,10 @@ STR = {
         "diag_reputation_testing": "Проверка репутации исходящего IP...",
         "diag_reputation_fail": "Ошибка проверки репутации: %s",
         "diag_dns_testing": "Проверка согласованности DNS-выхода...",
-        "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN резолвера ≠ ASN выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
+        "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN/страна резолвера ≠ ASN/стране выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
         "diag_dns_clean": "✓ DNS-выход согласован: ASN резолвера совпадает с ASN выхода",
         "diag_dns_unknown": "[Не проверено] Ошибка проверки согласованности DNS-выхода",
+        "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN выхода системного DNS-резолвера IPv4 хоста с ASN выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
         "diag_tcp_testing": "Тестирование задержки TCP %s:%s...",
         "diag_tcp_ok": "сред. %.1f мс, джиттер %.1f мс, потери %.1f%%",
         "diag_tcp_fail": "✗ Ошибка TCP соединения",
@@ -1236,7 +1247,7 @@ STR = {
         "checking": "در حال بررسی",
         "sec_basic": "اطلاعات پایه و ASN/BGP",
         "sec_signals6": "سیگنال‌های اعتبار (به تفکیک منبع)",
-        "v6_score_note": "※ امتیاز IPv6 با همان فرمول IPv4 اما فقط از منابع دارای پشتیبانی IPv6 محاسبه می‌شود (داده تهدید/اعتبار کمتر)؛ برآورد سطح پیشوند/اپراتور است",
+        "v6_score_note": "※ امتیاز IPv6 با همان وزن‌ها/آستانه‌های IPv4؛ تهدید ×5/3 و اعتبار ×2 کالیبره می‌شوند (منابع IPv6 کمتر)؛ برآورد سطح پیشوند/اپراتور است",
         "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مگابایت، در مجموع حداکثر حدود {max} مگابایت",
         "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مگابایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
         "speed_budget_hit": "※ بودجه کل دانلود به پایان رسید؛ گره‌های باقی‌مانده فقط از نظر تأخیر سنجیده شدند",
@@ -1305,6 +1316,7 @@ STR = {
         "batch_tp_fail": "آزمایش توان عملیاتی بهترین گره ناموفق بود",
         "batch_tp_no_usable": "گره SOCKS5 قابل استفاده‌ای نیست، آزمایش توان عملیاتی رد شد",
         "batch_hint": "گره‌ها را خط به خط وارد کنید (host:port یا socks5://[user:pass@]host:port)، خط خالی شروع، b بازگشت",
+        "batch_echo_unavailable": "[خطا] خاموش‌کردن پژواک پایانه ممکن نشد؛ ورود متوقف شد تا اعتبارنامه‌های گره به‌صورت متن آشکار نمایش داده نشوند. از --batch یا ورود لوله‌ای استفاده کنید.",
         "batch_best": "بهترین",
         "batch_dead": "غیرقابل استفاده",
         "batch_col_node": "گره",
@@ -1348,9 +1360,10 @@ STR = {
         "diag_reputation_testing": "در حال بررسی اعتبار IP خروجی...",
         "diag_reputation_fail": "خطا در بررسی اعتبار: %s",
         "diag_dns_testing": "در حال بررسی سازگاری خروجی DNS...",
-        "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN حل‌کننده ≠ ASN خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
+        "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN/کشور حل‌کننده ≠ ASN/کشور خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
         "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN حل‌کننده با ASN خروجی مطابقت دارد",
         "diag_dns_unknown": "[غیرقابل تأیید] خطا در بررسی سازگاری خروجی DNS",
+        "diag_dns_scope": "※ دامنه: این گام فقط ASN خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
         "diag_tcp_testing": "در حال تست تأخیر TCP %s:%s...",
         "diag_tcp_ok": "میانگین %.1f میلی‌ثانیه، جیتر %.1f میلی‌ثانیه، اتلاف بسته %.1f%%",
         "diag_tcp_fail": "✗ خطای اتصال TCP",
@@ -1993,6 +2006,34 @@ def _resp_shutdown(r):
     if s is not None:
         try:
             s.shutdown(socket.SHUT_RDWR)
+        except Exception:
+            pass
+
+
+class _RespCloseGuard:
+    """响应关闭守卫（fix446 Leg F E1）：读线程被放弃（超时
+    join 后仍存活）时，with 退栈的同步 close() 会等读线程占住
+    的缓冲锁，越过调用方总预算——显式 join 限了时、随后 close
+    没限。async_close 置位时 close 移交守护线程，调用方按预算
+    返回，响应仍被关闭不泄漏；正常路径同步关闭语义不变。"""
+
+    def __init__(self, resp):
+        self.resp = resp
+        self.async_close = False
+
+    def __enter__(self):
+        return self.resp
+
+    def __exit__(self, *exc):
+        if self.async_close:
+            threading.Thread(target=self._close, daemon=True).start()
+        else:
+            self.resp.close()
+        return False
+
+    def _close(self):
+        try:
+            self.resp.close()
         except Exception:
             pass
 
@@ -4458,7 +4499,7 @@ def _resolve_geo_online(jobs):
                 any2en[v] = any2en.get(name, name)
 
     if todo:
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with _DaemonThreadPoolExecutor(max_workers=4) as ex:
             list(ex.map(_one, todo))
 
 
@@ -6460,6 +6501,17 @@ class IPsum(Provider):
     name = "IPsum"
 
     def check(self, ip):
+        # fix446 N-4：IPsum 名单无 IPv6 记录（单 URL、无 v6 变体），
+        # 查 v6 恒未命中是假阴性——入口按地址族判 N/A（ok False +
+        # na True，完整度分子分母均排除），不下载名单、不投否定票。
+        try:
+            _addr = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return {"ok": False, "err": "bad ip"}
+        if _addr.version != 4:
+            return {"ok": False, "na": True,
+                    "err": "not applicable to IPv6"}
+
         def _parse(raw):
             # F10: 第一列须为合法 IP (以规范化地址作键), 第二列须为
             # 纯十进制非负计数 (名单格式约束); 任一不合规即跳过该行,
@@ -6490,10 +6542,6 @@ class IPsum(Provider):
             _parse)
         if lst is None:
             return {"ok": False, "err": "list download failed"}
-        try:
-            _addr = ipaddress.ip_address(str(ip))
-        except ValueError:
-            return {"ok": False, "err": "bad ip"}
         level = lst.get(str(_addr), 0)
         return {"ok": True, "listed": level > 0, "level": level, "ts": now_iso()}
 
@@ -6846,7 +6894,7 @@ SCORING_RULES = {
     未知: 本次检测未获得明确信号
   [IPv6]
     被动查询仅做前缀/运营商粒度: 地理/ASN/类型/Spamhaus DROPv6 名单
-    评分与 IPv4 同公式, 仅计入支持 IPv6 的数据源 (威胁/声誉较少), 属前缀级估计; 信誉信号另逐源透传
+    评分与 IPv4 同权重同阈值; IPv6 威胁数据源较少 (原始上限 60), 威胁分按 ×5/3 校准至上限 100; 声誉数据源较少 (原始上限 15), 声誉分按 ×2 校准至与 IPv4 相同的上限 30; 欺诈/平台不校准。属前缀级估计; 信誉信号另逐源透传
     无地址级信誉数据, 未命中名单不等于干净
     主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测
 """,
@@ -6878,7 +6926,7 @@ SCORING_RULES = {
     未知: 本次檢測未獲得明確信號
   [IPv6]
     被動查詢僅做前綴/營運商粒度: 地理/ASN/類型/Spamhaus DROPv6 名單
-    評分與 IPv4 同公式, 僅計入支援 IPv6 的資料源 (威脅/聲譽較少), 屬前綴級估計; 信譽信號另逐源透傳
+    評分與 IPv4 同權重同閾值; IPv6 威脅資料源較少 (原始上限 60), 威脅分按 ×5/3 校準至上限 100; 聲譽資料源較少 (原始上限 15), 聲譽分按 ×2 校準至與 IPv4 相同的上限 30; 欺詐/平台不校準。屬前綴級估計; 信譽信號另逐源透傳
     無位址級信譽資料, 未命中名單不等於乾淨
     主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測
 """,
@@ -6910,8 +6958,11 @@ Scoring rules (v4.14.42 Keyless Public Edition):
     Unknown: no clear signal was obtained in this run
   [IPv6]
     Passive lookups are prefix/operator-level only: geo/ASN/type/Spamhaus DROPv6
-    Scores use the IPv4 formula over IPv6-capable sources only (less threat/
-    reputation data), as prefix-level estimates; signals also pass through per source
+    Scores use the IPv4 weights and thresholds; IPv6 has fewer threat
+    sources (raw ceiling 60), so threat is calibrated x5/3 to a 100 ceiling,
+    and fewer reputation sources (raw ceiling 15), so reputation is
+    calibrated x2 to the IPv4 ceiling of 30; fraud/platform are not
+    calibrated. Prefix-level estimates; signals also pass through per source
     This tool has no per-address reputation data; not listed does not mean clean
     Active mode is dual-stack: IPv6 egress/leak check, per-stack streaming & speed
 """,
@@ -6943,7 +6994,7 @@ Scoring rules (v4.14.42 Keyless Public Edition):
     不明: 今回の検出では明確な信号が得られなかった
   [IPv6]
     受動検索はプレフィックス/事業者粒度のみ: 地理/ASN/種別/Spamhaus DROPv6
-    スコアは IPv4 と同じ式で IPv6 対応ソースのみから算出 (脅威/評判は少なめ) し、プレフィックスレベルの推定として表示。信号はソースごとにも表示
+    スコアは IPv4 と同じ重み・閾値。IPv6 は脅威ソースが少ない (素の上限 60) ため脅威を ×5/3 で上限 100 に校正し、評判ソースも少ない (素の上限 15) ため評判を ×2 で IPv4 と同じ上限 30 に校正。詐欺/プラットフォームは校正しない。プレフィックスレベルの推定。信号はソースごとにも表示
     アドレス単位の評価データは存在せず、リスト未掲載は「クリーン」を意味しない
     アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測
 """,
@@ -6975,7 +7026,7 @@ Scoring rules (v4.14.42 Keyless Public Edition):
     Неизвестно: в этом запуске чёткий сигнал не получен
   [IPv6]
     Пассивные запросы — только на уровне префикса/оператора: гео/ASN/тип/Spamhaus DROPv6
-    Балл считается по формуле IPv4 только по источникам с поддержкой IPv6 (меньше данных угроз/репутации), как оценка уровня префикса; сигналы также показываются по источникам
+    Балл — с теми же весами и порогами, что IPv4; источников угроз для IPv6 меньше (сырой потолок 60), поэтому угроза калибруется x5/3 до потолка 100, а источников репутации меньше (сырой потолок 15), поэтому репутация калибруется x2 до потолка IPv4 30; мошенничество/платформа не калибруются. Оценка уровня префикса; сигналы также показываются по источникам
     У инструмента нет данных о репутации отдельных адресов; отсутствие в списках не означает «чистый»
     Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам
 """,
@@ -7007,7 +7058,7 @@ Scoring rules (v4.14.42 Keyless Public Edition):
     نامشخص: در این اجرا سیگنال روشنی به دست نیامد
   [IPv6]
     جست‌وجوی غیرفعال فقط در سطح پیشوند/اپراتور است: جغرافیا/ASN/نوع/Spamhaus DROPv6
-    امتیاز با همان فرمول IPv4 و فقط از منابع دارای پشتیبانی IPv6 محاسبه می‌شود (داده تهدید/اعتبار کمتر) و برآورد سطح پیشوند است؛ سیگنال‌ها نیز به تفکیک منبع نمایش داده می‌شوند
+    امتیاز با همان وزن‌ها و آستانه‌های IPv4 است؛ منابع تهدید IPv6 کمترند (سقف خام 60)، پس تهدید با ×5/3 تا سقف 100 کالیبره می‌شود و منابع اعتبار کمترند (سقف خام 15)، پس اعتبار با ×2 تا سقف IPv4 یعنی 30 کالیبره می‌شود؛ تقلب/پلتفرم کالیبره نمی‌شوند. برآورد سطح پیشوند؛ سیگنال‌ها نیز به تفکیک منبع نمایش داده می‌شوند
     این ابزار داده اعتبار در سطح تک‌آدرس ندارد؛ نبودن در فهرست به معنای پاک بودن نیست
     حالت فعال دوپشته است: خروجی IPv6/تشخیص نشت/استریمینگ و سرعت به تفکیک پشته
 """,
@@ -7174,6 +7225,19 @@ def score_reputation(s):
         pts += 5
         ev.append("No PTR +5")
     return min(pts, 100), ev
+
+
+def _calibrate_v6_dims(t_pts, r_pts):
+    # fix446 N-5 (C_parity): v6 threat/reputation source ceilings are
+    # 60/15 vs v4 100/30 (fewer IPv6-capable sources); scale only the
+    # deficient dims to the v4 reachable ceiling so weights/thresholds
+    # stay identical. Fixed ceilings, never renormalized by how many
+    # sources succeeded (fail-closed: missing source contributes 0).
+    # Constants are bound to the v6 source set; changing it requires
+    # re-deriving them (ceiling guard fixture asserts raw 60/15).
+    t = min(100, round(max(0, t_pts) * 5 / 3))
+    r = min(30, max(0, r_pts) * 2)
+    return t, r
 
 
 RESIDENTIAL_ISPS = (
@@ -7431,51 +7495,193 @@ def _short_err(e):
     return _m[:80]
 
 
-class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
-    """H-R5-M04：worker 线程须为 daemon——否则单轮 CLI 在 run_passive 返回
-    后仍被挂起的 provider 线程拖住、进程不退出。ThreadPoolExecutor 无
-    daemon 开关；仅覆写 _adjust_thread_count（CPython 3.12 实测结构），
-    其余逻辑全部继承；内部结构不符时回落父类实现（非 daemon 线程）。
-    只设 daemon 不够：concurrent.futures 的 _python_exit（解释器退出
-    钩子）会 join _threads_queues 里的全部池线程（含 daemon），挂起
-    worker 照样拖住退出（实测：只设 daemon 仍在 45 秒超时内不退出）。
-    _threads_queues 在 CPython 3.12 仅 _python_exit 消费，故此处刻意
-    不注册——daemon 线程随解释器退出而死，不再被 join；shutdown()
-    仍走工作队列本身，不依赖该注册表。"""
+class _DaemonWorkItem:
+    """守护池工作项：Future + 待运行 callable（_purge_cancelled 按
+    .future 识别已取消项，与旧池同口径）。"""
 
-    def _adjust_thread_count(self):
+    __slots__ = ("future", "fn", "args", "kwargs", "dead")
+
+    def __init__(self, future, fn, args, kwargs):
+        self.future = future
+        self.fn = fn
+        self.args = args
+        self.kwargs = kwargs
+        # fix446 Leg F C3：submit 扩容失败（Ctrl-C/无 worker）时
+        # 工作项已入队，标 dead 令 worker 跳过并取消 Future，
+        # 不在持池锁时 cancel（回调可能回调本池致死锁）。
+        self.dead = False
+
+    def run(self):
+        if self.dead:
+            self.future.cancel()
+            return
+        if not self.future.set_running_or_notify_cancel():
+            return
         try:
-            from concurrent.futures.thread import _worker
-            if self._idle_semaphore.acquire(timeout=0):
-                return
+            result = self.fn(*self.args, **self.kwargs)
+        except BaseException as exc:
+            try:
+                self.future.set_exception(exc)
+            except BaseException:
+                # Future.set_exception 拒绝 StopIteration 等个别异常；
+                # 绝不让 Future 永久停在 running（调用方会挂死），
+                # 改以 RuntimeError 交付，worker 继续存活。
+                try:
+                    self.future.set_exception(
+                        RuntimeError("task raised %s" % type(exc).__name__))
+                except BaseException:
+                    pass
+        else:
+            self.future.set_result(result)
+        finally:
+            # 断开引用环（Future traceback -> 帧 -> 工作项）。
+            self.fn = self.args = self.kwargs = None
 
-            def weakref_cb(_, q=self._work_queue):
-                q.put(None)
 
-            num_threads = len(self._threads)
-            if num_threads < self._max_workers:
-                thread_name = '%s_%d' % (self._thread_name_prefix or self,
-                                         num_threads)
+class _DaemonThreadPoolExecutor(Executor):
+    """fix446 N-11/N-12：纯标准库守护线程池（queue.Queue +
+    concurrent.futures.Future + threading.Thread(daemon=True)），不依赖
+    CPython 私有 worker/initializer/退出注册表，兼容
+    Python 3.8-3.15+ 与 PyPy。
+
+    取消契约（全部调用方实际用法：submit/as_completed/wait/result/
+    cancel/map/shutdown/with）：
+    - submit 返回标准 Future；排队未启动时 cancel() 成功且永不运行，
+      运行中 cancel() 返回 False（不强杀线程，无此能力亦不假装）。
+    - map 继承 Executor.map：全部提交、按序交付、异常按序抛出；
+      迭代器被放弃/中断时其 finally 取消尚未交付的排队项。
+    - shutdown(wait=True, cancel_futures=False)：拒绝新提交，排队任务
+      全部跑完后 worker 退出并 join（与标准池同语义）。
+    - shutdown(wait=False, cancel_futures=True)：立即返回，排队未启动
+      任务全部取消，运行中任务在 daemon 线程里跑完即弃；进程退出不被
+      挂起任务 join 拖住（daemon 线程随解释器退出而死）。
+    - with 退出等价 shutdown(wait=False, cancel_futures=True)：正常
+      路径调用方已收齐结果，退出不等待；Ctrl-C/异常路径立即放手，
+      不把排队任务（如批测剩余节点）跑完才展开。
+    - shutdown 后 submit 抛 RuntimeError；shutdown 可重复调用。
+    """
+
+    def __init__(self, max_workers=None, thread_name_prefix=""):
+        if max_workers is None:
+            max_workers = min(32, (os.cpu_count() or 1) + 4)
+        if max_workers <= 0:
+            raise ValueError("max_workers must be greater than 0")
+        self._max_workers = max_workers
+        self._thread_name_prefix = thread_name_prefix
+        self._work_queue = queue.Queue()
+        self._idle_semaphore = threading.Semaphore(0)
+        self._threads = set()
+        self._pending = set()
+        self._thread_counter = 0
+        self._shutdown = False
+        self._cancel_futures = False
+        self._lock = threading.Lock()
+
+    def submit(self, fn, *args, **kwargs):
+        with self._lock:
+            if self._shutdown:
+                raise RuntimeError(
+                    "cannot schedule new futures after shutdown")
+            future = Future()
+            item = _DaemonWorkItem(future, fn, args, kwargs)
+            self._pending.add(future)
+            # fix446 Leg F C1：先入队再扩容（与标准池同序）。旧序
+            # 先 start 后 put：新 worker 在 put 前见空队列释放空闲
+            # 令牌、随即取走首任务阻塞，残留令牌令第二次 submit
+            # 误判有空闲 worker 不扩容，2 任务池被串行化。
+            self._work_queue.put(item)
+            # 有空闲 worker 时不新建；否则按需扩到 max_workers。
+            if not self._idle_semaphore.acquire(timeout=0) \
+                    and len(self._threads) < self._max_workers:
+                prefix = self._thread_name_prefix or "ThreadPoolExecutor"
                 th = threading.Thread(
-                    name=thread_name, target=_worker,
-                    args=(weakref.ref(self, weakref_cb),
-                          self._work_queue,
-                          self._initializer,
-                          self._initargs))
-                th.daemon = True
-                th.start()
+                    name="%s_%d" % (prefix, self._thread_counter),
+                    target=self._worker_loop, daemon=True)
+                self._thread_counter += 1
                 self._threads.add(th)
-                # 见类 docstring：不注册 _threads_queues，否则 _python_exit
-                # 会在解释器退出时 join 挂起的 daemon worker。
-        except Exception:
-            super()._adjust_thread_count()
+                try:
+                    th.start()
+                except BaseException as _e:
+                    self._threads.discard(th)
+                    if not isinstance(_e, Exception) or not self._threads:
+                        # fix446 Leg F C3：Ctrl-C/SystemExit 不得被
+                        # 当普通启动失败吞掉；无任何 worker 能消费
+                        # 队列时亦 fail-closed。工作项标 dead，
+                        # worker 跳过并取消 Future，不把永不运行
+                        # 或中断后仍运行的任务交给调用方。
+                        item.dead = True
+                        self._pending.discard(future)
+                        raise
+                    # 已有 worker 会排空队列，仅并行度降级。
+            return future
+
+    def _worker_loop(self):
+        while True:
+            try:
+                item = self._work_queue.get_nowait()
+            except queue.Empty:
+                # 队列空才登记空闲：submit 据此决定是否新建 worker，
+                # 积压时不误判有空闲（与标准池同口径的自有实现）。
+                self._idle_semaphore.release()
+                item = self._work_queue.get()
+            if item is None:
+                with self._lock:
+                    self._threads.discard(threading.current_thread())
+                    shutting_down = self._shutdown
+                if shutting_down:
+                    # 级联唤醒其余 worker 逐个退出（哨兵恒在已排队
+                    # 任务之后，未取消的排队任务先跑完）。
+                    self._work_queue.put(None)
+                return
+            try:
+                if self._cancel_futures:
+                    # fix446 Leg F C2：shutdown(cancel_futures=True)
+                    # 在锁内先置此标志，排队任务出队时由 worker
+                    # 取消而非运行——旧序解锁后才逐个 cancel，
+                    # 窗口内 worker 取走任务置运行中，cancel 返回
+                    # False，任务在 shutdown 后仍执行。
+                    item.future.cancel()
+                else:
+                    item.run()
+            finally:
+                with self._lock:
+                    self._pending.discard(item.future)
+                del item
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        with self._lock:
+            first = not self._shutdown
+            self._shutdown = True
+            if cancel_futures:
+                self._cancel_futures = True
+            pending = list(self._pending) if cancel_futures else []
+            threads = list(self._threads)
+            if first:
+                self._work_queue.put(None)
+        # 锁外取消：Future 回调可能回调本池，持锁取消会死锁。
+        for future in pending:
+            future.cancel()
+        if wait:
+            current = threading.current_thread()
+            for th in threads:
+                if th is not current:
+                    th.join()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        # 见类 docstring 取消契约：with 退出不阻塞展开（Ctrl-C 立即
+        # 放手），排队未启动任务取消，运行中任务 daemon 跑完即弃。
+        self.shutdown(wait=False, cancel_futures=True)
+        return False
 
 
 def _pool_starved(_ex):
     """D-09：饿死探测——向共享池投一个空操作 future，1 秒内无 worker 空闲
-    即判池被上一轮挂起的任务占满。只认真实 ThreadPoolExecutor（桩执行器
+    即判池被上一轮挂起的任务占满。只认真实守护池（桩执行器
     无工作队列语义，跳过探测、按不饿死处理）。"""
-    if not isinstance(_ex, ThreadPoolExecutor):
+    if not isinstance(_ex, _DaemonThreadPoolExecutor):
         return False
     try:
         _probe = _ex.submit(lambda: None)
@@ -7490,9 +7696,9 @@ def _pool_starved(_ex):
 
 
 def _purge_cancelled(_ex):
-    """H-R5-M03：Future.cancel() 只改状态、不出队；把已取消的 _WorkItem
-    从共享池工作队列里摘掉，防多轮累积。队列私有（_work_queue），取不到
-    或结构不符时静默跳过；其余排队项原样放回（顺序近似保持）。"""
+    """H-R5-M03：Future.cancel() 只改状态、不出队；把已取消的工作项
+    从共享池工作队列里摘掉，防多轮累积。取不到队列或结构不符时
+    静默跳过；其余排队项原样放回（顺序近似保持）。"""
     try:
         q = getattr(_ex, "_work_queue", None)
         if q is None:
@@ -7507,6 +7713,17 @@ def _purge_cancelled(_ex):
             try:
                 _fut = getattr(_it, "future", None)
                 if _fut is not None and _fut.cancelled():
+                    # fix446 Leg F C4：摘队项永不经 worker 的
+                    # finally，须同步移出 _pending，否则长寿命
+                    # 共享池按累计取消量永久持有历史 Future。
+                    _pend = getattr(_ex, "_pending", None)
+                    if _pend is not None:
+                        _plock = getattr(_ex, "_lock", None)
+                        if _plock is not None:
+                            with _plock:
+                                _pend.discard(_fut)
+                        else:
+                            _pend.discard(_fut)
                     continue
             except Exception:
                 pass
@@ -7821,10 +8038,19 @@ def run_passive(ip, json_mode=False):
     combined = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
 
     _supp = {"greynoise"}  # 周限额源（50/周），不拉低完整度分母；failed 保留全量以保透明
-    _denom = [p for p in avail_providers if p.key not in _supp]
+    # fix446 N-4 适用性口径：N/A 源（na True，如 IPsum 查 IPv6）不适用
+    # 于本次查询，移出完整度分子与分母，亦不列入 failed（非失败）；
+    # 否则恒未命中的假阴性会虚增完整度。greynoise supp 口径不变。
+    _na = {p.key for p in avail_providers
+           if isinstance(sources.get(p.key), dict)
+           and sources[p.key].get("na")}
+    _denom = [p for p in avail_providers
+              if p.key not in _supp and p.key not in _na]
     total = len(_denom)
     ok_count = sum(1 for p in _denom if sources.get(p.key, {}).get("ok"))
-    failed = [p.name for p in avail_providers if not sources.get(p.key, {}).get("ok")]
+    failed = [p.name for p in avail_providers
+              if p.key not in _na
+              and not sources.get(p.key, {}).get("ok")]
     # 04-01：限流失败名单（err 为 HTTP 429 的源），供展示层标注与 JSON 消费；
     # 不动分母/评分，只区分失败原因。
     rate_limited = [p.name for p in avail_providers
@@ -8864,7 +9090,7 @@ def _factor_rows(s, wi_server, v6=False):
     ]
     if v6:
         _v4only = {"StopForumSpam", "urlscan.io", "SANS ISC", "GreyNoise",
-                   "Feodo", "EmergingThreats", "Tor Exit"}
+                   "Feodo", "EmergingThreats", "Tor Exit", "IPsum"}
         rows = [r for r in rows if r[0] not in _v4only]
     return rows
 
@@ -9064,7 +9290,7 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
 # 主动检测 (流媒体/邮局/DNSBL/测速)
 # ============================================================
 # ============================================================
-# IPv6 被动查询: 前缀/运营商粒度, 评分与 v4 同公式 (前缀级估计)
+# IPv6 被动查询: 前缀/运营商粒度, 评分与 v4 同权重同阈值 (威胁/声誉校准, 前缀级估计)
 # 纳入源经实测验证 (2026-10-21 逐源探针); 排除:
 #   greynoise 官方 API 仅接受 IPv4; sansisc 对 v6 返回与地址无关的常量;
 #   stopforumspam/feodo/et_compromised/tor_exit 仅 IPv4 名单 (v6 恒未命中会伪造完整度);
@@ -9075,10 +9301,17 @@ V6_PROVIDER_KEYS = ("ipwhois", "ipwhoisapp", "ipapiis", "ipinfo",
                     "scamalytics", "proxycheck", "spamhaus", "shodan_idb",
                     "ptr", "iplocate", "ipquery", "ipapico", "twoip", "otx",
                     "rdap", "hackertarget", "x4bvpn", "countryis",
-                    # 5-1：v6 因子行消费二者（IPsum／blocklist.de 黑名单列），
-                    # 且二者均已注册可用、不在上方排除清单内，先前遗漏致
-                    # v6 sources 恒缺、因子恒为 None。
-                    "ipsum", "blocklistde")
+                    # 5-1：v6 因子行消费 blocklist.de 黑名单列，且其已
+                    # 注册可用、不在上方排除清单内，先前遗漏致 v6
+                    # sources 恒缺、因子恒为 None。
+                    # fix446 N-4：IPsum 已移出——其名单无 IPv6 记录，
+                    # 查 v6 恒未命中会伪造完整度并稀释因子行（与上方
+                    # 排除原则一致）；IPsum.check 另有地址族 N/A 守卫。
+                    # blocklist.de 数据集含 IPv6 地址（pfSense/ipv64
+                    # 二手源，2026-12-06 核），但 api.php 对 v6 的
+                    # 逐址匹配 [无法核实]（无已知已列 v6 样本可对照），
+                    # 故保留不删，待实测样本再定。
+                    "blocklistde")
 
 
 def run_passive6(ip, json_mode=False):
@@ -9155,9 +9388,17 @@ def run_passive6(ip, json_mode=False):
         except Exception:
             pass
 
-    total = len(avail)
-    ok_count = sum(1 for p in avail if sources.get(p.key, {}).get("ok"))
-    failed = [p.name for p in avail if not sources.get(p.key, {}).get("ok")]
+    # fix446 N-4 适用性口径（v6 同 v4）：N/A 源移出完整度分子分母，
+    # 不列入 failed。
+    _na6 = {p.key for p in avail
+            if isinstance(sources.get(p.key), dict)
+            and sources[p.key].get("na")}
+    _denom6 = [p for p in avail if p.key not in _na6]
+    total = len(_denom6)
+    ok_count = sum(1 for p in _denom6 if sources.get(p.key, {}).get("ok"))
+    failed = [p.name for p in avail
+              if p.key not in _na6
+              and not sources.get(p.key, {}).get("ok")]
     # 04-01（v6）：同 run_passive，限流失败名单供展示层标注与 JSON 消费。
     rate_limited = [p.name for p in avail
                     if not sources.get(p.key, {}).get("ok")
@@ -9182,6 +9423,13 @@ def run_passive6(ip, json_mode=False):
     f_pts, f_ev = score_fraud(sources)
     r_pts, r_ev = score_reputation(sources)
     p_pts, p_ev = score_platform(sources)
+    # fix446 N-5: calibrate deficient v6 dims to v4 ceilings (see
+    # _calibrate_v6_dims); evidence strings record the scaling.
+    if t_pts > 0:
+        t_ev.append("IPv6 calibration: threat x5/3 (ceiling 60->100)")
+    if r_pts > 0:
+        r_ev.append("IPv6 calibration: reputation x2 (ceiling 15->30)")
+    t_pts, r_pts = _calibrate_v6_dims(t_pts, r_pts)
     combined6 = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
 
     # 与 run_passive 同口径：核心源权重 + 置信度 + 综合 verdict；
@@ -9409,7 +9657,7 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                 _ptxt = T("none")
             print(f"  {_pad('Shodan', _lw)}{_ptxt}")
 
-        # [4] 欺诈与维度评分 (与 v4 同公式; 仅计入支持 IPv6 的数据源, 前缀级估计)
+        # [4] 欺诈与维度评分 (与 v4 同权重同阈值; 威胁/声誉按 N-5 校准, 前缀级估计)
         _section(T("sec_fraud"))
         _scs6 = res.get("scores") or {}
         # fix440g G-021（v6）：行显示、算术与脚注判断共用同一个已归一化的
@@ -9479,14 +9727,17 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
 
 
 def get_egress_ip(budget=None):
-    """出口 IPv4（多源轮询）。budget 为总预算秒数时，每源超时取 min(6, 剩余)，
-    预算耗尽即停（横幅等调用方传入剩余时间）；None 则沿用每源 6 秒。
-    F19：budget=None 时打开/读阶段亦各以每源 6 秒 join 为限，不得无限等。
+    """出口 IPv4（多源轮询）。budget 为总预算秒数：每源超时取
+    min(6, 剩余)，预算耗尽即停（横幅等调用方传入剩余时间）；None
+    取默认总预算 30 秒（5 源 × 每源 6 秒，fix446 N-26 同型收口：
+    与 get_egress_ip6 三源总预算同口径，无总预算时打开/读阶段的
+    额外 join 可令最坏耗时越过 5×6 秒）。F19：打开/读阶段亦各以
+    每源截止 join 为限，不得无限等。
     打开阶段亦受总预算约束：urlopen 的 timeout 不覆盖 DNS 解析（标准库
     getaddrinfo 无超时参数），故打开经 _open_bounded 在线程内做、按剩余
     预算 join，超时即弃该源（6-1 打开阶段残留；迟到响应由打开线程自行
     关闭，不泄漏响应）。"""
-    _dl = time.monotonic() + budget if budget is not None else None
+    _dl = time.monotonic() + (30 if budget is None else budget)
     sources = [
         "https://api4.ipify.org?format=json",
         "https://4.ipw.cn/api/ip/myip?json",
@@ -9495,13 +9746,10 @@ def get_egress_ip(budget=None):
         "https://ipinfo.io/json",
     ]
     for url in sources:
-        if _dl is not None:
-            _rem = _dl - time.monotonic()
-            if _rem <= 0:
-                break
-            _to = min(6, _rem)
-        else:
-            _to = 6
+        _rem = _dl - time.monotonic()
+        if _rem <= 0:
+            break
+        _to = min(6, _rem)
         # B-9-1: 按 docstring, 每源各取 min(6, 剩余) 的绝对截止；打开与读
         # 阶段皆受每源截止约束, 不得用总 deadline 令首源吃光整预算。
         _src_dl = time.monotonic() + _to
@@ -9514,13 +9762,14 @@ def get_egress_ip(budget=None):
             # 超时返 None；迟到响应由打开线程自行关闭，不泄漏。
             try:
                 _resp = _open_bounded(
-                    lambda req=req, _to=_to: urllib.request.urlopen(req, timeout=_to),
+                    lambda req=req, _to=_to: _get_opener_follow().open(req, timeout=_to),
                     _src_dl)
             except Exception:
                 continue
             if _resp is None:
                 continue
-            with _resp as r:
+            _guard = _RespCloseGuard(_resp)
+            with _guard as r:
                 # 读阶段亦受总预算约束：直接 read() 的耗时不扣打开耗时，
                 # 故读线程按剩余预算 join，超时即弃该源（与 _open_bounded 同法）。
                 _rbox = {}
@@ -9546,7 +9795,12 @@ def get_egress_ip(budget=None):
                     # F20：先 shutdown 唤醒读线程再退 with 调 close()，
                     # 否则 close() 会等读线程占住的缓冲锁而超窗滞留。
                     _resp_shutdown(r)
-                    _rt.join(2)
+                    # fix446 N-26：唤醒后 join 亦不得越过总预算
+                    # （末源时固定 2 秒会令总耗时破限）。
+                    _rt.join(max(0.0, min(2, _dl - time.monotonic())))
+                    # fix446 Leg F E1：读线程仍存活时同步 close
+                    # 会等其缓冲锁越过总预算，改守护线程异步关闭。
+                    _guard.async_close = _rt.is_alive()
                     continue  # 读已超总预算：弃该源（循环头因预算耗尽而 break）
                 if "err" in _rbox:
                     continue
@@ -9557,7 +9811,7 @@ def get_egress_ip(budget=None):
                 else:
                     ip = raw.splitlines()[0].strip() if raw else ""
                 if ip and validate_ip(ip):
-                    if _dl is not None and time.monotonic() >= _dl:
+                    if time.monotonic() >= _dl:
                         continue  # 总预算已耗尽：丢弃迟到结果
                     return str(ip)
         except Exception:
@@ -9568,26 +9822,109 @@ def get_egress_ip(budget=None):
 def _decode_chunked(body):
     """严格解析 chunked 传输体：剥离块扩展、校验块后 CRLF、必须有终止零块。
     尺寸须为纯十六进制（空/符号/0x 前缀一律拒）；终止零块后须有 trailer 空行。
-    任一不合规返回 None（调用方按失败处理，不用部分体冒充完整体）。"""
-    out = b""
-    rest = body
+    任一不合规返回 None（调用方按失败处理，不用部分体冒充完整体）。
+    fix446 N-10：游标索引 + parts join 的 O(N) 实现（旧版每块切片拷贝
+    剩余缓冲为 O(N^2)）；合法/畸形输入判定与旧版逐例一致。"""
+    parts = []
+    pos = 0
+    end = len(body)
     while True:
-        ln, sep, rest = rest.partition(b"\r\n")
-        if not sep:
+        idx = body.find(b"\r\n", pos)
+        if idx < 0:
             return None
-        token = ln.split(b";", 1)[0].strip()
+        token = body[pos:idx].split(b";", 1)[0].strip()
         if not re.fullmatch(rb"[0-9a-fA-F]+", token):
             return None
         sz = int(token, 16)
+        pos = idx + 2
         if sz == 0:
             # trailer 头可有可无，但须以空行终结，且空行后无残余
-            if re.fullmatch(rb"(?:[^\r\n]*\r\n)*\r\n", rest):
-                return out
+            while True:
+                idx = body.find(b"\r\n", pos)
+                if idx < 0:
+                    return None
+                line = body[pos:idx]
+                if not line:
+                    return b"".join(parts) if idx + 2 == end else None
+                if b"\r" in line or b"\n" in line:
+                    return None
+                pos = idx + 2
+        if end - pos < sz + 2 or body[pos + sz:pos + sz + 2] != b"\r\n":
             return None
-        if len(rest) < sz + 2 or rest[sz:sz + 2] != b"\r\n":
-            return None
-        out += rest[:sz]
-        rest = rest[sz + 2:]
+        parts.append(body[pos:pos + sz])
+        pos += sz + 2
+
+
+class _ChunkedScanner:
+    """chunked 增量完整性扫描器（fix446 N-10）：逐片 feed 新到达字节，
+    游标只向前推进、每字节至多检视一次，总成本 O(N)——替代增量读
+    循环里每 recv 对全部缓冲重跑 _decode_chunked 的 O(N^2)~O(N^3)。
+    feed 返回 True（终止零块 + trailer 空行收齐且无残余）、False
+    （已到达字节确定畸形：坏块长/块后非 CRLF/trailer 坏行/终止后
+    残余，后续字节不可能修复，调用方 fail-closed 早退）或 None
+    （尚不完整，继续读）。判定口径与 _decode_chunked 一致；正文
+    本体仍由调用方保留，收齐后一次 _decode_chunked 取体。"""
+
+    def __init__(self):
+        self._buf = bytearray()
+        self._pos = 0        # 未消费起点
+        self._scan = 0       # CRLF 搜索续扫点（长行逐片到达不重扫）
+        self._mode = "size"  # size | data | trailer
+        self._left = 0       # data 模式尚缺字节（含块后 CRLF）
+        self._result = None
+
+    def feed(self, data):
+        if self._result is not None:
+            return self._result
+        if data:
+            self._buf += data
+        while True:
+            if self._mode == "data":
+                if len(self._buf) - self._pos < self._left:
+                    return None
+                _tail = self._pos + self._left
+                if bytes(self._buf[_tail - 2:_tail]) != b"\r\n":
+                    self._result = False
+                    return False
+                self._pos = _tail
+                self._scan = self._pos
+                self._mode = "size"
+                continue
+            idx = self._buf.find(b"\r\n", max(self._pos, self._scan))
+            if idx < 0:
+                # 续扫点退一字节：CRLF 可能跨片（\r 已到、\n 未到）
+                self._scan = max(self._pos, len(self._buf) - 1)
+                self._compact()
+                return None
+            line = bytes(self._buf[self._pos:idx])
+            self._pos = idx + 2
+            self._scan = self._pos
+            if self._mode == "trailer":
+                if not line:
+                    self._result = self._pos == len(self._buf)
+                    return self._result
+                if b"\r" in line or b"\n" in line:
+                    self._result = False
+                    return False
+                continue
+            token = line.split(b";", 1)[0].strip()
+            if not re.fullmatch(rb"[0-9a-fA-F]+", token):
+                self._result = False
+                return False
+            sz = int(token, 16)
+            if sz == 0:
+                self._mode = "trailer"
+            else:
+                self._mode = "data"
+                self._left = sz + 2
+            self._compact()
+
+    def _compact(self):
+        # 已消费前缀定期丢弃，缓冲不随总长膨胀（摊销 O(N)）
+        if self._pos >= 65536:
+            del self._buf[:self._pos]
+            self._scan = max(0, self._scan - self._pos)
+            self._pos = 0
 
 
 def _http_status_ok(head):
@@ -9652,31 +9989,77 @@ def _split_final_head(raw):
         return _head, _body
 
 
-def _https_get_pinned6(host, path, timeout=6):
+def _https_get_pinned6(host, path, timeout=6, deadline=None):
     """显式 AF_INET6 解析 + 钉栈 HTTPS GET (SNI=host), 返回响应体文本或 None。
     某些解析环境 (如 AWS VPC resolver + glibc) 对纯 AAAA 域名在 AF_UNSPEC
-    查询时返回 EAI_NODATA, urllib 直连必败; 显式 v6 解析 (curl -6 的做法) 可通。"""
+    查询时返回 EAI_NODATA, urllib 直连必败; 显式 v6 解析 (curl -6 的做法) 可通。
+    fix446 N-26：单一 deadline 贯穿解析/各地址尝试/连接/TLS/发送/读取
+    全阶段——deadline 由拥有预算的上层创建（横幅总截止、get_egress_ip6
+    每源截止），timeout 为本调用自身上限，有效截止取两者较早者；每阶段
+    只分剩余预算、不得重置（旧版每地址每阶段各获完整 timeout，黑洞型
+    按地址数倍增、慢相位可达约 9 倍，横幅 15 秒预算被破限）。解析结果
+    逐个经 _is_public_unicast 校验（与 N-1 同口径：NAT64/mapped 解包
+    内嵌复检，内嵌环回/元数据/私网拒、内嵌公网放行），非全球单播
+    地址永不连接。"""
+    _now = time.monotonic()
+    _dl = _now + (6 if timeout is None else timeout)
+    if deadline is not None:
+        _dl = min(_dl, deadline)
+    _rem = _dl - time.monotonic()
+    if _rem <= 0:
+        return None
     try:
-        infos = _getaddrinfo_timed(host, 443, family=socket.AF_INET6, timeout=timeout)
+        infos = _getaddrinfo_timed(host, 443, family=socket.AF_INET6,
+                                   timeout=_rem)
     except Exception:
         return None
+    _seen = set()
     for info in infos:
+        if _dl - time.monotonic() <= 0:
+            break
         ip6 = info[4][0]
+        if ip6 in _seen:
+            continue
+        _seen.add(ip6)
+        try:
+            _ip6 = ipaddress.ip_address(ip6)
+        except ValueError:
+            continue
+        if not isinstance(_ip6, ipaddress.IPv6Address) \
+                or getattr(_ip6, "scope_id", None) is not None \
+                or not _is_public_unicast(_ip6):
+            continue
         sk = None
         ss = None
         try:
             ctx = ssl.create_default_context()
-            sk = socket.create_connection((ip6, 443), timeout=timeout)
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                break
+            sk = socket.create_connection((ip6, 443), timeout=_rem)
+            # TLS 握手前重算剩余：wrap_socket 沿用 socket 超时，
+            # 不重置会让握手再获连接阶段的完整预算。
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("pinned6 deadline before TLS")
+            sk.settimeout(_rem)
             ss = ctx.wrap_socket(sk, server_hostname=host)
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("pinned6 deadline before send")
+            ss.settimeout(_rem)
             ss.sendall((
                 f"GET {path} HTTP/1.1\r\nHost: {host}\r\n"
                 f"User-Agent: {UA_BROWSER}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
             ).encode())
             raw = b""
             eof = False
-            dl = time.monotonic() + timeout
+            _p6_head = None
+            _p6_head_end = 0
+            _p6_scanner = None
+            _p6_fed = 0
             while len(raw) < 16384:
-                _rem = dl - time.monotonic()
+                _rem = _dl - time.monotonic()
                 if _rem <= 0:
                     raise TimeoutError("pinned6 receive deadline")
                 ss.settimeout(_rem)
@@ -9689,19 +10072,28 @@ def _https_get_pinned6(host, path, timeout=6):
                 # Content-Length 到量即完；chunked 收到完整终止零块+trailer
                 # 即完；仅关闭定界才等 EOF。未收齐继续读（chunked 解码失败
                 # 可能是体未收全，须与非法体区分：EOF/截止时后随校验拒收）。
-                _head, _body = _split_final_head(raw)
-                if _head is None:
-                    continue  # 尚无完整最终头（含仅有 1xx 临时头）：继续读
-                if not _http_status_ok(_head):
+                # fix446 N-10：最终头只解析一次并缓存；chunked 完整性
+                # 经 _ChunkedScanner 增量判定（只喂新字节），不再每
+                # recv 对全部缓冲重跑 _decode_chunked。
+                if _p6_head is None:
+                    _p6_head, _body = _split_final_head(raw)
+                    if _p6_head is None:
+                        continue  # 尚无完整最终头（含仅有 1xx）：继续读
+                    _p6_head_end = len(raw) - len(_body)
+                if not _http_status_ok(_p6_head):
                     break  # 非 200：停读，后随校验进下一地址
-                if _http_te_chunked(_head):
-                    if _decode_chunked(_body) is not None:
-                        break
+                if _http_te_chunked(_p6_head):
+                    if _p6_scanner is None:
+                        _p6_scanner = _ChunkedScanner()
+                    _new = raw[_p6_head_end + _p6_fed:]
+                    _p6_fed += len(_new)
+                    if _p6_scanner.feed(_new) is not None:
+                        break  # 收齐或确定畸形：后随校验定夺
                 else:
-                    _cl = _http_content_length(_head)
+                    _cl = _http_content_length(_p6_head)
                     if _cl is False:
                         break  # 非法 CL：停读，后随校验拒收
-                    if _cl is not None and len(_body) >= _cl:
+                    if _cl is not None and len(raw) - _p6_head_end >= _cl:
                         break
                     # _cl 为 None：关闭定界，继续等 EOF
             head, body = _split_final_head(raw)
@@ -9722,8 +10114,8 @@ def _https_get_pinned6(host, path, timeout=6):
                     continue  # 关闭定界且未见 EOF 即超限：前缀不完整，不得当成功
                 if cl is not None:
                     body = body[:cl]
-            if time.monotonic() > dl:
-                continue  # 限额退出路径亦须复核 dl：迟到数据不得当成功
+            if time.monotonic() >= _dl:
+                continue  # 限额退出路径亦须复核截止：迟到数据不得当成功
             return body.decode("utf-8", errors="replace")
         except Exception:
             continue
@@ -9737,22 +10129,34 @@ def _https_get_pinned6(host, path, timeout=6):
     return None
 
 
-def get_egress_ip6():
+def get_egress_ip6(budget=None):
+    """出口 IPv6（三源轮询）。fix446 N-26：总预算 deadline 贯穿三源
+    （budget 秒，None 取默认 18 秒 = 3 源 × 每源 6 秒；旧版三源串行
+    无总预算、每源打开 6 秒 + pinned6 备用路再倍增，最坏 54–72 秒）。
+    每源截止取 min(总截止, 现在+6 秒)，打开/读/pinned6 备用路共享
+    同一每源截止——备用路只分每源剩余预算（快失败时近乎完整 6 秒，
+    打开耗尽每源预算时不再另起一轮）；总预算先到即停，迟到结果
+    丢弃，fail-closed 返 None。口径与 get_egress_ip（v4）一致。"""
+    _dl = time.monotonic() + (18 if budget is None else budget)
     sources = [
         ("api6.ipify.org", "/?format=json"),
         ("ipv6.icanhazip.com", "/"),
         ("6.ipw.cn", "/api/ip/myip?json"),
     ]
     for host, path in sources:
+        _rem = _dl - time.monotonic()
+        if _rem <= 0:
+            break
         raw = None
+        # 每源截止在此创建、贯穿打开/读/备用路（上层拥有预算）。
+        _dl6 = min(_dl, time.monotonic() + 6)
         try:
             req = urllib.request.Request(f"https://{host}{path}",
                                          headers={"User-Agent": UA_BROWSER})
             # F19：首选路径亦走绝对截止打开（urlopen 超时不覆 DNS 解析），
             # 读阶段用剩余预算；超时/失败均进 _https_get_pinned6 备用路径。
-            _dl6 = time.monotonic() + 6
             _r6 = _open_bounded(
-                lambda _req=req, _dl=_dl6: urllib.request.urlopen(
+                lambda _req=req, _dl=_dl6: _get_opener_follow().open(
                     _req, timeout=max(0.1, _dl - time.monotonic())), _dl6)
             if _r6 is None:
                 raise TimeoutError("egress6 open deadline exceeded")
@@ -9768,9 +10172,13 @@ def get_egress_ip6():
                     _resp_shutdown(r)
                 raw = _b6.decode("utf-8", errors="replace")
         except Exception:
-            raw = _https_get_pinned6(host, path)
+            raw = _https_get_pinned6(host, path, timeout=6,
+                                     deadline=_dl6) \
+                if _dl6 - time.monotonic() > 0 else None
         if not raw:
             continue
+        if time.monotonic() >= _dl:
+            break  # 总预算已耗尽：丢弃迟到结果，不再拖尾
         raw = raw.strip()
         try:
             if raw.startswith("{"):
@@ -9792,6 +10200,40 @@ def get_egress_ip6():
     return None
 
 
+def _is_public_unicast(ip):
+    """地址是否为全球单播（fix446 N-1）：is_global 之外再拒组播与
+    site-local（fec0::/10）——两者 is_global 均为 True。IPv4-mapped
+    与 NAT64（64:ff9b::/96）解包内嵌 IPv4 复检：内嵌环回/元数据/
+    组播/私网一律拒，内嵌公网放行（不整表复用 parse_any_ip，避免
+    连带拒 NAT64 内嵌公网；mapped 钉住形态由调用方保留原样，地址
+    族不变）。其余 IPv6 另拒 is_reserved（如 5f00::/16）；IPv4 另
+    拒 is_reserved 与基准/特殊段 198.18.0.0/15、192.0.0.0/24 非
+    .9/.10（旧版标准库 is_global 误判的加固，与 parse_any_ip 同
+    口径；本机新版 is_global 本已拒收）。"""
+    if ip.is_multicast or getattr(ip, "is_site_local", False):
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        _mapped = ip.ipv4_mapped
+        if _mapped is not None:
+            return _is_public_unicast(_mapped)
+        if ip in ipaddress.ip_network("64:ff9b::/96"):
+            return _is_public_unicast(
+                ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        # fix446 加固：过渡/翻译前缀显式拒收，不依赖各版本标准库
+        # is_global 口径（3.8 与新版对这些段判定不一）——本地 NAT64
+        # 64:ff9b:1::/48、6to4 2002::/16、Teredo 2001::/32、IPv4
+        # 翻译 ::ffff:0:0/96 内嵌地址均非可直连全球单播，fail-closed。
+        for _net in ("64:ff9b:1::/48", "2002::/16", "2001::/32",
+                     "::ffff:0:0/96"):
+            if ip in ipaddress.ip_network(_net):
+                return False
+        return ip.is_global and not ip.is_reserved
+    return (ip.is_global and not ip.is_reserved
+            and ip not in ipaddress.ip_network("198.18.0.0/15")
+            and not (ip in ipaddress.ip_network("192.0.0.0/24")
+                     and str(ip) not in ("192.0.0.9", "192.0.0.10")))
+
+
 def _resolve_public_ips(host):
     """重定向目标主机名解析一次、校验全部地址为全球单播（R3-M-05）：
     字面量 IP 须为全球单播；主机名须解析且全部解析地址为全球单播；
@@ -9799,10 +10241,11 @@ def _resolve_public_ips(host):
     与内网/环回/链路本地均非全球单播，一律拒收。
     B-09a-1：返回经校验的地址列表，供调用方把连接钉在同一次解析
     结果上（校验与连接不得各解析一次，否则 DNS 重绑定可取到环回）。
-    失败返 None。"""
+    fix446 N-1：校验改走 _is_public_unicast（组播/site-local/NAT64
+    内嵌/mapped 内嵌复检），字面量与 DNS 答案同口径。失败返 None。"""
     try:
         _lit = ipaddress.ip_address(host)
-        return [str(_lit)] if _lit.is_global else None
+        return [str(_lit)] if _is_public_unicast(_lit) else None
     except ValueError:
         pass
     try:
@@ -9820,7 +10263,7 @@ def _resolve_public_ips(host):
             _ip = ipaddress.ip_address(_info[4][0])
         except ValueError:
             return None
-        if not _ip.is_global:
+        if not _is_public_unicast(_ip):
             return None
         _ips.append(str(_ip))
     return _ips if _ips else None
@@ -9983,7 +10426,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
                 _blocked = "redirect target host not public: %s" % (_parts.hostname or _target)
         if _blocked is not None:
             raise urllib.error.HTTPError(req.full_url, code, _blocked, headers, fp)
-        _new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        _new_req = super().redirect_request(req, fp, code, msg, headers,
+                                            _target)
         if _new_req is not None:
             if _ips:
                 # G2：钉住全量校验地址（不只首个），连接层按需按族筛选+
@@ -10052,6 +10496,12 @@ def _get_opener_noredir():
 
 # http_get 路径专用 opener：环境代理语义不变（ProxyHandler() 读环境），
 # 重定向走 _SafeRedirectHandler（不用 urllib.request.urlopen 的默认 opener）。
+# fix446 N-1 环境代理收口：出口 IP 测量（get_egress_ip/6）、横幅地理
+# （_urlopen_bounded）、ASN 查询（_ip_asn_org）、Geo 下载、直连测速均为
+# 直连语义，一律走 _get_opener_follow（ProxyHandler({}) 禁环境代理）——
+# 环境代理会把出口归属污染成代理出口。仅 http_get 类「查目标 IP」请求
+# （数据源/Nominatim/查更新）保留环境代理：答案与路由无关，环境代理是
+# 用户声明的上网路径，禁用会断掉代理环境下的数据源访问。
 def _get_opener_safe():
     global _opener_safe
     if _opener_safe is None:
@@ -10074,11 +10524,22 @@ CHALLENGE_MARKERS = _STRONG_CHALLENGE_MARKERS + _WEAK_CHALLENGE_MARKERS
 
 
 def _lower_headers(h):
-    """响应头 -> 小写键 dict（缺失/异常时返 {}）。"""
+    """响应头 -> 小写键 dict（缺失/异常时返 {}）。
+    fix446 N-2：重复头多值保留（逗号并列合并，不再后值覆盖）——
+    cf-mitigated: challenge 后跟 none 不得洗掉挑战信号，重复
+    Content-Encoding 令牌全量进入解码判定（br+identity 不得折叠
+    成 identity 把压缩体当明文）。唯一调用方 _active_get 的
+    hdrs 消费方（_headers_is_challenge 令牌判定、Content-Encoding
+    逗号拆分、_decode_body charset 正则）均按并列形态工作。"""
     if not h:
         return {}
     try:
-        return {str(k).lower(): v for k, v in h.items()}
+        _out = {}
+        for k, v in h.items():
+            _k = str(k).lower()
+            _v = v if isinstance(v, str) else str(v)
+            _out[_k] = _out[_k] + ", " + _v if _k in _out else _v
+        return _out
     except Exception:
         return {}
 
@@ -10092,8 +10553,15 @@ def _headers_is_challenge(headers):
     except Exception:
         return False
     for k, v in items:
-        if str(k).lower() == "cf-mitigated" and str(v).strip().lower() == "challenge":
-            return True
+        if str(k).lower() != "cf-mitigated":
+            continue
+        # fix446 N-2：多值（重复头合并/列表）任一令牌为 challenge
+        # 即判挑战，顺序不得决定结论。
+        _vals = v if isinstance(v, (list, tuple)) else [v]
+        for _one in _vals:
+            if any(_tok.strip().lower() == "challenge"
+                   for _tok in str(_one).split(",")):
+                return True
     return False
 
 
@@ -10497,6 +10965,19 @@ def _active_get(url, timeout=10, headers=None, follow_redirects=True):
         except Exception:
             _loc = ""
     _hdrs = _lower_headers(getattr(r, "headers", None))
+    # fix446 N-2：复用 fix445 头校验——CL 非法/重复（含等值重复）/
+    # 复合 TE 含 chunked 字样未实际解帧/裸 CR 吞头/丢头缺陷一律
+    # _declared=False，完整性 fail-closed（正文采样仍保留供挑战
+    # 标记判定）；合法 CL 声明长供完整性核对，chunked/关闭定界
+    # 为 None。实际 chunked 解帧改走 _StrictChunkedReader（截断
+    # 分块裸 0 等半行判失败），无原始 fp 的假对象回退 r.read。
+    _declared = _declared_body_length(r)
+    _head_bad = _declared is False
+    _reader = r
+    if _chunked_framed(r):
+        _raw_fp = _chunked_raw_fp(r)
+        if _raw_fp is not None:
+            _reader = _StrictChunkedReader(_raw_fp)
     # H-01：服务端声明 gzip 即流式解压（16+MAX_WBITS 识别 gzip 头），解压后
     # 采样上限 _STREAM_CAP，压缩输入另设 _STREAM_COMP_CAP 防空块旋转与
     # 压缩炸弹。CL 是传输（压缩后）长度，须按压缩字节核对，而非解压后长度。
@@ -10642,7 +11123,7 @@ def _active_get(url, timeout=10, headers=None, follow_redirects=True):
                 # URL 锁区证据独立于正文，不得因读体失败清掉。
                 return None, "read deadline exceeded", _loc, False, _hdrs
             try:
-                _chunk = _read_timed(r, _STREAM_CHUNK, _remain)
+                _chunk = _read_timed(_reader, _STREAM_CHUNK, _remain)
             except http.client.IncompleteRead as e:
                 _push(e.partial or b"")
                 _st["trunc"] = True
@@ -10687,26 +11168,31 @@ def _active_get(url, timeout=10, headers=None, follow_redirects=True):
             except Exception:
                 _st["trunc"] = True
         _raw = b"".join(_st["out"])
-        if _st["trunc"]:
+        if _st["trunc"] or _head_bad:
             _complete = False
         elif _hit_cap or _st["n"] >= _STREAM_CAP:
-            # 干净读满本地采样上限，不是失败；但 Content-Length 非法时
-            # 仍不完整——采样上限不得绕过 CL 合法性检查（fix440 r4-13）。
-            _complete = _content_length_valid(getattr(r, "headers", None))
+            # 干净读满本地采样上限，不是失败；头缺陷已由 _head_bad
+            # 在先判不完整——采样上限不得绕过头合法性检查
+            # （fix440 r4-13 / fix446 N-2）。
+            _complete = True
         elif _gz["obj"] is not None:
-            # 压缩分支：末成员须完整结束、无残留未喂字节，且按压缩传输
-            # 字节数核对 CL（H-02：gzip 分支此前完全不核 CL）。
+            # 压缩分支：末成员须完整结束、无残留未喂字节，且按压缩
+            # 传输字节数核对声明长（H-02；fix446 N-2 改用
+            # _declared_body_length 的声明值，chunked/关闭定界为
+            # None 不核对、由严格解帧/EOF 保证）。
             _complete = (bool(_gz["member_eof"])
                          and not _gz["obj"].unused_data
-                         and _resp_complete(b"", getattr(r, "headers", None),
-                                            cap=_STREAM_COMP_CAP,
-                                            total_len=_comp_read))
+                         and (_declared is None
+                              or _comp_read >= min(_declared,
+                                                   _STREAM_COMP_CAP)))
         else:
             # H-02：deflate 解压器从未创建 = 首字节不完整（未满 2 字节
-            # 即 EOF），无从确认正文完整，不得判 complete；明文分支沿
-            # 用旧语义（干净 EOF 或达 cap 即完整）。
+            # 即 EOF），无从确认正文完整，不得判 complete；明文分支
+            # 声明长在场须读满 min(声明, 采样上限)，关闭定界/
+            # chunked 干净 EOF 即完整（fix446 N-2）。
             _complete = (False if _gz["kind"] == "deflate"
-                         else _resp_complete(_raw, getattr(r, "headers", None)))
+                         else (_declared is None
+                               or len(_raw) >= min(_declared, _STREAM_CAP)))
         return _status, _decode_body(_raw, _hdrs), _loc, _complete, _hdrs
     finally:
         _resp_shutdown(r)
@@ -10803,7 +11289,7 @@ def get_unlock_type(domain, local_ip=None):
     else:
         # OPT-02 并发：两路公共查询无共享状态（_dns_query_udp 每次新建
         # socket），并行发，最坏 7.5 秒 -> 2.5 秒。
-        with ThreadPoolExecutor(max_workers=2) as _ex:
+        with _DaemonThreadPoolExecutor(max_workers=2) as _ex:
             _f1 = _ex.submit(_dns_query_udp, domain, qtype=qtype, server=_pub[0], timeout=2.5, return_cnames=True)
             _f2 = _ex.submit(_dns_query_udp, domain, qtype=qtype, server=_pub[1], timeout=2.5, return_cnames=True)
             pub_ips_1, pub_cnames_1 = _f1.result()
@@ -11979,7 +12465,7 @@ def check_mail_port25(family=socket.AF_UNSPEC):
         ("gmail-smtp-in.l.google.com", 25),
         ("mx1.qq.com", 25),
     ]
-    _ex = ThreadPoolExecutor(max_workers=2)
+    _ex = _DaemonThreadPoolExecutor(max_workers=2)
     try:
         _futs = [_ex.submit(_mail_port25_one, host, port, family)
                  for host, port in targets]
@@ -11988,8 +12474,9 @@ def check_mail_port25(family=socket.AF_UNSPEC):
                 return True
         return False
     finally:
-        # 早返时不等另一路（其 4s 超时仍在后台跑完，不阻塞调用方）。
-        _ex.shutdown(wait=False)
+        # 早返时不等另一路（运行中的 4s 超时在 daemon 线程跑完即弃，
+        # 排队未启动者取消，不阻塞调用方与进程退出）。
+        _ex.shutdown(wait=False, cancel_futures=True)
 
 
 # G4：check_mx_port25 全量遍历的单调总截止（秒）。见函数内注释。
@@ -12205,7 +12692,7 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             def _do_open(req=req, _to=_to):
                 if opener:
                     return opener.open(req, timeout=_to)
-                return urllib.request.urlopen(req, timeout=_to)
+                return _get_opener_follow().open(req, timeout=_to)
             _r = _open_bounded(_do_open, stop)
             if _r is None:
                 break  # 打开阶段已触及窗口截止，放弃本轮
@@ -12309,12 +12796,13 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
     read_total = [0]  # G-R5-13：实际读走的字节（含跨窗丢弃块），作预算扣减与 nbytes
     t0 = time.monotonic()
     stop = t0 + duration
-    ex = ThreadPoolExecutor(max_workers=streams)
+    ex = _DaemonThreadPoolExecutor(max_workers=streams)
     try:
         # 直连恒用显式禁代理 opener：family=0 不再走默认 opener（读环境代理变量），
         # 与地址族选择脱钩；family 非 0 时 _pinned_opener 内亦已禁代理。
-        _op = _pinned_opener(family) if family else urllib.request.build_opener(
-            urllib.request.ProxyHandler({}))
+        # fix446 N-1：family==0 直连路亦走安全重定向（_get_opener_follow
+        # 同为 ProxyHandler({}) 直连 + pin 连接，语义不变）。
+        _op = _pinned_opener(family) if family else _get_opener_follow()
         futs = [ex.submit(_dl_direct_worker, url, stop, counter, lock, _op, registry,
                       cap_box, settled, cap_bytes, read_total)
                 for _ in range(streams)]
@@ -12336,7 +12824,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
                 _r.close()
             except Exception:
                 pass
-        ex.shutdown(wait=False)
+        ex.shutdown(wait=False, cancel_futures=True)
     # 窗口内速率：超时后滞留不计入时长（单流停滞不压低速率）；
     # CONF-15.1：已触顶时以首次触顶时间为有效终点，不按完整窗口摊薄。
     if cap_box[0] is not None:
@@ -12381,7 +12869,7 @@ def regional_speed_test(duration=5, on_result=None, family=0):
             # 单点探针异常按死节点计, 不让一路失败拖垮整表
             return {"ok": False, "sent": 3, "ok_count": 0, "loss_pct": 100.0}
 
-    with ThreadPoolExecutor(max_workers=14) as _ex:
+    with _DaemonThreadPoolExecutor(max_workers=14) as _ex:
         _tps = list(_ex.map(_probe, _targets))
     _spent = 0  # fix441 E-12：本段累计已下载字节
     for (name, host, _url), tp in zip(_targets, _tps):
@@ -12817,7 +13305,7 @@ def test_dns_servers(timeout=3):
         return {"name": name, "ip": ip, "proto": "DoT853", "ok": False, "rtt_ms": None}
 
     res = {"plain": [], "doh": [], "dot": []}
-    with ThreadPoolExecutor(max_workers=24) as ex:
+    with _DaemonThreadPoolExecutor(max_workers=24) as ex:
         plain_futs = [
             [ex.submit(_tp, name, ip) for ip in ips]
             for name, ips in DNS_SERVERS_PLAIN
@@ -12995,6 +13483,8 @@ def test_dns_servers6(timeout=3):
             head = None
             head_end = 0
             body = b""
+            _scanner = None
+            _fed = 0
             complete = False
             closed = False
             raw = b""
@@ -13031,23 +13521,35 @@ def test_dns_servers6(timeout=3):
                     head_end = _sep + 4
                 if head is None:
                     continue
-                body = raw[head_end:]
                 if _http_te_chunked(head):
-                    if _decode_chunked(body) is not None:
+                    # fix446 N-10：增量扫描只喂新字节（游标推进），
+                    # 不再每 recv 全缓冲重扫 _decode_chunked；确定
+                    # 畸形即 fail-closed 早退，收齐后一次解码取体。
+                    if _scanner is None:
+                        _scanner = _ChunkedScanner()
+                    _new = raw[head_end + _fed:]
+                    _fed += len(_new)
+                    _scan = _scanner.feed(_new)
+                    if _scan is False:
+                        return {"name": f"{name}-DoH", "ip": ip, "proto": "DoH",
+                                "ok": False, "rtt_ms": None}
+                    if _scan is True:
+                        body = raw[head_end:]
                         complete = True
                 else:
                     cl = _http_content_length(head)
                     if cl is False:
                         return {"name": f"{name}-DoH", "ip": ip, "proto": "DoH",
                                 "ok": False, "rtt_ms": None}
-                    if cl is not None and len(body) >= cl:
-                        body = body[:cl]
+                    if cl is not None and len(raw) - head_end >= cl:
+                        body = raw[head_end:head_end + cl]
                         complete = True
                     # cl is None：关闭定界，须等 EOF（closed 分支处理）
             if closed:
                 if head is None:
                     return {"name": f"{name}-DoH", "ip": ip, "proto": "DoH",
                             "ok": False, "rtt_ms": None}
+                body = raw[head_end:]
                 if _http_te_chunked(head):
                     dec = _decode_chunked(body)
                     if dec is None:
@@ -13087,7 +13589,7 @@ def test_dns_servers6(timeout=3):
                 "ok": False, "rtt_ms": None}
 
     res = {"plain6": [], "doh6": [], "dot6": []}
-    with ThreadPoolExecutor(max_workers=14) as ex:
+    with _DaemonThreadPoolExecutor(max_workers=14) as ex:
         plain_futs = [ex.submit(_tp6, n, ip) for n, ip, _ in DNS_SERVERS_V6]
         doh_futs = [ex.submit(_th6, n, ip, h, p) for n, ip, h, p in DNS_SERVERS_DOH6]
         dot_futs = [ex.submit(_tt6, n, ip, sni) for n, ip, sni in DNS_SERVERS_V6]
@@ -13982,7 +14484,7 @@ def check_dnsbl(ip, max_lists=29, json_mode=False):
                     prog = f"DNSBL [{done[0]}/{len(lists)}]..."
                     print(f"  {_c(C.dim, prog)}", end="\r", flush=True)
 
-    with ThreadPoolExecutor(max_workers=20) as ex:
+    with _DaemonThreadPoolExecutor(max_workers=20) as ex:
         futs = [ex.submit(_check, lst) for lst in lists]
         for fut in as_completed(futs):
             lst, r = fut.result()
@@ -14086,7 +14588,7 @@ def _run_streaming_table_impl(egress, json_mode=False):
             except Exception:
                 return n, (T("failed"), "", None)
 
-        with ThreadPoolExecutor(max_workers=6) as ex:
+        with _DaemonThreadPoolExecutor(max_workers=6) as ex:
             results = list(ex.map(_run_one, tests))
 
         streaming_json[cat_key] = {
@@ -14129,7 +14631,7 @@ def _run_active6(json_mode, egress6):
     # 相开始时提交，DNSBL 相后回收；超时/判定语义与打印顺序均不变
     # （邮件相文本输出仍在下方原位置）。
     mx_domains6 = [("Gmail", "gmail.com"), ("Outlook", "outlook.com"), ("QQ", "qq.com")]
-    _mail_ex6 = ThreadPoolExecutor(max_workers=4)
+    _mail_ex6 = _DaemonThreadPoolExecutor(max_workers=4)
     try:
         f_p25_6 = _mail_ex6.submit(check_mail_port25, family=socket.AF_INET6)
         f_mxs_6 = [_mail_ex6.submit(check_mx_port25, dom, family=socket.AF_INET6) for _, dom in mx_domains6]
@@ -14139,8 +14641,9 @@ def _run_active6(json_mode, egress6):
         p25_6 = f_p25_6.result()
         mx6_results = [f.result() for f in f_mxs_6]
     finally:
-        # 正常路径 .result() 已等齐；异常路径不等未完成任务（后台跑完即弃）。
-        _mail_ex6.shutdown(wait=False)
+        # 正常路径 .result() 已等齐；异常路径不等未完成任务
+        # （排队取消、运行中 daemon 跑完即弃）。
+        _mail_ex6.shutdown(wait=False, cancel_futures=True)
     if not json_mode:
         _section(T("sec_mail"))
         if p25_6:
@@ -14253,15 +14756,16 @@ def run_active(json_mode=False, stack=None):
     egress = None
     egress6 = None
     if stack == "auto":
-        _eg_ex = ThreadPoolExecutor(max_workers=2)
+        _eg_ex = _DaemonThreadPoolExecutor(max_workers=2)
         try:
             _f4 = _eg_ex.submit(get_egress_ip)
             _f6 = _eg_ex.submit(get_egress_ip6)
             egress = _f4.result()
             egress6 = _f6.result()
         finally:
-            # 正常路径 .result() 已等齐；异常路径不等另一路（后台跑完即弃）。
-            _eg_ex.shutdown(wait=False)
+            # 正常路径 .result() 已等齐；异常路径不等另一路
+            # （排队取消、运行中 daemon 跑完即弃）。
+            _eg_ex.shutdown(wait=False, cancel_futures=True)
         if not egress and egress6:
             # 纯 IPv6 主机：无 IPv4 出口时不直接失败，降级走 IPv6 全流程
             return _run_active6(json_mode, egress6)
@@ -14311,7 +14815,7 @@ def run_active(json_mode=False, stack=None):
     # 结果只在原回收点之后使用。
     mx_domains = [("Gmail", "gmail.com"), ("Outlook", "outlook.com"), ("QQ", "qq.com")]
     _mail_family = socket.AF_INET if stack == "4" else socket.AF_UNSPEC
-    _mail_ex = ThreadPoolExecutor(max_workers=4)
+    _mail_ex = _DaemonThreadPoolExecutor(max_workers=4)
     try:
         f_p25 = _mail_ex.submit(check_mail_port25, family=_mail_family)
         f_mxs = [_mail_ex.submit(check_mx_port25, dom, family=_mail_family) for _, dom in mx_domains]
@@ -14326,7 +14830,7 @@ def run_active(json_mode=False, stack=None):
     finally:
         # 正常路径 .result() 已等齐；异常路径不等未完成任务（后台跑完即弃），
         # 避免一次流媒体/DNS/DNSBL 异常被邮件相 12s 预算拖住才抛错。
-        _mail_ex.shutdown(wait=False)
+        _mail_ex.shutdown(wait=False, cancel_futures=True)
 
     st_res = print_speed_section(json_mode=json_mode, family=4, gated=True)
 
@@ -15217,7 +15721,7 @@ def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
     settled = [0]  # 只增不减的已结算字节：触顶判定与速率分子只看它（不含在途预留）
     t0 = time.monotonic()
     stop = t0 + duration
-    ex = ThreadPoolExecutor(max_workers=streams)
+    ex = _DaemonThreadPoolExecutor(max_workers=streams)
     try:
         futs = [ex.submit(_dl_proxy_worker, ph, pp, user, pwd, host, path,
                           stop, counter, lock, registry, cap_box, settled)
@@ -15240,7 +15744,7 @@ def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
                 _r.close()
             except Exception:
                 pass
-        ex.shutdown(wait=False)
+        ex.shutdown(wait=False, cancel_futures=True)
     # 窗口内速率：超时后滞留不计入时长（单流停滞不压低速率）；
     # CONF-15.1：已触顶时以首次触顶时间为有效终点，不按完整窗口摊薄。
     if cap_box[0] is not None:
@@ -15353,7 +15857,7 @@ def _ip_asn_org(ip, timeout=8):
         _dl = _t0 + timeout
 
         def _do_open():
-            return urllib.request.urlopen(
+            return _get_opener_follow().open(
                 req, timeout=max(0.1, _dl - time.monotonic()))
 
         r = _open_bounded(_do_open, _dl)
@@ -15392,7 +15896,7 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
     def left():
         return max(0.0, deadline - time.monotonic())
 
-    ex = ThreadPoolExecutor(max_workers=4)  # 一个出口 + 最多三个解析器
+    ex = _DaemonThreadPoolExecutor(max_workers=4)  # 一个出口 + 最多三个解析器
 
     def submit(call, missing):
         if not left():
@@ -15455,7 +15959,7 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
         # ASN 查询已在发现 IP 时陆续提交；此处只取结果，仍共用原截止。
         info = {ip: take(f, na) for ip, f in jobs.items()}
     finally:
-        ex.shutdown(wait=False)
+        ex.shutdown(wait=False, cancel_futures=True)
     e_asn, e_org, e_cc = info[egress]
     results = []
     asn_mismatch = False
@@ -15467,6 +15971,12 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             unknown = True
         else:
             same = (r_asn == e_asn)
+            # fix446 Q9：同 ASN 跨国亦判不一致——cc 两边都有且不同
+            # （大小写/空白归一后）即 same=False；cc 缺失不下结论、
+            # 不翻案（维持 ASN 判定，避免查询字段缺失误报）。
+            if same and e_cc and r_cc and \
+                    str(e_cc).strip().casefold() != str(r_cc).strip().casefold():
+                same = False
             if not same:
                 asn_mismatch = True
         results.append({"resolver": rip, "asn": r_asn, "org": r_org,
@@ -15564,7 +16074,7 @@ def _resolve_proxy_auth(username, password):
 def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
                    json_mode=False):
     """代理诊断主流程: SOCKS5 握手 -> 出口 IP -> 出口 IP 信誉 ->
-    DNS 泄漏 -> TCP 延迟。返回 dict。"""
+    DNS 出口一致性 -> TCP 延迟。返回 dict。"""
     out = {"proxy": "%s:%s" % (proxy_host, proxy_port),
            "socks5": None, "egress": None, "egress_ip": None,
            "egress_reputation": None, "dns_leak": None, "tcp_ping": None}
@@ -15619,8 +16129,12 @@ def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
         except Exception as e:
             _note(_c(C.dim, T("diag_reputation_fail") % e))
 
-    # 4. DNS 泄漏 (用代理出口 IP 做对比基准)
+    # 4. DNS 出口一致性 (用代理出口 IP 做对比基准)
     _note(T("diag_dns_testing"))
+    # fix446 裁决10：明示本步范围——只比宿主机 IPv4 系统 DNS 解析器
+    # 出口 ASN 与代理出口 ASN，不测代理内 DNS/UDP/IPv6/WebRTC，
+    # 不得读作完整的 DNS 泄漏结论。
+    _note(_c(C.dim, T("diag_dns_scope")))
     asn_mismatch, dinfo = dns_leak_check(egress_ip=eip, require_egress=True)
     out["dns_leak"] = {"asn_mismatch": asn_mismatch, "detail": dinfo}
     if asn_mismatch is True:
@@ -15791,7 +16305,7 @@ def batch_node_test(nodes, ping_count=5):
                                        password=nd["pass"], timeout=5)
         return r
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with _DaemonThreadPoolExecutor(max_workers=8) as ex:
         results = list(ex.map(_one, nodes))
 
     def _key(r):
@@ -15941,9 +16455,16 @@ def _batch_best_throughput(results):
         print(f"  {_c(C.dim, T('speed_skipped'))}")
         return
     for r in results:
-        nd = r["node"]
-        usable = r["tcp"].get("ok") and r.get("socks5", {}).get("ok", True)
-        if not usable or nd["proto"] != "socks5":
+        # fix446 N-15：与 _print_batch_results 同口径守卫——r/node/tcp/
+        # socks5 为 None 或缺失不得崩；SOCKS5 握手结果缺失按不可用计
+        # （r5b-1），不再默认 True 选去测速。
+        r = r or {}
+        nd = r.get("node") or {}
+        if not nd:
+            continue
+        tcp = r.get("tcp") or {}
+        usable = bool(tcp.get("ok") and (r.get("socks5") or {}).get("ok"))
+        if not usable or nd.get("proto") != "socks5":
             continue
         print(T("batch_tp_testing"))
         try:
@@ -15990,27 +16511,75 @@ def run_batch_nodes(json_mode=False):
     内可能含明文账密；G-069：只输入无效行时亦返回空 results＋
     partial:true＋脱敏明细，而非 None）。results 经
     _sanitize_batch_results 脱敏（不含 user/pass/raw）。"""
+    class _EchoUnavailable(Exception):
+        pass
+
     def _read_line():
         # r5b-6：交互终端粘贴带认证节点时，input() 会由终端行规程回显
         # 密码明文；stdin 为 TTY 时关 ECHO 读行，管道/重定向仍用 input()。
         # 不用 getpass：它以 TCSADRAIN 改 termios，须等回显队列排空才
         # 返回；对方（pty master）未读回显时即死锁（实测挂死 >120s）。
-        # TCSANOW 立即生效，无此问题；termios 不可用时（Windows）回落。
+        # TCSANOW 立即生效，无此问题。
+        # fix446 N-3：Windows 无 termios，改走 kernel32
+        # GetStdHandle(-10)/GetConsoleMode/SetConsoleMode 清
+        # ENABLE_ECHO_INPUT(0x0004)，finally 恢复原模式。铁律：
+        # TTY 上关回显失败（任一平台）绝不回退 input() 读秘密——
+        # 抛 _EchoUnavailable 中止输入（fail-closed），宁可不读。
         try:
-            if sys.stdin.isatty():
-                import termios
-                _fd = sys.stdin.fileno()
-                _old = termios.tcgetattr(_fd)
-                _new = termios.tcgetattr(_fd)
-                _new[3] = _new[3] & ~termios.ECHO
-                try:
-                    termios.tcsetattr(_fd, termios.TCSANOW, _new)
-                    return sys.stdin.readline()
-                finally:
-                    termios.tcsetattr(_fd, termios.TCSANOW, _old)
+            _tty = sys.stdin.isatty()
         except Exception:
-            pass
-        return input()
+            # fix446 Leg F A2：isatty 探测失败不等于确认非终端。
+            # 以 fd 二次探测，确认非 TTY 才走 input()；仍无法判断
+            # 则 fail-closed 中止，绝不把「未知」当「管道」明文
+            # 读带账密节点行。
+            try:
+                _tty = os.isatty(sys.stdin.fileno())
+            except Exception as _e:
+                raise _EchoUnavailable(str(_e))
+        if not _tty:
+            return input()
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                import msvcrt
+                _k32 = ctypes.windll.kernel32
+                _k32.GetConsoleMode.argtypes = [
+                    ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+                _k32.SetConsoleMode.argtypes = [
+                    ctypes.c_void_p, ctypes.c_ulong]
+                # fix446 Leg F A1：关回显句柄必须与实际读取的
+                # sys.stdin 同一句柄。STD_INPUT_HANDLE 可被父进程
+                # 改指向 CONOUT$ 等输出句柄，0x0004 在输出句柄上
+                # 是 ENABLE_VIRTUAL_TERMINAL_PROCESSING 而非输入
+                # 回显，SetConsoleMode 成功亦会明文回显账密。
+                _handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+                if not _handle or _handle == -1:
+                    raise OSError("get_osfhandle failed")
+                _mode = ctypes.c_ulong(0)
+                if not _k32.GetConsoleMode(_handle, ctypes.byref(_mode)):
+                    raise OSError("GetConsoleMode failed")
+                _old_mode = _mode.value
+                if not _k32.SetConsoleMode(_handle, _old_mode & ~0x0004):
+                    raise OSError("SetConsoleMode failed")
+            except Exception as _e:
+                raise _EchoUnavailable(str(_e))
+            try:
+                return sys.stdin.readline()
+            finally:
+                _k32.SetConsoleMode(_handle, _old_mode)
+        try:
+            import termios
+            _fd = sys.stdin.fileno()
+            _old = termios.tcgetattr(_fd)
+            _new = termios.tcgetattr(_fd)
+            _new[3] = _new[3] & ~termios.ECHO
+            termios.tcsetattr(_fd, termios.TCSANOW, _new)
+        except Exception as _e:
+            raise _EchoUnavailable(str(_e))
+        try:
+            return sys.stdin.readline()
+        finally:
+            termios.tcsetattr(_fd, termios.TCSANOW, _old)
 
     nodes = []
     invalid_lines = []
@@ -16022,6 +16591,12 @@ def run_batch_nodes(json_mode=False):
             ln = _read_line()
         except EOFError:
             break
+        except _EchoUnavailable:
+            # fix446 N-3：关回显失败即中止整轮输入，不读秘密、
+            # 不拿已收集节点继续（用户未完成粘贴）。
+            if not json_mode:
+                print(_c(C.red, T("batch_echo_unavailable")))
+            return None
         if ln.strip() == "":
             break
         if ln.strip().lower() == "b":
@@ -16203,7 +16778,7 @@ def _urlopen_bounded(req, budget):
         return None
     try:
         return _open_bounded(
-            lambda: urllib.request.urlopen(req, timeout=min(5, budget)),
+            lambda: _get_opener_follow().open(req, timeout=min(5, budget)),
             time.monotonic() + budget,
             register=_banner_net_register_worker)
     except urllib.error.HTTPError:
@@ -16257,9 +16832,11 @@ def _banner_net_info():
                     raise TimeoutError("banner geo open deadline")
                 with r:
                     try:
-                        raw = _read_timed(r, 8192, _rem())
-                        if raw is None:
-                            raise TimeoutError("banner geo read deadline")
+                        # fix446 N-26：有界完整性读替代单次 _read_timed
+                        # ——分片到达的地理体不再只取首片、截断/冲突
+                        # Content-Length 与超限体 fail-closed 记地理
+                        # 失败（不缓存），时限仍为横幅剩余预算。
+                        raw = _read_limited(r, cap=8192, timeout=_rem())
                         d = json.loads(raw.decode("utf-8",
                                                   errors="replace"))
                     finally:
@@ -16326,7 +16903,10 @@ def _banner_net_info():
             _v6_skipped = True
             break
         try:
-            _cand = (_https_get_pinned6(_host, "/", timeout=min(3, _rem())) or "").strip()
+            # fix446 N-26：横幅总截止在此创建并下传，pinned6 每地址/
+            # 每阶段只分剩余预算（自身上限仍 3 秒），不得倍增破限。
+            _cand = (_https_get_pinned6(_host, "/", timeout=3,
+                                        deadline=_deadline) or "").strip()
             # R3-H07: 拒绝 %scope_id 候选 (注入/链路 scope 不得进入横幅)
             if "%" in _cand:
                 continue
@@ -17835,43 +18415,97 @@ class _ShortcutStateLock:
 
     def __enter__(self):
         lock_path = self.paths["state_path"] + ".lock"
-        try:
-            os.makedirs(self.paths["data_dir"], exist_ok=True)
-            self.fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
-        except OSError as e:
-            raise ShortcutError(_L("无法创建状态锁文件 %s：%s"
-                                  % (lock_path, e),
-                                  "Cannot create state lock file %s: %s"
-                                  % (lock_path, e),
-                                  "状態ロックファイル %s を作成できません：%s"
-                                  % (lock_path, e),
-                                  "Не удаётся создать файл блокировки "
-                                  "состояния %s: %s" % (lock_path, e),
-                                  "نمی‌توان پروندهٔ قفل وضعیت %s را ساخت: %s"
-                                  % (lock_path, e),
-                                  "無法建立狀態鎖定檔案 %s：%s"
-                                  % (lock_path, e)))
-        try:
-            fcntl.flock(self.fd, fcntl.LOCK_EX)
-        except OSError as e:
+        # fix446 N-8③：O_NOFOLLOW 防锁路径被预置符号链接跟随到管理
+        # 目录外建文件（与 remove 删除路径 G-073 同口径）。
+        # fix446 Leg F C5：remove 在持锁期间 unlink 锁文件后，旧
+        # 等待者（已打开旧 inode 等 flock）与新调用者（创建新
+        # inode 并加锁）可同时进入临界区。故 flock 成功后重验
+        # 路径 inode 与所持 fd 一致，不一致（等待期间被 unlink
+        # 或替换）即释放重试打开当前路径，互斥不被删锁击穿。
+        _flags = os.O_CREAT | os.O_RDWR
+        if hasattr(os, "O_NOFOLLOW"):
+            _flags |= os.O_NOFOLLOW
+        for _round in range(100):
+            _open_err = None
+            for _attempt in range(3):
+                try:
+                    os.makedirs(self.paths["data_dir"], exist_ok=True)
+                    self.fd = os.open(lock_path, _flags, 0o644)
+                    _open_err = None
+                    break
+                except OSError as e:
+                    _open_err = e
+                    # remove 清理删锁+rmdir 与并发建锁的竞态窗口内
+                    # 目录可能刚被删：ENOENT 重试重建，其余错误
+                    # 立即失败。
+                    if not isinstance(e, FileNotFoundError):
+                        break
+            if _open_err is not None:
+                e = _open_err
+                raise ShortcutError(_L("无法创建状态锁文件 %s：%s"
+                                      % (lock_path, e),
+                                      "Cannot create state lock file %s: %s"
+                                      % (lock_path, e),
+                                      "状態ロックファイル %s を作成できません：%s"
+                                      % (lock_path, e),
+                                      "Не удаётся создать файл блокировки "
+                                      "состояния %s: %s" % (lock_path, e),
+                                      "نمی‌توان پروندهٔ قفل وضعیت %s را ساخت: %s"
+                                      % (lock_path, e),
+                                      "無法建立狀態鎖定檔案 %s：%s"
+                                      % (lock_path, e)))
             try:
-                os.close(self.fd)
+                fcntl.flock(self.fd, fcntl.LOCK_EX)
+            except OSError as e:
+                try:
+                    os.close(self.fd)
+                except OSError:
+                    pass
+                self.fd = None
+                raise ShortcutError(_L("无法锁定状态文件 %s：%s"
+                                      % (self.paths["state_path"], e),
+                                      "Cannot lock state file %s: %s"
+                                      % (self.paths["state_path"], e),
+                                      "状態ファイル %s をロックできません：%s"
+                                      % (self.paths["state_path"], e),
+                                      "Не удаётся заблокировать файл состояния "
+                                      "%s: %s" % (self.paths["state_path"], e),
+                                      "نمی‌توان پروندهٔ وضعیت %s را قفل کرد: %s"
+                                      % (self.paths["state_path"], e),
+                                      "無法鎖定狀態檔案 %s：%s"
+                                      % (self.paths["state_path"], e)))
+            try:
+                _path_st = os.lstat(lock_path)
+                _fd_st = os.fstat(self.fd)
+                _same = (_path_st.st_ino == _fd_st.st_ino
+                         and _path_st.st_dev == _fd_st.st_dev)
             except OSError:
-                pass
-            self.fd = None
-            raise ShortcutError(_L("无法锁定状态文件 %s：%s"
-                                  % (self.paths["state_path"], e),
-                                  "Cannot lock state file %s: %s"
-                                  % (self.paths["state_path"], e),
-                                  "状態ファイル %s をロックできません：%s"
-                                  % (self.paths["state_path"], e),
-                                  "Не удаётся заблокировать файл состояния "
-                                  "%s: %s" % (self.paths["state_path"], e),
-                                  "نمی‌توان پروندهٔ وضعیت %s را قفل کرد: %s"
-                                  % (self.paths["state_path"], e),
-                                  "無法鎖定狀態檔案 %s：%s"
-                                  % (self.paths["state_path"], e)))
-        return self
+                _same = False
+            if _same:
+                return self
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+        raise ShortcutError(_L("无法锁定状态文件 %s：%s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly"),
+                              "Cannot lock state file %s: %s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly"),
+                              "状態ファイル %s をロックできません：%s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly"),
+                              "Не удаётся заблокировать файл состояния "
+                              "%s: %s" % (self.paths["state_path"],
+                                          "lock file replaced repeatedly"),
+                              "نمی‌توان پروندهٔ وضعیت %s را قفل کرد: %s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly"),
+                              "無法鎖定狀態檔案 %s：%s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly")))
 
     def __exit__(self, *exc):
         if self.fd is not None:
@@ -17980,6 +18614,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                                   "Не удаётся прочитать исходный скрипт: %s" % e,
                                   "نمی‌توان اسکریپت منبع را خواند: %s" % e,
                                   "無法讀取來源指令碼：%s" % e))
+        result["rc"] = 1
         return result
     try:
         os.makedirs(paths["data_dir"], exist_ok=True)
@@ -17995,6 +18630,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                                   % e,
                                   "نمی‌توان پوشه‌های مدیریت‌شده را ساخت: %s" % e,
                                   "無法建立受管理目錄：%s" % e))
+        result["rc"] = 1
         return result
     try:
         state, corrupt = _shortcut_load_state(paths)
@@ -18282,6 +18918,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         fd, tmp = tempfile.mkstemp(prefix=".acheck-script-",
                                    dir=paths["data_dir"])
     except OSError as e:
+        result["rc"] = 1
         result["errors"].append(_L("无法写入受管理脚本：%s" % e,
                                   "Cannot write managed script: %s" % e,
                                   "管理スクリプトに書き込めません：%s" % e,
@@ -18295,6 +18932,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
             f.write(src_bytes)
         os.chmod(tmp, 0o755)
     except OSError as e:
+        result["rc"] = 1
         try:
             os.unlink(tmp)
         except OSError:
@@ -18339,6 +18977,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
     try:
         os.replace(tmp, paths["managed_script"])
     except OSError as e:
+        result["rc"] = 1
         try:
             os.unlink(tmp)
         except OSError:
@@ -18560,6 +19199,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
     try:
         _shortcut_save_state(paths, new_state)
     except OSError as e:
+        result["rc"] = 1
         # B-16-5: 保存失败不得留下无登记的孤儿启动器——回滚本轮已写
         # 的全部启动器 (终验 _shortcut_unlink_if_intact，仅重验通过
         # 才删；更新入口的旧内容已被替换，留盘只会留一个 sha 失配、
@@ -18993,8 +19633,36 @@ def shortcut_change(old_name, new_name=None, scope="user",
                     accept_ac_risk=False, interactive=False, input_fn=None,
                     home=None, sysroot=None, path_dirs=None,
                     system_dirs=None):
-    """改名: 新名完整检查 -> 建新入口并最小验证 -> 记录过渡状态 ->
-    删确认仍属自己的旧入口 -> 更新最终状态。默认删除旧入口。"""
+    """改名（fix446 N-8①：与 install 同锁串行化 load-modify-save
+    全程，防并发 install/change/remove 互相覆盖状态）。"""
+    _kw = dict(old_name=old_name, new_name=new_name, scope=scope,
+               accept_ac_risk=accept_ac_risk, interactive=interactive,
+               input_fn=input_fn, home=home, sysroot=sysroot,
+               path_dirs=path_dirs, system_dirs=system_dirs)
+    result = {"ok": False, "rc": 2, "installed": [], "removed": [],
+              "errors": [], "scope": scope}
+    if sys.platform == "win32" or fcntl is None:
+        return _shortcut_change_impl(**_kw)
+    try:
+        paths = shortcut_paths(scope, home=home, sysroot=sysroot)
+    except ShortcutError:
+        return _shortcut_change_impl(**_kw)
+    try:
+        with _ShortcutStateLock(paths):
+            return _shortcut_change_impl(**_kw)
+    except ShortcutError as e:
+        result["errors"].append(str(e))
+        result["rc"] = 1
+        return result
+
+
+def _shortcut_change_impl(old_name, new_name=None, scope="user",
+                          accept_ac_risk=False, interactive=False,
+                          input_fn=None, home=None, sysroot=None,
+                          path_dirs=None, system_dirs=None):
+    """改名实现（须经 shortcut_change 持锁调用）: 新名完整检查 ->
+    建新入口并最小验证 -> 记录过渡状态 -> 删确认仍属自己的旧入口 ->
+    更新最终状态。默认删除旧入口。"""
     result = {"ok": False, "rc": 2, "installed": [], "removed": [],
               "errors": [], "scope": scope}
     try:
@@ -19458,7 +20126,31 @@ def shortcut_change(old_name, new_name=None, scope="user",
 
 def shortcut_remove(scope="user", interactive=False, input_fn=None,
                     home=None, sysroot=None):
-    """移除: 只删确认属于自己的入口, 不碰系统命令; 删后提示刷新缓存。"""
+    """移除（fix446 N-8①：与 install 同锁串行化全程）。"""
+    _kw = dict(scope=scope, interactive=interactive, input_fn=input_fn,
+               home=home, sysroot=sysroot)
+    result = {"ok": False, "rc": 2, "removed": [], "kept": [],
+              "errors": [], "scope": scope}
+    if sys.platform == "win32" or fcntl is None:
+        return _shortcut_remove_impl(**_kw)
+    try:
+        paths = shortcut_paths(scope, home=home, sysroot=sysroot)
+    except ShortcutError:
+        return _shortcut_remove_impl(**_kw)
+    try:
+        with _ShortcutStateLock(paths) as _lock:
+            return _shortcut_remove_impl(_held_lock_fd=_lock.fd, **_kw)
+    except ShortcutError as e:
+        result["errors"].append(str(e))
+        result["rc"] = 1
+        return result
+
+
+def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
+                          home=None, sysroot=None, _held_lock_fd=None):
+    """移除实现（须经 shortcut_remove 持锁调用）: 只删确认属于自己的
+    入口, 不碰系统命令; 删后提示刷新缓存。_held_lock_fd 为包装层已持
+    flock 的 fd，末尾删锁文件时据此避免同进程第二 fd 自冲突。"""
     result = {"ok": False, "rc": 2, "removed": [], "kept": [],
               "errors": [], "scope": scope}
     try:
@@ -19612,13 +20304,33 @@ def shortcut_remove(scope="user", interactive=False, input_fn=None,
         # 入口清零: 再删受管理副本 (只删当前目录下的副本, 且 sha 须与状态一致,
         # O_NOFOLLOW 防符号链接; 绝不信任状态里写的 managed_script 路径) 与状态文件
         ms = paths["managed_script"]
-        _ms_match = False
+        # fix446 N-8②：受管理副本已被外部删除时跳过副本删除、继续清
+        # 状态（与启动器缺失放行同构）；否则哈希必失配落入篡改拒删
+        # 分支，remove 永远无法清零。存在但失配仍拒删（B-17-4）。
+        # fix446 Leg F C6：lexists 把 EIO 等错误吞成 False，
+        # 「无法检查」被当「确认不存在」跳过哈希核验清状态，
+        # 仍在盘上的副本失去登记成孤儿。lstat 区分：ENOENT
+        # 才算缺失，其余 OSError fail-closed 按核验失败处理。
         try:
-            _ms_match = (_shortcut_sha256_file_nofollow(ms) ==
-                         state.get("managed_sha256"))
+            os.lstat(ms)
+            _ms_missing = False
+            _ms_stat_err = False
+        except FileNotFoundError:
+            _ms_missing = True
+            _ms_stat_err = False
         except OSError:
-            _ms_match = False
-        if _ms_match:
+            _ms_missing = False
+            _ms_stat_err = True
+        _ms_match = False
+        if not _ms_missing and not _ms_stat_err:
+            try:
+                _ms_match = (_shortcut_sha256_file_nofollow(ms) ==
+                             state.get("managed_sha256"))
+            except OSError:
+                _ms_match = False
+        if _ms_missing:
+            pass
+        elif _ms_match:
             # B-17-3: 终验紧贴删除——sha 校验与删除之间副本可能被掉包，
             # 删除前立即再验一次，仅两次均通过才删。
             try:
@@ -19708,43 +20420,65 @@ def shortcut_remove(scope="user", interactive=False, input_fn=None,
                 _cleanup_failed = True
         if not _cleanup_failed:
             # D-1：状态文件已删净时清掉锁文件与受管理目录——0 字节
-            # <state>.lock 与空 acheck/ 目录是 remove 的残留。删锁文件
-            # 与另一持锁者竞态：先以 LOCK_EX|LOCK_NB 抢锁，抢到才删，
-            # 抢不到静默留置（残余竞态：对方在抢锁与 unlink 之间打开旧
-            # 路径并加锁，锁在已删 inode 上；窗口极小、后果仅为一次互斥
-            # 失效，见报告）。目录仅空时才删（rmdir 非空即失败保留）。
+            # <state>.lock 与空 acheck/ 目录是 remove 的残留。
             _lock_path = paths["state_path"] + ".lock"
-            # G-073：删除路径不得创建文件、不得跟随符号链接——旧
-            # os.open(O_CREAT|O_RDWR) 会跟随悬空符号链接，在管理目录
-            # 外创建目标空文件。先 lstat：符号链接直接 unlink；常规文
-            # 件才以不创建方式打开（O_NOFOLLOW 防竞态替换）再抢锁删链。
-            try:
-                _lock_st = os.lstat(_lock_path)
-            except OSError:
-                _lock_st = None
-            if _lock_st is not None and stat.S_ISLNK(_lock_st.st_mode):
+            if _held_lock_fd is not None:
+                # fix446 N-8①：包装层已持 flock，同进程第二 fd 再抢
+                # LOCK_EX|LOCK_NB 必自冲突。状态修改至此已全部完成，
+                # 仅当锁路径仍是所持 fd 的同一 inode（未被替换）或
+                # 为符号链接（只删链接本身）时才 unlink；被替换的新
+                # 锁文件不碰。并发建锁的 ENOENT 竞态由
+                # _ShortcutStateLock.__enter__ 重试兜底。
                 try:
-                    os.unlink(_lock_path)
+                    _lock_st = os.lstat(_lock_path)
                 except OSError:
-                    pass
-                _lock_fd = None
+                    _lock_st = None
+                if _lock_st is not None:
+                    try:
+                        if stat.S_ISLNK(_lock_st.st_mode) or \
+                                os.fstat(_held_lock_fd).st_ino == \
+                                _lock_st.st_ino:
+                            os.unlink(_lock_path)
+                    except OSError:
+                        pass
             else:
+                # 未持锁直调（内部路径）：先以 LOCK_EX|LOCK_NB 抢锁，
+                # 抢到才删，抢不到静默留置（残余竞态：对方在抢锁与
+                # unlink 之间打开旧路径并加锁，锁在已删 inode 上；
+                # 窗口极小、后果仅为一次互斥失效，见报告）。
+                # G-073：删除路径不得创建文件、不得跟随符号链接——
+                # 先 lstat：符号链接直接 unlink；常规文件才以不创建
+                # 方式打开（O_NOFOLLOW 防竞态替换）再抢锁删链。
                 try:
-                    _lock_fd = os.open(_lock_path,
-                                       os.O_RDWR | os.O_NOFOLLOW)
+                    _lock_st = os.lstat(_lock_path)
                 except OSError:
-                    _lock_fd = None
-            if _lock_fd is not None:
-                try:
-                    fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    _lock_st = None
+                if _lock_st is not None and stat.S_ISLNK(_lock_st.st_mode):
                     try:
                         os.unlink(_lock_path)
                     except OSError:
                         pass
-                except OSError:
-                    pass  # 另一进程持锁：留置锁文件
-                finally:
-                    os.close(_lock_fd)
+                    _lock_fd = None
+                else:
+                    _flags = os.O_RDWR
+                    if hasattr(os, "O_NOFOLLOW"):
+                        _flags |= os.O_NOFOLLOW
+                    try:
+                        _lock_fd = os.open(_lock_path, _flags)
+                    except OSError:
+                        _lock_fd = None
+                if _lock_fd is not None:
+                    try:
+                        fcntl.flock(_lock_fd,
+                                    fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        try:
+                            os.unlink(_lock_path)
+                        except OSError:
+                            pass
+                    except OSError:
+                        pass  # 另一进程持锁：留置锁文件
+                    finally:
+                        os.close(_lock_fd)
             try:
                 os.rmdir(paths["data_dir"])
             except OSError:
@@ -20106,17 +20840,20 @@ def _cmd_shortcut(ns):
     if action == "change":
         old = getattr(ns, "old_name", None)
         new = getattr(ns, "new_name", None)
-        if old is None and interactive:
-            text, _rc = shortcut_status(scope=scope)
-            print(text, end="")
+        if interactive and (old is None or new is None):
+            # fix446 N-20：只给 --old-name 时提示输入新名（后端本就
+            # 支持），只给 --new-name 时提示旧名且不覆盖已给的新名。
             try:
-                old = input(_L("要改哪一个入口 (输入名字): ",
+                if old is None:
+                    text, _rc = shortcut_status(scope=scope)
+                    print(text, end="")
+                    old = input(_L("要改哪一个入口 (输入名字): ",
                                "Which entry to rename (name): ",
                                "どの入口を変更しますか (名前): ",
                                "Какой ярлык переименовать (имя): ",
                                "کدام ورودی تغییر نام یابد (نام): ",
                                "要改哪一個入口 (輸入名字): ")).strip() or None
-                if old:
+                if old and new is None:
                     new = input(_L("新名字: ", "New name: ",
                                    "新しい名前: ", "Новое имя: ",
                                    "نام جدید: ",
@@ -20212,7 +20949,7 @@ def _print_cli_help():
   --ipv4-only     配合 --active: 仅检测 IPv4 (跳过 IPv6)
   --ipv6-only     配合 --active: 仅检测 IPv6
   --proxy HOST:PORT
-                  代理诊断模式 (SOCKS5 握手、代理出口 IP、出口 IP 信誉、DNS 泄漏、TCP 延迟)
+                  代理诊断模式 (SOCKS5 握手、代理出口 IP、出口 IP 信誉、DNS 出口一致性、TCP 延迟)
   --proxy-user USER / --proxy-pass PASS （须同时给出）
                   代理认证 (可选；只给其一会报错退出)
   --speed         多地区测速 (各地区节点下载, 多连接峰值口径)
@@ -20261,7 +20998,7 @@ Options:
   --ipv4-only     With --active: IPv4 only (skip IPv6)
   --ipv6-only     With --active: IPv6 only
   --proxy HOST:PORT
-                  Proxy diagnostics (SOCKS5 handshake, proxy egress IP, egress IP reputation, DNS leak check, TCP latency)
+                  Proxy diagnostics (SOCKS5 handshake, proxy egress IP, egress IP reputation, DNS egress consistency, TCP latency)
   --proxy-user USER / --proxy-pass PASS (both required together)
                   Proxy authentication (optional; both or neither — one alone is an error)
   --speed         Multi-region speed test (regional download nodes, multi-connection peak)
@@ -20311,7 +21048,7 @@ Examples:
   --ipv4-only     配合 --active: 僅檢測 IPv4 (跳過 IPv6)
   --ipv6-only     配合 --active: 僅檢測 IPv6
   --proxy HOST:PORT
-                  代理診斷模式 (SOCKS5 握手、代理出口 IP、出口 IP 信譽、DNS 洩漏、TCP 延遲)
+                  代理診斷模式 (SOCKS5 握手、代理出口 IP、出口 IP 信譽、DNS 出口一致性、TCP 延遲)
   --proxy-user USER / --proxy-pass PASS （須同時給出）
                   代理驗證 (可選；只給其一會報錯退出)
   --speed         多地區測速 (各地區節點下載, 多連接峰值口徑)
@@ -20360,7 +21097,7 @@ Examples:
   --ipv4-only     --active と併用: IPv4 のみ (IPv6 をスキップ)
   --ipv6-only     --active と併用: IPv6 のみ
   --proxy HOST:PORT
-                  プロキシ診断 (SOCKS5 ハンドシェイク、プロキシ出口 IP、出口 IP の評価、DNS リーク、TCP 遅延)
+                  プロキシ診断 (SOCKS5 ハンドシェイク、プロキシ出口 IP、出口 IP の評価、DNS 出口一致性、TCP 遅延)
   --proxy-user USER / --proxy-pass PASS （両方同時に指定）
                   プロキシ認証 (任意；片方のみはエラー)
   --speed         多地域スピードテスト (地域別ノードのダウンロード、多重接続のピーク値)
@@ -20409,7 +21146,7 @@ Examples:
   --ipv4-only     С --active: только IPv4 (без IPv6)
   --ipv6-only     С --active: только IPv6
   --proxy HOST:PORT
-                  Диагностика прокси (рукопожатие SOCKS5, выходной IP прокси, репутация выхода, утечка DNS, задержка TCP)
+                  Диагностика прокси (рукопожатие SOCKS5, выходной IP прокси, репутация выхода, согласованность DNS-выхода, задержка TCP)
   --proxy-user USER / --proxy-pass PASS (указываются только вместе)
                   Аутентификация прокси (необязательно; один без другого — ошибка)
   --speed         Мультирегиональный тест скорости (загрузка с региональных узлов, пиковая многопоточная скорость)
@@ -20458,7 +21195,7 @@ Examples:
   --ipv4-only     همراه --active: فقط IPv4 (بدون IPv6)
   --ipv6-only     همراه --active: فقط IPv6
   --proxy HOST:PORT
-                  عیب‌یابی پروکسی (دست‌دهی SOCKS5، IP خروجی پروکسی، اعتبار خروجی، نشت DNS، تأخیر TCP)
+                  عیب‌یابی پروکسی (دست‌دهی SOCKS5، IP خروجی پروکسی، اعتبار خروجی، سازگاری خروجی DNS، تأخیر TCP)
   --proxy-user USER / --proxy-pass PASS (هر دو با هم)
                   احراز هویت پروکسی (اختیاری؛ تنها یکی خطاست)
   --speed         تست سرعت چندمنطقه‌ای (دانلود از گره‌های منطقه‌ای، اوج سرعت با اتصالات همزمان)
@@ -20959,14 +21696,50 @@ def _publish_sock(box, deadline, sock):
 def _geo_conn_class(base, box, deadline):
     """connect() 一完成就把 socket 发布给协调方：响应头阶段
     （含 100 Continue 临时响应滴漏）卡住时协调方也能 shutdown
-    唤醒 worker，不必等 opener.open() 返回。"""
+    唤醒 worker，不必等 opener.open() 返回。
+    fix446 N-1：消费 _SafeRedirectHandler 钉住的 _redirect_pin_ips
+    直连校验时解析的地址（Host/SNI 仍用原域名），钉住链完整——
+    仅继承 Safe 而无 pin 消费方时 DNS 重绑定防线落空。代理隧道
+    时由代理方解析，退回默认连接（与 _RedirectPin* 同口径）。"""
 
     class _GeoConnection(base):
+        def __init__(self, *a, pin_ip=None, pin_ips=None, **k):
+            super().__init__(*a, **k)
+            self._redirect_pin_ip = pin_ip
+            self._redirect_pin_ips = pin_ips
+
         def connect(self):
-            super().connect()
+            _pins = getattr(self, "_redirect_pin_ips", None) \
+                or getattr(self, "_redirect_pin_ip", None)
+            if _pins and not getattr(self, "_tunnel_host", None):
+                _redirect_pinned_connect(self, _pins)
+                if issubclass(base, http.client.HTTPSConnection):
+                    try:
+                        self.sock = self._context.wrap_socket(
+                            self.sock,
+                            server_hostname=self._tunnel_host or self.host)
+                    except Exception:
+                        try:
+                            self.sock.close()
+                        except Exception:
+                            pass
+                        self.sock = None
+                        raise
+            else:
+                super().connect()
             _publish_sock(box, deadline, self.sock)
 
     return _GeoConnection
+
+
+def _geo_pin_kwargs(req):
+    """重定向钉住地址下发参数：代理请求不钉住（连接目标是代理，
+    钉住目的 IP 会错连代理端口；代理方自行解析，G3 同口径）。"""
+    _pin = getattr(req, "_redirect_pin_ip", None)
+    _pins = getattr(req, "_redirect_pin_ips", None)
+    if _pin is not None and req.has_proxy():
+        return {"pin_ip": None, "pin_ips": None}
+    return {"pin_ip": _pin, "pin_ips": _pins}
 
 
 class _GeoHTTPHandler(urllib.request.HTTPHandler):
@@ -20978,7 +21751,7 @@ class _GeoHTTPHandler(urllib.request.HTTPHandler):
     def http_open(self, req):
         return self.do_open(
             _geo_conn_class(http.client.HTTPConnection, self._box,
-                            self._deadline), req)
+                            self._deadline), req, **_geo_pin_kwargs(req))
 
 
 class _GeoHTTPSHandler(urllib.request.HTTPSHandler):
@@ -20992,15 +21765,20 @@ class _GeoHTTPSHandler(urllib.request.HTTPSHandler):
         check = getattr(self, "_check_hostname", None)
         if check is not None:  # Python <= 3.11 的处理器才有此属性
             kwargs["check_hostname"] = check
+        kwargs.update(_geo_pin_kwargs(req))
         return self.do_open(
             _geo_conn_class(http.client.HTTPSConnection, self._box,
                             self._deadline),
             req, **kwargs)
 
 
-class _GeoRedirectHandler(urllib.request.HTTPRedirectHandler):
+class _GeoRedirectHandler(_SafeRedirectHandler):
     """跟随跳转前查截止（过期不再打开下一跳），并把新一跳的 socket
-    发布给协调方（超时 shutdown 用）。"""
+    发布给协调方（超时 shutdown 用）。
+    fix446 N-1：继承 _SafeRedirectHandler——同协议、目标全球单播
+    校验、钉住地址下发、跨源剥凭据、上限 5 次；中间响应体经
+    _GeoRedirectBody 有界排空（read 直接返空、不无界读中间体）。
+    ftp/file 等异协议与 https->http 降级由 Safe 一并拒绝。"""
 
     def __init__(self, deadline, box):
         super().__init__()
@@ -21010,12 +21788,6 @@ class _GeoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def http_error_302(self, req, fp, code, msg, headers):
         if time.monotonic() >= self._deadline:
             raise TimeoutError("geo fetch deadline exceeded at redirect")
-        # 只跟随 http/https：ftp 等协议不经自定义处理器，socket
-        # 无法发布给协调方取消，且不受字节上限约束。
-        _loc = headers.get("Location") or headers.get("URI") or ""
-        if urllib.parse.urlsplit(_loc).scheme not in ("http", "https", ""):
-            raise urllib.error.URLError(
-                "redirect to non-http(s) URL refused: %s" % _loc)
         resp = super().http_error_302(
             req, _GeoRedirectBody(fp), code, msg, headers)
         if resp is not None:
@@ -21042,6 +21814,7 @@ def _fetch_worker(url, deadline, box):
                 "non-http(s) URL refused: %s" % url)
         req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
         _opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
             _GeoRedirectHandler(deadline, box),
             _GeoHTTPHandler(box, deadline),
             _GeoHTTPSHandler(box, deadline))
