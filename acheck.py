@@ -2010,6 +2010,34 @@ def _resp_shutdown(r):
             pass
 
 
+class _RespCloseGuard:
+    """响应关闭守卫（fix446 Leg F E1）：读线程被放弃（超时
+    join 后仍存活）时，with 退栈的同步 close() 会等读线程占住
+    的缓冲锁，越过调用方总预算——显式 join 限了时、随后 close
+    没限。async_close 置位时 close 移交守护线程，调用方按预算
+    返回，响应仍被关闭不泄漏；正常路径同步关闭语义不变。"""
+
+    def __init__(self, resp):
+        self.resp = resp
+        self.async_close = False
+
+    def __enter__(self):
+        return self.resp
+
+    def __exit__(self, *exc):
+        if self.async_close:
+            threading.Thread(target=self._close, daemon=True).start()
+        else:
+            self.resp.close()
+        return False
+
+    def _close(self):
+        try:
+            self.resp.close()
+        except Exception:
+            pass
+
+
 def _header_values(resp, name):
     """取响应头全部值（重复头全取）：headers.get_all 优先，dict 型头
     大小写不敏感兜底，无 headers 时退 getheader；取头异常返空表
@@ -7471,15 +7499,22 @@ class _DaemonWorkItem:
     """守护池工作项：Future + 待运行 callable（_purge_cancelled 按
     .future 识别已取消项，与旧池同口径）。"""
 
-    __slots__ = ("future", "fn", "args", "kwargs")
+    __slots__ = ("future", "fn", "args", "kwargs", "dead")
 
     def __init__(self, future, fn, args, kwargs):
         self.future = future
         self.fn = fn
         self.args = args
         self.kwargs = kwargs
+        # fix446 Leg F C3：submit 扩容失败（Ctrl-C/无 worker）时
+        # 工作项已入队，标 dead 令 worker 跳过并取消 Future，
+        # 不在持池锁时 cancel（回调可能回调本池致死锁）。
+        self.dead = False
 
     def run(self):
+        if self.dead:
+            self.future.cancel()
+            return
         if not self.future.set_running_or_notify_cancel():
             return
         try:
@@ -7539,6 +7574,7 @@ class _DaemonThreadPoolExecutor(Executor):
         self._pending = set()
         self._thread_counter = 0
         self._shutdown = False
+        self._cancel_futures = False
         self._lock = threading.Lock()
 
     def submit(self, fn, *args, **kwargs):
@@ -7549,6 +7585,11 @@ class _DaemonThreadPoolExecutor(Executor):
             future = Future()
             item = _DaemonWorkItem(future, fn, args, kwargs)
             self._pending.add(future)
+            # fix446 Leg F C1：先入队再扩容（与标准池同序）。旧序
+            # 先 start 后 put：新 worker 在 put 前见空队列释放空闲
+            # 令牌、随即取走首任务阻塞，残留令牌令第二次 submit
+            # 误判有空闲 worker 不扩容，2 任务池被串行化。
+            self._work_queue.put(item)
             # 有空闲 worker 时不新建；否则按需扩到 max_workers。
             if not self._idle_semaphore.acquire(timeout=0) \
                     and len(self._threads) < self._max_workers:
@@ -7560,15 +7601,18 @@ class _DaemonThreadPoolExecutor(Executor):
                 self._threads.add(th)
                 try:
                     th.start()
-                except BaseException:
+                except BaseException as _e:
                     self._threads.discard(th)
-                    if not self._threads:
-                        # 无任何 worker 能消费队列：fail-closed，
-                        # 不把永不运行的 Future 交给调用方。
+                    if not isinstance(_e, Exception) or not self._threads:
+                        # fix446 Leg F C3：Ctrl-C/SystemExit 不得被
+                        # 当普通启动失败吞掉；无任何 worker 能消费
+                        # 队列时亦 fail-closed。工作项标 dead，
+                        # worker 跳过并取消 Future，不把永不运行
+                        # 或中断后仍运行的任务交给调用方。
+                        item.dead = True
                         self._pending.discard(future)
                         raise
                     # 已有 worker 会排空队列，仅并行度降级。
-            self._work_queue.put(item)
             return future
 
     def _worker_loop(self):
@@ -7590,7 +7634,15 @@ class _DaemonThreadPoolExecutor(Executor):
                     self._work_queue.put(None)
                 return
             try:
-                item.run()
+                if self._cancel_futures:
+                    # fix446 Leg F C2：shutdown(cancel_futures=True)
+                    # 在锁内先置此标志，排队任务出队时由 worker
+                    # 取消而非运行——旧序解锁后才逐个 cancel，
+                    # 窗口内 worker 取走任务置运行中，cancel 返回
+                    # False，任务在 shutdown 后仍执行。
+                    item.future.cancel()
+                else:
+                    item.run()
             finally:
                 with self._lock:
                     self._pending.discard(item.future)
@@ -7600,6 +7652,8 @@ class _DaemonThreadPoolExecutor(Executor):
         with self._lock:
             first = not self._shutdown
             self._shutdown = True
+            if cancel_futures:
+                self._cancel_futures = True
             pending = list(self._pending) if cancel_futures else []
             threads = list(self._threads)
             if first:
@@ -7659,6 +7713,17 @@ def _purge_cancelled(_ex):
             try:
                 _fut = getattr(_it, "future", None)
                 if _fut is not None and _fut.cancelled():
+                    # fix446 Leg F C4：摘队项永不经 worker 的
+                    # finally，须同步移出 _pending，否则长寿命
+                    # 共享池按累计取消量永久持有历史 Future。
+                    _pend = getattr(_ex, "_pending", None)
+                    if _pend is not None:
+                        _plock = getattr(_ex, "_lock", None)
+                        if _plock is not None:
+                            with _plock:
+                                _pend.discard(_fut)
+                        else:
+                            _pend.discard(_fut)
                     continue
             except Exception:
                 pass
@@ -9703,7 +9768,8 @@ def get_egress_ip(budget=None):
                 continue
             if _resp is None:
                 continue
-            with _resp as r:
+            _guard = _RespCloseGuard(_resp)
+            with _guard as r:
                 # 读阶段亦受总预算约束：直接 read() 的耗时不扣打开耗时，
                 # 故读线程按剩余预算 join，超时即弃该源（与 _open_bounded 同法）。
                 _rbox = {}
@@ -9732,6 +9798,9 @@ def get_egress_ip(budget=None):
                     # fix446 N-26：唤醒后 join 亦不得越过总预算
                     # （末源时固定 2 秒会令总耗时破限）。
                     _rt.join(max(0.0, min(2, _dl - time.monotonic())))
+                    # fix446 Leg F E1：读线程仍存活时同步 close
+                    # 会等其缓冲锁越过总预算，改守护线程异步关闭。
+                    _guard.async_close = _rt.is_alive()
                     continue  # 读已超总预算：弃该源（循环头因预算耗尽而 break）
                 if "err" in _rbox:
                     continue
@@ -16459,22 +16528,33 @@ def run_batch_nodes(json_mode=False):
         try:
             _tty = sys.stdin.isatty()
         except Exception:
-            _tty = False
+            # fix446 Leg F A2：isatty 探测失败不等于确认非终端。
+            # 以 fd 二次探测，确认非 TTY 才走 input()；仍无法判断
+            # 则 fail-closed 中止，绝不把「未知」当「管道」明文
+            # 读带账密节点行。
+            try:
+                _tty = os.isatty(sys.stdin.fileno())
+            except Exception as _e:
+                raise _EchoUnavailable(str(_e))
         if not _tty:
             return input()
         if sys.platform == "win32":
             try:
                 import ctypes
+                import msvcrt
                 _k32 = ctypes.windll.kernel32
-                _k32.GetStdHandle.restype = ctypes.c_void_p
-                _k32.GetStdHandle.argtypes = [ctypes.c_int]
                 _k32.GetConsoleMode.argtypes = [
                     ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
                 _k32.SetConsoleMode.argtypes = [
                     ctypes.c_void_p, ctypes.c_ulong]
-                _handle = _k32.GetStdHandle(-10)  # STD_INPUT_HANDLE
-                if not _handle or _handle == ctypes.c_void_p(-1).value:
-                    raise OSError("GetStdHandle failed")
+                # fix446 Leg F A1：关回显句柄必须与实际读取的
+                # sys.stdin 同一句柄。STD_INPUT_HANDLE 可被父进程
+                # 改指向 CONOUT$ 等输出句柄，0x0004 在输出句柄上
+                # 是 ENABLE_VIRTUAL_TERMINAL_PROCESSING 而非输入
+                # 回显，SetConsoleMode 成功亦会明文回显账密。
+                _handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+                if not _handle or _handle == -1:
+                    raise OSError("get_osfhandle failed")
                 _mode = ctypes.c_ulong(0)
                 if not _k32.GetConsoleMode(_handle, ctypes.byref(_mode)):
                     raise OSError("GetConsoleMode failed")
@@ -18337,57 +18417,95 @@ class _ShortcutStateLock:
         lock_path = self.paths["state_path"] + ".lock"
         # fix446 N-8③：O_NOFOLLOW 防锁路径被预置符号链接跟随到管理
         # 目录外建文件（与 remove 删除路径 G-073 同口径）。
+        # fix446 Leg F C5：remove 在持锁期间 unlink 锁文件后，旧
+        # 等待者（已打开旧 inode 等 flock）与新调用者（创建新
+        # inode 并加锁）可同时进入临界区。故 flock 成功后重验
+        # 路径 inode 与所持 fd 一致，不一致（等待期间被 unlink
+        # 或替换）即释放重试打开当前路径，互斥不被删锁击穿。
         _flags = os.O_CREAT | os.O_RDWR
         if hasattr(os, "O_NOFOLLOW"):
             _flags |= os.O_NOFOLLOW
-        _open_err = None
-        for _attempt in range(3):
-            try:
-                os.makedirs(self.paths["data_dir"], exist_ok=True)
-                self.fd = os.open(lock_path, _flags, 0o644)
-                _open_err = None
-                break
-            except OSError as e:
-                _open_err = e
-                # remove 清理删锁+rmdir 与并发建锁的竞态窗口内目录
-                # 可能刚被删：ENOENT 重试重建，其余错误立即失败。
-                if not isinstance(e, FileNotFoundError):
+        for _round in range(100):
+            _open_err = None
+            for _attempt in range(3):
+                try:
+                    os.makedirs(self.paths["data_dir"], exist_ok=True)
+                    self.fd = os.open(lock_path, _flags, 0o644)
+                    _open_err = None
                     break
-        if _open_err is not None:
-            e = _open_err
-            raise ShortcutError(_L("无法创建状态锁文件 %s：%s"
-                                  % (lock_path, e),
-                                  "Cannot create state lock file %s: %s"
-                                  % (lock_path, e),
-                                  "状態ロックファイル %s を作成できません：%s"
-                                  % (lock_path, e),
-                                  "Не удаётся создать файл блокировки "
-                                  "состояния %s: %s" % (lock_path, e),
-                                  "نمی‌توان پروندهٔ قفل وضعیت %s را ساخت: %s"
-                                  % (lock_path, e),
-                                  "無法建立狀態鎖定檔案 %s：%s"
-                                  % (lock_path, e)))
-        try:
-            fcntl.flock(self.fd, fcntl.LOCK_EX)
-        except OSError as e:
+                except OSError as e:
+                    _open_err = e
+                    # remove 清理删锁+rmdir 与并发建锁的竞态窗口内
+                    # 目录可能刚被删：ENOENT 重试重建，其余错误
+                    # 立即失败。
+                    if not isinstance(e, FileNotFoundError):
+                        break
+            if _open_err is not None:
+                e = _open_err
+                raise ShortcutError(_L("无法创建状态锁文件 %s：%s"
+                                      % (lock_path, e),
+                                      "Cannot create state lock file %s: %s"
+                                      % (lock_path, e),
+                                      "状態ロックファイル %s を作成できません：%s"
+                                      % (lock_path, e),
+                                      "Не удаётся создать файл блокировки "
+                                      "состояния %s: %s" % (lock_path, e),
+                                      "نمی‌توان پروندهٔ قفل وضعیت %s را ساخت: %s"
+                                      % (lock_path, e),
+                                      "無法建立狀態鎖定檔案 %s：%s"
+                                      % (lock_path, e)))
             try:
-                os.close(self.fd)
+                fcntl.flock(self.fd, fcntl.LOCK_EX)
+            except OSError as e:
+                try:
+                    os.close(self.fd)
+                except OSError:
+                    pass
+                self.fd = None
+                raise ShortcutError(_L("无法锁定状态文件 %s：%s"
+                                      % (self.paths["state_path"], e),
+                                      "Cannot lock state file %s: %s"
+                                      % (self.paths["state_path"], e),
+                                      "状態ファイル %s をロックできません：%s"
+                                      % (self.paths["state_path"], e),
+                                      "Не удаётся заблокировать файл состояния "
+                                      "%s: %s" % (self.paths["state_path"], e),
+                                      "نمی‌توان پروندهٔ وضعیت %s را قفل کرد: %s"
+                                      % (self.paths["state_path"], e),
+                                      "無法鎖定狀態檔案 %s：%s"
+                                      % (self.paths["state_path"], e)))
+            try:
+                _path_st = os.lstat(lock_path)
+                _fd_st = os.fstat(self.fd)
+                _same = (_path_st.st_ino == _fd_st.st_ino
+                         and _path_st.st_dev == _fd_st.st_dev)
             except OSError:
-                pass
-            self.fd = None
-            raise ShortcutError(_L("无法锁定状态文件 %s：%s"
-                                  % (self.paths["state_path"], e),
-                                  "Cannot lock state file %s: %s"
-                                  % (self.paths["state_path"], e),
-                                  "状態ファイル %s をロックできません：%s"
-                                  % (self.paths["state_path"], e),
-                                  "Не удаётся заблокировать файл состояния "
-                                  "%s: %s" % (self.paths["state_path"], e),
-                                  "نمی‌توان پروندهٔ وضعیت %s را قفل کرد: %s"
-                                  % (self.paths["state_path"], e),
-                                  "無法鎖定狀態檔案 %s：%s"
-                                  % (self.paths["state_path"], e)))
-        return self
+                _same = False
+            if _same:
+                return self
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_UN)
+            finally:
+                os.close(self.fd)
+                self.fd = None
+        raise ShortcutError(_L("无法锁定状态文件 %s：%s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly"),
+                              "Cannot lock state file %s: %s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly"),
+                              "状態ファイル %s をロックできません：%s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly"),
+                              "Не удаётся заблокировать файл состояния "
+                              "%s: %s" % (self.paths["state_path"],
+                                          "lock file replaced repeatedly"),
+                              "نمی‌توان پروندهٔ وضعیت %s را قفل کرد: %s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly"),
+                              "無法鎖定狀態檔案 %s：%s"
+                              % (self.paths["state_path"],
+                                 "lock file replaced repeatedly")))
 
     def __exit__(self, *exc):
         if self.fd is not None:
@@ -20189,9 +20307,22 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
         # fix446 N-8②：受管理副本已被外部删除时跳过副本删除、继续清
         # 状态（与启动器缺失放行同构）；否则哈希必失配落入篡改拒删
         # 分支，remove 永远无法清零。存在但失配仍拒删（B-17-4）。
-        _ms_missing = not os.path.lexists(ms)
+        # fix446 Leg F C6：lexists 把 EIO 等错误吞成 False，
+        # 「无法检查」被当「确认不存在」跳过哈希核验清状态，
+        # 仍在盘上的副本失去登记成孤儿。lstat 区分：ENOENT
+        # 才算缺失，其余 OSError fail-closed 按核验失败处理。
+        try:
+            os.lstat(ms)
+            _ms_missing = False
+            _ms_stat_err = False
+        except FileNotFoundError:
+            _ms_missing = True
+            _ms_stat_err = False
+        except OSError:
+            _ms_missing = False
+            _ms_stat_err = True
         _ms_match = False
-        if not _ms_missing:
+        if not _ms_missing and not _ms_stat_err:
             try:
                 _ms_match = (_shortcut_sha256_file_nofollow(ms) ==
                              state.get("managed_sha256"))
