@@ -64,56 +64,19 @@ jobs:
       - name: Package copy identical to root file
         run: cmp acheck.py A-Check.app/Contents/Resources/acheck.py
       - name: Version consistency (no stale version anywhere)
-        run: |
-          python3 - <<'PY'
-          import pathlib, re, sys
-          root = pathlib.Path("acheck.py").read_text(encoding="utf-8")
-          m = re.search(r'^VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', root, re.M)
-          if not m:
-              sys.exit("ERROR: VERSION not found in acheck.py")
-          ver = m.group(1)
-          major, minor, patch = ver.split(".")
-          # A version token is a maximal dotted-numeric run (optional "v"
-          # prefix) delimited on both sides: it must not be part of a
-          # longer number, identifier, or dotted quad. Only runs with
-          # exactly three components and the same major as VERSION count
-          # as A-Check versions, so dotted quads (e.g. 192.4.14.29) and
-          # other tools' versions are ignored, while a stale same-major
-          # version (different minor or patch) is caught field by field
-          # instead of only matching the current minor.
-          # NOTE: do not write a stale same-major X.Y.Z literal in this
-          # file's comments -- the gate scans this workflow too.
-          pat = re.compile(r"(?<![0-9A-Za-z.])v?([0-9]+(?:\.[0-9]+)+)(?![0-9])")
-          bad = []
-          skip = {".git", "__pycache__", ".ruff_cache"}
-          for p in pathlib.Path(".").rglob("*"):
-              if not p.is_file():
-                  continue
-              if any(part in skip for part in p.parts):
-                  continue
-              try:
-                  text = p.read_text(encoding="utf-8", errors="strict")
-              except (UnicodeDecodeError, ValueError):
-                  continue
-              for hit in pat.finditer(text):
-                  parts = hit.group(1).split(".")
-                  if len(parts) != 3 or parts[0] != major:
-                      continue
-                  if parts != [major, minor, patch]:
-                      bad.append(f"{p}: {hit.group(0)}")
-                      break
-          if bad:
-              print("ERROR: stale version strings (expected %s):" % ver)
-              for b in bad[:20]:
-                  print("  - " + b)
-              sys.exit(1)
-          print(f"OK: all version strings are {ver}")
-          PY
+        run: python3 .github/scripts/version-consistency.py
       - name: PNG version gate (screenshots follow VERSION bumps)
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE_SHA: ${{ github.event.before }}
-        run: python3 .github/scripts/png-version-gate.py
+        # N-31: cumulative merge-base baseline every run; make sure
+        # origin/main is present even if checkout only fetched the
+        # triggering ref (fetch-depth: 0 normally covers it).
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          python3 .github/scripts/png-version-gate.py
       - name: run.bat is CRLF throughout
         run: |
           python3 - <<'PY'
@@ -151,6 +114,12 @@ jobs:
         run: |
           bash -n acheck-all-systems-test.sh
           bash -n vps-test.sh
+      - name: vps-test.sh local mode actually runs (N-30)
+        # Relative invocation on purpose: path resolution must not
+        # depend on the caller's cwd or an absolute script path.
+        run: |
+          VPS_TEST_LOCAL_ONLY=1 bash vps-test.sh
+          VPS_TEST_LOCAL_ONLY=1 bash vps-test.sh ./acheck.py
 
   os-smoke:
     # Windows/macOS smoke: import + CLI on real GH runners. Single Python

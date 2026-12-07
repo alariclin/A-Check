@@ -8,30 +8,59 @@ if python3 -c "assert False" 2>/dev/null; then
     echo "FAIL: Python 断言被优化剥离，测试无效"
     exit 1
 fi
-TDIR=$(mktemp -d /tmp/ipcheck-test-XXXXXX)
-trap "rm -rf $TDIR; echo '[清理] 临时文件已删除'" EXIT
-cd $TDIR
-
+# N-30: resolve paths before cd (relative SRC/$0 vs caller cwd).
+case "$0" in
+    */*) _SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
+    *) _SCRIPT_DIR="$(cd "$(dirname "$(command -v "$0")")" && pwd)" ;;
+esac
 SRC="${1:-}"
+case "$SRC" in
+    ""|/*) ;;
+    *) SRC="$PWD/$SRC" ;;
+esac
+# N-30: LOCAL_ONLY strict =1; normalize env for inner Python ("0" is truthy there).
+if [ "${VPS_TEST_LOCAL_ONLY:-}" = "1" ]; then
+    _LOCAL_ONLY=1
+    VPS_TEST_LOCAL_ONLY=1
+    export VPS_TEST_LOCAL_ONLY
+else
+    _LOCAL_ONLY=0
+    unset VPS_TEST_LOCAL_ONLY
+fi
+# N-30: timeout fallback timeout -> gtimeout -> direct (stock macOS).
+_run_timeout() {
+    _t="$1"; shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$_t" "$@"
+    elif command -v gtimeout >/dev/null 2>&1; then
+        gtimeout "$_t" "$@"
+    else
+        "$@"
+    fi
+}
+TDIR=$(mktemp -d /tmp/ipcheck-test-XXXXXX)
+trap 'rm -rf "$TDIR"; echo "[清理] 临时文件已删除"' EXIT
+cd "$TDIR"
 echo "=== [1/10] [联网] 下载发布代码 ==="
 if [ -n "$SRC" ]; then
     # 显式传入本地脚本：直接复制，不联网
     [ -f "$SRC" ] || { echo "FAIL: [本地] 本地脚本不存在: $SRC"; exit 1; }
     cp "$SRC" acheck.py || { echo "FAIL: [本地] 复制本地脚本失败"; exit 1; }
     echo "本地脚本 OK: $SRC"
-elif [ -n "$VPS_TEST_LOCAL_ONLY" ]; then
+elif [ "$_LOCAL_ONLY" = "1" ]; then
     # 本地回归模式：复制脚本所在仓库的 acheck.py，不联网
-    _LOCAL="$(cd "$(dirname "$0")" && pwd)/acheck.py"
+    _LOCAL="$_SCRIPT_DIR/acheck.py"
     [ -f "$_LOCAL" ] || { echo "FAIL: [本地] 本地仓库无 acheck.py: $_LOCAL"; exit 1; }
     cp "$_LOCAL" acheck.py || { echo "FAIL: [本地] 复制本地脚本失败"; exit 1; }
     echo "本地仓库脚本 OK: $_LOCAL"
 else
     # C-01：不再 pin 写死的发版 tag（新版本号的 tag 在发版前不存在，
     # curl -f 遇 404，[1/10] 发版前必败）。改为解析最新已存在 tag：
-    # GitHub Tags API 按创建时间倒序取首条；解析失败或取空即硬 FAIL，
+    # N-30: releases/latest tag_name (Tags API has no ordering contract);
     # 不静默回落 main/旧版，避免测到非预期版本还报通过。
+    # tag must pass vX.Y.Z whitelist before raw URL use.
     # C-01 BEGIN
-    _TAG="$(curl -fsSL --connect-timeout 10 --max-time 30 'https://api.github.com/repos/alariclin/A-Check/tags?per_page=1' | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d[0]["name"] if isinstance(d, list) and d else "")')" || { echo "FAIL: [联网] 解析最新 tag 失败"; exit 2; }
+    _TAG="$(curl -fsSL --connect-timeout 10 --max-time 30 'https://api.github.com/repos/alariclin/A-Check/releases/latest' | python3 -c 'import json,re,sys; d=json.load(sys.stdin); t=d.get("tag_name","") if isinstance(d,dict) else ""; print(t if re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", t) else "")')" || { echo "FAIL: [联网] 解析最新 tag 失败"; exit 2; }
     [ -n "$_TAG" ] || { echo "FAIL: [联网] 未取到最新 tag"; exit 2; }
     echo "最新已发布 tag: $_TAG"
     curl -fSL --connect-timeout 10 --max-time 60 -o acheck.py "https://raw.githubusercontent.com/alariclin/A-Check/${_TAG}/acheck.py" || { echo "FAIL: [联网] 下载失败（网络/发布问题）"; exit 2; }
@@ -60,10 +89,10 @@ echo "Fake-IP拒绝 OK"
 echo "无效IP拒绝 OK"
 
 echo "=== [4/10] [联网] 被动查询 8.8.8.8 (JSON) ==="
-if [ -n "$VPS_TEST_LOCAL_ONLY" ]; then
+if [ "$_LOCAL_ONLY" = "1" ]; then
     echo "SKIP: [联网] 被动查询 8.8.8.8（VPS_TEST_LOCAL_ONLY=1）"
 else
-timeout 90 python3 acheck.py 8.8.8.8 --json > result.json || { echo "FAIL: [联网] 被动查询失败"; exit 2; }
+_run_timeout 90 python3 acheck.py 8.8.8.8 --json > result.json || { echo "FAIL: [联网] 被动查询失败"; exit 2; }
 python3 << 'PYEOF' || { echo "FAIL: [联网] ASN 断言失败"; exit 2; }
 import json
 d = json.load(open("result.json"))
@@ -80,10 +109,10 @@ PYEOF
 fi
 
 echo "=== [5/10] [联网] 被动查询文本模式 (流媒体分级) ==="
-if [ -n "$VPS_TEST_LOCAL_ONLY" ]; then
+if [ "$_LOCAL_ONLY" = "1" ]; then
     echo "SKIP: [联网] 被动查询文本模式（VPS_TEST_LOCAL_ONLY=1）"
 else
-    if ! out=$(timeout 90 python3 acheck.py 8.8.8.8 2>&1 | grep -E "可能屏蔽|可能受限|可能可用"); then
+    if ! out=$(_run_timeout 90 python3 acheck.py 8.8.8.8 2>&1 | grep -E "可能屏蔽|可能受限|可能可用"); then
         echo "FAIL: [联网] 流媒体分级无输出"
         exit 2
     fi
@@ -92,11 +121,11 @@ else
 fi
 
 echo "=== [6/10] [展示] --active 提示 ==="
-if [ -n "$VPS_TEST_LOCAL_ONLY" ]; then
+if [ "$_LOCAL_ONLY" = "1" ]; then
     echo "SKIP: [展示] --active 提示（VPS_TEST_LOCAL_ONLY=1）"
 else
     # 仅展示：10 秒 peek，不计入通过/失败（--active 完整自检远超 10 秒，timeout 124 为预期）
-    out=$(timeout 10 python3 acheck.py --active 8.8.8.8 2>&1 || true)
+    out=$(_run_timeout 10 python3 acheck.py --active 8.8.8.8 2>&1 || true)
     echo "$out" | head -3
     echo "(--active 提示仅展示，不计入通过/失败）"
 fi
@@ -143,10 +172,10 @@ print("代理诊断模块 OK")
 PYEOF
 
 echo "=== [9/10] [联网] IPv6 被动查询 (JSON) ==="
-if [ -n "$VPS_TEST_LOCAL_ONLY" ]; then
+if [ "$_LOCAL_ONLY" = "1" ]; then
     echo "SKIP: [联网] IPv6 被动查询（VPS_TEST_LOCAL_ONLY=1）"
 else
-timeout 120 python3 acheck.py 2606:4700:4700::1111 --json > result6.json || { echo "FAIL: [联网] IPv6 被动查询失败"; exit 2; }
+_run_timeout 120 python3 acheck.py 2606:4700:4700::1111 --json > result6.json || { echo "FAIL: [联网] IPv6 被动查询失败"; exit 2; }
 python3 << 'PYEOF' || { echo "FAIL: [联网] IPv6 断言失败"; exit 2; }
 import json
 d = json.load(open("result6.json"))
@@ -168,7 +197,7 @@ ip, ver = acheck.parse_any_ip("8.8.8.8")
 assert ver == 4, "parse_any_ip v4 failed"
 print("IP 解析 OK")
 PYEOF
-if [ -n "$VPS_TEST_LOCAL_ONLY" ]; then
+if [ "$_LOCAL_ONLY" = "1" ]; then
     echo "SKIP: [联网] IPv6 出口 TCP（VPS_TEST_LOCAL_ONLY=1）"
 else
 python3 << 'PYEOF' || { echo "FAIL: [联网] IPv6 出口 TCP 失败"; exit 2; }
@@ -187,7 +216,7 @@ fi
 
 echo ""
 echo "=========================================="
-if [ -n "$VPS_TEST_LOCAL_ONLY" ]; then
+if [ "$_LOCAL_ONLY" = "1" ]; then
     echo "本地回归：通过；联网检查：SKIP（VPS_TEST_LOCAL_ONLY=1）"
 else
     echo "本地回归：通过；联网检查：通过"
