@@ -255,7 +255,7 @@ STR = {
         "diag_reputation_testing": "正在检测出口 IP 信誉...",
         "diag_reputation_fail": "信誉检测失败: %s",
         "diag_dns_testing": "正在检测 DNS 出口一致性...",
-        "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN ≠ 出口 ASN（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
+        "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN/国家 ≠ 出口 ASN/国家（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
         "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 与出口 ASN 相同",
         "diag_dns_unknown": "[无法核实] DNS 出口一致性检测失败",
         "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与代理出口 ASN；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
@@ -476,7 +476,7 @@ STR = {
         "diag_reputation_testing": "Checking egress IP reputation...",
         "diag_reputation_fail": "Reputation check failed: %s",
         "diag_dns_testing": "Checking DNS egress consistency...",
-        "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN ≠ egress ASN (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
+        "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN/country ≠ egress ASN/country (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
         "diag_dns_clean": "✓ DNS egress consistent: resolver ASN matches egress ASN",
         "diag_dns_unknown": "[Unverifiable] DNS egress consistency check failed",
         "diag_dns_scope": "※ Scope: this step only compares the ASN of the host's IPv4 system DNS resolver egress with the proxy egress ASN; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
@@ -697,7 +697,7 @@ STR = {
         "diag_reputation_testing": "正在檢測出口 IP 信譽...",
         "diag_reputation_fail": "信譽檢測失敗: %s",
         "diag_dns_testing": "正在檢測 DNS 出口一致性...",
-        "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN ≠ 出口 ASN（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
+        "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN/國家 ≠ 出口 ASN/國家（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
         "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 與出口 ASN 相同",
         "diag_dns_unknown": "[無法核實] DNS 出口一致性檢測失敗",
         "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與代理出口 ASN；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
@@ -918,7 +918,7 @@ STR = {
         "diag_reputation_testing": "出口IPのレピュテーションを確認中...",
         "diag_reputation_fail": "レピュテーション確認失敗: %s",
         "diag_dns_testing": "DNS 出口一致性を確認中...",
-        "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN ≠ 出口 ASN（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
+        "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN/国 ≠ 出口 ASN/国（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
         "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN と出口 ASN が一致",
         "diag_dns_unknown": "[確認不可] DNS 出口一致性確認失敗",
         "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口 ASN とプロキシ出口 ASN のみを比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
@@ -1139,7 +1139,7 @@ STR = {
         "diag_reputation_testing": "Проверка репутации исходящего IP...",
         "diag_reputation_fail": "Ошибка проверки репутации: %s",
         "diag_dns_testing": "Проверка согласованности DNS-выхода...",
-        "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN резолвера ≠ ASN выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
+        "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN/страна резолвера ≠ ASN/стране выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
         "diag_dns_clean": "✓ DNS-выход согласован: ASN резолвера совпадает с ASN выхода",
         "diag_dns_unknown": "[Не проверено] Ошибка проверки согласованности DNS-выхода",
         "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN выхода системного DNS-резолвера IPv4 хоста с ASN выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
@@ -1360,7 +1360,7 @@ STR = {
         "diag_reputation_testing": "در حال بررسی اعتبار IP خروجی...",
         "diag_reputation_fail": "خطا در بررسی اعتبار: %s",
         "diag_dns_testing": "در حال بررسی سازگاری خروجی DNS...",
-        "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN حل‌کننده ≠ ASN خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
+        "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN/کشور حل‌کننده ≠ ASN/کشور خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
         "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN حل‌کننده با ASN خروجی مطابقت دارد",
         "diag_dns_unknown": "[غیرقابل تأیید] خطا در بررسی سازگاری خروجی DNS",
         "diag_dns_scope": "※ دامنه: این گام فقط ASN خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
@@ -9674,7 +9674,7 @@ def get_egress_ip(budget=None):
             # 超时返 None；迟到响应由打开线程自行关闭，不泄漏。
             try:
                 _resp = _open_bounded(
-                    lambda req=req, _to=_to: _get_opener_safe().open(req, timeout=_to),
+                    lambda req=req, _to=_to: _get_opener_follow().open(req, timeout=_to),
                     _src_dl)
             except Exception:
                 continue
@@ -10008,7 +10008,7 @@ def get_egress_ip6():
             # 读阶段用剩余预算；超时/失败均进 _https_get_pinned6 备用路径。
             _dl6 = time.monotonic() + 6
             _r6 = _open_bounded(
-                lambda _req=req, _dl=_dl6: _get_opener_safe().open(
+                lambda _req=req, _dl=_dl6: _get_opener_follow().open(
                     _req, timeout=max(0.1, _dl - time.monotonic())), _dl6)
             if _r6 is None:
                 raise TimeoutError("egress6 open deadline exceeded")
@@ -10067,6 +10067,14 @@ def _is_public_unicast(ip):
         if ip in ipaddress.ip_network("64:ff9b::/96"):
             return _is_public_unicast(
                 ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        # fix446 加固：过渡/翻译前缀显式拒收，不依赖各版本标准库
+        # is_global 口径（3.8 与新版对这些段判定不一）——本地 NAT64
+        # 64:ff9b:1::/48、6to4 2002::/16、Teredo 2001::/32、IPv4
+        # 翻译 ::ffff:0:0/96 内嵌地址均非可直连全球单播，fail-closed。
+        for _net in ("64:ff9b:1::/48", "2002::/16", "2001::/32",
+                     "::ffff:0:0/96"):
+            if ip in ipaddress.ip_network(_net):
+                return False
         return ip.is_global and not ip.is_reserved
     return (ip.is_global and not ip.is_reserved
             and ip not in ipaddress.ip_network("198.18.0.0/15")
@@ -10336,6 +10344,12 @@ def _get_opener_noredir():
 
 # http_get 路径专用 opener：环境代理语义不变（ProxyHandler() 读环境），
 # 重定向走 _SafeRedirectHandler（不用 urllib.request.urlopen 的默认 opener）。
+# fix446 N-1 环境代理收口：出口 IP 测量（get_egress_ip/6）、横幅地理
+# （_urlopen_bounded）、ASN 查询（_ip_asn_org）、Geo 下载、直连测速均为
+# 直连语义，一律走 _get_opener_follow（ProxyHandler({}) 禁环境代理）——
+# 环境代理会把出口归属污染成代理出口。仅 http_get 类「查目标 IP」请求
+# （数据源/Nominatim/查更新）保留环境代理：答案与路由无关，环境代理是
+# 用户声明的上网路径，禁用会断掉代理环境下的数据源访问。
 def _get_opener_safe():
     global _opener_safe
     if _opener_safe is None:
@@ -12526,7 +12540,7 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             def _do_open(req=req, _to=_to):
                 if opener:
                     return opener.open(req, timeout=_to)
-                return urllib.request.urlopen(req, timeout=_to)
+                return _get_opener_follow().open(req, timeout=_to)
             _r = _open_bounded(_do_open, stop)
             if _r is None:
                 break  # 打开阶段已触及窗口截止，放弃本轮
@@ -15691,7 +15705,7 @@ def _ip_asn_org(ip, timeout=8):
         _dl = _t0 + timeout
 
         def _do_open():
-            return _get_opener_safe().open(
+            return _get_opener_follow().open(
                 req, timeout=max(0.1, _dl - time.monotonic()))
 
         r = _open_bounded(_do_open, _dl)
@@ -15805,6 +15819,12 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             unknown = True
         else:
             same = (r_asn == e_asn)
+            # fix446 Q9：同 ASN 跨国亦判不一致——cc 两边都有且不同
+            # （大小写/空白归一后）即 same=False；cc 缺失不下结论、
+            # 不翻案（维持 ASN 判定，避免查询字段缺失误报）。
+            if same and e_cc and r_cc and \
+                    str(e_cc).strip().casefold() != str(r_cc).strip().casefold():
+                same = False
             if not same:
                 asn_mismatch = True
         results.append({"resolver": rip, "asn": r_asn, "org": r_org,
@@ -16595,7 +16615,7 @@ def _urlopen_bounded(req, budget):
         return None
     try:
         return _open_bounded(
-            lambda: _get_opener_safe().open(req, timeout=min(5, budget)),
+            lambda: _get_opener_follow().open(req, timeout=min(5, budget)),
             time.monotonic() + budget,
             register=_banner_net_register_worker)
     except urllib.error.HTTPError:
@@ -21575,6 +21595,7 @@ def _fetch_worker(url, deadline, box):
                 "non-http(s) URL refused: %s" % url)
         req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
         _opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
             _GeoRedirectHandler(deadline, box),
             _GeoHTTPHandler(box, deadline),
             _GeoHTTPSHandler(box, deadline))
