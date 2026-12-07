@@ -137,7 +137,7 @@ STR = {
         "coord_country": "经纬度识别",
         "sec_fraud": "欺诈与维度评分",
         "sec_signals6": "信誉信号 (逐源)",
-        "v6_score_note": "※ IPv6 评分与 IPv4 同公式, 仅计入支持 IPv6 的数据源 (威胁/声誉数据较少), 为前缀/运营商级估计",
+        "v6_score_note": "※ IPv6 评分与 IPv4 同权重同阈值, 威胁分按 ×5/3、声誉分按 ×2 校准 (IPv6 数据源较少), 为前缀/运营商级估计",
         "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MB, 整段最多约 {max} MB 流量",
         "speed_budget_note": "※ 本段测速总预算 {cap} MB：达到预算后剩余节点只测延迟，不再下载",
         "speed_budget_hit": "※ 已达本段测速总预算，后续节点仅测延迟",
@@ -367,7 +367,7 @@ STR = {
         "stack_prompt": "Choose [1-3] (Enter=Auto, b=Back): ",
         "egress6_fail": "No IPv6 egress detected (this host may be IPv4-only)",
         "sec_signals6": "Reputation Signals (per source)",
-        "v6_score_note": "※ IPv6 scores use the IPv4 formula with IPv6-capable sources only (less threat/reputation data); prefix/operator-level estimates",
+        "v6_score_note": "※ IPv6 scores use the IPv4 weights/thresholds with threat calibrated x5/3 and reputation x2 (fewer IPv6 sources); prefix/operator-level estimates",
         "speed_max_note": "※ {n} nodes in this section, 200 MB download cap each, up to ~{max} MB total traffic",
         "speed_budget_note": "※ Total download budget for this section: {cap} MB; once reached, remaining nodes measure latency only",
         "speed_budget_hit": "※ Total download budget reached; remaining nodes measured latency only",
@@ -587,7 +587,7 @@ STR = {
         "egress6_fail": "未檢測到 IPv6 出口 (本機可能只有 IPv4)",
         "geo_group": "地理位置",
         "sec_signals6": "信譽信號 (逐源)",
-        "v6_score_note": "※ IPv6 評分與 IPv4 同公式, 僅計入支援 IPv6 的資料源 (威脅/聲譽資料較少), 為前綴/營運商級估計",
+        "v6_score_note": "※ IPv6 評分與 IPv4 同權重同閾值, 威脅分按 ×5/3、聲譽分按 ×2 校準 (IPv6 資料源較少), 為前綴/營運商級估計",
         "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MB, 整段最多約 {max} MB 流量",
         "speed_budget_note": "※ 本段測速總預算 {cap} MB：達到預算後剩餘節點只測延遲，不再下載",
         "speed_budget_hit": "※ 已達本段測速總預算，後續節點僅測延遲",
@@ -807,7 +807,7 @@ STR = {
         "sec_type": "IPタイプ属性",
         "sec_loc": "複数ソース位置比較",
         "sec_signals6": "レピュテーション信号（ソース別）",
-        "v6_score_note": "※ IPv6 スコアは IPv4 と同じ式で、IPv6 対応ソースのみから算出 (脅威/評判データは少なめ)。プレフィックス/事業者レベルの推定です",
+        "v6_score_note": "※ IPv6 スコアは IPv4 と同じ重み・閾値で、脅威を ×5/3、評判を ×2 に校正 (IPv6 ソース少なめ)。プレフィックス/事業者レベルの推定です",
         "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MB、全体で最大約 {max} MB",
         "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
         "speed_budget_hit": "※ 総ダウンロード予算に達しました；残りのノードは遅延のみ測定しました",
@@ -1027,7 +1027,7 @@ STR = {
         "sec_basic": "Основная информация и ASN/BGP",
         "sec_type": "Атрибуты типа IP",
         "sec_signals6": "Сигналы репутации (по источникам)",
-        "v6_score_note": "※ Оценка IPv6 — по формуле IPv4, но только по источникам с поддержкой IPv6 (меньше данных угроз/репутации); уровень префикса/оператора",
+        "v6_score_note": "※ Оценка IPv6 — те же веса/пороги, что IPv4; угроза калибруется x5/3, репутация x2 (меньше источников IPv6); уровень префикса/оператора",
         "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МБ на узел, всего до ~{max} МБ трафика",
         "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МБ; после его исчерпания у остальных узлов измеряется только задержка",
         "speed_budget_hit": "※ Общий бюджет загрузки исчерпан; у остальных узлов измерена только задержка",
@@ -1247,7 +1247,7 @@ STR = {
         "checking": "در حال بررسی",
         "sec_basic": "اطلاعات پایه و ASN/BGP",
         "sec_signals6": "سیگنال‌های اعتبار (به تفکیک منبع)",
-        "v6_score_note": "※ امتیاز IPv6 با همان فرمول IPv4 اما فقط از منابع دارای پشتیبانی IPv6 محاسبه می‌شود (داده تهدید/اعتبار کمتر)؛ برآورد سطح پیشوند/اپراتور است",
+        "v6_score_note": "※ امتیاز IPv6 با همان وزن‌ها/آستانه‌های IPv4؛ تهدید ×5/3 و اعتبار ×2 کالیبره می‌شوند (منابع IPv6 کمتر)؛ برآورد سطح پیشوند/اپراتور است",
         "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مگابایت، در مجموع حداکثر حدود {max} مگابایت",
         "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مگابایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
         "speed_budget_hit": "※ بودجه کل دانلود به پایان رسید؛ گره‌های باقی‌مانده فقط از نظر تأخیر سنجیده شدند",
@@ -6866,7 +6866,7 @@ SCORING_RULES = {
     未知: 本次检测未获得明确信号
   [IPv6]
     被动查询仅做前缀/运营商粒度: 地理/ASN/类型/Spamhaus DROPv6 名单
-    评分与 IPv4 同公式, 仅计入支持 IPv6 的数据源 (威胁/声誉较少), 属前缀级估计; 信誉信号另逐源透传
+    评分与 IPv4 同权重同阈值; IPv6 威胁数据源较少 (原始上限 60), 威胁分按 ×5/3 校准至上限 100; 声誉数据源较少 (原始上限 15), 声誉分按 ×2 校准至与 IPv4 相同的上限 30; 欺诈/平台不校准。属前缀级估计; 信誉信号另逐源透传
     无地址级信誉数据, 未命中名单不等于干净
     主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测
 """,
@@ -6898,7 +6898,7 @@ SCORING_RULES = {
     未知: 本次檢測未獲得明確信號
   [IPv6]
     被動查詢僅做前綴/營運商粒度: 地理/ASN/類型/Spamhaus DROPv6 名單
-    評分與 IPv4 同公式, 僅計入支援 IPv6 的資料源 (威脅/聲譽較少), 屬前綴級估計; 信譽信號另逐源透傳
+    評分與 IPv4 同權重同閾值; IPv6 威脅資料源較少 (原始上限 60), 威脅分按 ×5/3 校準至上限 100; 聲譽資料源較少 (原始上限 15), 聲譽分按 ×2 校準至與 IPv4 相同的上限 30; 欺詐/平台不校準。屬前綴級估計; 信譽信號另逐源透傳
     無位址級信譽資料, 未命中名單不等於乾淨
     主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測
 """,
@@ -6930,8 +6930,11 @@ Scoring rules (v4.14.42 Keyless Public Edition):
     Unknown: no clear signal was obtained in this run
   [IPv6]
     Passive lookups are prefix/operator-level only: geo/ASN/type/Spamhaus DROPv6
-    Scores use the IPv4 formula over IPv6-capable sources only (less threat/
-    reputation data), as prefix-level estimates; signals also pass through per source
+    Scores use the IPv4 weights and thresholds; IPv6 has fewer threat
+    sources (raw ceiling 60), so threat is calibrated x5/3 to a 100 ceiling,
+    and fewer reputation sources (raw ceiling 15), so reputation is
+    calibrated x2 to the IPv4 ceiling of 30; fraud/platform are not
+    calibrated. Prefix-level estimates; signals also pass through per source
     This tool has no per-address reputation data; not listed does not mean clean
     Active mode is dual-stack: IPv6 egress/leak check, per-stack streaming & speed
 """,
@@ -6963,7 +6966,7 @@ Scoring rules (v4.14.42 Keyless Public Edition):
     不明: 今回の検出では明確な信号が得られなかった
   [IPv6]
     受動検索はプレフィックス/事業者粒度のみ: 地理/ASN/種別/Spamhaus DROPv6
-    スコアは IPv4 と同じ式で IPv6 対応ソースのみから算出 (脅威/評判は少なめ) し、プレフィックスレベルの推定として表示。信号はソースごとにも表示
+    スコアは IPv4 と同じ重み・閾値。IPv6 は脅威ソースが少ない (素の上限 60) ため脅威を ×5/3 で上限 100 に校正し、評判ソースも少ない (素の上限 15) ため評判を ×2 で IPv4 と同じ上限 30 に校正。詐欺/プラットフォームは校正しない。プレフィックスレベルの推定。信号はソースごとにも表示
     アドレス単位の評価データは存在せず、リスト未掲載は「クリーン」を意味しない
     アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測
 """,
@@ -6995,7 +6998,7 @@ Scoring rules (v4.14.42 Keyless Public Edition):
     Неизвестно: в этом запуске чёткий сигнал не получен
   [IPv6]
     Пассивные запросы — только на уровне префикса/оператора: гео/ASN/тип/Spamhaus DROPv6
-    Балл считается по формуле IPv4 только по источникам с поддержкой IPv6 (меньше данных угроз/репутации), как оценка уровня префикса; сигналы также показываются по источникам
+    Балл — с теми же весами и порогами, что IPv4; источников угроз для IPv6 меньше (сырой потолок 60), поэтому угроза калибруется x5/3 до потолка 100, а источников репутации меньше (сырой потолок 15), поэтому репутация калибруется x2 до потолка IPv4 30; мошенничество/платформа не калибруются. Оценка уровня префикса; сигналы также показываются по источникам
     У инструмента нет данных о репутации отдельных адресов; отсутствие в списках не означает «чистый»
     Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам
 """,
@@ -7027,7 +7030,7 @@ Scoring rules (v4.14.42 Keyless Public Edition):
     نامشخص: در این اجرا سیگنال روشنی به دست نیامد
   [IPv6]
     جست‌وجوی غیرفعال فقط در سطح پیشوند/اپراتور است: جغرافیا/ASN/نوع/Spamhaus DROPv6
-    امتیاز با همان فرمول IPv4 و فقط از منابع دارای پشتیبانی IPv6 محاسبه می‌شود (داده تهدید/اعتبار کمتر) و برآورد سطح پیشوند است؛ سیگنال‌ها نیز به تفکیک منبع نمایش داده می‌شوند
+    امتیاز با همان وزن‌ها و آستانه‌های IPv4 است؛ منابع تهدید IPv6 کمترند (سقف خام 60)، پس تهدید با ×5/3 تا سقف 100 کالیبره می‌شود و منابع اعتبار کمترند (سقف خام 15)، پس اعتبار با ×2 تا سقف IPv4 یعنی 30 کالیبره می‌شود؛ تقلب/پلتفرم کالیبره نمی‌شوند. برآورد سطح پیشوند؛ سیگنال‌ها نیز به تفکیک منبع نمایش داده می‌شوند
     این ابزار داده اعتبار در سطح تک‌آدرس ندارد؛ نبودن در فهرست به معنای پاک بودن نیست
     حالت فعال دوپشته است: خروجی IPv6/تشخیص نشت/استریمینگ و سرعت به تفکیک پشته
 """,
@@ -7194,6 +7197,19 @@ def score_reputation(s):
         pts += 5
         ev.append("No PTR +5")
     return min(pts, 100), ev
+
+
+def _calibrate_v6_dims(t_pts, r_pts):
+    # fix446 N-5 (C_parity): v6 threat/reputation source ceilings are
+    # 60/15 vs v4 100/30 (fewer IPv6-capable sources); scale only the
+    # deficient dims to the v4 reachable ceiling so weights/thresholds
+    # stay identical. Fixed ceilings, never renormalized by how many
+    # sources succeeded (fail-closed: missing source contributes 0).
+    # Constants are bound to the v6 source set; changing it requires
+    # re-deriving them (ceiling guard fixture asserts raw 60/15).
+    t = min(100, round(max(0, t_pts) * 5 / 3))
+    r = min(30, max(0, r_pts) * 2)
+    return t, r
 
 
 RESIDENTIAL_ISPS = (
@@ -9209,7 +9225,7 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
 # 主动检测 (流媒体/邮局/DNSBL/测速)
 # ============================================================
 # ============================================================
-# IPv6 被动查询: 前缀/运营商粒度, 评分与 v4 同公式 (前缀级估计)
+# IPv6 被动查询: 前缀/运营商粒度, 评分与 v4 同权重同阈值 (威胁/声誉校准, 前缀级估计)
 # 纳入源经实测验证 (2026-10-21 逐源探针); 排除:
 #   greynoise 官方 API 仅接受 IPv4; sansisc 对 v6 返回与地址无关的常量;
 #   stopforumspam/feodo/et_compromised/tor_exit 仅 IPv4 名单 (v6 恒未命中会伪造完整度);
@@ -9342,6 +9358,13 @@ def run_passive6(ip, json_mode=False):
     f_pts, f_ev = score_fraud(sources)
     r_pts, r_ev = score_reputation(sources)
     p_pts, p_ev = score_platform(sources)
+    # fix446 N-5: calibrate deficient v6 dims to v4 ceilings (see
+    # _calibrate_v6_dims); evidence strings record the scaling.
+    if t_pts > 0:
+        t_ev.append("IPv6 calibration: threat x5/3 (ceiling 60->100)")
+    if r_pts > 0:
+        r_ev.append("IPv6 calibration: reputation x2 (ceiling 15->30)")
+    t_pts, r_pts = _calibrate_v6_dims(t_pts, r_pts)
     combined6 = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
 
     # 与 run_passive 同口径：核心源权重 + 置信度 + 综合 verdict；
@@ -9569,7 +9592,7 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                 _ptxt = T("none")
             print(f"  {_pad('Shodan', _lw)}{_ptxt}")
 
-        # [4] 欺诈与维度评分 (与 v4 同公式; 仅计入支持 IPv6 的数据源, 前缀级估计)
+        # [4] 欺诈与维度评分 (与 v4 同权重同阈值; 威胁/声誉按 N-5 校准, 前缀级估计)
         _section(T("sec_fraud"))
         _scs6 = res.get("scores") or {}
         # fix440g G-021（v6）：行显示、算术与脚注判断共用同一个已归一化的

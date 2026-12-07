@@ -30,7 +30,7 @@ IP report (sample output — fictional data):
 
 ![Report](docs/showcase-report-en.png)
 
-IPv6 report (prefix-level: geo / ASN / type / per-source reputation signals + same-formula scores (prefix-level estimates)):
+IPv6 report (prefix-level: geo / ASN / type / per-source reputation signals + scores with IPv4 weights/thresholds, threat/reputation calibrated for fewer IPv6 sources (prefix-level estimates)):
 
 ![IPv6 report](docs/showcase-ipv6-en.png)
 
@@ -173,7 +173,7 @@ Factors and scores are multi-source aggregates, with one deliberate exception: a
 
 ## Notes
 
-- Passive lookup accepts public IPv4 and IPv6; private / reserved addresses are rejected with an explanation. IPv6 reports are prefix/operator-level (geo / ASN / type / blocklist, per-source reputation signals and same-formula scores as prefix-level estimates). Self-check is dual-stack: when an IPv6 egress exists it is tested alongside IPv4, with a leak warning if the two egresses sit on different networks
+- Passive lookup accepts public IPv4 and IPv6; private / reserved addresses are rejected with an explanation. IPv6 reports are prefix/operator-level (geo / ASN / type / blocklist, per-source reputation signals and scores with IPv4 weights/thresholds, threat/reputation calibrated for fewer IPv6 sources, as prefix-level estimates). Self-check is dual-stack: when an IPv6 egress exists it is tested alongside IPv4, with a leak warning if the two egresses sit on different networks
 - Inferred mode (streaming availability for an arbitrary IP) is derived from reputation signals and may differ from measured results — go by the confidence stated in the report
 - Speed tests use multi-connection peak throughput, which reflects link peak capacity rather than sustained single-connection speed
 - Speed tests generate real download traffic: interactive self-checks ask for confirmation first, every node is capped at 200 MB, actual traffic is printed per stack, and `--no-speed` skips the test entirely
