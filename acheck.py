@@ -22661,9 +22661,6 @@ class OfflineGeo(object):
     def no_update(self, value):
         self._explicit_no_update = bool(value)
 
-    def _load(self):
-        self.snapshot()
-
     def snapshot(self):
         """锁内加载并返回当前 GeoDB（同一快照供一次画像的两次查询共用，
         G62-05/12）。加载完成后再置 _load_tried；加载中并发查询阻塞在
