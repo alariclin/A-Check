@@ -136,7 +136,7 @@ STR = {
         "sec_fraud": "欺诈与维度评分",
         "sec_signals6": "信誉信号 (逐源)",
         "v6_score_note": "※ IPv6 评分与 IPv4 同权重同阈值, 威胁分按 ×5/3、声誉分按 ×2 校准 (IPv6 数据源较少), 为前缀/运营商级估计",
-        "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MB, 整段最多约 {max} MB 流量",
+        "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MB (整段受下方总预算封顶)",
         "speed_budget_note": "※ 本段测速总预算 {cap} MB：达到预算后剩余节点只测延迟，不再下载",
         "speed_budget_hit": "※ 已达本段测速总预算，后续节点仅测延迟",
         "current_egress6": "当前出口 IPv6",
@@ -197,7 +197,7 @@ STR = {
         "speed_col_latency": "延迟",
         "speed_col_down": "下载",
         "speed_note": "※ 多连接峰值口径: 与单连接实际下载速度有差异, 仅供参考",
-        "speed_ask": "网速测试会产生下载流量 (单节点上限 200 MB; IPv4 {n4} 个节点全测最多约 {max4} MB, 双栈另加 IPv6 {n6} 个节点最多约 {max6} MB), 是否进行? [y/n] (回车=跳过): ",
+        "speed_ask": "网速测试会产生下载流量 (单节点上限 200 MB; IPv4 {n4} 个节点、双栈另加 IPv6 {n6} 个节点, 每段总预算 {cap} MB、双栈合计最多约 {cap2} MB), 是否进行? [y/n] (回车=跳过): ",
         "speed_skipped": "已跳过网速测试",
         "speed_traffic": "本段测速共下载约 {mb} MB",
         "speed6_note": "※ IPv6 测速使用双栈端点, 与 IPv4 的 28 地区节点不同",
@@ -254,9 +254,9 @@ STR = {
         "diag_reputation_fail": "信誉检测失败: %s",
         "diag_dns_testing": "正在检测 DNS 出口一致性...",
         "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN/国家 ≠ 出口 ASN/国家（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
-        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 与出口 ASN 相同",
+        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/国家 与出口 ASN/国家 相同",
         "diag_dns_unknown": "[无法核实] DNS 出口一致性检测失败",
-        "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与代理出口 ASN；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
+        "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与国家/地区和代理出口 ASN 与国家/地区；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在测试 TCP 延迟 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms, 抖动 %.1f ms, 丢包 %.1f%%",
         "diag_tcp_fail": "✗ TCP 连接失败",
@@ -271,6 +271,7 @@ STR = {
         "dim_platform": "平台兼容",
         "combined": "综合",
         "risk_low": "低风险",
+        "risk_minor": "轻微风险",
         "risk_medium": "中风险",
         "risk_high": "高风险",
         "verdict": "综合结论",
@@ -298,7 +299,6 @@ STR = {
         "blocked": "屏蔽",
         "failed": "失败",
         "native": "原生",
-        "dns_unlock": "DNS",
         "port25": "本地25端口出站",
         "normal": "正常",
         "abnormal": "异常",
@@ -366,7 +366,7 @@ STR = {
         "egress6_fail": "No IPv6 egress detected (this host may be IPv4-only)",
         "sec_signals6": "Reputation Signals (per source)",
         "v6_score_note": "※ IPv6 scores use the IPv4 weights/thresholds with threat calibrated x5/3 and reputation x2 (fewer IPv6 sources); prefix/operator-level estimates",
-        "speed_max_note": "※ {n} nodes in this section, 200 MB download cap each, up to ~{max} MB total traffic",
+        "speed_max_note": "※ {n} nodes in this section, 200 MB download cap each (section total capped by the budget below)",
         "speed_budget_note": "※ Total download budget for this section: {cap} MB; once reached, remaining nodes measure latency only",
         "speed_budget_hit": "※ Total download budget reached; remaining nodes measured latency only",
         "v6_prefix_note": "IPv6 data is prefix/operator-level; this tool has no per-address reputation data",
@@ -418,7 +418,7 @@ STR = {
         "speed_col_latency": "Latency",
         "speed_col_down": "Download",
         "speed_note": "※ Multi-connection peak throughput; differs from single-connection downloads, for reference only",
-        "speed_ask": "The speed test downloads data (200 MB cap per node; all {n4} IPv4 nodes up to ~{max4} MB, plus {n6} IPv6 nodes up to ~{max6} MB on dual-stack). Run it? [y/n] (Enter = skip): ",
+        "speed_ask": "The speed test downloads data (200 MB cap per node; {n4} IPv4 nodes plus {n6} IPv6 nodes on dual-stack, total budget {cap} MB per section, up to ~{cap2} MB combined). Run it? [y/n] (Enter = skip): ",
         "speed_skipped": "Speed test skipped",
         "speed_traffic": "Total downloaded in this section: about {mb} MB",
         "speed6_note": "※ IPv6 speed test uses dual-stack endpoints, not the 28 IPv4 regions",
@@ -475,9 +475,9 @@ STR = {
         "diag_reputation_fail": "Reputation check failed: %s",
         "diag_dns_testing": "Checking DNS egress consistency...",
         "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN/country ≠ egress ASN/country (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
-        "diag_dns_clean": "✓ DNS egress consistent: resolver ASN matches egress ASN",
+        "diag_dns_clean": "✓ DNS egress consistent: resolver ASN/country matches egress ASN/country",
         "diag_dns_unknown": "[Unverifiable] DNS egress consistency check failed",
-        "diag_dns_scope": "※ Scope: this step only compares the ASN of the host's IPv4 system DNS resolver egress with the proxy egress ASN; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
+        "diag_dns_scope": "※ Scope: this step only compares the ASN and country of the host's IPv4 system DNS resolver egress with the proxy egress ASN and country; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
         "diag_tcp_testing": "Testing TCP latency %s:%s...",
         "diag_tcp_ok": "avg %.1f ms, jitter %.1f ms, loss %.1f%%",
         "diag_tcp_fail": "✗ TCP connection failed",
@@ -492,6 +492,7 @@ STR = {
         "dim_platform": "Platform",
         "combined": "Combined",
         "risk_low": "Low",
+        "risk_minor": "Minor",
         "risk_medium": "Medium",
         "risk_high": "High",
         "verdict": "Verdict",
@@ -519,7 +520,6 @@ STR = {
         "blocked": "Blocked",
         "failed": "Failed",
         "native": "Native",
-        "dns_unlock": "DNS",
         "port25": "Local port 25 outbound",
         "normal": "OK",
         "abnormal": "Abnormal",
@@ -586,7 +586,7 @@ STR = {
         "geo_group": "地理位置",
         "sec_signals6": "信譽信號 (逐源)",
         "v6_score_note": "※ IPv6 評分與 IPv4 同權重同閾值, 威脅分按 ×5/3、聲譽分按 ×2 校準 (IPv6 資料源較少), 為前綴/營運商級估計",
-        "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MB, 整段最多約 {max} MB 流量",
+        "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MB (整段受下方總預算封頂)",
         "speed_budget_note": "※ 本段測速總預算 {cap} MB：達到預算後剩餘節點只測延遲，不再下載",
         "speed_budget_hit": "※ 已達本段測速總預算，後續節點僅測延遲",
         "v6_prefix_note": "IPv6 為前綴/營運商粒度資料，無單一位址的信譽紀錄",
@@ -639,7 +639,7 @@ STR = {
         "speed_col_latency": "延遲",
         "speed_col_down": "下載",
         "speed_note": "※ 多連接峰值口徑: 與單連接實際下載速度有差異, 僅供參考",
-        "speed_ask": "網速測試會產生下載流量 (單節點上限 200 MB; IPv4 {n4} 個節點全測最多約 {max4} MB, 雙棧另加 IPv6 {n6} 個節點最多約 {max6} MB), 是否進行? [y/n] (回車=跳過): ",
+        "speed_ask": "網速測試會產生下載流量 (單節點上限 200 MB; IPv4 {n4} 個節點、雙棧另加 IPv6 {n6} 個節點, 每段總預算 {cap} MB、雙棧合計最多約 {cap2} MB), 是否進行? [y/n] (回車=跳過): ",
         "speed_skipped": "已跳過網速測試",
         "speed_traffic": "本段測速共下載約 {mb} MB",
         "speed6_note": "※ IPv6 測速使用雙棧端點, 與 IPv4 的 28 地區節點不同",
@@ -696,9 +696,9 @@ STR = {
         "diag_reputation_fail": "信譽檢測失敗: %s",
         "diag_dns_testing": "正在檢測 DNS 出口一致性...",
         "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN/國家 ≠ 出口 ASN/國家（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
-        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 與出口 ASN 相同",
+        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/國家 與出口 ASN/國家 相同",
         "diag_dns_unknown": "[無法核實] DNS 出口一致性檢測失敗",
-        "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與代理出口 ASN；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
+        "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與國家/地區和代理出口 ASN 與國家/地區；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在測試 TCP 延遲 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms, 抖動 %.1f ms, 丟包 %.1f%%",
         "diag_tcp_fail": "✗ TCP 連接失敗",
@@ -713,6 +713,7 @@ STR = {
         "dim_platform": "平台相容",
         "combined": "綜合",
         "risk_low": "低風險",
+        "risk_minor": "輕微風險",
         "risk_medium": "中風險",
         "risk_high": "高風險",
         "verdict": "綜合結論",
@@ -740,7 +741,6 @@ STR = {
         "blocked": "屏蔽",
         "failed": "失敗",
         "native": "原生",
-        "dns_unlock": "DNS",
         "port25": "本地連接埠 25 出站",
         "normal": "正常",
         "abnormal": "異常",
@@ -806,7 +806,7 @@ STR = {
         "sec_loc": "複数ソース位置比較",
         "sec_signals6": "レピュテーション信号（ソース別）",
         "v6_score_note": "※ IPv6 スコアは IPv4 と同じ重み・閾値で、脅威を ×5/3、評判を ×2 に校正 (IPv6 ソース少なめ)。プレフィックス/事業者レベルの推定です",
-        "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MB、全体で最大約 {max} MB",
+        "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MB（全体は下の総予算で上限）",
         "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
         "speed_budget_hit": "※ 総ダウンロード予算に達しました；残りのノードは遅延のみ測定しました",
         "v6_prefix_note": "IPv6データはプレフィックス/事業者粒度で、アドレス単位の評価記録はありません",
@@ -860,7 +860,7 @@ STR = {
         "speed_col_latency": "遅延",
         "speed_col_down": "ダウンロード",
         "speed_note": "※ 複数接続のピーク値です。単一接続の実ダウンロードとは異なります（参考値）",
-        "speed_ask": "速度テストはダウンロード流量が発生します (1ノード上限 200 MB; IPv4 {n4} ノード全部で最大約 {max4} MB、デュアルスタック時は IPv6 {n6} ノードで最大約 {max6} MB 追加)。実行しますか? [y/n] (Enter=スキップ): ",
+        "speed_ask": "速度テストはダウンロード流量が発生します (1ノード上限 200 MB; IPv4 {n4} ノード、デュアルスタック時は IPv6 {n6} ノード追加、各セクション総予算 {cap} MB、合計最大約 {cap2} MB)。実行しますか? [y/n] (Enter=スキップ): ",
         "speed_skipped": "速度テストをスキップしました",
         "speed_traffic": "このセクションのダウンロード合計: 約 {mb} MB",
         "speed6_note": "※ IPv6 速度測定はデュアルスタックのエンドポイントを使用します (IPv4 の28地域とは異なります)",
@@ -917,9 +917,9 @@ STR = {
         "diag_reputation_fail": "レピュテーション確認失敗: %s",
         "diag_dns_testing": "DNS 出口一致性を確認中...",
         "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN/国 ≠ 出口 ASN/国（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
-        "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN と出口 ASN が一致",
+        "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN/国 と出口 ASN/国 が一致",
         "diag_dns_unknown": "[確認不可] DNS 出口一致性確認失敗",
-        "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口 ASN とプロキシ出口 ASN のみを比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
+        "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口の ASN と国をプロキシ出口の ASN と国のみと比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
         "diag_tcp_testing": "TCP遅延をテスト中 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms、ジッタ %.1f ms、損失 %.1f%%",
         "diag_tcp_fail": "✗ TCP接続失敗",
@@ -934,6 +934,7 @@ STR = {
         "dim_platform": "プラットフォーム互換性",
         "combined": "総合",
         "risk_low": "低リスク",
+        "risk_minor": "軽微なリスク",
         "risk_medium": "中リスク",
         "risk_high": "高リスク",
         "verdict": "総合判定",
@@ -961,7 +962,6 @@ STR = {
         "blocked": "ブロック",
         "failed": "失敗",
         "native": "ネイティブ",
-        "dns_unlock": "DNS",
         "port25": "ローカル25番ポート送信",
         "normal": "正常",
         "abnormal": "異常",
@@ -1026,7 +1026,7 @@ STR = {
         "sec_type": "Атрибуты типа IP",
         "sec_signals6": "Сигналы репутации (по источникам)",
         "v6_score_note": "※ Оценка IPv6 — те же веса/пороги, что IPv4; угроза калибруется x5/3, репутация x2 (меньше источников IPv6); уровень префикса/оператора",
-        "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МБ на узел, всего до ~{max} МБ трафика",
+        "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МБ на узел (итог раздела ограничен бюджетом ниже)",
         "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МБ; после его исчерпания у остальных узлов измеряется только задержка",
         "speed_budget_hit": "※ Общий бюджет загрузки исчерпан; у остальных узлов измерена только задержка",
         "v6_prefix_note": "Данные IPv6 — на уровне префикса/оператора; у инструмента нет данных о репутации отдельных адресов",
@@ -1081,7 +1081,7 @@ STR = {
         "speed_col_latency": "Задержка",
         "speed_col_down": "Загрузка",
         "speed_note": "※ Пиковая пропускная способность в несколько потоков; отличается от одиночной загрузки, только для справки",
-        "speed_ask": "Тест скорости скачивает данные (лимит 200 МБ на узел; все {n4} {u4} IPv4 — до ~{max4} МБ, при двойном стеке ещё {n6} {u6} IPv6 — до ~{max6} МБ). Выполнить? [y/n] (Enter — пропуск): ",
+        "speed_ask": "Тест скорости скачивает данные (лимит 200 МБ на узел; {n4} {u4} IPv4 и ещё {n6} {u6} IPv6 при двойном стеке, общий бюджет {cap} МБ на раздел, всего до ~{cap2} МБ). Выполнить? [y/n] (Enter — пропуск): ",
         "speed_skipped": "Тест скорости пропущен",
         "speed_traffic": "Всего скачано в этом разделе: около {mb} МБ",
         "speed6_note": "※ Тест IPv6 идёт по двухстековым точкам, а не по 28 регионам IPv4",
@@ -1138,9 +1138,9 @@ STR = {
         "diag_reputation_fail": "Ошибка проверки репутации: %s",
         "diag_dns_testing": "Проверка согласованности DNS-выхода...",
         "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN/страна резолвера ≠ ASN/стране выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
-        "diag_dns_clean": "✓ DNS-выход согласован: ASN резолвера совпадает с ASN выхода",
+        "diag_dns_clean": "✓ DNS-выход согласован: ASN/страна резолвера совпадает с ASN/страной выхода",
         "diag_dns_unknown": "[Не проверено] Ошибка проверки согласованности DNS-выхода",
-        "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN выхода системного DNS-резолвера IPv4 хоста с ASN выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
+        "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN и страну выхода системного DNS-резолвера IPv4 хоста с ASN и страной выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
         "diag_tcp_testing": "Тестирование задержки TCP %s:%s...",
         "diag_tcp_ok": "сред. %.1f мс, джиттер %.1f мс, потери %.1f%%",
         "diag_tcp_fail": "✗ Ошибка TCP соединения",
@@ -1155,6 +1155,7 @@ STR = {
         "dim_platform": "Совместимость",
         "combined": "Итого",
         "risk_low": "Низкий риск",
+        "risk_minor": "Незначительный риск",
         "risk_medium": "Средний риск",
         "risk_high": "Высокий риск",
         "verdict": "Вердикт",
@@ -1182,7 +1183,6 @@ STR = {
         "blocked": "Блок",
         "failed": "Ошибка",
         "native": "Нативный",
-        "dns_unlock": "DNS",
         "port25": "Исходящий порт 25",
         "normal": "Норма",
         "abnormal": "Аномалия",
@@ -1246,7 +1246,7 @@ STR = {
         "sec_basic": "اطلاعات پایه و ASN/BGP",
         "sec_signals6": "سیگنال‌های اعتبار (به تفکیک منبع)",
         "v6_score_note": "※ امتیاز IPv6 با همان وزن‌ها/آستانه‌های IPv4؛ تهدید ×5/3 و اعتبار ×2 کالیبره می‌شوند (منابع IPv6 کمتر)؛ برآورد سطح پیشوند/اپراتور است",
-        "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مگابایت، در مجموع حداکثر حدود {max} مگابایت",
+        "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مگابایت (مجموع بخش با بودجه زیر محدود می‌شود)",
         "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مگابایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
         "speed_budget_hit": "※ بودجه کل دانلود به پایان رسید؛ گره‌های باقی‌مانده فقط از نظر تأخیر سنجیده شدند",
         "v6_prefix_note": "داده‌های IPv6 در سطح پیشوند/اپراتور است؛ این ابزار داده سابقه اعتبار برای تک‌آدرس ندارد",
@@ -1302,7 +1302,7 @@ STR = {
         "speed_col_latency": "تأخیر",
         "speed_col_down": "دانلود",
         "speed_note": "※ معیار اندازه‌گیری، سرعت اوج با چند اتصال هم‌زمان است؛ با سرعت واقعی دانلود با یک اتصال تفاوت دارد و فقط برای اطلاع ارائه می‌شود",
-        "speed_ask": "تست سرعت داده دانلود می‌کند (سقف ۲۰۰ مگابایت برای هر گره؛ همه {n4} گره IPv4 حداکثر حدود {max4} مگابایت، در حالت دوپشته {n6} گره IPv6 نیز حداکثر حدود {max6} مگابایت اضافه می‌شود). اجرا شود؟ [y/n] (Enter = رد کردن): ",
+        "speed_ask": "تست سرعت داده دانلود می‌کند (سقف ۲۰۰ مگابایت برای هر گره؛ {n4} گره IPv4 و در حالت دوپشته {n6} گره IPv6 دیگر، بودجه کل هر بخش {cap} مگابایت، در مجموع حداکثر حدود {cap2} مگابایت). اجرا شود؟ [y/n] (Enter = رد کردن): ",
         "speed_skipped": "تست سرعت رد شد",
         "speed_traffic": "مجموع دانلود این بخش: حدود {mb} مگابایت",
         "speed6_note": "※ تست سرعت IPv6 از نقاط پایانی دوپشته استفاده می‌کند که با گره‌های IPv4 در ۲۸ منطقه متفاوت‌اند",
@@ -1359,9 +1359,9 @@ STR = {
         "diag_reputation_fail": "خطا در بررسی اعتبار: %s",
         "diag_dns_testing": "در حال بررسی سازگاری خروجی DNS...",
         "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN/کشور حل‌کننده ≠ ASN/کشور خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
-        "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN حل‌کننده با ASN خروجی مطابقت دارد",
+        "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN/کشور حل‌کننده با ASN/کشور خروجی مطابقت دارد",
         "diag_dns_unknown": "[غیرقابل تأیید] خطا در بررسی سازگاری خروجی DNS",
-        "diag_dns_scope": "※ دامنه: این گام فقط ASN خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
+        "diag_dns_scope": "※ دامنه: این گام فقط ASN و کشور خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN و کشور خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
         "diag_tcp_testing": "در حال تست تأخیر TCP %s:%s...",
         "diag_tcp_ok": "میانگین %.1f میلی‌ثانیه، جیتر %.1f میلی‌ثانیه، اتلاف بسته %.1f%%",
         "diag_tcp_fail": "✗ خطای اتصال TCP",
@@ -1376,6 +1376,7 @@ STR = {
         "dim_platform": "سازگاری پلتفرم",
         "combined": "ترکیبی",
         "risk_low": "ریسک کم",
+        "risk_minor": "ریسک جزئی",
         "risk_medium": "ریسک متوسط",
         "risk_high": "ریسک بالا",
         "verdict": "جمع‌بندی",
@@ -1403,7 +1404,6 @@ STR = {
         "blocked": "مسدود",
         "failed": "ناموفق",
         "native": "بومی",
-        "dns_unlock": "DNS",
         "port25": "خروجی پورت 25 محلی",
         "normal": "عادی",
         "abnormal": "غیرعادی",
@@ -6890,15 +6890,14 @@ SCORING_RULES = {
     BGP 前缀存活不足 1.0 年           +10
     无 PTR 反向解析记录               +5
   [平台兼容 0-100] 机房/代理属性 (非恶意分)
-    ISP/组织含机房关键词或托管属性    +30
+    ISP/组织含机房关键词, 或多源共识托管属性 (True 票多于 False 票) +30
     多源共识代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多数认定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多数认定）：True 票多于 False 票即成立，源不可用或字段缺失计弃权票；分别累计
     Tor 节点                          +30
-  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15
+  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15; 威胁≤15 时综合最高 49; 命中恶意名单且 (威胁≥50 或 威胁≥25 且欺诈≥85), 或欺诈≥90 且声誉≥25 且平台≥30 时, 综合最低为 50
   [纯净度] = 100 - 综合 (本工具自有换算，非第三方评分)
   [流媒体解锁方式]
     原生: 平台直接认可出口 IP 的地区与信誉
-    DNS 解锁 (Smart DNS): 域名解析被导向解锁服务商节点, 经其 SNI 代理转发
-    未知: 本次检测未获得明确信号
+    未知: 未获得明确信号; DNS 解锁与合法多 PoP GeoDNS 无法区分时亦标未知, 不下 DNS 解锁结论
   [IPv6]
     被动查询仅做前缀/运营商粒度: 地理/ASN/类型/Spamhaus DROPv6 名单
     评分与 IPv4 同权重同阈值; IPv6 威胁数据源较少 (原始上限 60), 威胁分按 ×5/3 校准至上限 100; 声誉数据源较少 (原始上限 15), 声誉分按 ×2 校准至与 IPv4 相同的上限 30; 欺诈/平台不校准。属前缀级估计; 信誉信号另逐源透传
@@ -6922,15 +6921,14 @@ SCORING_RULES = {
     BGP 前綴存活不足 1.0 年           +10
     無 PTR 反向解析記錄               +5
   [平台相容 0-100] 機房/代理屬性 (非惡意分)
-    ISP/組織含機房關鍵詞或託管屬性    +30
+    ISP/組織含機房關鍵詞, 或多源共識託管屬性 (True 票多於 False 票) +30
     多源共識代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多數認定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多數認定）：True 票多於 False 票即成立，源不可用或字段缺失計棄權票；分別累計
     Tor 節點                          +30
-  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15
+  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15; 威脅≤15 時綜合最高 49; 命中惡意名單且 (威脅≥50 或 威脅≥25 且欺詐≥85), 或欺詐≥90 且聲譽≥25 且平台≥30 時, 綜合最低為 50
   [純淨度] = 100 - 綜合 (本工具自有換算，非第三方評分)
   [串流解鎖方式]
     原生: 平台直接認可出口 IP 的地區與信譽
-    DNS 解鎖 (Smart DNS): 網域解析被導向解鎖服務商節點, 經其 SNI 代理轉發
-    未知: 本次檢測未獲得明確信號
+    未知: 未獲得明確信號; DNS 解鎖與合法多 PoP GeoDNS 無法區分時亦標未知, 不下 DNS 解鎖結論
   [IPv6]
     被動查詢僅做前綴/營運商粒度: 地理/ASN/類型/Spamhaus DROPv6 名單
     評分與 IPv4 同權重同閾值; IPv6 威脅資料源較少 (原始上限 60), 威脅分按 ×5/3 校準至上限 100; 聲譽資料源較少 (原始上限 15), 聲譽分按 ×2 校準至與 IPv4 相同的上限 30; 欺詐/平台不校準。屬前綴級估計; 信譽信號另逐源透傳
@@ -6954,15 +6952,14 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     BGP prefix < 1.0 year             +10
     No PTR record                     +5
   [Platform 0-100] DC/proxy traits (not malice)
-    ISP/Org datacenter/hosting trait  +30
+    ISP/Org datacenter keyword, or multi-source consensus hosting trait (True votes outnumber False) +30
     Multi-source consensus proxy +40, VPN +40 (majority of proxycheck/ipwho.is/freeipapi/iplocate/ipquery for proxy, majority of proxycheck/ipwho.is/iplocate/ipquery/X4BNet for VPN: established when True votes outnumber False votes; unavailable sources or missing fields count as abstentions; accumulate separately)
     Tor node                          +30
-  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15
+  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15; capped at 49 when threat ≤15; at least 50 when a malicious list is hit and (threat ≥50, or threat ≥25 with fraud ≥85), or fraud ≥90 with reputation ≥25 and platform ≥30
   [Purity] = 100 - Combined (own conversion, not third-party)
   [Streaming unlock methods]
     Native: the platform accepts the egress IP's region and reputation directly
-    DNS unlock (Smart DNS): resolution is steered to an unblocking provider's node and relayed via an SNI proxy
-    Unknown: no clear signal was obtained in this run
+    Unknown: no clear signal; DNS unlocking cannot be distinguished from legitimate multi-PoP GeoDNS, so it is also reported as unknown, never as DNS unlock
   [IPv6]
     Passive lookups are prefix/operator-level only: geo/ASN/type/Spamhaus DROPv6
     Scores use the IPv4 weights and thresholds; IPv6 has fewer threat
@@ -6971,7 +6968,7 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     calibrated x2 to the IPv4 ceiling of 30; fraud/platform are not
     calibrated. Prefix-level estimates; signals also pass through per source
     This tool has no per-address reputation data; not listed does not mean clean
-    Active mode is dual-stack: IPv6 egress/leak check, per-stack streaming & speed
+    Active mode is dual-stack: IPv6 egress consistency check, per-stack streaming & speed
 """,
     "ja": """
 スコアリングルール (v4.14.43 キー不要公開版):
@@ -6990,15 +6987,14 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     BGP プレフィックス 1.0年未満      +10
     PTR レコードなし                  +5
   [プラットフォーム互換性 0-100] DC/プロキシ属性 (非悪意スコア)
-    データセンター/ホスティング属性   +30
+    データセンターキーワード、または複数ソース合意のホスティング属性 (True 票が False 票を上回る) +30
     複数ソースの合意によるプロキシ +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery の多数決）、VPN 検出 +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet の多数決：True 票が False 票を上回れば成立、ソース利用不可またはフィールド欠損は棄権票；それぞれ加算）
     Tor ノード                        +30
-  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15
+  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15; 脅威≤15 のとき総合は最高49; 悪意リストに該当し (脅威≥50、または脅威≥25 かつ不正≥85)、または不正≥90 かつ履歴≥25 かつ互換≥30 のとき総合は最低50
   [純度] = 100 - 総合 (独自換算、第三者スコアではない)
   [ストリーミング解除方式]
     ネイティブ: プラットフォームが出口 IP の地域と評価を直接認める
-    DNS 解除 (Smart DNS): 名前解決が解除プロバイダのノードへ誘導され、SNI プロキシ経由で中継される
-    不明: 今回の検出では明確な信号が得られなかった
+    不明: 明確な信号なし。DNS 解除は正当な複数 PoP の GeoDNS と区別できないため不明とし、DNS 解除とは判定しない
   [IPv6]
     受動検索はプレフィックス/事業者粒度のみ: 地理/ASN/種別/Spamhaus DROPv6
     スコアは IPv4 と同じ重み・閾値。IPv6 は脅威ソースが少ない (素の上限 60) ため脅威を ×5/3 で上限 100 に校正し、評判ソースも少ない (素の上限 15) ため評判を ×2 で IPv4 と同じ上限 30 に校正。詐欺/プラットフォームは校正しない。プレフィックスレベルの推定。信号はソースごとにも表示
@@ -7022,15 +7018,14 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     Префикс BGP младше 1.0 года       +10
     Нет PTR-записи                    +5
   [Совместимость 0-100] Признаки ДЦ/прокси (не оценка вредоносности)
-    Признаки дата-центра / хостинга   +30
+    Признаки дата-центра, или хостинг по консенсусу источников (True больше False) +30
     Прокси +40, VPN +40 по консенсусу источников (большинство из proxycheck/ipwho.is/freeipapi/iplocate/ipquery для прокси, большинство из proxycheck/ipwho.is/iplocate/ipquery/X4BNet для VPN: засчитывается при перевесе True над False; недоступные источники или отсутствующие поля — воздержавшиеся; суммируются)
     Узел Tor                          +30
-  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15
+  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15; при угрозах ≤15 итого не выше 49; не ниже 50 при попадании в вредоносный список и (угрозы ≥50, или угрозы ≥25 и мошенничество ≥85), либо мошенничество ≥90 при репутации ≥25 и совместимости ≥30
   [Чистота] = 100 - Итого (собственный расчёт, не сторонняя оценка)
   [Способы разблокировки стриминга]
     Нативная: платформа напрямую принимает регион и репутацию исходящего IP
-    DNS-разблокировка (Smart DNS): разрешение имени направляется на узел провайдера разблокировки и ретранслируется через SNI-прокси
-    Неизвестно: в этом запуске чёткий сигнал не получен
+    Неизвестно: чёткого сигнала нет; DNS-разблокировку нельзя отличить от легитимного multi-PoP GeoDNS, поэтому она тоже помечается как неизвестно, а не как DNS-разблокировка
   [IPv6]
     Пассивные запросы — только на уровне префикса/оператора: гео/ASN/тип/Spamhaus DROPv6
     Балл — с теми же весами и порогами, что IPv4; источников угроз для IPv6 меньше (сырой потолок 60), поэтому угроза калибруется x5/3 до потолка 100, а источников репутации меньше (сырой потолок 15), поэтому репутация калибруется x2 до потолка IPv4 30; мошенничество/платформа не калибруются. Оценка уровня префикса; сигналы также показываются по источникам
@@ -7054,15 +7049,14 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     عمر پیشوند BGP کمتر از 1.0 سال    +10
     نبود رکورد PTR                    +5
   [سازگاری پلتفرم 0-100] ویژگی دیتاسنتر/پروکسی (امتیاز مخرب نیست)
-    ویژگی دیتاسنتر یا میزبانی         +30
+    ویژگی دیتاسنتر، یا میزبانی بر اساس اجماع چند منبع (آرای موافق بیشتر از مخالف) +30
     پروکسی +40، VPN +40 بر اساس اجماع چند منبع (اکثریت proxycheck/ipwho.is/freeipapi/iplocate/ipquery برای پروکسی، اکثریت proxycheck/ipwho.is/iplocate/ipquery/X4BNet برای VPN؛ هرگاه آرای موافق از مخالف بیشتر شود برقرار است؛ منابع در دسترس‌نبوده یا فیلدهای بدون مقدار رأی ممتنع محسوب می‌شوند؛ هر دو جداگانه جمع می‌شوند)
     گره Tor                           +30
-  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15
+  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15؛ وقتی تهدید ≤15 است ترکیبی حداکثر 49 است؛ در صورت ثبت در فهرست مخرب و (تهدید ≥50، یا تهدید ≥25 و تقلب ≥85)، یا تقلب ≥90 با اعتبار ≥25 و پلتفرم ≥30، ترکیبی حداقل 50 است
   [خلوص] = 100 - ترکیبی (محاسبه داخلی ابزار، امتیاز شخص ثالث نیست)
   [روش‌های رفع مسدودیت استریم]
     بومی: پلتفرم مستقیماً منطقه و اعتبار IP خروجی را می‌پذیرد
-    رفع مسدودیت DNS ‏(Smart DNS): حل نام به گره ارائه‌دهنده رفع مسدودیت هدایت و از طریق پروکسی SNI بازپخش می‌شود
-    نامشخص: در این اجرا سیگنال روشنی به دست نیامد
+    نامشخص: سیگنال روشنی نیست؛ رفع مسدودیت DNS از GeoDNS چند PoP مشروع قابل تشخیص نیست، پس آن هم نامشخص گزارش می‌شود و هرگز رفع مسدودیت DNS اعلام نمی‌شود
   [IPv6]
     جست‌وجوی غیرفعال فقط در سطح پیشوند/اپراتور است: جغرافیا/ASN/نوع/Spamhaus DROPv6
     امتیاز با همان وزن‌ها و آستانه‌های IPv4 است؛ منابع تهدید IPv6 کمترند (سقف خام 60)، پس تهدید با ×5/3 تا سقف 100 کالیبره می‌شود و منابع اعتبار کمترند (سقف خام 15)، پس اعتبار با ×2 تا سقف IPv4 یعنی 30 کالیبره می‌شود؛ تقلب/پلتفرم کالیبره نمی‌شوند. برآورد سطح پیشوند؛ سیگنال‌ها نیز به تفکیک منبع نمایش داده می‌شوند
@@ -7247,6 +7241,41 @@ def _calibrate_v6_dims(t_pts, r_pts):
     return t, r
 
 
+def _combined_score(t_pts, f_pts, r_pts, p_pts, malicious_listed):
+    """综合分 (v4.15.0 清零 A 腿 A/B/C 比选胜者 C: GPT 候选 + 名单地板;
+    评分集与分数见 finalcheck/v4150/leg-A.md)。四维权重不重调:
+    威胁≤15 时封顶 49 (单欺诈源不得独推中档); 命中恶意名单且
+    (威胁≥50 或 威胁≥25 且欺诈≥85) 或欺诈≥90 且声誉≥25 且平台≥30
+    时保底 50 (Spamhaus+高欺诈、Tor+高欺诈等高危组合不被权重稀释
+    成轻微档)。普通机房 (威胁 0) 与稀疏单源均不触发保底。"""
+    combined = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
+    if t_pts <= 15:
+        return min(combined, 49)
+    if malicious_listed and (t_pts >= 50
+                             or (t_pts >= 25 and f_pts >= 85)):
+        return max(combined, 50)
+    if f_pts >= 90 and r_pts >= 25 and p_pts >= 30:
+        return max(combined, 50)
+    return combined
+
+
+def _confidence(completeness, core_ok, core_total, threat_ok, threat_total):
+    """置信度 (裁决10③ A/B/C 比选胜者 C): 原口径 completeness×0.7 +
+    core 比例×30, 再按威胁源覆盖率 q 封顶 round(60+40q)——威胁源
+    全挂时最高 60 (原口径可达 82+, 对威胁失明), 覆盖齐全时与原口径
+    逐分一致; 无预期威胁源时 q=1 不封顶。"""
+    core_ratio = (core_ok / core_total) if core_total else 0
+    conf = min(100, int(round(completeness * 0.7 + core_ratio * 30)))
+    q = (threat_ok / threat_total) if threat_total else 1
+    return min(conf, round(60 + 40 * q))
+
+
+# v4/v6 预期威胁源 (confidence 覆盖率分母; 与 score_threat 消费源一致)
+_THREAT_KEYS_V4 = ("stopforumspam", "sansisc", "shodan_idb", "feodo",
+                   "et_compromised", "spamhaus", "tor_exit")
+_THREAT_KEYS_V6 = ("shodan_idb", "spamhaus")
+
+
 RESIDENTIAL_ISPS = (
     "broadband", "cable", "dsl", "fiber", "fibre", "mobile", "wireless",
     "residential", "consumer", "internet service", "broadband service",
@@ -7305,10 +7334,25 @@ def _term_in(term, text):
     return term in text
 
 
+# 强机房词 (裁决10③ A/B 比选胜者 B): 明确托管/云产品词压过家宽品牌
+# 白名单——运营商云臂 (China Telecom Cloud Computing / AT&T Hosting /
+# Orange Cloud) 不得被品牌词短路成家宽; 弱机房词仍让位于白名单。
+_STRONG_DC_KEYWORDS = (
+    "hosting", "cloud computing", "cloud", "datacenter", "data center",
+    "datacentr", "colocation", "vps", "virtual private server",
+    "dedicated", "天翼云", "ctyun", "alibabacloud", "tencent cloud",
+    "huawei cloud", "oracle cloud", "google cloud",
+)
+
+
 def is_datacenter_heuristic(isp, org):
-    """家宽白名单优先于机房词；机房词与白名单均按词边界匹配（ASCII 词），
-    防止 oci/colo/cdn 类短词子串误伤无关组织名（如 Société、Colorado）。"""
+    """强机房词优先于家宽白名单, 弱机房词让位于白名单；均按词边界
+    匹配（ASCII 词），防止 oci/colo/cdn 类短词子串误伤无关组织名
+    （如 Société、Colorado）。"""
     text = f"{isp} {org}".lower()
+    for pat in _STRONG_DC_KEYWORDS:
+        if _term_in(pat, text):
+            return True, pat
     for w in RESIDENTIAL_ISPS:
         if _term_in(w, text):
             return False, ""
@@ -7345,20 +7389,6 @@ def score_platform(s):
     xv = s.get("x4bvpn", {})
     te = s.get("tor_exit", {})
 
-    dc, pat = is_datacenter_heuristic(prof.get("isp", ""), prof.get("org", ""))
-    pc_type = str(pc.get("type", "")).lower() if pc.get("ok") else ""
-    if dc:
-        pts += 30
-        ev.append(f"DC keyword '{pat}' +30")
-    elif ((wi.get("ok") and _strict_bool(wi.get("hosting")))
-          or ("hosting" in pc_type)
-          or (il.get("ok") and (_strict_bool(il.get("hosting"))
-                                or il.get("asn_type") == "hosting"))
-          or (iq.get("ok") and _strict_bool(iq.get("datacenter")))
-          or (ti.get("ok") and _strict_bool(ti.get("hosting")))):
-        pts += 30
-        ev.append("Hosting/DC trait +30")
-
     def _consensus(*vals):
         # 与 _print_streaming_inference 同口径：True 票多于 False 票即成立；
         # None 为弃权票（源不可用或字段缺失），不参与比较。故单源独标仅在有反票时
@@ -7380,6 +7410,33 @@ def score_platform(s):
             return None
         return _strict_bool(d.get("vpn"))
 
+    dc, pat = is_datacenter_heuristic(prof.get("isp", ""), prof.get("org", ""))
+    pc_type = str(pc.get("type", "")).lower() if pc.get("ok") else ""
+    if dc:
+        pts += 30
+        ev.append(f"DC keyword '{pat}' +30")
+    else:
+        # 裁决10③ A/B 比选胜者 A: 托管属性改多源共识 (与代理/VPN 同
+        # 口径 True 票>False 票), 不再任一源一票触发; 稀疏单源
+        # 1 True/0 False 仍成立 (完整度门另行强制证据不足 verdict)。
+        def _host_vote(d, field):
+            if not d.get("ok"):
+                return None
+            return _strict_bool(d.get(field))
+        _il_host = None
+        if il.get("ok"):
+            _il_host = _strict_bool(il.get("hosting"))
+            if _il_host is None and il.get("asn_type") is not None:
+                _il_host = (il.get("asn_type") == "hosting")
+        _pc_host = None
+        if pc.get("ok") and pc_type:
+            _pc_host = ("hosting" in pc_type)
+        if _consensus(_host_vote(wi, "hosting"), _pc_host, _il_host,
+                      _host_vote(iq, "datacenter"),
+                      _host_vote(ti, "hosting")):
+            pts += 30
+            ev.append("Hosting/DC trait +30")
+
     is_prx = _consensus(
         _p(pc), _p(wi),
         None if (not fp.get("ok") or fp.get("proxy") is None) else _strict_bool(fp.get("proxy")),
@@ -7398,11 +7455,21 @@ def score_platform(s):
     if is_vpn:
         pts += 40
         ev.append("VPN detected +40")
+    def _tor_vote(d):
+        if not d.get("ok"):
+            return None
+        return _strict_bool(d.get("tor"))
+    _pc_tor = None
+    if pc.get("ok"):
+        if _strict_bool(pc.get("tor")) or str(pc.get("type") or "").upper() == "TOR":
+            _pc_tor = True
+        elif _strict_bool(pc.get("tor")) is False or pc_type:
+            _pc_tor = False
+    # tor_exit 名单命中是名单事实, 单独成立; 其余源 tor 旗标改共识
+    # (与托管同口径, 裁决10③), 不再一票触发。
     if ((te.get("ok") and te.get("is_tor_exit"))
-            or (wi.get("ok") and _strict_bool(wi.get("tor"))) or (str(pc.get("type") or "").upper() == "TOR")
-            or (pc.get("ok") and _strict_bool(pc.get("tor")))
-            or (il.get("ok") and _strict_bool(il.get("tor")))
-            or (iq.get("ok") and _strict_bool(iq.get("tor")))):
+            or _consensus(_tor_vote(wi), _pc_tor,
+                          _tor_vote(il), _tor_vote(iq))):
         pts += 30
         ev.append("Tor node +30")
     return min(pts, 100), ev
@@ -7441,7 +7508,7 @@ def _risk_bar(v, width=30):
     if v < 25:
         lvl, col = T("risk_low"), C.green
     elif v < 50:
-        lvl, col = T("risk_low"), C.yellow
+        lvl, col = T("risk_minor"), C.yellow
     elif v < 75:
         lvl, col = T("risk_medium"), C.yellow
     else:
@@ -8042,7 +8109,15 @@ def run_passive(ip, json_mode=False):
     f_pts, f_ev = score_fraud(sources)
     r_pts, r_ev = score_reputation(sources)
     p_pts, p_ev = score_platform(sources)
-    combined = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
+    _malicious_listed = any(
+        sources.get(k, {}).get("ok") and sources.get(k, {}).get("listed")
+        for k in ("feodo", "et_compromised", "spamhaus"))
+    combined = _combined_score(t_pts, f_pts, r_pts, p_pts,
+                               _malicious_listed)
+    _combined_base = round(t_pts * 0.4 + f_pts * 0.3
+                           + r_pts * 0.15 + p_pts * 0.15)
+    if combined != _combined_base:
+        t_ev.append(f"Combined floor/cap: {_combined_base} -> {combined}")
 
     _supp = {"greynoise"}  # 周限额源（50/周），不拉低完整度分母；failed 保留全量以保透明
     # fix446 N-4 适用性口径：N/A 源（na True，如 IPsum 查 IPv6）不适用
@@ -8080,11 +8155,13 @@ def run_passive(ip, json_mode=False):
         bool(sources.get("ripestat", {}).get("ok")),
     ]
     core_ok = sum(1 for c_ok in core_checks if c_ok)
-    confidence = min(100, int(round(completeness * 0.7 + (core_ok / len(core_checks)) * 30)))
+    _threat_keys = [k for k in _THREAT_KEYS_V4
+                    if any(p.key == k for p in avail_providers)]
+    confidence = _confidence(
+        completeness, core_ok, len(core_checks),
+        sum(1 for k in _threat_keys if sources.get(k, {}).get("ok")),
+        len(_threat_keys))
 
-    _malicious_listed = any(
-        sources.get(k, {}).get("ok") and sources.get(k, {}).get("listed")
-        for k in ("feodo", "et_compromised", "spamhaus"))
     verdict = _verdict_label(combined, core_ok, completeness, _malicious_listed)
 
     # OPT-4 回收：逆地理与评分并行跑完后取回（_prof 已在评分前建成，
@@ -9314,10 +9391,10 @@ V6_PROVIDER_KEYS = ("ipwhois", "ipwhoisapp", "ipapiis", "ipinfo",
                     # fix446 N-4：IPsum 已移出——其名单无 IPv6 记录，
                     # 查 v6 恒未命中会伪造完整度并稀释因子行（与上方
                     # 排除原则一致）；IPsum.check 另有地址族 N/A 守卫。
-                    # blocklist.de 数据集含 IPv6 地址（pfSense/ipv64
-                    # 二手源，2026-12-06 核），但 api.php 对 v6 的
-                    # 逐址匹配 [无法核实]（无已知已列 v6 样本可对照），
-                    # 故保留不删，待实测样本再定。
+                    # blocklist.de v6 逐址匹配已实测核实（2026-12-07
+                    # S2：lists/all.txt 含 330 条 IPv6，抽 13 条已列
+                    # v6 查 api.php 10 条 attacks>0 命中，v4 已列对照
+                    # 命中、未列 v6/v4 均为 0），保留在 V6 键内。
                     "blocklistde")
 
 
@@ -9437,7 +9514,12 @@ def run_passive6(ip, json_mode=False):
     if r_pts > 0:
         r_ev.append("IPv6 calibration: reputation x2 (ceiling 15->30)")
     t_pts, r_pts = _calibrate_v6_dims(t_pts, r_pts)
-    combined6 = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
+    _malicious6 = bool(sources.get("spamhaus", {}).get("ok") and sources.get("spamhaus", {}).get("listed"))
+    combined6 = _combined_score(t_pts, f_pts, r_pts, p_pts, _malicious6)
+    _combined6_base = round(t_pts * 0.4 + f_pts * 0.3
+                            + r_pts * 0.15 + p_pts * 0.15)
+    if combined6 != _combined6_base:
+        t_ev.append(f"Combined floor/cap: {_combined6_base} -> {combined6}")
 
     # 与 run_passive 同口径：核心源权重 + 置信度 + 综合 verdict；
     # v6 排除 feodo/et（仅 IPv4 名单），恶意名单事实只取 spamhaus。
@@ -9448,8 +9530,12 @@ def run_passive6(ip, json_mode=False):
         bool(sources.get("ripestat", {}).get("ok")),
     ]
     _core_ok6 = sum(1 for c_ok in _core_checks6 if c_ok)
-    _confidence6 = min(100, int(round(completeness * 0.7 + (_core_ok6 / len(_core_checks6)) * 30)))
-    _malicious6 = bool(sources.get("spamhaus", {}).get("ok") and sources.get("spamhaus", {}).get("listed"))
+    _threat_keys6 = [k for k in _THREAT_KEYS_V6
+                     if any(p.key == k for p in avail)]
+    _confidence6 = _confidence(
+        completeness, _core_ok6, len(_core_checks6),
+        sum(1 for k in _threat_keys6 if sources.get(k, {}).get("ok")),
+        len(_threat_keys6))
     _verdict6 = _verdict_label(combined6, _core_ok6, completeness, _malicious6)
 
     # OPT-4 回收（v6）：见 run_passive 同款注释。
@@ -11128,48 +11214,11 @@ _unlock_cache = {}
 _unlock_lock = threading.Lock()
 
 
-_TWO_LABEL_PUBLIC_SUFFIXES = frozenset({
-    # 常见双段公共后缀（fix440 r4-5）：末两段比较会把共享此类后缀的
-    # 不同注册域当成同一域，须先剥到注册域再比较。
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "co.jp", "co.kr", "com.au",
-    "net.au", "org.au", "co.nz", "com.br", "com.cn", "net.cn", "org.cn",
-    "co.in", "com.mx", "com.ar", "com.tr", "co.za", "com.tw", "co.il",
-})
-
-
-def _reg_domain(name):
-    """取注册域（fix440 r4-5）：末两段为公共后缀时取末三段，否则取
-    末两段；不足两段时取全名。"""
-    _n = (name or "").strip().rstrip(".").lower()
-    if not _n:
-        return ""
-    _parts = _n.split(".")
-    if len(_parts) <= 2:
-        return _n
-    if ".".join(_parts[-2:]) in _TWO_LABEL_PUBLIC_SUFFIXES:
-        return ".".join(_parts[-3:]) if len(_parts) >= 3 else _n
-    return ".".join(_parts[-2:])
-
-
-def _cnames_share_reg_domain(sys_cnames, pub_cnames):
-    """两路 CNAME 是否共享同一注册域（fix440 r4-5）：比较注册域，
-    不是末两段——edge.alpha.co.uk 与 edge.beta.co.uk 注册域不同，
-    不算共享；a1.cloudfront.net 与 a2.cloudfront.net 共享。"""
-    if not sys_cnames or not pub_cnames:
-        return False
-    _sys = {_reg_domain(c) for c in sys_cnames if c}
-    _pub = {_reg_domain(c) for c in pub_cnames if c}
-    _sys.discard("")
-    _pub.discard("")
-    return bool(_sys & _pub)
-
-
 def get_unlock_type(domain, local_ip=None):
-    """结合 CNAME 链与多公共 DNS (1.1.1.1/8.8.8.8) 对比，区分原生解锁与 DNS 解锁。
-    三态：True 原生 / False DNS 解锁 / None 不可判定（缺输入或仅有弱信号时不下确定结论）。
-    真值表（overlap/suffix）：(T,T)→True，(T,F)→True，(F,T)→None，(F,F)→None
-    （fix440 D-12/r4-3：无重叠、无同注册域后缀时，合法多 PoP GeoDNS
-    与 DNS 解锁无法区分，保守返 None；本函数不再下确定 False 结论）。
+    """结合多公共 DNS (1.1.1.1/8.8.8.8) 对比判定原生解锁。
+    二态：True 原生 / None 不可判定（N-27：fix440 D-12/r4-3 已定
+    不再下 False——合法多 PoP GeoDNS 与 DNS 解锁无法区分，保守返
+    None；死 False 分支与 suffix 白算已删，文案口径同步未知）。
     前缀：v4 /24、v6 /64，均经 ipaddress 归一化（v4 由现行 /16 收紧至 /24，若原生误判 False 可放宽回 /16）。
     查询族按目标定：IPv6 出口（local_ip 含 : 或 _FORCE_FAMILY==6）查 AAAA，否则查 A；
     无 IPv4 出口时即使未传 local_ip 也查 AAAA（fix440 r4-2）。
@@ -11248,17 +11297,9 @@ def get_unlock_type(domain, local_ip=None):
         sys_prefixes = {_pfx(ip) for ip in sys_ips}
         pub_prefixes = {_pfx(ip) for ip in pub_ips}
         overlap = bool(sys_prefixes & pub_prefixes)
-        suffix = _cnames_share_reg_domain(sys_cnames, pub_cnames)
-        # 真值表（§0-4/§0-II-a，字面执行）：overlap→True；仅 suffix→None（保守，无法区分合法多 PoP
-        # 与保留官方 CNAME 的 DNS 解锁）；余者→None（fix440 D-12/r4-3：
-        # 无重叠、无同注册域后缀时，合法 GeoDNS 多 PoP 与 DNS 解锁无法
-        # 区分，不得下确定 False 结论）。
-        if overlap:
-            res = True
-        elif suffix:
-            res = None
-        else:
-            res = None
+        # overlap→True；余者→None（fix440 D-12/r4-3：无重叠时合法
+        # GeoDNS 多 PoP 与 DNS 解锁无法区分，不得下确定 False 结论）。
+        res = True if overlap else None
 
     return res
 
@@ -11266,8 +11307,6 @@ def get_unlock_type(domain, local_ip=None):
 def _unlock_label(v):
     if v is True:
         return T("native")
-    if v is False:
-        return T("dns_unlock")
     return T("unknown")
 
 
@@ -13726,9 +13765,10 @@ def _speed_allowed(json_mode):
         try:
             _ask = T("speed_ask")
             try:
-                _cap_mb = DL_CAP_BYTES // 1048576
-                _ask = _ask.format(n4=len(SPEED_REGIONS), max4=len(SPEED_REGIONS) * _cap_mb,
-                                   n6=len(SPEED6_ENDPOINTS), max6=len(SPEED6_ENDPOINTS) * _cap_mb,
+                _ask = _ask.format(n4=len(SPEED_REGIONS),
+                                   n6=len(SPEED6_ENDPOINTS),
+                                   cap=_SPEED_RUN_CAP_BYTES // 1048576,
+                                   cap2=2 * (_SPEED_RUN_CAP_BYTES // 1048576),
                                    u4=_ru_plural(len(SPEED_REGIONS), "узел", "узла", "узлов"),
                                    u6=_ru_plural(len(SPEED6_ENDPOINTS), "узел", "узла", "узлов"))
             except Exception:
@@ -13764,7 +13804,7 @@ def print_speed_section(json_mode=False, family=0, gated=False):
     print(f"  {_c(C.yellow, warn_txt)}")
     try:
         _sn = SPEED6_ENDPOINTS if family == 6 else SPEED_REGIONS
-        print(f"  {_c(C.dim, T('speed_max_note').format(n=len(_sn), max=len(_sn) * (DL_CAP_BYTES // 1048576)))}")
+        print(f"  {_c(C.dim, T('speed_max_note').format(n=len(_sn)))}")
     except Exception:
         pass
     try:
@@ -14495,8 +14535,6 @@ def _run_streaming_table_impl(egress, json_mode=False):
         lbl = _unlock_label(ul)
         if ul is True:
             return _c(C.green, _pad(lbl, 11))
-        if ul is False:
-            return _c(C.yellow, _pad(lbl, 11))
         return _c(C.dim, _pad(lbl, 11))
 
     streaming_json = {}
@@ -14518,7 +14556,7 @@ def _run_streaming_table_impl(egress, json_mode=False):
             n: {
                 "status": st,
                 "region": rg.strip("[]") if rg else "",
-                "method": "native" if ul is True else ("dns_unlock" if ul is False else "unknown"),
+                "method": "native" if ul is True else "unknown",
             }
             for n, (st, rg, ul) in results
         }
@@ -15999,8 +16037,9 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             # fix446 Q9：同 ASN 跨国亦判不一致——cc 两边都有且不同
             # （大小写/空白归一后）即 same=False；cc 缺失不下结论、
             # 不翻案（维持 ASN 判定，避免查询字段缺失误报）。
-            if same and e_cc and r_cc and \
-                    str(e_cc).strip().casefold() != str(r_cc).strip().casefold():
+            _e_cc = str(e_cc).strip().casefold() if e_cc is not None else ""
+            _r_cc = str(r_cc).strip().casefold() if r_cc is not None else ""
+            if same and _e_cc and _r_cc and _e_cc != _r_cc:
                 same = False
             if not same:
                 asn_mismatch = True
@@ -21255,6 +21294,7 @@ Examples:
   python3 acheck.py --proxy 127.0.0.1:1080              # عیب‌یابی پروکسی
   python3 acheck.py --proxy 127.0.0.1:1080 --json       # عیب‌یابی پروکسی JSON
   python3 acheck.py --speed                             # تست سرعت چندمنطقه‌ای
+  python3 acheck.py --shortcut install --names acheck,ac  # نصب میانبرهای فرمان
 """
     _helps = {"zh": help_zh, "zh-TW": help_zhtw, "en": help_en,
               "ja": help_ja, "ru": help_ru, "fa": help_fa}
