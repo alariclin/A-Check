@@ -9662,14 +9662,17 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
 
 
 def get_egress_ip(budget=None):
-    """出口 IPv4（多源轮询）。budget 为总预算秒数时，每源超时取 min(6, 剩余)，
-    预算耗尽即停（横幅等调用方传入剩余时间）；None 则沿用每源 6 秒。
-    F19：budget=None 时打开/读阶段亦各以每源 6 秒 join 为限，不得无限等。
+    """出口 IPv4（多源轮询）。budget 为总预算秒数：每源超时取
+    min(6, 剩余)，预算耗尽即停（横幅等调用方传入剩余时间）；None
+    取默认总预算 30 秒（5 源 × 每源 6 秒，fix446 N-26 同型收口：
+    与 get_egress_ip6 三源总预算同口径，无总预算时打开/读阶段的
+    额外 join 可令最坏耗时越过 5×6 秒）。F19：打开/读阶段亦各以
+    每源截止 join 为限，不得无限等。
     打开阶段亦受总预算约束：urlopen 的 timeout 不覆盖 DNS 解析（标准库
     getaddrinfo 无超时参数），故打开经 _open_bounded 在线程内做、按剩余
     预算 join，超时即弃该源（6-1 打开阶段残留；迟到响应由打开线程自行
     关闭，不泄漏响应）。"""
-    _dl = time.monotonic() + budget if budget is not None else None
+    _dl = time.monotonic() + (30 if budget is None else budget)
     sources = [
         "https://api4.ipify.org?format=json",
         "https://4.ipw.cn/api/ip/myip?json",
@@ -9678,13 +9681,10 @@ def get_egress_ip(budget=None):
         "https://ipinfo.io/json",
     ]
     for url in sources:
-        if _dl is not None:
-            _rem = _dl - time.monotonic()
-            if _rem <= 0:
-                break
-            _to = min(6, _rem)
-        else:
-            _to = 6
+        _rem = _dl - time.monotonic()
+        if _rem <= 0:
+            break
+        _to = min(6, _rem)
         # B-9-1: 按 docstring, 每源各取 min(6, 剩余) 的绝对截止；打开与读
         # 阶段皆受每源截止约束, 不得用总 deadline 令首源吃光整预算。
         _src_dl = time.monotonic() + _to
@@ -9729,7 +9729,9 @@ def get_egress_ip(budget=None):
                     # F20：先 shutdown 唤醒读线程再退 with 调 close()，
                     # 否则 close() 会等读线程占住的缓冲锁而超窗滞留。
                     _resp_shutdown(r)
-                    _rt.join(2)
+                    # fix446 N-26：唤醒后 join 亦不得越过总预算
+                    # （末源时固定 2 秒会令总耗时破限）。
+                    _rt.join(max(0.0, min(2, _dl - time.monotonic())))
                     continue  # 读已超总预算：弃该源（循环头因预算耗尽而 break）
                 if "err" in _rbox:
                     continue
@@ -9740,7 +9742,7 @@ def get_egress_ip(budget=None):
                 else:
                     ip = raw.splitlines()[0].strip() if raw else ""
                 if ip and validate_ip(ip):
-                    if _dl is not None and time.monotonic() >= _dl:
+                    if time.monotonic() >= _dl:
                         continue  # 总预算已耗尽：丢弃迟到结果
                     return str(ip)
         except Exception:
@@ -9918,22 +9920,65 @@ def _split_final_head(raw):
         return _head, _body
 
 
-def _https_get_pinned6(host, path, timeout=6):
+def _https_get_pinned6(host, path, timeout=6, deadline=None):
     """显式 AF_INET6 解析 + 钉栈 HTTPS GET (SNI=host), 返回响应体文本或 None。
     某些解析环境 (如 AWS VPC resolver + glibc) 对纯 AAAA 域名在 AF_UNSPEC
-    查询时返回 EAI_NODATA, urllib 直连必败; 显式 v6 解析 (curl -6 的做法) 可通。"""
+    查询时返回 EAI_NODATA, urllib 直连必败; 显式 v6 解析 (curl -6 的做法) 可通。
+    fix446 N-26：单一 deadline 贯穿解析/各地址尝试/连接/TLS/发送/读取
+    全阶段——deadline 由拥有预算的上层创建（横幅总截止、get_egress_ip6
+    每源截止），timeout 为本调用自身上限，有效截止取两者较早者；每阶段
+    只分剩余预算、不得重置（旧版每地址每阶段各获完整 timeout，黑洞型
+    按地址数倍增、慢相位可达约 9 倍，横幅 15 秒预算被破限）。解析结果
+    逐个经 _is_public_unicast 校验（与 N-1 同口径：NAT64/mapped 解包
+    内嵌复检，内嵌环回/元数据/私网拒、内嵌公网放行），非全球单播
+    地址永不连接。"""
+    _now = time.monotonic()
+    _dl = _now + (6 if timeout is None else timeout)
+    if deadline is not None:
+        _dl = min(_dl, deadline)
+    _rem = _dl - time.monotonic()
+    if _rem <= 0:
+        return None
     try:
-        infos = _getaddrinfo_timed(host, 443, family=socket.AF_INET6, timeout=timeout)
+        infos = _getaddrinfo_timed(host, 443, family=socket.AF_INET6,
+                                   timeout=_rem)
     except Exception:
         return None
+    _seen = set()
     for info in infos:
+        if _dl - time.monotonic() <= 0:
+            break
         ip6 = info[4][0]
+        if ip6 in _seen:
+            continue
+        _seen.add(ip6)
+        try:
+            _ip6 = ipaddress.ip_address(ip6)
+        except ValueError:
+            continue
+        if not isinstance(_ip6, ipaddress.IPv6Address) \
+                or getattr(_ip6, "scope_id", None) is not None \
+                or not _is_public_unicast(_ip6):
+            continue
         sk = None
         ss = None
         try:
             ctx = ssl.create_default_context()
-            sk = socket.create_connection((ip6, 443), timeout=timeout)
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                break
+            sk = socket.create_connection((ip6, 443), timeout=_rem)
+            # TLS 握手前重算剩余：wrap_socket 沿用 socket 超时，
+            # 不重置会让握手再获连接阶段的完整预算。
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("pinned6 deadline before TLS")
+            sk.settimeout(_rem)
             ss = ctx.wrap_socket(sk, server_hostname=host)
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("pinned6 deadline before send")
+            ss.settimeout(_rem)
             ss.sendall((
                 f"GET {path} HTTP/1.1\r\nHost: {host}\r\n"
                 f"User-Agent: {UA_BROWSER}\r\nAccept: */*\r\nConnection: close\r\n\r\n"
@@ -9944,9 +9989,8 @@ def _https_get_pinned6(host, path, timeout=6):
             _p6_head_end = 0
             _p6_scanner = None
             _p6_fed = 0
-            dl = time.monotonic() + timeout
             while len(raw) < 16384:
-                _rem = dl - time.monotonic()
+                _rem = _dl - time.monotonic()
                 if _rem <= 0:
                     raise TimeoutError("pinned6 receive deadline")
                 ss.settimeout(_rem)
@@ -10001,8 +10045,8 @@ def _https_get_pinned6(host, path, timeout=6):
                     continue  # 关闭定界且未见 EOF 即超限：前缀不完整，不得当成功
                 if cl is not None:
                     body = body[:cl]
-            if time.monotonic() > dl:
-                continue  # 限额退出路径亦须复核 dl：迟到数据不得当成功
+            if time.monotonic() >= _dl:
+                continue  # 限额退出路径亦须复核截止：迟到数据不得当成功
             return body.decode("utf-8", errors="replace")
         except Exception:
             continue
@@ -10016,20 +10060,32 @@ def _https_get_pinned6(host, path, timeout=6):
     return None
 
 
-def get_egress_ip6():
+def get_egress_ip6(budget=None):
+    """出口 IPv6（三源轮询）。fix446 N-26：总预算 deadline 贯穿三源
+    （budget 秒，None 取默认 18 秒 = 3 源 × 每源 6 秒；旧版三源串行
+    无总预算、每源打开 6 秒 + pinned6 备用路再倍增，最坏 54–72 秒）。
+    每源截止取 min(总截止, 现在+6 秒)，打开/读/pinned6 备用路共享
+    同一每源截止——备用路只分每源剩余预算（快失败时近乎完整 6 秒，
+    打开耗尽每源预算时不再另起一轮）；总预算先到即停，迟到结果
+    丢弃，fail-closed 返 None。口径与 get_egress_ip（v4）一致。"""
+    _dl = time.monotonic() + (18 if budget is None else budget)
     sources = [
         ("api6.ipify.org", "/?format=json"),
         ("ipv6.icanhazip.com", "/"),
         ("6.ipw.cn", "/api/ip/myip?json"),
     ]
     for host, path in sources:
+        _rem = _dl - time.monotonic()
+        if _rem <= 0:
+            break
         raw = None
+        # 每源截止在此创建、贯穿打开/读/备用路（上层拥有预算）。
+        _dl6 = min(_dl, time.monotonic() + 6)
         try:
             req = urllib.request.Request(f"https://{host}{path}",
                                          headers={"User-Agent": UA_BROWSER})
             # F19：首选路径亦走绝对截止打开（urlopen 超时不覆 DNS 解析），
             # 读阶段用剩余预算；超时/失败均进 _https_get_pinned6 备用路径。
-            _dl6 = time.monotonic() + 6
             _r6 = _open_bounded(
                 lambda _req=req, _dl=_dl6: _get_opener_follow().open(
                     _req, timeout=max(0.1, _dl - time.monotonic())), _dl6)
@@ -10047,9 +10103,13 @@ def get_egress_ip6():
                     _resp_shutdown(r)
                 raw = _b6.decode("utf-8", errors="replace")
         except Exception:
-            raw = _https_get_pinned6(host, path)
+            raw = _https_get_pinned6(host, path, timeout=6,
+                                     deadline=_dl6) \
+                if _dl6 - time.monotonic() > 0 else None
         if not raw:
             continue
+        if time.monotonic() >= _dl:
+            break  # 总预算已耗尽：丢弃迟到结果，不再拖尾
         raw = raw.strip()
         try:
             if raw.startswith("{"):
@@ -16692,9 +16752,11 @@ def _banner_net_info():
                     raise TimeoutError("banner geo open deadline")
                 with r:
                     try:
-                        raw = _read_timed(r, 8192, _rem())
-                        if raw is None:
-                            raise TimeoutError("banner geo read deadline")
+                        # fix446 N-26：有界完整性读替代单次 _read_timed
+                        # ——分片到达的地理体不再只取首片、截断/冲突
+                        # Content-Length 与超限体 fail-closed 记地理
+                        # 失败（不缓存），时限仍为横幅剩余预算。
+                        raw = _read_limited(r, cap=8192, timeout=_rem())
                         d = json.loads(raw.decode("utf-8",
                                                   errors="replace"))
                     finally:
@@ -16761,7 +16823,10 @@ def _banner_net_info():
             _v6_skipped = True
             break
         try:
-            _cand = (_https_get_pinned6(_host, "/", timeout=min(3, _rem())) or "").strip()
+            # fix446 N-26：横幅总截止在此创建并下传，pinned6 每地址/
+            # 每阶段只分剩余预算（自身上限仍 3 秒），不得倍增破限。
+            _cand = (_https_get_pinned6(_host, "/", timeout=3,
+                                        deadline=_deadline) or "").strip()
             # R3-H07: 拒绝 %scope_id 候选 (注入/链路 scope 不得进入横幅)
             if "%" in _cand:
                 continue
