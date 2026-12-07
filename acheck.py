@@ -11366,7 +11366,7 @@ def get_unlock_type(domain, local_ip=None):
             pub_ips_2, pub_cnames_2 = _f2.result()
 
     pub_ips = (pub_ips_1 or []) + (pub_ips_2 or [])
-    pub_cnames = set((pub_cnames_1 or []) + (pub_cnames_2 or []))
+    _pub_cnames = set((pub_cnames_1 or []) + (pub_cnames_2 or []))  # N-27: kept for debug, no longer compared
 
     if not sys_ips or not pub_ips:
         res = None
