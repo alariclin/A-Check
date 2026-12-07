@@ -135,8 +135,8 @@ STR = {
         "sec_fraud": "欺诈与维度评分",
         "sec_signals6": "信誉信号 (逐源)",
         "v6_score_note": "※ IPv6 评分与 IPv4 同权重同阈值, 威胁分按 ×5/3、声誉分按 ×2 校准 (IPv6 数据源较少), 为前缀/运营商级估计",
-        "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MB (整段受下方总预算封顶)",
-        "speed_budget_note": "※ 本段测速总预算 {cap} MB：达到预算后剩余节点只测延迟，不再下载",
+        "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MiB (整段受下方总预算封顶)",
+        "speed_budget_note": "※ 本段测速总预算 {cap} MiB：达到预算后剩余节点只测延迟，不再下载",
         "speed_budget_hit": "※ 已达本段测速总预算，后续节点仅测延迟",
         "current_egress6": "当前出口 IPv6",
         "sec_ipv6": "IPv6 双栈检测",
@@ -196,9 +196,9 @@ STR = {
         "speed_col_latency": "延迟",
         "speed_col_down": "下载",
         "speed_note": "※ 多连接峰值口径: 与单连接实际下载速度有差异, 仅供参考",
-        "speed_ask": "网速测试会产生下载流量 (单节点上限 200 MB; IPv4 {n4} 个节点、双栈另加 IPv6 {n6} 个节点, 每段总预算 {cap} MB、双栈合计最多约 {cap2} MB), 是否进行? [y/n] (回车=跳过): ",
+        "speed_ask": "网速测试会产生下载流量 (单节点上限 200 MiB; IPv4 {n4} 个节点、双栈另加 IPv6 {n6} 个节点, 每段总预算 {cap} MiB、双栈合计最多约 {cap2} MiB), 是否进行? [y/n] (回车=跳过): ",
         "speed_skipped": "已跳过网速测试",
-        "speed_traffic": "本段测速共下载约 {mb} MB",
+        "speed_traffic": "本段测速共下载约 {mb} MiB",
         "speed6_note": "※ IPv6 测速使用双栈端点, 与 IPv4 的 28 地区节点不同",
         "diag_speed_testing": "代理吞吐测速中 (多地区节点)…",
         "diag_speed_ok": "最快线路: %s · 下载 %.1f Mbps",
@@ -365,8 +365,8 @@ STR = {
         "egress6_fail": "No IPv6 egress detected (this host may be IPv4-only)",
         "sec_signals6": "Reputation Signals (per source)",
         "v6_score_note": "※ IPv6 scores use the IPv4 weights/thresholds with threat calibrated x5/3 and reputation x2 (fewer IPv6 sources); prefix/operator-level estimates",
-        "speed_max_note": "※ {n} nodes in this section, 200 MB download cap each (section total capped by the budget below)",
-        "speed_budget_note": "※ Total download budget for this section: {cap} MB; once reached, remaining nodes measure latency only",
+        "speed_max_note": "※ {n} nodes in this section, 200 MiB download cap each (section total capped by the budget below)",
+        "speed_budget_note": "※ Total download budget for this section: {cap} MiB; once reached, remaining nodes measure latency only",
         "speed_budget_hit": "※ Total download budget reached; remaining nodes measured latency only",
         "v6_prefix_note": "IPv6 data is prefix/operator-level; this tool has no per-address reputation data",
         "v6_op_est": "operator-level estimate",
@@ -417,9 +417,9 @@ STR = {
         "speed_col_latency": "Latency",
         "speed_col_down": "Download",
         "speed_note": "※ Multi-connection peak throughput; differs from single-connection downloads, for reference only",
-        "speed_ask": "The speed test downloads data (200 MB cap per node; {n4} IPv4 nodes plus {n6} IPv6 nodes on dual-stack, total budget {cap} MB per section, up to ~{cap2} MB combined). Run it? [y/n] (Enter = skip): ",
+        "speed_ask": "The speed test downloads data (200 MiB cap per node; {n4} IPv4 nodes plus {n6} IPv6 nodes on dual-stack, total budget {cap} MiB per section, up to ~{cap2} MiB combined). Run it? [y/n] (Enter = skip): ",
         "speed_skipped": "Speed test skipped",
-        "speed_traffic": "Total downloaded in this section: about {mb} MB",
+        "speed_traffic": "Total downloaded in this section: about {mb} MiB",
         "speed6_note": "※ IPv6 speed test uses dual-stack endpoints, not the 28 IPv4 regions",
         "diag_speed_testing": "Testing proxy throughput (regional nodes)…",
         "diag_speed_ok": "Fastest: %s · Download %.1f Mbps",
@@ -585,8 +585,8 @@ STR = {
         "geo_group": "地理位置",
         "sec_signals6": "信譽信號 (逐源)",
         "v6_score_note": "※ IPv6 評分與 IPv4 同權重同閾值, 威脅分按 ×5/3、聲譽分按 ×2 校準 (IPv6 資料源較少), 為前綴/營運商級估計",
-        "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MB (整段受下方總預算封頂)",
-        "speed_budget_note": "※ 本段測速總預算 {cap} MB：達到預算後剩餘節點只測延遲，不再下載",
+        "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MiB (整段受下方總預算封頂)",
+        "speed_budget_note": "※ 本段測速總預算 {cap} MiB：達到預算後剩餘節點只測延遲，不再下載",
         "speed_budget_hit": "※ 已達本段測速總預算，後續節點僅測延遲",
         "v6_prefix_note": "IPv6 為前綴/營運商粒度資料，無單一位址的信譽紀錄",
         "v6_op_est": "營運商級估計",
@@ -638,9 +638,9 @@ STR = {
         "speed_col_latency": "延遲",
         "speed_col_down": "下載",
         "speed_note": "※ 多連接峰值口徑: 與單連接實際下載速度有差異, 僅供參考",
-        "speed_ask": "網速測試會產生下載流量 (單節點上限 200 MB; IPv4 {n4} 個節點、雙棧另加 IPv6 {n6} 個節點, 每段總預算 {cap} MB、雙棧合計最多約 {cap2} MB), 是否進行? [y/n] (回車=跳過): ",
+        "speed_ask": "網速測試會產生下載流量 (單節點上限 200 MiB; IPv4 {n4} 個節點、雙棧另加 IPv6 {n6} 個節點, 每段總預算 {cap} MiB、雙棧合計最多約 {cap2} MiB), 是否進行? [y/n] (回車=跳過): ",
         "speed_skipped": "已跳過網速測試",
-        "speed_traffic": "本段測速共下載約 {mb} MB",
+        "speed_traffic": "本段測速共下載約 {mb} MiB",
         "speed6_note": "※ IPv6 測速使用雙棧端點, 與 IPv4 的 28 地區節點不同",
         "diag_speed_testing": "代理吞吐測速中 (多地區節點)…",
         "diag_speed_ok": "最快線路: %s · 下載 %.1f Mbps",
@@ -805,8 +805,8 @@ STR = {
         "sec_loc": "複数ソース位置比較",
         "sec_signals6": "レピュテーション信号（ソース別）",
         "v6_score_note": "※ IPv6 スコアは IPv4 と同じ重み・閾値で、脅威を ×5/3、評判を ×2 に校正 (IPv6 ソース少なめ)。プレフィックス/事業者レベルの推定です",
-        "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MB（全体は下の総予算で上限）",
-        "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
+        "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MiB（全体は下の総予算で上限）",
+        "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MiB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
         "speed_budget_hit": "※ 総ダウンロード予算に達しました；残りのノードは遅延のみ測定しました",
         "v6_prefix_note": "IPv6データはプレフィックス/事業者粒度で、アドレス単位の評価記録はありません",
         "v6_op_est": "事業者レベルの推定",
@@ -859,9 +859,9 @@ STR = {
         "speed_col_latency": "遅延",
         "speed_col_down": "ダウンロード",
         "speed_note": "※ 複数接続のピーク値です。単一接続の実ダウンロードとは異なります（参考値）",
-        "speed_ask": "速度テストはダウンロード流量が発生します (1ノード上限 200 MB; IPv4 {n4} ノード、デュアルスタック時は IPv6 {n6} ノード追加、各セクション総予算 {cap} MB、合計最大約 {cap2} MB)。実行しますか? [y/n] (Enter=スキップ): ",
+        "speed_ask": "速度テストはダウンロード流量が発生します (1ノード上限 200 MiB; IPv4 {n4} ノード、デュアルスタック時は IPv6 {n6} ノード追加、各セクション総予算 {cap} MiB、合計最大約 {cap2} MiB)。実行しますか? [y/n] (Enter=スキップ): ",
         "speed_skipped": "速度テストをスキップしました",
-        "speed_traffic": "このセクションのダウンロード合計: 約 {mb} MB",
+        "speed_traffic": "このセクションのダウンロード合計: 約 {mb} MiB",
         "speed6_note": "※ IPv6 速度測定はデュアルスタックのエンドポイントを使用します (IPv4 の28地域とは異なります)",
         "diag_speed_testing": "プロキシのスループットを測定中 (地域別ノード)…",
         "diag_speed_ok": "最速: %s · ダウンロード %.1f Mbps",
@@ -1025,8 +1025,8 @@ STR = {
         "sec_type": "Атрибуты типа IP",
         "sec_signals6": "Сигналы репутации (по источникам)",
         "v6_score_note": "※ Оценка IPv6 — те же веса/пороги, что IPv4; угроза калибруется x5/3, репутация x2 (меньше источников IPv6); уровень префикса/оператора",
-        "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МБ на узел (итог раздела ограничен бюджетом ниже)",
-        "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МБ; после его исчерпания у остальных узлов измеряется только задержка",
+        "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МиБ на узел (итог раздела ограничен бюджетом ниже)",
+        "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МиБ; после его исчерпания у остальных узлов измеряется только задержка",
         "speed_budget_hit": "※ Общий бюджет загрузки исчерпан; у остальных узлов измерена только задержка",
         "v6_prefix_note": "Данные IPv6 — на уровне префикса/оператора; у инструмента нет данных о репутации отдельных адресов",
         "v6_op_est": "оценка на уровне оператора",
@@ -1080,9 +1080,9 @@ STR = {
         "speed_col_latency": "Задержка",
         "speed_col_down": "Загрузка",
         "speed_note": "※ Пиковая пропускная способность в несколько потоков; отличается от одиночной загрузки, только для справки",
-        "speed_ask": "Тест скорости скачивает данные (лимит 200 МБ на узел; {n4} {u4} IPv4 и ещё {n6} {u6} IPv6 при двойном стеке, общий бюджет {cap} МБ на раздел, всего до ~{cap2} МБ). Выполнить? [y/n] (Enter — пропуск): ",
+        "speed_ask": "Тест скорости скачивает данные (лимит 200 МиБ на узел; {n4} {u4} IPv4 и ещё {n6} {u6} IPv6 при двойном стеке, общий бюджет {cap} МиБ на раздел, всего до ~{cap2} МиБ). Выполнить? [y/n] (Enter — пропуск): ",
         "speed_skipped": "Тест скорости пропущен",
-        "speed_traffic": "Всего скачано в этом разделе: около {mb} МБ",
+        "speed_traffic": "Всего скачано в этом разделе: около {mb} МиБ",
         "speed6_note": "※ Тест IPv6 идёт по двухстековым точкам, а не по 28 регионам IPv4",
         "diag_speed_testing": "Измерение пропускной способности прокси (региональные узлы)…",
         "diag_speed_ok": "Быстрее всего: %s · Загрузка %.1f Mbps",
@@ -1245,8 +1245,8 @@ STR = {
         "sec_basic": "اطلاعات پایه و ASN/BGP",
         "sec_signals6": "سیگنال‌های اعتبار (به تفکیک منبع)",
         "v6_score_note": "※ امتیاز IPv6 با همان وزن‌ها/آستانه‌های IPv4؛ تهدید ×5/3 و اعتبار ×2 کالیبره می‌شوند (منابع IPv6 کمتر)؛ برآورد سطح پیشوند/اپراتور است",
-        "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مگابایت (مجموع بخش با بودجه زیر محدود می‌شود)",
-        "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مگابایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
+        "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مبی‌بایت (مجموع بخش با بودجه زیر محدود می‌شود)",
+        "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مبی‌بایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
         "speed_budget_hit": "※ بودجه کل دانلود به پایان رسید؛ گره‌های باقی‌مانده فقط از نظر تأخیر سنجیده شدند",
         "v6_prefix_note": "داده‌های IPv6 در سطح پیشوند/اپراتور است؛ این ابزار داده سابقه اعتبار برای تک‌آدرس ندارد",
         "v6_op_est": "برآورد سطح اپراتور",
@@ -1301,9 +1301,9 @@ STR = {
         "speed_col_latency": "تأخیر",
         "speed_col_down": "دانلود",
         "speed_note": "※ معیار اندازه‌گیری، سرعت اوج با چند اتصال هم‌زمان است؛ با سرعت واقعی دانلود با یک اتصال تفاوت دارد و فقط برای اطلاع ارائه می‌شود",
-        "speed_ask": "تست سرعت داده دانلود می‌کند (سقف ۲۰۰ مگابایت برای هر گره؛ {n4} گره IPv4 و در حالت دوپشته {n6} گره IPv6 دیگر، بودجه کل هر بخش {cap} مگابایت، در مجموع حداکثر حدود {cap2} مگابایت). اجرا شود؟ [y/n] (Enter = رد کردن): ",
+        "speed_ask": "تست سرعت داده دانلود می‌کند (سقف ۲۰۰ مبی‌بایت برای هر گره؛ {n4} گره IPv4 و در حالت دوپشته {n6} گره IPv6 دیگر، بودجه کل هر بخش {cap} مبی‌بایت، در مجموع حداکثر حدود {cap2} مبی‌بایت). اجرا شود؟ [y/n] (Enter = رد کردن): ",
         "speed_skipped": "تست سرعت رد شد",
-        "speed_traffic": "مجموع دانلود این بخش: حدود {mb} مگابایت",
+        "speed_traffic": "مجموع دانلود این بخش: حدود {mb} مبی‌بایت",
         "speed6_note": "※ تست سرعت IPv6 از نقاط پایانی دوپشته استفاده می‌کند که با گره‌های IPv4 در ۲۸ منطقه متفاوت‌اند",
         "diag_speed_testing": "در حال اندازه‌گیری توان عملیاتی پروکسی (گره‌ها در چند منطقه)…",
         "diag_speed_ok": "سریع‌ترین: %s · دانلود %.1f Mbps",
@@ -10197,7 +10197,7 @@ def _https_get_pinned6(host, path, timeout=6, deadline=None):
         sk = None
         ss = None
         try:
-            ctx = ssl.create_default_context()
+            ctx = _get_shared_ssl_ctx()
             _rem = _dl - time.monotonic()
             if _rem <= 0:
                 break
@@ -10645,6 +10645,23 @@ _opener_follow = None
 _opener_noredir = None
 _opener_safe = None
 _OPENER_LOCK = threading.Lock()
+
+
+# O-10: shared read-only SSLContext for the raw-socket TLS call sites
+# (pinned v6 HTTPS, DoT x2, DoH6, proxy egress). One DNS round used to
+# build 32 contexts (CA bundle re-parsed each time); wrap_socket only
+# reads the context, so sharing is safe. Lazy + double-checked lock,
+# same pattern as the openers below.
+_shared_ssl_ctx = None
+
+
+def _get_shared_ssl_ctx():
+    global _shared_ssl_ctx
+    if _shared_ssl_ctx is None:
+        with _OPENER_LOCK:
+            if _shared_ssl_ctx is None:
+                _shared_ssl_ctx = ssl.create_default_context()
+    return _shared_ssl_ctx
 
 
 def _get_opener_follow():
@@ -13343,7 +13360,7 @@ def test_dns_servers(timeout=3):
         try:
             tid, pkt = _bq()
             fr = struct.pack(">H", len(pkt)) + pkt
-            ctx = ssl.create_default_context()
+            ctx = _get_shared_ssl_ctx()
             t0 = time.monotonic()
             # v4150 N-19：建连/握手/发送/读体共享单一截止，各阶段
             # 只分剩余预算（旧版每阶段重置完整 timeout、最坏 4 倍）。
@@ -13502,7 +13519,7 @@ def test_dns_servers6(timeout=3):
         try:
             tid, pkt = _bq()
             fr = struct.pack(">H", len(pkt)) + pkt
-            ctx = ssl.create_default_context()
+            ctx = _get_shared_ssl_ctx()
             t0 = time.monotonic()
             # v4150 N-19：共享单一截止（同 _tt）。
             dl = t0 + timeout
@@ -13540,7 +13557,7 @@ def test_dns_servers6(timeout=3):
         ss = None
         try:
             tid, pkt = _bq()
-            ctx = ssl.create_default_context()
+            ctx = _get_shared_ssl_ctx()
             t0 = time.monotonic()
             # v4150 N-19：建连/握手/发送/读体共享单一截止
             # max(timeout,5)，各阶段只分剩余（旧版最坏约 4 倍）。
@@ -13950,10 +13967,14 @@ def print_speed_section(json_mode=False, family=0, gated=False):
         print(f"  {_c(C.dim, T('speed6_note'))}")
     rows = regional_speed_test(on_result=_row, family=family)
     print(f"  {_c(C.yellow, T('speed_note'))}")
-    _total_mb = sum(r.get("dl_bytes", 0) for r in rows) / 1e6
-    if _total_mb >= 0.5:
-        print(f"  {_c(C.yellow, T('speed_traffic').format(mb=int(round(_total_mb))))}")
-    if _total_mb >= _SPEED_RUN_CAP_BYTES / 1e6:
+    _total_bytes = sum(r.get("dl_bytes", 0) for r in rows)
+    _total_mib = _total_bytes / 1048576
+    if _total_mib >= 0.5:
+        print(f"  {_c(C.yellow, T('speed_traffic').format(mb=int(round(_total_mib))))}")
+    # N-34: remaining budget < _SPEED_MIN_SAMPLE_BYTES already
+    # stops downloads, so the hit note must fire in that
+    # window too, not only at the exact cap.
+    if _total_bytes >= _SPEED_RUN_CAP_BYTES - _SPEED_MIN_SAMPLE_BYTES + 1:
         try:
             print(f"  {_c(C.yellow, T('speed_budget_hit'))}")
         except Exception:
@@ -15240,36 +15261,66 @@ def _sock_readn(s, n, deadline=None):
     return d
 
 
+class _SockReader(object):
+    """O-11: stateful buffered line reader over one socket.
+
+    Replaces byte-at-a-time recv(1) (one syscall + monotonic + settimeout
+    per byte) with block recv; bytes past the CRLF stay in the leftover
+    buffer for the next readline, so nothing is over-read or lost.
+    Semantics preserved exactly: at most `limit` bytes per line, stop
+    after CRLF inclusive, EOF returns the partial line, deadline expiry
+    raises socket.timeout before a recv, and the socket timeout is
+    reset to the remaining budget before every recv. A complete line
+    already in the buffer is returned without a deadline check (the
+    bytes already arrived; the old reader could not have them either).
+    """
+
+    def __init__(self, s, deadline=None):
+        self._s = s
+        self._deadline = deadline
+        self._buf = b""
+        self._eof = False
+
+    def readline(self, limit=512):
+        while True:
+            idx = self._buf.find(b"\r\n", 0, limit)
+            if idx >= 0:
+                line, self._buf = self._buf[:idx + 2], self._buf[idx + 2:]
+                return line
+            if len(self._buf) >= limit:
+                line, self._buf = self._buf[:limit], self._buf[limit:]
+                return line
+            if self._eof:
+                line, self._buf = self._buf, b""
+                return line
+            if self._deadline is not None:
+                remain = self._deadline - time.monotonic()
+                if remain <= 0:
+                    raise socket.timeout("read deadline exceeded")
+                self._s.settimeout(remain)
+            chunk = self._s.recv(4096)
+            if not chunk:
+                self._eof = True
+            else:
+                self._buf += chunk
+
+
 def _sock_readline(s, limit=512, deadline=None):
-    """限长读一行（至 CRLF）：超限/EOF 即返已读内容，调用方验完整性
-    （状态行无 CRLF 即非合法响应，不得当成功）。socket 超时即限时。
-    deadline 给定时为单调时钟总截止：每次 recv 前按剩余重设超时，耗尽即抛
-    socket.timeout（调用方按失败处理）；缺省时沿旧语义（不动 socket 超时）。"""
-    out = b""
-    while len(out) < limit:
-        if deadline is not None:
-            remain = deadline - time.monotonic()
-            if remain <= 0:
-                raise socket.timeout("read deadline exceeded")
-            s.settimeout(remain)
-        c = s.recv(1)
-        if not c:
-            break
-        out += c
-        if out.endswith(b"\r\n"):
-            break
-    return out
+    """Compat wrapper: single line, no leftover retention across calls.
+    Internal multi-line readers use _SockReader directly (O-11)."""
+    return _SockReader(s, deadline=deadline).readline(limit)
 
 
 def _probe_body_empty(s, deadline=None):
     """200 兼容校验：读满头块至空行，要求显式 Content-Length: 0；
     无 CL / 任何 Transfer-Encoding / 冲突 CL / 头块不完整（EOF、超 32 行或无 CRLF
     截断）皆不认（无法验证空体）。"""
+    _reader = s if hasattr(s, "readline") else _SockReader(s, deadline=deadline)
     try:
         _cl_values = []
         _te_present = False
         for _ in range(32):
-            ln = _sock_readline(s, deadline=deadline)
+            ln = _reader.readline()
             if ln == b"\r\n":
                 break  # 头块完整：据收集到的 CL/TE 判定
             if ln == b"":
@@ -15503,8 +15554,9 @@ _PROBE_FIELD_LINE = re.compile(
 
 def _probe_headers_complete(s, deadline=None):
     """204 / 临时响应：验证字段行并读到空行；读取异常交调用方报告。"""
+    _reader = s if hasattr(s, "readline") else _SockReader(s, deadline=deadline)
     for _ in range(32):
-        ln = _sock_readline(s, deadline=deadline)
+        ln = _reader.readline()
         if ln == b"\r\n":
             return True
         if _PROBE_FIELD_LINE.fullmatch(ln) is None:
@@ -15537,17 +15589,18 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
         # 严格验状态行：协议版本 + 三位状态码（子串匹配会把 b"garbage200xx" 当成功）。
         # /generate_204 优先 204；200 兼容须另验预期内容（此处为空体：CL=0）。
         _deadline = time.monotonic() + timeout
+        _reader = _SockReader(s, deadline=_deadline)
         ok = False
         line = b""; code = b""
         n_info = 0
         while True:
-            line = _sock_readline(s, deadline=_deadline)
+            line = _reader.readline()
             m = re.match(rb"HTTP/\d\.\d (\d{3})(?:[ \t].*)?\r\n$", line)
             if not m:
                 code = b""; break
             code = m.group(1)
             if code == b"200":
-                ok = _probe_body_empty(s, deadline=_deadline)
+                ok = _probe_body_empty(_reader)
                 break
             if code == b"101":
                 break  # 本请求没有要求 Upgrade；不能再按 HTTP 状态行往下读
@@ -15557,7 +15610,7 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
             if interim and n_info >= 8:
                 break  # 已消费 8 个临时响应；第 9 个判失败
             try:
-                complete = _probe_headers_complete(s, deadline=_deadline)
+                complete = _probe_headers_complete(_reader)
             except OSError as e:
                 return {"ok": False, "error": "header read failed: %s" % e,
                         "auth_unused": False,
@@ -15609,13 +15662,13 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
             return None, str(e)
         return None, _SocksStageError(str(e))
     try:
-        # M-08(b) 语义保留：TLS 阶段拿到共享截止的剩余预算（握手
-        # 残留近零超时被剩余值覆盖），而非重置完整 timeout。
+        # M-08(b)/N-19 语义：TLS 阶段拿到共享截止的剩余预算
+        # （握手残留近零超时被剩余值覆盖），而非重置完整 timeout。
         _rem_all = _dl_all - time.monotonic()
         if _rem_all <= 0:
             return None, "timeout: shared deadline exceeded"
         s.settimeout(_rem_all)
-        ctx = ssl.create_default_context()
+        ctx = _get_shared_ssl_ctx()
         tls = ctx.wrap_socket(s, server_hostname=host)
         try:
             tls.settimeout(max(0.0, _dl_all - time.monotonic()))
@@ -16223,12 +16276,15 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
         if egress:
             _submit_asn(egress)
 
+        # O-4: submit all three resolver probes up front instead of
+        # serially (same hostname; serial rounds tripled the wait on
+        # slow links while cached resolvers returned the same IP).
+        # ASN jobs still submit as each probe lands.
         resolvers = []
-        for _ in range(3):
-            if not left():
-                break
-            ips = take(submit(lambda t: get_resolver_ips(probes=1, timeout=t),
-                              []), [])
+        _probe_futs = [submit(lambda t: get_resolver_ips(probes=1, timeout=t),
+                              []) for _ in range(3)] if left() else []
+        for _pf in _probe_futs:
+            ips = take(_pf, [])
             for ip in ips:
                 if ip not in resolvers:
                     resolvers.append(ip)
@@ -16598,7 +16654,15 @@ def batch_node_test(nodes, ping_count=5):
         r = {"node": nd}
         r["tcp"] = tcp_ping_stats(nd["host"], nd["port"],
                                   count=ping_count, timeout=2)
-        if nd["proto"] == "socks5":
+        if nd["proto"] == "socks5" and not r["tcp"].get("ok"):
+            # O-7: TCP to the same host:port already failed every
+            # attempt; a SOCKS5 handshake would only re-time-out
+            # (saves up to the full probe timeout per dead node).
+            r["socks5"] = {"ok": False, "skipped": True,
+                           "error": "tcp unreachable (probe skipped)",
+                           "auth_unused": False, "latency_ms": None,
+                           "handshake_ms": None, "total_ms": 0.0}
+        elif nd["proto"] == "socks5":
             r["socks5"] = socks5_probe(nd["host"], nd["port"],
                                        username=nd["user"],
                                        password=nd["pass"], timeout=5)
@@ -18145,7 +18209,40 @@ def shortcut_paths(scope, home=None, sysroot=None):
     }
 
 
-def shortcut_launcher_content(interpreter, script_path, instance_id):
+# O-9: pyc bootstrap executed via `interp -c`. Cold script start pays
+# full compile of the 1.25MB source every launch; a hash-based pyc
+# cuts --help wall time ~556ms -> ~127ms (local A/B). Safety design:
+# cwd/'' are stripped from sys.path before import (no cwd module
+# shadowing, matching script-mode semantics), and both the source and
+# the pyc must match the sha256 pair embedded in the launcher (and
+# registered in state) or the pyc is deleted and the source is
+# imported directly (dont_write_bytecode, so no unregistered pyc is
+# left behind). A tampered checked-hash pyc therefore never executes.
+_SHORTCUT_BOOTSTRAP = """import sys,os,hashlib,importlib.util
+script,src_sha,pyc_sha=sys.argv[1],sys.argv[2],sys.argv[3]
+sys.argv=[script]+sys.argv[4:]
+d=os.path.dirname(os.path.abspath(script));cwd=os.getcwd()
+sys.path=[p for p in sys.path if p not in ('',cwd)]
+sys.path.insert(0,d)
+def _sha(p):
+ h=hashlib.sha256()
+ with open(p,'rb') as f:
+  for c in iter(lambda:f.read(65536),b''): h.update(c)
+ return h.hexdigest()
+pyc=importlib.util.cache_from_source(script);ok=False
+try: ok=(_sha(script)==src_sha and _sha(pyc)==pyc_sha)
+except OSError: ok=False
+if not ok:
+ sys.dont_write_bytecode=True
+ try: os.remove(pyc)
+ except OSError: pass
+import acheck;acheck.main()
+"""
+_SHORTCUT_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def shortcut_launcher_content(interpreter, script_path, instance_id,
+                              src_sha="", pyc_sha=""):
     """薄 POSIX sh 启动器: exec + 钉死路径 + "$@" (禁 $*/eval/重拼接/cd)。
     instance_id 只许 [A-Za-z0-9_-]{1,64}, 换行/元字符一律拒绝 (防注入启动器)。"""
     if not isinstance(instance_id, str) \
@@ -18156,11 +18253,16 @@ def shortcut_launcher_content(interpreter, script_path, instance_id):
                               "Недопустимый id экземпляра: %r" % (instance_id,),
                               "شناسهٔ نمونه نامعتبر است: %r" % (instance_id,),
                               "無效的執行個體 ID：%r" % (instance_id,)))
+    for _sha in (src_sha, pyc_sha):
+        if _sha and not _SHORTCUT_SHA_RE.match(_sha):
+            raise ShortcutError("invalid sha256 for launcher: %r" % (_sha,))
     return ("#!/bin/sh\n"
             "# acheck-managed: %s\n"
-            "exec %s %s \"$@\"\n"
+            "exec %s -c %s %s %s %s \"$@\"\n"
             % (instance_id, shlex.quote(interpreter),
-               shlex.quote(script_path)))
+               shlex.quote(_SHORTCUT_BOOTSTRAP),
+               shlex.quote(script_path),
+               shlex.quote(src_sha), shlex.quote(pyc_sha)))
 
 
 def _shortcut_sha256_bytes(data):
@@ -18228,6 +18330,49 @@ def _shortcut_read_launcher_capped(fd):
     return b"".join(chunks)
 
 
+def _shortcut_parse_launcher(text, instance_id):
+    """Parse a managed launcher (new pyc-bootstrap format or legacy
+    4-field format). Returns dict(interp, script, src_sha, pyc_sha,
+    old_format) or None. Field-based (B-15b-2): quoted paths/bootstrap
+    may span lines; structure is shebang + marker + one exec command."""
+    if not text.startswith("#!/bin/sh\n"):
+        return None
+    _rest = text[len("#!/bin/sh\n"):]
+    _marker_line = "# acheck-managed: %s\n" % instance_id
+    if not _rest.startswith(_marker_line):
+        return None
+    _exec_text = _rest[len(_marker_line):]
+    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
+        return None
+    try:
+        parts = shlex.split(_exec_text[:-1])
+    except ValueError:
+        return None
+    if len(parts) == 4 and parts[0] == "exec" and parts[3] == "$@":
+        return {"interp": parts[1], "script": parts[2], "src_sha": "",
+                "pyc_sha": "", "old_format": True}
+    if len(parts) == 8 and parts[0] == "exec" and parts[2] == "-c" \
+            and parts[3] == _SHORTCUT_BOOTSTRAP and parts[7] == "$@" \
+            and all(not s or _SHORTCUT_SHA_RE.match(s)
+                    for s in (parts[5], parts[6])):
+        return {"interp": parts[1], "script": parts[4],
+                "src_sha": parts[5], "pyc_sha": parts[6],
+                "old_format": False}
+    return None
+
+
+def _shortcut_launcher_canon(parsed, instance_id):
+    """Rebuild the canonical launcher text for a parsed launcher
+    (GPT-H2 byte-equality check in fork detection)."""
+    if parsed["old_format"]:
+        return ("#!/bin/sh\n# acheck-managed: %s\nexec %s %s \"$@\"\n"
+                % (instance_id, shlex.quote(parsed["interp"]),
+                   shlex.quote(parsed["script"])))
+    return shortcut_launcher_content(parsed["interp"], parsed["script"],
+                                     instance_id, parsed["src_sha"],
+                                     parsed["pyc_sha"])
+
+
 def _shortcut_entry_intact(path, entry, instance_id):
     """归属核对: 须为普通文件 (非符号链接) 且内容 sha256 与状态记录一致、
     且 marker 与本次安装实例一致。内容里出现 acheck.py 不算归属。
@@ -18261,20 +18406,7 @@ def _shortcut_entry_intact(path, entry, instance_id):
     # 路径包进单引号，exec 行随之跨行；行数校验会把自家生成器产物当
     # 外来文件拒掉。结构仍须恰为 shebang 行 + marker 行 + 一条 exec
     # 命令加单个换行结尾（exec 行后追加垃圾行会使字段数超 4 而被拒）。
-    if not text.startswith("#!/bin/sh\n"):
-        return False
-    _rest = text[len("#!/bin/sh\n"):]
-    _marker_line = "# acheck-managed: %s\n" % instance_id
-    if not _rest.startswith(_marker_line):
-        return False
-    _exec_text = _rest[len(_marker_line):]
-    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
-        return False
-    try:
-        parts = shlex.split(_exec_text[:-1])
-    except ValueError:
-        return False
-    if len(parts) != 4 or parts[0] != "exec" or parts[3] != "$@":
+    if _shortcut_parse_launcher(text, instance_id) is None:
         return False
     if entry.get("marker") is not None \
             and entry.get("marker") != instance_id:
@@ -18316,22 +18448,10 @@ def _shortcut_launcher_fork(path, instance_id, managed_script, interp):
     # 会把含 LF 的合法路径包进单引号，exec 行随之跨行；行数校验会把自家
     # 生成器产物当外来文件拒掉。结构仍须恰为 shebang 行 + marker 行 +
     # 一条 exec 命令加单个换行结尾（exec 行后追加垃圾行会使字段数超 4 而被拒）。
-    if not text.startswith("#!/bin/sh\n"):
+    _parsed = _shortcut_parse_launcher(text, instance_id)
+    if _parsed is None:
         return False
-    _rest = text[len("#!/bin/sh\n"):]
-    _marker_line = "# acheck-managed: %s\n" % instance_id
-    if not _rest.startswith(_marker_line):
-        return False
-    _exec_text = _rest[len(_marker_line):]
-    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
-        return False
-    try:
-        parts = shlex.split(_exec_text[:-1])
-    except ValueError:
-        return False
-    if len(parts) != 4 or parts[0] != "exec" or parts[3] != "$@":
-        return False
-    if _shortcut_canon_entry(parts[2]) != \
+    if _shortcut_canon_entry(_parsed["script"]) != \
             _shortcut_canon_entry(managed_script):
         return False
     # GPT-H2：shlex.split 把未加引号的换行当空白，分行篡改文件（exec
@@ -18340,12 +18460,15 @@ def _shortcut_launcher_fork(path, instance_id, managed_script, interp):
     # 判为旧解释器分叉。字段校验后用生成器重建规范启动器并要求逐字
     # 节相等：含 LF 合法路径的生成器产物仍重合，分行篡改则不等。
     try:
-        _canon = shortcut_launcher_content(parts[1], parts[2], instance_id)
+        _canon = _shortcut_launcher_canon(_parsed, instance_id)
     except ShortcutError:
         return False
     if text != _canon:
         return False
-    return parts[1] != interp
+    # O-9: legacy-format launchers are also forks (format migration),
+    # so an upgrade install may replace them even when the state entry
+    # sha no longer matches.
+    return _parsed["interp"] != interp or _parsed["old_format"]
 
 
 def _shortcut_unlink_if_intact(path, entry, instance_id):
@@ -18886,6 +19009,29 @@ def shortcut_install(names=None, scope="user", accept_ac_risk=False,
         return result
 
 
+def _shortcut_compile_pyc(interp, managed_script):
+    """O-9: build the hash-based pyc next to the managed script using
+    the launcher's own interpreter (magic must match it, which may
+    differ from the installing interpreter). Returns pyc sha256, or
+    "" on any failure (launcher then falls back to source import)."""
+    try:
+        import importlib.util
+        _pyc = importlib.util.cache_from_source(managed_script)
+        _r = subprocess.run(
+            [interp, "-c",
+             "import py_compile,sys;"
+             "py_compile.compile(sys.argv[1],"
+             "invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)",
+             managed_script],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30)
+        if _r.returncode != 0:
+            return ""
+        return _shortcut_sha256_file_nofollow(_pyc)
+    except Exception:
+        return ""
+
+
 def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                            interactive=False, input_fn=None, home=None,
                            sysroot=None, source_path=None, interpreter=None,
@@ -19329,6 +19475,9 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                                   "نمی‌توان در اسکریپت مدیریت‌شده نوشت: %s" % e,
                                   "無法寫入受管理指令碼：%s" % e))
         return result
+    # O-9: hash-based pyc for the managed script (best-effort; empty
+    # sha degrades the launcher to source import, never blocks install).
+    _pyc_sha = _shortcut_compile_pyc(interp, paths["managed_script"])
     # ---- 第三阶段: 逐个发布启动器 (先验证临时启动器, 再原子替换/排他创建) ----
     entries = dict((state or {}).get("entries", {}))
     for nm in want:
@@ -19336,7 +19485,8 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         old_entry = entries.get(nm)
         try:
             content = shortcut_launcher_content(
-                interp, paths["managed_script"], instance_id)
+                interp, paths["managed_script"], instance_id,
+                src_sha, _pyc_sha)
         except ShortcutError as e:
             result["failed"].append(nm)
             result["errors"].append(str(e))
@@ -19527,6 +19677,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         "scope": scope,
         "managed_script": paths["managed_script"],
         "managed_sha256": src_sha,
+        "managed_pyc_sha256": _pyc_sha,
         "interpreter": interp,
         "bin_dir": paths["bin_dir"],
         "entries": entries,
@@ -19707,9 +19858,23 @@ def shortcut_status(scope="user", home=None, sysroot=None, path_dirs=None,
                         paths["managed_script"]) == state.get("managed_sha256")
                 except OSError:
                     ok_m = False
+            # O-9: pyc integrity is part of status (registered sha).
+            _pyc_sha = state.get("managed_pyc_sha256")
+            if _pyc_sha:
+                try:
+                    import importlib.util
+                    _pyc_ok = _shortcut_sha256_file_nofollow(
+                        importlib.util.cache_from_source(
+                            paths["managed_script"])) == _pyc_sha
+                except Exception:
+                    _pyc_ok = False
+                _pyc_status = "OK" if _pyc_ok else "CHANGED"
+            else:
+                _pyc_status = "NONE"
             doc["managed_script"] = {
                 "path": paths["managed_script"],
-                "status": "OK" if ok_m else "CHANGED"}
+                "status": "OK" if ok_m else "CHANGED",
+                "pyc_status": _pyc_status}
         entries = []
         for nm, entry in sorted((state.get("entries") or {}).items()):
             p = entry.get("path", "") if isinstance(entry, dict) else ""
@@ -20194,8 +20359,10 @@ def _shortcut_change_impl(old_name, new_name=None, scope="user",
         return result
     # 建新入口并最小验证
     try:
-        content = shortcut_launcher_content(interp, _ms,
-                                            state["instance_id"])
+        content = shortcut_launcher_content(
+            interp, _ms, state["instance_id"],
+            state.get("managed_sha256") or "",
+            state.get("managed_pyc_sha256") or "")
     except ShortcutError as e:
         result["errors"].append(str(e))
         return result
@@ -20781,6 +20948,17 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
                    % ms))
             _cleanup_failed = True
         if not _cleanup_failed:
+            # O-9: remove the registered pyc (and any sibling-version
+            # acheck pyc) so remove leaves no orphan bytecode; only
+            # inside data_dir/__pycache__, unlink never follows links.
+            try:
+                _cache_dir = os.path.join(paths["data_dir"], "__pycache__")
+                for _fn in os.listdir(_cache_dir):
+                    if _fn.startswith("acheck.") and _fn.endswith(".pyc"):
+                        os.unlink(os.path.join(_cache_dir, _fn))
+                os.rmdir(_cache_dir)
+            except OSError:
+                pass
             try:
                 os.unlink(paths["state_path"])
             except OSError as e:
@@ -23402,10 +23580,22 @@ def _main_impl():
     # ACHECK_NO_GEO_UPDATE=1 禁用自动更新（已有缓存仍可用）。
     # fix441 R8 候选 B/GPT：普通自动检查只提交后台任务（实例构造也在
     # 任务内，主线程不阻塞）；--geo-update 仍同步、受 main() 守卫保护。
-    if ns.geo_update:
-        _get_offline_geo().maybe_update(background=False, force=True)
-    elif not ns.no_geo_update:
-        _geo_init_background()
+    # N-33: geo startup moved below semantic validation and into the
+    # branches that actually consume OfflineGeo (active / proxy /
+    # passive / menu). --speed/--batch never use it; invalid arguments
+    # no longer trigger a download or the exit-join wait. An explicit
+    # --geo-update is still honored in every mode (after that mode's
+    # own validation), since the user asked for the refresh itself.
+    _geo_started = []
+
+    def _start_geo(consume=True):
+        if _geo_started:
+            return
+        _geo_started.append(True)
+        if ns.geo_update:
+            _get_offline_geo().maybe_update(background=False, force=True)
+        elif consume and not ns.no_geo_update:
+            _geo_init_background()
 
     # 模式冲突告警：按既有优先级链（active > speed > proxy > batch），
     # 后者被静默丢弃时告警（--help/--explain 为元选项，不参与）。
@@ -23437,6 +23627,7 @@ def _main_impl():
                          "※ %s 模式忽略指定的 IP 參數")
 
     if ns.active:
+        _start_geo()
         if ns.ip and not ns.json:
             print(_c(C.yellow, T("active_ip_ignored")))
         if run_active(json_mode=ns.json) is None:
@@ -23444,6 +23635,7 @@ def _main_impl():
         return
 
     if ns.speed:
+        _start_geo(consume=False)
         if ns.ip and not ns.json:
             print(_c(C.yellow, _ip_ignored_tpl % "--speed"))
         run_speed_only(json_mode=ns.json)
@@ -23479,6 +23671,7 @@ def _main_impl():
                 print("[Error] " + T("proxy_auth_one_sided"),
                       file=sys.stderr)
             sys.exit(2)
+        _start_geo()
         _diag = run_proxy_diag(_ph, _pt, username=_pu,
                                password=_ppw, json_mode=ns.json)
         if not (_diag.get("socks5") or {}).get("ok") \
@@ -23506,6 +23699,7 @@ def _main_impl():
             else:
                 print(T("no_valid_nodes"), file=sys.stderr)
             sys.exit(2)
+        _start_geo(consume=False)
         if ns.ip and not ns.json:
             print(_c(C.yellow, _ip_ignored_tpl % "--batch"))
         _res = batch_node_test(_nodes)
@@ -23529,6 +23723,7 @@ def _main_impl():
         if ip is None:
             print(json.dumps({"error": "invalid or non-public IP address"}, ensure_ascii=False))
             sys.exit(1)
+        _start_geo()
         res = run_passive6(ip, json_mode=ns.json) if ver == 6 else run_passive(ip, json_mode=ns.json)
         _res_json = dict(res)
         _res_json["profile"] = _localize_profile_copy(res.get("profile") or {})
@@ -23542,6 +23737,7 @@ def _main_impl():
         if ip is None:
             print(T(ver), file=sys.stderr)
             sys.exit(1)
+        _start_geo()
         if ver == 6:
             res = run_passive6(ip)
             print_report6(res)
@@ -23557,6 +23753,7 @@ def _main_impl():
         except Exception:
             print("[Info] " + T("no_tty"), file=sys.stderr)
             sys.exit(2)  # 交互启动失败：非零退出（避开 130 中断码）
+    _start_geo()
     try:
         _menu_first = True
         while True:

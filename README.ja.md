@@ -81,7 +81,7 @@ A-Check は単一ファイルの Python スクリプト（`acheck.py`、標準�
 | 9 | TCP レイテンシテスト | 任意の host:port への遅延 / ジッタ / パケットロス（min / avg / max） |
 | 10 | スコアリングルール | スコア次元、減点項目、レベル区分の完全な説明 |
 | 11 | ノード一括スピード優選 | 複数の host:port や SOCKS5 プロキシを貼り付け、遅延と可用性を並行測定。ランキング表示、最良ノードを緑色表示し、そのプロキシの実測ダウンロード速度も表示 |
-| 12 | ネットワーク速度（地域別） | 28 地域ノードのダウンロード表（複数接続ピーク方式）、自機の上下速度付き |
+| 12 | ネットワーク速度（地域別） | 28 地域ノードのダウンロード表（複数接続ピーク方式） |
 | 13 | コマンド入口の管理 | `acheck` / `ac` コマンド入口のインストール / 状態確認 / 改名 / 削除（`--shortcut`、`--names` / `--old-name` / `--new-name`） |
 
 ストリーミング実測は 18 プラットフォームに対応：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、動画（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、SNS その他（Facebook / Instagram / Reddit / X / WhatsApp / Line）。ネイティブ解錠と DNS 解錠（Smart DNS）を区別します。
@@ -157,7 +157,10 @@ python3 acheck.py [IP] [オプション]
 | `--shortcut install/status/change/remove` | コマンド入口の管理（インストール時は `--names`、改名時は `--old-name` / `--new-name`、システム全体では `--system`） |
 | `--accept-ac-risk` | ac の既知の命名リスクを受け入れる (非対話で ac を入れる場合に必須) |
 | `--explain` | スコアリングルールを出力 |
-| `--json` | JSON 出力（IP / --active / --proxy と組合せ可） |
+| `--json` | JSON 出力（IP / --active / --proxy / --speed / --batch / --explain と組合せ可；--shortcut は status のみ） |
+| `--geo-update` | オフライン Geo データを強制的に同期更新 |
+| `--no-geo-update` | オフライン Geo データの自動更新を無効化 |
+| `-h` / `--help` | ヘルプを表示 |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | 出力言語を指定 |
 
 ## データソース
