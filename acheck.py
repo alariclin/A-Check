@@ -13812,17 +13812,69 @@ def _cgroup_shows_container():
         return False
 
 
+def _winreg_str(subkey, name):
+    """读 HKLM\\<subkey> 的字符串值（v4.15.0 W-O1/O-6）；winreg 延迟导入
+    （非 Windows 平台 import 本模块不得触碰 winreg），任一失败/非字符串/
+    空值一律返 ""，由调用方回退原有探测链。值经 _clean_str 剥控制字符。"""
+    try:
+        import winreg
+    except Exception:
+        return ""
+    _key = None
+    try:
+        _key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey)
+        _val, _type = winreg.QueryValueEx(_key, name)
+    except Exception:
+        return ""
+    finally:
+        if _key is not None:
+            try:
+                winreg.CloseKey(_key)
+            except Exception:
+                pass
+    return _clean_str(_val)
+
+
 def get_system_info():
     """跨平台获取系统信息：CPU/内存/磁盘/系统/虚拟化 (兼容 Windows 11 24H2+, ARM64, 容器)。"""
     info = {}
-    info["os"] = f"{platform.system()} {platform.release()}"
-    info["arch"] = platform.machine()
     is_win = sys.platform == "win32"
+    if sys.platform == "darwin":
+        # N-23.4：显示用户认知的 macOS 版本而非 Darwin 内核号；
+        # mac_ver 取不到时回退原 Darwin release 显示。
+        try:
+            _mac_ver = platform.mac_ver()[0]
+        except Exception:
+            _mac_ver = ""
+        info["os"] = ("macOS " + _mac_ver) if _mac_ver else \
+            f"{platform.system()} {platform.release()}"
+    else:
+        info["os"] = f"{platform.system()} {platform.release()}"
+    info["arch"] = platform.machine()
+    if sys.platform == "darwin" and info["arch"] == "x86_64":
+        # Rosetta 标注：x86_64 Python 在 Apple Silicon 上经 Rosetta 2
+        # 转译时 machine() 报 x86_64 而非真实硬件架构；sysctl
+        # proc_translated=1 即转译中，标注之。探测失败不标注、不猜。
+        try:
+            _out = subprocess.run(
+                ["sysctl", "-n", "sysctl.proc_translated"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if _out.returncode == 0 and _out.stdout.strip() == "1":
+                info["arch"] = "x86_64 (Rosetta)"
+        except Exception:
+            pass
 
     # CPU
     try:
         if is_win:
-            info["cpu"] = platform.processor() or platform.machine()
+            # W-O1：注册表 ProcessorNameString 是 CPU 营销名（与 Linux
+            # model name / macOS brand_string 同口径）；platform.processor()
+            # 在 Windows 只给 PROCESSOR_IDENTIFIER 串。读不到回退原链。
+            info["cpu"] = _winreg_str(
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                "ProcessorNameString",
+            ) or platform.processor() or platform.machine()
         elif os.path.exists("/proc/cpuinfo"):
             with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
                 cpuinfo = f.read()
@@ -13899,16 +13951,29 @@ def get_system_info():
         if is_win:
             o = ""
             probed = False
-            try:
-                out = subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Model"],
-                    capture_output=True, text=True, timeout=8,
-                )
-                if out.returncode == 0 and out.stdout.strip():
-                    o = out.stdout.lower()
-                    probed = True
-            except Exception:
-                pass
+            # O-6：BIOS 注册表 SystemProductName/SystemManufacturer 与
+            # Win32_ComputerSystem Model/Manufacturer 同源（SMBIOS），
+            # 进程内读取免去每次横幅重绘串行拉起 PowerShell；任一值
+            # 读不到才回退原 PowerShell/wmic 链。判定词表与云裸金属
+            # 逻辑不变。
+            _reg_model = _winreg_str(
+                r"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName")
+            _reg_mfr = _winreg_str(
+                r"HARDWARE\DESCRIPTION\System\BIOS", "SystemManufacturer")
+            if _reg_model:
+                o = _reg_model.lower()
+                probed = True
+            if not probed:
+                try:
+                    out = subprocess.run(
+                        ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Model"],
+                        capture_output=True, text=True, timeout=8,
+                    )
+                    if out.returncode == 0 and out.stdout.strip():
+                        o = out.stdout.lower()
+                        probed = True
+                except Exception:
+                    pass
             if not probed:
                 try:
                     out = subprocess.run(
@@ -13928,16 +13993,17 @@ def get_system_info():
                 else:
                     # CONF-13a.1：未命中关键词 ≠ 确认物理机（EC2 实例型号串即实例类型
                     # 本就不含关键词）；补读 Manufacturer 第二信号，仍无信号时保留 "?"。
-                    mfr = ""
-                    try:
-                        out2 = subprocess.run(
-                            ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Manufacturer"],
-                            capture_output=True, text=True, timeout=8,
-                        )
-                        if out2.returncode == 0 and out2.stdout.strip():
-                            mfr = out2.stdout.lower()
-                    except Exception:
-                        pass
+                    mfr = _reg_mfr.lower()
+                    if not mfr:
+                        try:
+                            out2 = subprocess.run(
+                                ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Manufacturer"],
+                                capture_output=True, text=True, timeout=8,
+                            )
+                            if out2.returncode == 0 and out2.stdout.strip():
+                                mfr = out2.stdout.lower()
+                        except Exception:
+                            pass
                     if not mfr:
                         try:
                             out2 = subprocess.run(
@@ -16564,47 +16630,64 @@ def run_batch_nodes(json_mode=False):
         if not _tty:
             return input()
         if sys.platform == "win32":
+            # A3：恢复标志在关回显调用之前置位、整体 try/finally 包裹
+            # ——Ctrl-C 落在 SetConsoleMode 已生效、旧 try 尚未进入的
+            # 窗口时，finally 仍恢复原模式，终端回显不残留关闭。
+            _k32 = None
+            _handle = None
+            _old_mode = None
+            _restore = False
             try:
-                import ctypes
-                import msvcrt
-                _k32 = ctypes.windll.kernel32
-                _k32.GetConsoleMode.argtypes = [
-                    ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-                _k32.SetConsoleMode.argtypes = [
-                    ctypes.c_void_p, ctypes.c_ulong]
-                # fix446 Leg F A1：关回显句柄必须与实际读取的
-                # sys.stdin 同一句柄。STD_INPUT_HANDLE 可被父进程
-                # 改指向 CONOUT$ 等输出句柄，0x0004 在输出句柄上
-                # 是 ENABLE_VIRTUAL_TERMINAL_PROCESSING 而非输入
-                # 回显，SetConsoleMode 成功亦会明文回显账密。
-                _handle = msvcrt.get_osfhandle(sys.stdin.fileno())
-                if not _handle or _handle == -1:
-                    raise OSError("get_osfhandle failed")
-                _mode = ctypes.c_ulong(0)
-                if not _k32.GetConsoleMode(_handle, ctypes.byref(_mode)):
-                    raise OSError("GetConsoleMode failed")
-                _old_mode = _mode.value
-                if not _k32.SetConsoleMode(_handle, _old_mode & ~0x0004):
-                    raise OSError("SetConsoleMode failed")
-            except Exception as _e:
-                raise _EchoUnavailable(str(_e))
-            try:
+                try:
+                    import ctypes
+                    import msvcrt
+                    _k32 = ctypes.windll.kernel32
+                    _k32.GetConsoleMode.argtypes = [
+                        ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+                    _k32.SetConsoleMode.argtypes = [
+                        ctypes.c_void_p, ctypes.c_ulong]
+                    # fix446 Leg F A1：关回显句柄必须与实际读取的
+                    # sys.stdin 同一句柄。STD_INPUT_HANDLE 可被父进程
+                    # 改指向 CONOUT$ 等输出句柄，0x0004 在输出句柄上
+                    # 是 ENABLE_VIRTUAL_TERMINAL_PROCESSING 而非输入
+                    # 回显，SetConsoleMode 成功亦会明文回显账密。
+                    _handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+                    if not _handle or _handle == -1:
+                        raise OSError("get_osfhandle failed")
+                    _mode = ctypes.c_ulong(0)
+                    if not _k32.GetConsoleMode(_handle, ctypes.byref(_mode)):
+                        raise OSError("GetConsoleMode failed")
+                    _old_mode = _mode.value
+                    _restore = True
+                    if not _k32.SetConsoleMode(_handle, _old_mode & ~0x0004):
+                        raise OSError("SetConsoleMode failed")
+                except Exception as _e:
+                    raise _EchoUnavailable(str(_e))
                 return sys.stdin.readline()
             finally:
-                _k32.SetConsoleMode(_handle, _old_mode)
+                if _restore:
+                    _k32.SetConsoleMode(_handle, _old_mode)
+        # A3：同 Windows 分支——恢复标志先于 tcsetattr 置位，关回显与
+        # 读行整体 try/finally 包裹，Ctrl-C 落窗口亦恢复 ECHO。
+        _termios = None
+        _fd = None
+        _old = None
+        _restore = False
         try:
-            import termios
-            _fd = sys.stdin.fileno()
-            _old = termios.tcgetattr(_fd)
-            _new = termios.tcgetattr(_fd)
-            _new[3] = _new[3] & ~termios.ECHO
-            termios.tcsetattr(_fd, termios.TCSANOW, _new)
-        except Exception as _e:
-            raise _EchoUnavailable(str(_e))
-        try:
+            try:
+                import termios as _termios
+                _fd = sys.stdin.fileno()
+                _old = _termios.tcgetattr(_fd)
+                _new = _termios.tcgetattr(_fd)
+                _new[3] = _new[3] & ~_termios.ECHO
+                _restore = True
+                _termios.tcsetattr(_fd, _termios.TCSANOW, _new)
+            except Exception as _e:
+                raise _EchoUnavailable(str(_e))
             return sys.stdin.readline()
         finally:
-            termios.tcsetattr(_fd, termios.TCSANOW, _old)
+            if _restore:
+                _termios.tcsetattr(_fd, _termios.TCSANOW, _old)
 
     nodes = []
     invalid_lines = []

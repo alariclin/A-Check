@@ -22,5 +22,7 @@
     <string>10.15</string>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>A-Check 需要控制 Terminal 来运行交互式 IP 检测 / A-Check needs to control Terminal to run the interactive IP check.</string>
 </dict>
 </plist>

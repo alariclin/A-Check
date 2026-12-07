@@ -183,6 +183,8 @@ python3 acheck.py [IP] [选项]
 ## 首次打开被系统拦截时
 
 - **macOS**：A-Check.app 未做苹果开发者签名，首次打开可能提示「来自身份不明的开发者」无法打开。到「系统设置 → 隐私与安全性」里点「仍要打开」，只需操作一次；旧版 macOS（Sequoia 之前）也可右键点击 `A-Check.app`（或 `run.command`）→「打开」→ 在弹窗里再点一次「打开」
+- **macOS 控制 Terminal 权限（自动化 Automation / TCC）**：`A-Check.app` 通过 Apple Events 打开 Terminal，首次启动 macOS 会询问是否允许 A-Check 控制 Terminal，请点「好/允许」。若误点「不允许」，之后双击会像没反应一样；到「系统设置 → 隐私与安全性 → 自动化 → A-Check → Terminal」重新打开即可。`run.command` 不需要自动化权限，可作备选。
+- **macOS 终端宽度**：英文/波斯文主菜单宽 82 列，而 Terminal 默认窗口只有 80 列，菜单行会折行。把窗口拉宽到至少 82 列（Terminal → 设置 → 窗口 → 列数，或直接拖宽）。
 - **Windows**：首次运行 `run.bat` 可能弹出 SmartScreen 提示，点「更多信息」→「仍要运行」
 
 ## 许可
