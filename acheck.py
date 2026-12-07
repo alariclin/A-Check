@@ -2975,7 +2975,16 @@ def _get_system_nameservers():
 
 # Null MX 标记：域名明确声明不收邮件时置位（_dns_query_udp 的 MX 支），
 # 显示层据此给出“不收邮件”说明；mx_results 本身保持 bool/None，JSON 结构不变。
+# N-25.3/GPT-3：值存邮件阶段代次。入口递增代次并清空；上一轮异常
+# 退出后仍在跑的 MX 任务晚写旧代次，打印层只认本轮代次、不误报。
 _MX_NULL = {}
+_MX_GEN = [0]
+_mx_tls = threading.local()
+
+
+def _mx_gen():
+    """当前线程所属邮件阶段代次（_submit_mail 提交时绑定；直调取全局）。"""
+    return getattr(_mx_tls, "gen", _MX_GEN[0])
 
 
 def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames=False):
@@ -3223,7 +3232,7 @@ def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames
         return (None, []) if return_cnames else None
 
     if qtype == 15 and _null_mx and not results:
-        _MX_NULL[domain] = True
+        _MX_NULL[domain] = _mx_gen()
     elif qtype == 15:
         # 此成功路径中，真实 MX 或无 MX 结果均清除旧 Null MX 标记。
         # 查询失败（提前返回 None）不触碰标记（无新知识）。
@@ -14533,9 +14542,20 @@ def _submit_mail(family, domains):
     （v4 段 AF_INET、v6 段 AF_INET6，不再 AF_UNSPEC 混测冒充）。
     返回 (executor, f_p25, f_mxs)；调用方回收后 shutdown。"""
     ex = _DaemonThreadPoolExecutor(max_workers=4)
-    f_p25 = ex.submit(check_mail_port25, family=family)
-    f_mxs = [ex.submit(check_mx_port25, dom, family=family)
-             for _, dom in domains]
+    _gen = _MX_GEN[0]
+
+    def _mx_task(dom):
+        _mx_tls.gen = _gen  # GPT-3：晚写仍记本阶段代次
+        return check_mx_port25(dom, family=family)
+
+    try:
+        f_p25 = ex.submit(check_mail_port25, family=family)
+        f_mxs = [ex.submit(_mx_task, dom) for _, dom in domains]
+    except BaseException:
+        # GPT-2：部分提交后异常（含 Ctrl-C）须回收 executor 再重抛，
+        # 不吞中断、不漏已提交任务。
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
     return ex, f_p25, f_mxs
 
 
@@ -14562,13 +14582,14 @@ def _print_mail_results(p25, mx_results, domains, cloud_note=False):
     else:
         print(f"  {T('mx_port25')}: {_c(C.yellow, f'{mx_ok}/{len(domains)}')}")
     for _mx_name, _mx_dom in domains:
-        if _MX_NULL.get(_mx_dom):
+        if _MX_NULL.get(_mx_dom) == _MX_GEN[0]:
             print(f"    {_c(C.dim, _L('不收邮件（Null MX）', 'Does not accept mail (Null MX)', 'メールを受け付けません（Null MX）', 'Не принимает почту (Null MX)', 'نامه دریافت نمی‌کند (Null MX)', zhtw='不收郵件（Null MX）'))} {_c(C.dim, '(' + _mx_name + ')')}")
 
 
 def _run_active6(json_mode, egress6):
     """仅 IPv6 自检: v6 报告 + v6 DNS + v6 流媒体 + v6 测速 + 系统/磁盘/25 端口/DNSBL"""
-    _MX_NULL.clear()  # N-25.3：入口清跨轮残留，注记只认本轮查询
+    _MX_GEN[0] += 1
+    _MX_NULL.clear()  # N-25.3：入口换代+清残留，注记只认本轮查询
     res6 = run_passive6(egress6, json_mode=json_mode)
     dns6_res = test_dns_servers6()
     si6 = get_system_info()
@@ -14648,7 +14669,8 @@ def run_active(json_mode=False, stack=None):
         _unlock_cache.clear()
     with _cache_lock:
         _cache.clear()
-    _MX_NULL.clear()  # N-25.3：入口清跨轮残留，注记只认本轮查询
+    _MX_GEN[0] += 1
+    _MX_NULL.clear()  # N-25.3：入口换代+清残留，注记只认本轮查询
 
     if stack is None:
         stack = _FORCE_STACK or "auto"
@@ -15545,8 +15567,10 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
     """经代理下载计数 worker: 对指定地区端点循环拉流。
     单次失败不放弃: 连续 3 次失败才退出 (抗瞬时抖动)；零字节 EOF
     同计失败并指数退避（N-24.1，与直连 worker 对齐）。
-    代理阶段失败（_SocksStageFailure）立即退出并置 stage_box，
-    调用方短路剩余枢纽（O-8）；目标 CONNECT/TLS/HTTP 失败照常重试。
+    代理阶段失败（_SocksStageFailure）本流立即退出并记 stage_box[0]；
+    任一流证明代理可用（隧道建成/目标 CONNECT 有回包/TLS 阶段失败）
+    记 stage_box[1]。短路由调用方聚合判定（O-8/GPT-1）：单流瞬时
+    失败不误杀后续枢纽。目标 CONNECT/TLS/HTTP 失败照常重试。
     settled 未传时用本 worker 的已结算计数（直接调用亦不把他流预留当已下载）。"""
     if settled is None:
         settled = [0]
@@ -15585,6 +15609,9 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
                 with lock:
                     registry.add(conn)
             conn.connect()  # 握手+TLS 先行：窗口复查在 GET 之前，防握手耗尽窗口后仍发 GET
+            if stage_box is not None:
+                with lock:
+                    stage_box[1] += 1  # GPT-1：隧道建成，代理可用
             if time.monotonic() >= stop:
                 _cleanup(conn, None)
                 break
@@ -15671,12 +15698,23 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
             else:
                 fails = 0
         except _SocksStageFailure:
-            # O-8：代理本身接入/认证/协议失败，逐枢纽重试无意义：
-            # 置标记立即退出，regions 短路剩余枢纽。
+            # O-8：代理本身接入/认证/协议失败，本流立即退出；是否
+            # 短路剩余枢纽由 regions 聚合判定（GPT-1）。
             _cleanup(conn, resp)
             if stage_box is not None:
-                stage_box[0] = True
+                with lock:
+                    stage_box[0] += 1
             return
+        except (_SocksRetryable, _SocksConnectError, ssl.SSLError):
+            # GPT-1：目标 CONNECT 有回包或已进 TLS 阶段，代理接入与
+            # 认证已被证明可用，不得因他流瞬时失败短路。
+            _cleanup(conn, resp)
+            if stage_box is not None:
+                with lock:
+                    stage_box[1] += 1
+            fails += 1
+            if fails < 3:
+                time.sleep(0.2)
         except Exception:
             _cleanup(conn, resp)
             fails += 1
@@ -15687,7 +15725,7 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
 def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
                            streams=3, stage_box=None):
     """经 SOCKS5 对单个端点多连接下载测速, 返回 Mbps 或 None。
-    stage_box 非空时，代理阶段失败置 stage_box[0]=True（O-8）。"""
+    stage_box=[阶段失败流数, 代理可用证据数]，调用方聚合（O-8）。"""
     counter, lock = [0], threading.Lock()
     registry = set()
     cap_box = [None]  # CONF-15.1：首次触顶时间（锁内记录）
@@ -15789,15 +15827,20 @@ def proxy_speed_regions(ph, pp, username=None, password=None, duration=4,
         hubs = [(name, hosts[name], _SPEED_FILE)
                 for name in PROXY_SPEED_HUBS]
     rows = []
-    stage_box = [False]
+    _stage_dead = False
     for name, host, path in hubs:
-        if stage_box[0]:
+        if _stage_dead:
             mbps = None  # O-8 短路：不再对坏代理逐枢纽重试
         else:
+            stage_box = [0, 0]
             mbps = measure_download_proxy(ph, pp, username, password,
                                           host, path,
                                           duration=duration, streams=3,
                                           stage_box=stage_box)
+            # GPT-1：本枢纽有阶段失败且零代理可用证据才判代理坏；
+            # 任一流建成隧道/拿到 CONNECT 回包即不短路。
+            if stage_box[0] > 0 and stage_box[1] == 0:
+                _stage_dead = True
         row = {"region": name, "down_mbps": mbps}
         rows.append(row)
         if on_result:
