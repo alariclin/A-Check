@@ -46,6 +46,7 @@ import json
 import math
 import os
 import platform
+import queue
 import random
 import secrets
 from string import Formatter
@@ -68,7 +69,7 @@ import urllib.request
 import uuid
 import weakref
 import zlib
-from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
+from concurrent.futures import CancelledError, Executor, Future, ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
 from decimal import Decimal
 import argparse
@@ -4470,7 +4471,7 @@ def _resolve_geo_online(jobs):
                 any2en[v] = any2en.get(name, name)
 
     if todo:
-        with ThreadPoolExecutor(max_workers=4) as ex:
+        with _DaemonThreadPoolExecutor(max_workers=4) as ex:
             list(ex.map(_one, todo))
 
 
@@ -7450,51 +7451,167 @@ def _short_err(e):
     return _m[:80]
 
 
-class _DaemonThreadPoolExecutor(ThreadPoolExecutor):
-    """H-R5-M04：worker 线程须为 daemon——否则单轮 CLI 在 run_passive 返回
-    后仍被挂起的 provider 线程拖住、进程不退出。ThreadPoolExecutor 无
-    daemon 开关；仅覆写 _adjust_thread_count（CPython 3.12 实测结构），
-    其余逻辑全部继承；内部结构不符时回落父类实现（非 daemon 线程）。
-    只设 daemon 不够：concurrent.futures 的 _python_exit（解释器退出
-    钩子）会 join _threads_queues 里的全部池线程（含 daemon），挂起
-    worker 照样拖住退出（实测：只设 daemon 仍在 45 秒超时内不退出）。
-    _threads_queues 在 CPython 3.12 仅 _python_exit 消费，故此处刻意
-    不注册——daemon 线程随解释器退出而死，不再被 join；shutdown()
-    仍走工作队列本身，不依赖该注册表。"""
+class _DaemonWorkItem:
+    """守护池工作项：Future + 待运行 callable（_purge_cancelled 按
+    .future 识别已取消项，与旧池同口径）。"""
 
-    def _adjust_thread_count(self):
+    __slots__ = ("future", "fn", "args", "kwargs")
+
+    def __init__(self, future, fn, args, kwargs):
+        self.future = future
+        self.fn = fn
+        self.args = args
+        self.kwargs = kwargs
+
+    def run(self):
+        if not self.future.set_running_or_notify_cancel():
+            return
         try:
-            from concurrent.futures.thread import _worker
-            if self._idle_semaphore.acquire(timeout=0):
-                return
+            result = self.fn(*self.args, **self.kwargs)
+        except BaseException as exc:
+            try:
+                self.future.set_exception(exc)
+            except BaseException:
+                # Future.set_exception 拒绝 StopIteration 等个别异常；
+                # 绝不让 Future 永久停在 running（调用方会挂死），
+                # 改以 RuntimeError 交付，worker 继续存活。
+                try:
+                    self.future.set_exception(
+                        RuntimeError("task raised %s" % type(exc).__name__))
+                except BaseException:
+                    pass
+        else:
+            self.future.set_result(result)
+        finally:
+            # 断开引用环（Future traceback -> 帧 -> 工作项）。
+            self.fn = self.args = self.kwargs = None
 
-            def weakref_cb(_, q=self._work_queue):
-                q.put(None)
 
-            num_threads = len(self._threads)
-            if num_threads < self._max_workers:
-                thread_name = '%s_%d' % (self._thread_name_prefix or self,
-                                         num_threads)
+class _DaemonThreadPoolExecutor(Executor):
+    """fix446 N-11/N-12：纯标准库守护线程池（queue.Queue +
+    concurrent.futures.Future + threading.Thread(daemon=True)），不依赖
+    CPython 私有 worker/initializer/退出注册表，兼容
+    Python 3.8-3.15+ 与 PyPy。
+
+    取消契约（全部调用方实际用法：submit/as_completed/wait/result/
+    cancel/map/shutdown/with）：
+    - submit 返回标准 Future；排队未启动时 cancel() 成功且永不运行，
+      运行中 cancel() 返回 False（不强杀线程，无此能力亦不假装）。
+    - map 继承 Executor.map：全部提交、按序交付、异常按序抛出；
+      迭代器被放弃/中断时其 finally 取消尚未交付的排队项。
+    - shutdown(wait=True, cancel_futures=False)：拒绝新提交，排队任务
+      全部跑完后 worker 退出并 join（与标准池同语义）。
+    - shutdown(wait=False, cancel_futures=True)：立即返回，排队未启动
+      任务全部取消，运行中任务在 daemon 线程里跑完即弃；进程退出不被
+      挂起任务 join 拖住（daemon 线程随解释器退出而死）。
+    - with 退出等价 shutdown(wait=False, cancel_futures=True)：正常
+      路径调用方已收齐结果，退出不等待；Ctrl-C/异常路径立即放手，
+      不把排队任务（如批测剩余节点）跑完才展开。
+    - shutdown 后 submit 抛 RuntimeError；shutdown 可重复调用。
+    """
+
+    def __init__(self, max_workers=None, thread_name_prefix=""):
+        if max_workers is None:
+            max_workers = min(32, (os.cpu_count() or 1) + 4)
+        if max_workers <= 0:
+            raise ValueError("max_workers must be greater than 0")
+        self._max_workers = max_workers
+        self._thread_name_prefix = thread_name_prefix
+        self._work_queue = queue.Queue()
+        self._idle_semaphore = threading.Semaphore(0)
+        self._threads = set()
+        self._pending = set()
+        self._thread_counter = 0
+        self._shutdown = False
+        self._lock = threading.Lock()
+
+    def submit(self, fn, *args, **kwargs):
+        with self._lock:
+            if self._shutdown:
+                raise RuntimeError(
+                    "cannot schedule new futures after shutdown")
+            future = Future()
+            item = _DaemonWorkItem(future, fn, args, kwargs)
+            self._pending.add(future)
+            # 有空闲 worker 时不新建；否则按需扩到 max_workers。
+            if not self._idle_semaphore.acquire(timeout=0) \
+                    and len(self._threads) < self._max_workers:
+                prefix = self._thread_name_prefix or "ThreadPoolExecutor"
                 th = threading.Thread(
-                    name=thread_name, target=_worker,
-                    args=(weakref.ref(self, weakref_cb),
-                          self._work_queue,
-                          self._initializer,
-                          self._initargs))
-                th.daemon = True
-                th.start()
+                    name="%s_%d" % (prefix, self._thread_counter),
+                    target=self._worker_loop, daemon=True)
+                self._thread_counter += 1
                 self._threads.add(th)
-                # 见类 docstring：不注册 _threads_queues，否则 _python_exit
-                # 会在解释器退出时 join 挂起的 daemon worker。
-        except Exception:
-            super()._adjust_thread_count()
+                try:
+                    th.start()
+                except BaseException:
+                    self._threads.discard(th)
+                    if not self._threads:
+                        # 无任何 worker 能消费队列：fail-closed，
+                        # 不把永不运行的 Future 交给调用方。
+                        self._pending.discard(future)
+                        raise
+                    # 已有 worker 会排空队列，仅并行度降级。
+            self._work_queue.put(item)
+            return future
+
+    def _worker_loop(self):
+        while True:
+            try:
+                item = self._work_queue.get_nowait()
+            except queue.Empty:
+                # 队列空才登记空闲：submit 据此决定是否新建 worker，
+                # 积压时不误判有空闲（与标准池同口径的自有实现）。
+                self._idle_semaphore.release()
+                item = self._work_queue.get()
+            if item is None:
+                with self._lock:
+                    self._threads.discard(threading.current_thread())
+                    shutting_down = self._shutdown
+                if shutting_down:
+                    # 级联唤醒其余 worker 逐个退出（哨兵恒在已排队
+                    # 任务之后，未取消的排队任务先跑完）。
+                    self._work_queue.put(None)
+                return
+            try:
+                item.run()
+            finally:
+                with self._lock:
+                    self._pending.discard(item.future)
+                del item
+
+    def shutdown(self, wait=True, cancel_futures=False):
+        with self._lock:
+            first = not self._shutdown
+            self._shutdown = True
+            pending = list(self._pending) if cancel_futures else []
+            threads = list(self._threads)
+            if first:
+                self._work_queue.put(None)
+        # 锁外取消：Future 回调可能回调本池，持锁取消会死锁。
+        for future in pending:
+            future.cancel()
+        if wait:
+            current = threading.current_thread()
+            for th in threads:
+                if th is not current:
+                    th.join()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        # 见类 docstring 取消契约：with 退出不阻塞展开（Ctrl-C 立即
+        # 放手），排队未启动任务取消，运行中任务 daemon 跑完即弃。
+        self.shutdown(wait=False, cancel_futures=True)
+        return False
 
 
 def _pool_starved(_ex):
     """D-09：饿死探测——向共享池投一个空操作 future，1 秒内无 worker 空闲
-    即判池被上一轮挂起的任务占满。只认真实 ThreadPoolExecutor（桩执行器
+    即判池被上一轮挂起的任务占满。只认真实守护池（桩执行器
     无工作队列语义，跳过探测、按不饿死处理）。"""
-    if not isinstance(_ex, ThreadPoolExecutor):
+    if not isinstance(_ex, _DaemonThreadPoolExecutor):
         return False
     try:
         _probe = _ex.submit(lambda: None)
@@ -7509,9 +7626,9 @@ def _pool_starved(_ex):
 
 
 def _purge_cancelled(_ex):
-    """H-R5-M03：Future.cancel() 只改状态、不出队；把已取消的 _WorkItem
-    从共享池工作队列里摘掉，防多轮累积。队列私有（_work_queue），取不到
-    或结构不符时静默跳过；其余排队项原样放回（顺序近似保持）。"""
+    """H-R5-M03：Future.cancel() 只改状态、不出队；把已取消的工作项
+    从共享池工作队列里摘掉，防多轮累积。取不到队列或结构不符时
+    静默跳过；其余排队项原样放回（顺序近似保持）。"""
     try:
         q = getattr(_ex, "_work_queue", None)
         if q is None:
@@ -11006,7 +11123,7 @@ def get_unlock_type(domain, local_ip=None):
     else:
         # OPT-02 并发：两路公共查询无共享状态（_dns_query_udp 每次新建
         # socket），并行发，最坏 7.5 秒 -> 2.5 秒。
-        with ThreadPoolExecutor(max_workers=2) as _ex:
+        with _DaemonThreadPoolExecutor(max_workers=2) as _ex:
             _f1 = _ex.submit(_dns_query_udp, domain, qtype=qtype, server=_pub[0], timeout=2.5, return_cnames=True)
             _f2 = _ex.submit(_dns_query_udp, domain, qtype=qtype, server=_pub[1], timeout=2.5, return_cnames=True)
             pub_ips_1, pub_cnames_1 = _f1.result()
@@ -12182,7 +12299,7 @@ def check_mail_port25(family=socket.AF_UNSPEC):
         ("gmail-smtp-in.l.google.com", 25),
         ("mx1.qq.com", 25),
     ]
-    _ex = ThreadPoolExecutor(max_workers=2)
+    _ex = _DaemonThreadPoolExecutor(max_workers=2)
     try:
         _futs = [_ex.submit(_mail_port25_one, host, port, family)
                  for host, port in targets]
@@ -12191,8 +12308,9 @@ def check_mail_port25(family=socket.AF_UNSPEC):
                 return True
         return False
     finally:
-        # 早返时不等另一路（其 4s 超时仍在后台跑完，不阻塞调用方）。
-        _ex.shutdown(wait=False)
+        # 早返时不等另一路（运行中的 4s 超时在 daemon 线程跑完即弃，
+        # 排队未启动者取消，不阻塞调用方与进程退出）。
+        _ex.shutdown(wait=False, cancel_futures=True)
 
 
 # G4：check_mx_port25 全量遍历的单调总截止（秒）。见函数内注释。
@@ -12512,7 +12630,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
     read_total = [0]  # G-R5-13：实际读走的字节（含跨窗丢弃块），作预算扣减与 nbytes
     t0 = time.monotonic()
     stop = t0 + duration
-    ex = ThreadPoolExecutor(max_workers=streams)
+    ex = _DaemonThreadPoolExecutor(max_workers=streams)
     try:
         # 直连恒用显式禁代理 opener：family=0 不再走默认 opener（读环境代理变量），
         # 与地址族选择脱钩；family 非 0 时 _pinned_opener 内亦已禁代理。
@@ -12540,7 +12658,7 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
                 _r.close()
             except Exception:
                 pass
-        ex.shutdown(wait=False)
+        ex.shutdown(wait=False, cancel_futures=True)
     # 窗口内速率：超时后滞留不计入时长（单流停滞不压低速率）；
     # CONF-15.1：已触顶时以首次触顶时间为有效终点，不按完整窗口摊薄。
     if cap_box[0] is not None:
@@ -12585,7 +12703,7 @@ def regional_speed_test(duration=5, on_result=None, family=0):
             # 单点探针异常按死节点计, 不让一路失败拖垮整表
             return {"ok": False, "sent": 3, "ok_count": 0, "loss_pct": 100.0}
 
-    with ThreadPoolExecutor(max_workers=14) as _ex:
+    with _DaemonThreadPoolExecutor(max_workers=14) as _ex:
         _tps = list(_ex.map(_probe, _targets))
     _spent = 0  # fix441 E-12：本段累计已下载字节
     for (name, host, _url), tp in zip(_targets, _tps):
@@ -13021,7 +13139,7 @@ def test_dns_servers(timeout=3):
         return {"name": name, "ip": ip, "proto": "DoT853", "ok": False, "rtt_ms": None}
 
     res = {"plain": [], "doh": [], "dot": []}
-    with ThreadPoolExecutor(max_workers=24) as ex:
+    with _DaemonThreadPoolExecutor(max_workers=24) as ex:
         plain_futs = [
             [ex.submit(_tp, name, ip) for ip in ips]
             for name, ips in DNS_SERVERS_PLAIN
@@ -13305,7 +13423,7 @@ def test_dns_servers6(timeout=3):
                 "ok": False, "rtt_ms": None}
 
     res = {"plain6": [], "doh6": [], "dot6": []}
-    with ThreadPoolExecutor(max_workers=14) as ex:
+    with _DaemonThreadPoolExecutor(max_workers=14) as ex:
         plain_futs = [ex.submit(_tp6, n, ip) for n, ip, _ in DNS_SERVERS_V6]
         doh_futs = [ex.submit(_th6, n, ip, h, p) for n, ip, h, p in DNS_SERVERS_DOH6]
         dot_futs = [ex.submit(_tt6, n, ip, sni) for n, ip, sni in DNS_SERVERS_V6]
@@ -14200,7 +14318,7 @@ def check_dnsbl(ip, max_lists=29, json_mode=False):
                     prog = f"DNSBL [{done[0]}/{len(lists)}]..."
                     print(f"  {_c(C.dim, prog)}", end="\r", flush=True)
 
-    with ThreadPoolExecutor(max_workers=20) as ex:
+    with _DaemonThreadPoolExecutor(max_workers=20) as ex:
         futs = [ex.submit(_check, lst) for lst in lists]
         for fut in as_completed(futs):
             lst, r = fut.result()
@@ -14304,7 +14422,7 @@ def _run_streaming_table_impl(egress, json_mode=False):
             except Exception:
                 return n, (T("failed"), "", None)
 
-        with ThreadPoolExecutor(max_workers=6) as ex:
+        with _DaemonThreadPoolExecutor(max_workers=6) as ex:
             results = list(ex.map(_run_one, tests))
 
         streaming_json[cat_key] = {
@@ -14347,7 +14465,7 @@ def _run_active6(json_mode, egress6):
     # 相开始时提交，DNSBL 相后回收；超时/判定语义与打印顺序均不变
     # （邮件相文本输出仍在下方原位置）。
     mx_domains6 = [("Gmail", "gmail.com"), ("Outlook", "outlook.com"), ("QQ", "qq.com")]
-    _mail_ex6 = ThreadPoolExecutor(max_workers=4)
+    _mail_ex6 = _DaemonThreadPoolExecutor(max_workers=4)
     try:
         f_p25_6 = _mail_ex6.submit(check_mail_port25, family=socket.AF_INET6)
         f_mxs_6 = [_mail_ex6.submit(check_mx_port25, dom, family=socket.AF_INET6) for _, dom in mx_domains6]
@@ -14357,8 +14475,9 @@ def _run_active6(json_mode, egress6):
         p25_6 = f_p25_6.result()
         mx6_results = [f.result() for f in f_mxs_6]
     finally:
-        # 正常路径 .result() 已等齐；异常路径不等未完成任务（后台跑完即弃）。
-        _mail_ex6.shutdown(wait=False)
+        # 正常路径 .result() 已等齐；异常路径不等未完成任务
+        # （排队取消、运行中 daemon 跑完即弃）。
+        _mail_ex6.shutdown(wait=False, cancel_futures=True)
     if not json_mode:
         _section(T("sec_mail"))
         if p25_6:
@@ -14471,15 +14590,16 @@ def run_active(json_mode=False, stack=None):
     egress = None
     egress6 = None
     if stack == "auto":
-        _eg_ex = ThreadPoolExecutor(max_workers=2)
+        _eg_ex = _DaemonThreadPoolExecutor(max_workers=2)
         try:
             _f4 = _eg_ex.submit(get_egress_ip)
             _f6 = _eg_ex.submit(get_egress_ip6)
             egress = _f4.result()
             egress6 = _f6.result()
         finally:
-            # 正常路径 .result() 已等齐；异常路径不等另一路（后台跑完即弃）。
-            _eg_ex.shutdown(wait=False)
+            # 正常路径 .result() 已等齐；异常路径不等另一路
+            # （排队取消、运行中 daemon 跑完即弃）。
+            _eg_ex.shutdown(wait=False, cancel_futures=True)
         if not egress and egress6:
             # 纯 IPv6 主机：无 IPv4 出口时不直接失败，降级走 IPv6 全流程
             return _run_active6(json_mode, egress6)
@@ -14529,7 +14649,7 @@ def run_active(json_mode=False, stack=None):
     # 结果只在原回收点之后使用。
     mx_domains = [("Gmail", "gmail.com"), ("Outlook", "outlook.com"), ("QQ", "qq.com")]
     _mail_family = socket.AF_INET if stack == "4" else socket.AF_UNSPEC
-    _mail_ex = ThreadPoolExecutor(max_workers=4)
+    _mail_ex = _DaemonThreadPoolExecutor(max_workers=4)
     try:
         f_p25 = _mail_ex.submit(check_mail_port25, family=_mail_family)
         f_mxs = [_mail_ex.submit(check_mx_port25, dom, family=_mail_family) for _, dom in mx_domains]
@@ -14544,7 +14664,7 @@ def run_active(json_mode=False, stack=None):
     finally:
         # 正常路径 .result() 已等齐；异常路径不等未完成任务（后台跑完即弃），
         # 避免一次流媒体/DNS/DNSBL 异常被邮件相 12s 预算拖住才抛错。
-        _mail_ex.shutdown(wait=False)
+        _mail_ex.shutdown(wait=False, cancel_futures=True)
 
     st_res = print_speed_section(json_mode=json_mode, family=4, gated=True)
 
@@ -15435,7 +15555,7 @@ def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
     settled = [0]  # 只增不减的已结算字节：触顶判定与速率分子只看它（不含在途预留）
     t0 = time.monotonic()
     stop = t0 + duration
-    ex = ThreadPoolExecutor(max_workers=streams)
+    ex = _DaemonThreadPoolExecutor(max_workers=streams)
     try:
         futs = [ex.submit(_dl_proxy_worker, ph, pp, user, pwd, host, path,
                           stop, counter, lock, registry, cap_box, settled)
@@ -15458,7 +15578,7 @@ def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
                 _r.close()
             except Exception:
                 pass
-        ex.shutdown(wait=False)
+        ex.shutdown(wait=False, cancel_futures=True)
     # 窗口内速率：超时后滞留不计入时长（单流停滞不压低速率）；
     # CONF-15.1：已触顶时以首次触顶时间为有效终点，不按完整窗口摊薄。
     if cap_box[0] is not None:
@@ -15610,7 +15730,7 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
     def left():
         return max(0.0, deadline - time.monotonic())
 
-    ex = ThreadPoolExecutor(max_workers=4)  # 一个出口 + 最多三个解析器
+    ex = _DaemonThreadPoolExecutor(max_workers=4)  # 一个出口 + 最多三个解析器
 
     def submit(call, missing):
         if not left():
@@ -15673,7 +15793,7 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
         # ASN 查询已在发现 IP 时陆续提交；此处只取结果，仍共用原截止。
         info = {ip: take(f, na) for ip, f in jobs.items()}
     finally:
-        ex.shutdown(wait=False)
+        ex.shutdown(wait=False, cancel_futures=True)
     e_asn, e_org, e_cc = info[egress]
     results = []
     asn_mismatch = False
@@ -16013,7 +16133,7 @@ def batch_node_test(nodes, ping_count=5):
                                        password=nd["pass"], timeout=5)
         return r
 
-    with ThreadPoolExecutor(max_workers=8) as ex:
+    with _DaemonThreadPoolExecutor(max_workers=8) as ex:
         results = list(ex.map(_one, nodes))
 
     def _key(r):
@@ -18107,10 +18227,26 @@ class _ShortcutStateLock:
 
     def __enter__(self):
         lock_path = self.paths["state_path"] + ".lock"
-        try:
-            os.makedirs(self.paths["data_dir"], exist_ok=True)
-            self.fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
-        except OSError as e:
+        # fix446 N-8③：O_NOFOLLOW 防锁路径被预置符号链接跟随到管理
+        # 目录外建文件（与 remove 删除路径 G-073 同口径）。
+        _flags = os.O_CREAT | os.O_RDWR
+        if hasattr(os, "O_NOFOLLOW"):
+            _flags |= os.O_NOFOLLOW
+        _open_err = None
+        for _attempt in range(3):
+            try:
+                os.makedirs(self.paths["data_dir"], exist_ok=True)
+                self.fd = os.open(lock_path, _flags, 0o644)
+                _open_err = None
+                break
+            except OSError as e:
+                _open_err = e
+                # remove 清理删锁+rmdir 与并发建锁的竞态窗口内目录
+                # 可能刚被删：ENOENT 重试重建，其余错误立即失败。
+                if not isinstance(e, FileNotFoundError):
+                    break
+        if _open_err is not None:
+            e = _open_err
             raise ShortcutError(_L("无法创建状态锁文件 %s：%s"
                                   % (lock_path, e),
                                   "Cannot create state lock file %s: %s"
@@ -18252,6 +18388,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                                   "Не удаётся прочитать исходный скрипт: %s" % e,
                                   "نمی‌توان اسکریپت منبع را خواند: %s" % e,
                                   "無法讀取來源指令碼：%s" % e))
+        result["rc"] = 1
         return result
     try:
         os.makedirs(paths["data_dir"], exist_ok=True)
@@ -18267,6 +18404,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                                   % e,
                                   "نمی‌توان پوشه‌های مدیریت‌شده را ساخت: %s" % e,
                                   "無法建立受管理目錄：%s" % e))
+        result["rc"] = 1
         return result
     try:
         state, corrupt = _shortcut_load_state(paths)
@@ -18554,6 +18692,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         fd, tmp = tempfile.mkstemp(prefix=".acheck-script-",
                                    dir=paths["data_dir"])
     except OSError as e:
+        result["rc"] = 1
         result["errors"].append(_L("无法写入受管理脚本：%s" % e,
                                   "Cannot write managed script: %s" % e,
                                   "管理スクリプトに書き込めません：%s" % e,
@@ -18567,6 +18706,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
             f.write(src_bytes)
         os.chmod(tmp, 0o755)
     except OSError as e:
+        result["rc"] = 1
         try:
             os.unlink(tmp)
         except OSError:
@@ -18611,6 +18751,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
     try:
         os.replace(tmp, paths["managed_script"])
     except OSError as e:
+        result["rc"] = 1
         try:
             os.unlink(tmp)
         except OSError:
@@ -18832,6 +18973,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
     try:
         _shortcut_save_state(paths, new_state)
     except OSError as e:
+        result["rc"] = 1
         # B-16-5: 保存失败不得留下无登记的孤儿启动器——回滚本轮已写
         # 的全部启动器 (终验 _shortcut_unlink_if_intact，仅重验通过
         # 才删；更新入口的旧内容已被替换，留盘只会留一个 sha 失配、
@@ -19265,8 +19407,36 @@ def shortcut_change(old_name, new_name=None, scope="user",
                     accept_ac_risk=False, interactive=False, input_fn=None,
                     home=None, sysroot=None, path_dirs=None,
                     system_dirs=None):
-    """改名: 新名完整检查 -> 建新入口并最小验证 -> 记录过渡状态 ->
-    删确认仍属自己的旧入口 -> 更新最终状态。默认删除旧入口。"""
+    """改名（fix446 N-8①：与 install 同锁串行化 load-modify-save
+    全程，防并发 install/change/remove 互相覆盖状态）。"""
+    _kw = dict(old_name=old_name, new_name=new_name, scope=scope,
+               accept_ac_risk=accept_ac_risk, interactive=interactive,
+               input_fn=input_fn, home=home, sysroot=sysroot,
+               path_dirs=path_dirs, system_dirs=system_dirs)
+    result = {"ok": False, "rc": 2, "installed": [], "removed": [],
+              "errors": [], "scope": scope}
+    if sys.platform == "win32" or fcntl is None:
+        return _shortcut_change_impl(**_kw)
+    try:
+        paths = shortcut_paths(scope, home=home, sysroot=sysroot)
+    except ShortcutError:
+        return _shortcut_change_impl(**_kw)
+    try:
+        with _ShortcutStateLock(paths):
+            return _shortcut_change_impl(**_kw)
+    except ShortcutError as e:
+        result["errors"].append(str(e))
+        result["rc"] = 1
+        return result
+
+
+def _shortcut_change_impl(old_name, new_name=None, scope="user",
+                          accept_ac_risk=False, interactive=False,
+                          input_fn=None, home=None, sysroot=None,
+                          path_dirs=None, system_dirs=None):
+    """改名实现（须经 shortcut_change 持锁调用）: 新名完整检查 ->
+    建新入口并最小验证 -> 记录过渡状态 -> 删确认仍属自己的旧入口 ->
+    更新最终状态。默认删除旧入口。"""
     result = {"ok": False, "rc": 2, "installed": [], "removed": [],
               "errors": [], "scope": scope}
     try:
@@ -19730,7 +19900,31 @@ def shortcut_change(old_name, new_name=None, scope="user",
 
 def shortcut_remove(scope="user", interactive=False, input_fn=None,
                     home=None, sysroot=None):
-    """移除: 只删确认属于自己的入口, 不碰系统命令; 删后提示刷新缓存。"""
+    """移除（fix446 N-8①：与 install 同锁串行化全程）。"""
+    _kw = dict(scope=scope, interactive=interactive, input_fn=input_fn,
+               home=home, sysroot=sysroot)
+    result = {"ok": False, "rc": 2, "removed": [], "kept": [],
+              "errors": [], "scope": scope}
+    if sys.platform == "win32" or fcntl is None:
+        return _shortcut_remove_impl(**_kw)
+    try:
+        paths = shortcut_paths(scope, home=home, sysroot=sysroot)
+    except ShortcutError:
+        return _shortcut_remove_impl(**_kw)
+    try:
+        with _ShortcutStateLock(paths) as _lock:
+            return _shortcut_remove_impl(_held_lock_fd=_lock.fd, **_kw)
+    except ShortcutError as e:
+        result["errors"].append(str(e))
+        result["rc"] = 1
+        return result
+
+
+def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
+                          home=None, sysroot=None, _held_lock_fd=None):
+    """移除实现（须经 shortcut_remove 持锁调用）: 只删确认属于自己的
+    入口, 不碰系统命令; 删后提示刷新缓存。_held_lock_fd 为包装层已持
+    flock 的 fd，末尾删锁文件时据此避免同进程第二 fd 自冲突。"""
     result = {"ok": False, "rc": 2, "removed": [], "kept": [],
               "errors": [], "scope": scope}
     try:
@@ -19884,13 +20078,20 @@ def shortcut_remove(scope="user", interactive=False, input_fn=None,
         # 入口清零: 再删受管理副本 (只删当前目录下的副本, 且 sha 须与状态一致,
         # O_NOFOLLOW 防符号链接; 绝不信任状态里写的 managed_script 路径) 与状态文件
         ms = paths["managed_script"]
+        # fix446 N-8②：受管理副本已被外部删除时跳过副本删除、继续清
+        # 状态（与启动器缺失放行同构）；否则哈希必失配落入篡改拒删
+        # 分支，remove 永远无法清零。存在但失配仍拒删（B-17-4）。
+        _ms_missing = not os.path.lexists(ms)
         _ms_match = False
-        try:
-            _ms_match = (_shortcut_sha256_file_nofollow(ms) ==
-                         state.get("managed_sha256"))
-        except OSError:
-            _ms_match = False
-        if _ms_match:
+        if not _ms_missing:
+            try:
+                _ms_match = (_shortcut_sha256_file_nofollow(ms) ==
+                             state.get("managed_sha256"))
+            except OSError:
+                _ms_match = False
+        if _ms_missing:
+            pass
+        elif _ms_match:
             # B-17-3: 终验紧贴删除——sha 校验与删除之间副本可能被掉包，
             # 删除前立即再验一次，仅两次均通过才删。
             try:
@@ -19980,43 +20181,65 @@ def shortcut_remove(scope="user", interactive=False, input_fn=None,
                 _cleanup_failed = True
         if not _cleanup_failed:
             # D-1：状态文件已删净时清掉锁文件与受管理目录——0 字节
-            # <state>.lock 与空 acheck/ 目录是 remove 的残留。删锁文件
-            # 与另一持锁者竞态：先以 LOCK_EX|LOCK_NB 抢锁，抢到才删，
-            # 抢不到静默留置（残余竞态：对方在抢锁与 unlink 之间打开旧
-            # 路径并加锁，锁在已删 inode 上；窗口极小、后果仅为一次互斥
-            # 失效，见报告）。目录仅空时才删（rmdir 非空即失败保留）。
+            # <state>.lock 与空 acheck/ 目录是 remove 的残留。
             _lock_path = paths["state_path"] + ".lock"
-            # G-073：删除路径不得创建文件、不得跟随符号链接——旧
-            # os.open(O_CREAT|O_RDWR) 会跟随悬空符号链接，在管理目录
-            # 外创建目标空文件。先 lstat：符号链接直接 unlink；常规文
-            # 件才以不创建方式打开（O_NOFOLLOW 防竞态替换）再抢锁删链。
-            try:
-                _lock_st = os.lstat(_lock_path)
-            except OSError:
-                _lock_st = None
-            if _lock_st is not None and stat.S_ISLNK(_lock_st.st_mode):
+            if _held_lock_fd is not None:
+                # fix446 N-8①：包装层已持 flock，同进程第二 fd 再抢
+                # LOCK_EX|LOCK_NB 必自冲突。状态修改至此已全部完成，
+                # 仅当锁路径仍是所持 fd 的同一 inode（未被替换）或
+                # 为符号链接（只删链接本身）时才 unlink；被替换的新
+                # 锁文件不碰。并发建锁的 ENOENT 竞态由
+                # _ShortcutStateLock.__enter__ 重试兜底。
                 try:
-                    os.unlink(_lock_path)
+                    _lock_st = os.lstat(_lock_path)
                 except OSError:
-                    pass
-                _lock_fd = None
+                    _lock_st = None
+                if _lock_st is not None:
+                    try:
+                        if stat.S_ISLNK(_lock_st.st_mode) or \
+                                os.fstat(_held_lock_fd).st_ino == \
+                                _lock_st.st_ino:
+                            os.unlink(_lock_path)
+                    except OSError:
+                        pass
             else:
+                # 未持锁直调（内部路径）：先以 LOCK_EX|LOCK_NB 抢锁，
+                # 抢到才删，抢不到静默留置（残余竞态：对方在抢锁与
+                # unlink 之间打开旧路径并加锁，锁在已删 inode 上；
+                # 窗口极小、后果仅为一次互斥失效，见报告）。
+                # G-073：删除路径不得创建文件、不得跟随符号链接——
+                # 先 lstat：符号链接直接 unlink；常规文件才以不创建
+                # 方式打开（O_NOFOLLOW 防竞态替换）再抢锁删链。
                 try:
-                    _lock_fd = os.open(_lock_path,
-                                       os.O_RDWR | os.O_NOFOLLOW)
+                    _lock_st = os.lstat(_lock_path)
                 except OSError:
-                    _lock_fd = None
-            if _lock_fd is not None:
-                try:
-                    fcntl.flock(_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    _lock_st = None
+                if _lock_st is not None and stat.S_ISLNK(_lock_st.st_mode):
                     try:
                         os.unlink(_lock_path)
                     except OSError:
                         pass
-                except OSError:
-                    pass  # 另一进程持锁：留置锁文件
-                finally:
-                    os.close(_lock_fd)
+                    _lock_fd = None
+                else:
+                    _flags = os.O_RDWR
+                    if hasattr(os, "O_NOFOLLOW"):
+                        _flags |= os.O_NOFOLLOW
+                    try:
+                        _lock_fd = os.open(_lock_path, _flags)
+                    except OSError:
+                        _lock_fd = None
+                if _lock_fd is not None:
+                    try:
+                        fcntl.flock(_lock_fd,
+                                    fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        try:
+                            os.unlink(_lock_path)
+                        except OSError:
+                            pass
+                    except OSError:
+                        pass  # 另一进程持锁：留置锁文件
+                    finally:
+                        os.close(_lock_fd)
             try:
                 os.rmdir(paths["data_dir"])
             except OSError:
@@ -20378,17 +20601,20 @@ def _cmd_shortcut(ns):
     if action == "change":
         old = getattr(ns, "old_name", None)
         new = getattr(ns, "new_name", None)
-        if old is None and interactive:
-            text, _rc = shortcut_status(scope=scope)
-            print(text, end="")
+        if interactive and (old is None or new is None):
+            # fix446 N-20：只给 --old-name 时提示输入新名（后端本就
+            # 支持），只给 --new-name 时提示旧名且不覆盖已给的新名。
             try:
-                old = input(_L("要改哪一个入口 (输入名字): ",
+                if old is None:
+                    text, _rc = shortcut_status(scope=scope)
+                    print(text, end="")
+                    old = input(_L("要改哪一个入口 (输入名字): ",
                                "Which entry to rename (name): ",
                                "どの入口を変更しますか (名前): ",
                                "Какой ярлык переименовать (имя): ",
                                "کدام ورودی تغییر نام یابد (نام): ",
                                "要改哪一個入口 (輸入名字): ")).strip() or None
-                if old:
+                if old and new is None:
                     new = input(_L("新名字: ", "New name: ",
                                    "新しい名前: ", "Новое имя: ",
                                    "نام جدید: ",
