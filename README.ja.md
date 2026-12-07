@@ -3,7 +3,7 @@
   <h1>A-Check</h1>
   <p><b>IP のクリーン度とネットワーク品質を測るチェックツール</b> — マルチソース集約 · デュアルモード · 依存ゼロの単一ファイル</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v4.14.43-blue" alt="version">
+    <img src="https://img.shields.io/badge/version-v4.15.0-blue" alt="version">
     <img src="https://img.shields.io/badge/python-3.8+-green" alt="python">
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="license">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
@@ -81,7 +81,7 @@ A-Check は単一ファイルの Python スクリプト（`acheck.py`、標準�
 | 9 | TCP レイテンシテスト | 任意の host:port への遅延 / ジッタ / パケットロス（min / avg / max） |
 | 10 | スコアリングルール | スコア次元、減点項目、レベル区分の完全な説明 |
 | 11 | ノード一括スピード優選 | 複数の host:port や SOCKS5 プロキシを貼り付け、遅延と可用性を並行測定。ランキング表示、最良ノードを緑色表示し、そのプロキシの実測ダウンロード速度も表示 |
-| 12 | ネットワーク速度（地域別） | 28 地域ノードのダウンロード表（複数接続ピーク方式）、自機の上下速度付き |
+| 12 | ネットワーク速度（地域別） | 28 地域ノードのダウンロード表（複数接続ピーク方式） |
 | 13 | コマンド入口の管理 | `acheck` / `ac` コマンド入口のインストール / 状態確認 / 改名 / 削除（`--shortcut`、`--names` / `--old-name` / `--new-name`） |
 
 ストリーミング実測は 18 プラットフォームに対応：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、動画（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、SNS その他（Facebook / Instagram / Reddit / X / WhatsApp / Line）。ネイティブ解錠と DNS 解錠（Smart DNS）を区別します。
@@ -98,37 +98,37 @@ A-Check は単一ファイルの Python スクリプト（`acheck.py`、標準�
 
 macOS：
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
 ```
 
 macOS（スクリプトパッケージ）：
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
 ```
 
 Linux / VPS：
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
 ```
 
 任意のシステム（単一ファイル、Python 3.8+）：
 ```
-curl -sL https://raw.githubusercontent.com/alariclin/A-Check/v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **CDN ミラー：GitHub へ直接つながりにくい地域（中国本土など）向け。単一ファイル版、機能は同一です：**
 gh-proxy（中国本土から直接）：
 ```
-curl -sL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr：
 ```
-curl -sL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 スクリプトを直接実行することもできます（Python 3.8+）：
 
@@ -157,7 +157,10 @@ python3 acheck.py [IP] [オプション]
 | `--shortcut install/status/change/remove` | コマンド入口の管理（インストール時は `--names`、改名時は `--old-name` / `--new-name`、システム全体では `--system`） |
 | `--accept-ac-risk` | ac の既知の命名リスクを受け入れる (非対話で ac を入れる場合に必須) |
 | `--explain` | スコアリングルールを出力 |
-| `--json` | JSON 出力（IP / --active / --proxy と組合せ可） |
+| `--json` | JSON 出力（IP / --active / --proxy / --speed / --batch / --explain と組合せ可；--shortcut は status のみ） |
+| `--geo-update` | オフライン Geo データを強制的に同期更新 |
+| `--no-geo-update` | オフライン Geo データの自動更新を無効化 |
+| `-h` / `--help` | ヘルプを表示 |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | 出力言語を指定 |
 
 ## データソース
@@ -183,6 +186,8 @@ python3 acheck.py [IP] [オプション]
 ## 初回起動がブロックされたら
 
 - **macOS**：A-Check.app は Apple Developer 署名がないため、初回起動時に「開発元を確認できないため開けない」と表示される場合があります。「システム設定 → プライバシーとセキュリティ」から許可してください。必要なのは初回のみです。古い macOS（Sequoia より前）では、`A-Check.app`（または `run.command`）を右クリック →「開く」→ 確認ダイアログでもう一度「開く」でも開けます
+- **macOS Terminal 制御の許可（オートメーション Automation / TCC）**：`A-Check.app` は Apple Events で Terminal を開くため、初回起動時に A-Check が Terminal を制御することを許可するか聞かれます。「OK/許可」を選んでください。「許可しない」を押すと、その後ダブルクリックしても反応しないように見えます。「システム設定 → プライバシーとセキュリティ → オートメーション → A-Check → Terminal」で再度有効にしてください。`run.command` はオートメーション許可なしで使える代替手段です。
+- **macOS ターミナルの幅**：英語/ペルシャ語のメインメニューは 82 列幅で、Terminal のデフォルトウィンドウ（80 列）では行が折り返します。ウィンドウを 82 列以上に広げてください（Terminal → 設定 → ウィンドウ → 列数、またはドラッグで拡大）。
 - **Windows**：`run.bat` の初回実行時に SmartScreen が表示される場合があります。「詳細情報」→「実行」を選んでください
 
 ## ライセンス

@@ -64,56 +64,19 @@ jobs:
       - name: Package copy identical to root file
         run: cmp acheck.py A-Check.app/Contents/Resources/acheck.py
       - name: Version consistency (no stale version anywhere)
-        run: |
-          python3 - <<'PY'
-          import pathlib, re, sys
-          root = pathlib.Path("acheck.py").read_text(encoding="utf-8")
-          m = re.search(r'^VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', root, re.M)
-          if not m:
-              sys.exit("ERROR: VERSION not found in acheck.py")
-          ver = m.group(1)
-          major, minor, patch = ver.split(".")
-          # A version token is a maximal dotted-numeric run (optional "v"
-          # prefix) delimited on both sides: it must not be part of a
-          # longer number, identifier, or dotted quad. Only runs with
-          # exactly three components and the same major as VERSION count
-          # as A-Check versions, so dotted quads (e.g. 192.4.14.29) and
-          # other tools' versions are ignored, while a stale same-major
-          # version (different minor or patch) is caught field by field
-          # instead of only matching the current minor.
-          # NOTE: do not write a stale same-major X.Y.Z literal in this
-          # file's comments -- the gate scans this workflow too.
-          pat = re.compile(r"(?<![0-9A-Za-z.])v?([0-9]+(?:\.[0-9]+)+)(?![0-9])")
-          bad = []
-          skip = {".git", "__pycache__", ".ruff_cache"}
-          for p in pathlib.Path(".").rglob("*"):
-              if not p.is_file():
-                  continue
-              if any(part in skip for part in p.parts):
-                  continue
-              try:
-                  text = p.read_text(encoding="utf-8", errors="strict")
-              except (UnicodeDecodeError, ValueError):
-                  continue
-              for hit in pat.finditer(text):
-                  parts = hit.group(1).split(".")
-                  if len(parts) != 3 or parts[0] != major:
-                      continue
-                  if parts != [major, minor, patch]:
-                      bad.append(f"{p}: {hit.group(0)}")
-                      break
-          if bad:
-              print("ERROR: stale version strings (expected %s):" % ver)
-              for b in bad[:20]:
-                  print("  - " + b)
-              sys.exit(1)
-          print(f"OK: all version strings are {ver}")
-          PY
+        run: python3 .github/scripts/version-consistency.py
       - name: PNG version gate (screenshots follow VERSION bumps)
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           BEFORE_SHA: ${{ github.event.before }}
-        run: python3 .github/scripts/png-version-gate.py
+        # N-31: cumulative merge-base baseline every run; make sure
+        # origin/main is present even if checkout only fetched the
+        # triggering ref (fetch-depth: 0 normally covers it).
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          python3 .github/scripts/png-version-gate.py
       - name: run.bat is CRLF throughout
         run: |
           python3 - <<'PY'
@@ -151,6 +114,12 @@ jobs:
         run: |
           bash -n acheck-all-systems-test.sh
           bash -n vps-test.sh
+      - name: vps-test.sh local mode actually runs (N-30)
+        # Relative invocation on purpose: path resolution must not
+        # depend on the caller's cwd or an absolute script path.
+        run: |
+          VPS_TEST_LOCAL_ONLY=1 bash vps-test.sh
+          VPS_TEST_LOCAL_ONLY=1 bash vps-test.sh ./acheck.py
 
   os-smoke:
     # Windows/macOS smoke: import + CLI on real GH runners. Single Python
@@ -904,19 +873,41 @@ jobs:
               build = int(live["os_version"].split(".")[2])
               want = "11" if build >= 22000 else "10"
               assert token == want, f"os token {token!r} not in caption {live['caption']!r} and != build mapping {want!r} (build {build})"
-          # platform.processor() on Windows returns PROCESSOR_IDENTIFIER
-          # ("AMD64 Family 25 Model 1 Stepping 1, AuthenticAMD"), NOT the
-          # Win32_Processor marketing name ("AMD EPYC 7763 ..."); compare
-          # against the env var, which is the real source. The marketing
-          # name stays recorded in live["cpu"] for the record only.
-          assert info["cpu"].strip() == live["processor_id"].strip(), (info["cpu"], live["processor_id"])
+          # v4.15.0 W-O1: cpu is the registry ProcessorNameString
+          # marketing name (HKLM\\HARDWARE\\DESCRIPTION\\System\\
+          # CentralProcessor\\0), falling back to platform.processor()
+          # (PROCESSOR_IDENTIFIER) only when the registry value is
+          # missing/empty. Read the registry here as ground truth.
+          import winreg
+          def reg_str(subkey, name):
+              try:
+                  with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey) as k:
+                      v, _t = winreg.QueryValueEx(k, name)
+                  return v.strip() if isinstance(v, str) else ""
+              except OSError:
+                  return ""
+          reg_cpu = reg_str(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                            "ProcessorNameString")
+          want_cpu = reg_cpu or live["processor_id"].strip()
+          assert info["cpu"].strip() == want_cpu, (info["cpu"], want_cpu, live["cpu"])
+          # No "cpu != PROCESSOR_IDENTIFIER" assertion: the two strings
+          # may legitimately be equal; equality with the registry
+          # ground truth above is the proof of registry-first.
           assert info["mem"] == f"{live['total_phys'] // 1024**3}GB", (info["mem"], live["total_phys"])
           assert info["disk"] == f"{live['disk_size'] // 1024**3}GB", (info["disk"], live["disk_size"])
           assert info["arch"] == live["arch"], (info["arch"], live["arch"])
-          # virt label: same keyword rules as the code (F29 / CONF-13a)
+          # virt label: same keyword rules as the code (F29 / CONF-13a).
+          # v4.15.0 O-6: code reads BIOS registry SystemProductName /
+          # SystemManufacturer first, PowerShell CIM only as fallback,
+          # so ground truth is registry-first, CIM values as fallback.
           vm_label = "虚拟机"; phys_label = "物理机"
-          model = (live["model"] or "").lower()
-          mfr = (live["manufacturer"] or "").lower()
+          reg_model = reg_str(r"HARDWARE\DESCRIPTION\System\BIOS",
+                              "SystemProductName")
+          reg_mfr = reg_str(r"HARDWARE\DESCRIPTION\System\BIOS",
+                            "SystemManufacturer")
+          print("registry BIOS:", reg_model, "|", reg_mfr)
+          model = (reg_model or live["model"] or "").lower()
+          mfr = (reg_mfr or live["manufacturer"] or "").lower()
           kws = ("virtual", "vmware", "hyper-v", "kvm", "xen", "parallels", "qemu", "bochs")
           if any(k in model for k in kws):
               want_virt = vm_label

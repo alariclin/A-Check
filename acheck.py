@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-IP 信誉检测 v4.14.43 — 全量修复与并发优化公开版 (零 API Key 依赖)
+IP 信誉检测 v4.15.0 — 全量修复与并发优化公开版 (零 API Key 依赖)
 
 被动模式: 仅凭 IP 地址做公开情报查询，不发起任何指向该 IP 的主动连接。
   适用: 评估尚未启用的候选 IP (如 AWS EIP)。
@@ -67,15 +67,14 @@ import urllib.parse
 import urllib.request
 import uuid
 import zlib
-from concurrent.futures import CancelledError, Executor, Future, as_completed, wait, TimeoutError as _CFTimeoutError
+from concurrent.futures import CancelledError, Executor, FIRST_COMPLETED, Future, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
-from decimal import Decimal
 import argparse
 import atexit
 
 # stdio 编码初始化统一在 _init_console() 内进行 (仅主程序运行时), import 本文件不产生副作用。
 
-VERSION = "4.14.43"
+VERSION = "4.15.0"
 
 
 def _init_console():
@@ -136,8 +135,8 @@ STR = {
         "sec_fraud": "欺诈与维度评分",
         "sec_signals6": "信誉信号 (逐源)",
         "v6_score_note": "※ IPv6 评分与 IPv4 同权重同阈值, 威胁分按 ×5/3、声誉分按 ×2 校准 (IPv6 数据源较少), 为前缀/运营商级估计",
-        "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MB, 整段最多约 {max} MB 流量",
-        "speed_budget_note": "※ 本段测速总预算 {cap} MB：达到预算后剩余节点只测延迟，不再下载",
+        "speed_max_note": "※ 本段 {n} 个节点, 每节点下载上限 200 MiB (整段受下方总预算封顶)",
+        "speed_budget_note": "※ 本段测速总预算 {cap} MiB：达到预算后剩余节点只测延迟，不再下载",
         "speed_budget_hit": "※ 已达本段测速总预算，后续节点仅测延迟",
         "current_egress6": "当前出口 IPv6",
         "sec_ipv6": "IPv6 双栈检测",
@@ -197,9 +196,9 @@ STR = {
         "speed_col_latency": "延迟",
         "speed_col_down": "下载",
         "speed_note": "※ 多连接峰值口径: 与单连接实际下载速度有差异, 仅供参考",
-        "speed_ask": "网速测试会产生下载流量 (单节点上限 200 MB; IPv4 {n4} 个节点全测最多约 {max4} MB, 双栈另加 IPv6 {n6} 个节点最多约 {max6} MB), 是否进行? [y/n] (回车=跳过): ",
+        "speed_ask": "网速测试会产生下载流量 (单节点上限 200 MiB; IPv4 {n4} 个节点、双栈另加 IPv6 {n6} 个节点, 每段总预算 {cap} MiB、双栈合计最多约 {cap2} MiB), 是否进行? [y/n] (回车=跳过): ",
         "speed_skipped": "已跳过网速测试",
-        "speed_traffic": "本段测速共下载约 {mb} MB",
+        "speed_traffic": "本段测速共下载约 {mb} MiB",
         "speed6_note": "※ IPv6 测速使用双栈端点, 与 IPv4 的 28 地区节点不同",
         "diag_speed_testing": "代理吞吐测速中 (多地区节点)…",
         "diag_speed_ok": "最快线路: %s · 下载 %.1f Mbps",
@@ -254,9 +253,9 @@ STR = {
         "diag_reputation_fail": "信誉检测失败: %s",
         "diag_dns_testing": "正在检测 DNS 出口一致性...",
         "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN/国家 ≠ 出口 ASN/国家（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
-        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 与出口 ASN 相同",
+        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/国家 与出口 ASN/国家 相同",
         "diag_dns_unknown": "[无法核实] DNS 出口一致性检测失败",
-        "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与代理出口 ASN；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
+        "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与国家/地区和代理出口 ASN 与国家/地区；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在测试 TCP 延迟 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms, 抖动 %.1f ms, 丢包 %.1f%%",
         "diag_tcp_fail": "✗ TCP 连接失败",
@@ -271,6 +270,7 @@ STR = {
         "dim_platform": "平台兼容",
         "combined": "综合",
         "risk_low": "低风险",
+        "risk_minor": "轻微风险",
         "risk_medium": "中风险",
         "risk_high": "高风险",
         "verdict": "综合结论",
@@ -298,7 +298,6 @@ STR = {
         "blocked": "屏蔽",
         "failed": "失败",
         "native": "原生",
-        "dns_unlock": "DNS",
         "port25": "本地25端口出站",
         "normal": "正常",
         "abnormal": "异常",
@@ -366,8 +365,8 @@ STR = {
         "egress6_fail": "No IPv6 egress detected (this host may be IPv4-only)",
         "sec_signals6": "Reputation Signals (per source)",
         "v6_score_note": "※ IPv6 scores use the IPv4 weights/thresholds with threat calibrated x5/3 and reputation x2 (fewer IPv6 sources); prefix/operator-level estimates",
-        "speed_max_note": "※ {n} nodes in this section, 200 MB download cap each, up to ~{max} MB total traffic",
-        "speed_budget_note": "※ Total download budget for this section: {cap} MB; once reached, remaining nodes measure latency only",
+        "speed_max_note": "※ {n} nodes in this section, 200 MiB download cap each (section total capped by the budget below)",
+        "speed_budget_note": "※ Total download budget for this section: {cap} MiB; once reached, remaining nodes measure latency only",
         "speed_budget_hit": "※ Total download budget reached; remaining nodes measured latency only",
         "v6_prefix_note": "IPv6 data is prefix/operator-level; this tool has no per-address reputation data",
         "v6_op_est": "operator-level estimate",
@@ -418,9 +417,9 @@ STR = {
         "speed_col_latency": "Latency",
         "speed_col_down": "Download",
         "speed_note": "※ Multi-connection peak throughput; differs from single-connection downloads, for reference only",
-        "speed_ask": "The speed test downloads data (200 MB cap per node; all {n4} IPv4 nodes up to ~{max4} MB, plus {n6} IPv6 nodes up to ~{max6} MB on dual-stack). Run it? [y/n] (Enter = skip): ",
+        "speed_ask": "The speed test downloads data (200 MiB cap per node; {n4} IPv4 nodes plus {n6} IPv6 nodes on dual-stack, total budget {cap} MiB per section, up to ~{cap2} MiB combined). Run it? [y/n] (Enter = skip): ",
         "speed_skipped": "Speed test skipped",
-        "speed_traffic": "Total downloaded in this section: about {mb} MB",
+        "speed_traffic": "Total downloaded in this section: about {mb} MiB",
         "speed6_note": "※ IPv6 speed test uses dual-stack endpoints, not the 28 IPv4 regions",
         "diag_speed_testing": "Testing proxy throughput (regional nodes)…",
         "diag_speed_ok": "Fastest: %s · Download %.1f Mbps",
@@ -475,9 +474,9 @@ STR = {
         "diag_reputation_fail": "Reputation check failed: %s",
         "diag_dns_testing": "Checking DNS egress consistency...",
         "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN/country ≠ egress ASN/country (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
-        "diag_dns_clean": "✓ DNS egress consistent: resolver ASN matches egress ASN",
+        "diag_dns_clean": "✓ DNS egress consistent: resolver ASN/country matches egress ASN/country",
         "diag_dns_unknown": "[Unverifiable] DNS egress consistency check failed",
-        "diag_dns_scope": "※ Scope: this step only compares the ASN of the host's IPv4 system DNS resolver egress with the proxy egress ASN; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
+        "diag_dns_scope": "※ Scope: this step only compares the ASN and country of the host's IPv4 system DNS resolver egress with the proxy egress ASN and country; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
         "diag_tcp_testing": "Testing TCP latency %s:%s...",
         "diag_tcp_ok": "avg %.1f ms, jitter %.1f ms, loss %.1f%%",
         "diag_tcp_fail": "✗ TCP connection failed",
@@ -492,6 +491,7 @@ STR = {
         "dim_platform": "Platform",
         "combined": "Combined",
         "risk_low": "Low",
+        "risk_minor": "Minor",
         "risk_medium": "Medium",
         "risk_high": "High",
         "verdict": "Verdict",
@@ -519,7 +519,6 @@ STR = {
         "blocked": "Blocked",
         "failed": "Failed",
         "native": "Native",
-        "dns_unlock": "DNS",
         "port25": "Local port 25 outbound",
         "normal": "OK",
         "abnormal": "Abnormal",
@@ -586,8 +585,8 @@ STR = {
         "geo_group": "地理位置",
         "sec_signals6": "信譽信號 (逐源)",
         "v6_score_note": "※ IPv6 評分與 IPv4 同權重同閾值, 威脅分按 ×5/3、聲譽分按 ×2 校準 (IPv6 資料源較少), 為前綴/營運商級估計",
-        "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MB, 整段最多約 {max} MB 流量",
-        "speed_budget_note": "※ 本段測速總預算 {cap} MB：達到預算後剩餘節點只測延遲，不再下載",
+        "speed_max_note": "※ 本段 {n} 個節點, 每節點下載上限 200 MiB (整段受下方總預算封頂)",
+        "speed_budget_note": "※ 本段測速總預算 {cap} MiB：達到預算後剩餘節點只測延遲，不再下載",
         "speed_budget_hit": "※ 已達本段測速總預算，後續節點僅測延遲",
         "v6_prefix_note": "IPv6 為前綴/營運商粒度資料，無單一位址的信譽紀錄",
         "v6_op_est": "營運商級估計",
@@ -639,9 +638,9 @@ STR = {
         "speed_col_latency": "延遲",
         "speed_col_down": "下載",
         "speed_note": "※ 多連接峰值口徑: 與單連接實際下載速度有差異, 僅供參考",
-        "speed_ask": "網速測試會產生下載流量 (單節點上限 200 MB; IPv4 {n4} 個節點全測最多約 {max4} MB, 雙棧另加 IPv6 {n6} 個節點最多約 {max6} MB), 是否進行? [y/n] (回車=跳過): ",
+        "speed_ask": "網速測試會產生下載流量 (單節點上限 200 MiB; IPv4 {n4} 個節點、雙棧另加 IPv6 {n6} 個節點, 每段總預算 {cap} MiB、雙棧合計最多約 {cap2} MiB), 是否進行? [y/n] (回車=跳過): ",
         "speed_skipped": "已跳過網速測試",
-        "speed_traffic": "本段測速共下載約 {mb} MB",
+        "speed_traffic": "本段測速共下載約 {mb} MiB",
         "speed6_note": "※ IPv6 測速使用雙棧端點, 與 IPv4 的 28 地區節點不同",
         "diag_speed_testing": "代理吞吐測速中 (多地區節點)…",
         "diag_speed_ok": "最快線路: %s · 下載 %.1f Mbps",
@@ -696,9 +695,9 @@ STR = {
         "diag_reputation_fail": "信譽檢測失敗: %s",
         "diag_dns_testing": "正在檢測 DNS 出口一致性...",
         "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN/國家 ≠ 出口 ASN/國家（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
-        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 與出口 ASN 相同",
+        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/國家 與出口 ASN/國家 相同",
         "diag_dns_unknown": "[無法核實] DNS 出口一致性檢測失敗",
-        "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與代理出口 ASN；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
+        "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與國家/地區和代理出口 ASN 與國家/地區；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在測試 TCP 延遲 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms, 抖動 %.1f ms, 丟包 %.1f%%",
         "diag_tcp_fail": "✗ TCP 連接失敗",
@@ -713,6 +712,7 @@ STR = {
         "dim_platform": "平台相容",
         "combined": "綜合",
         "risk_low": "低風險",
+        "risk_minor": "輕微風險",
         "risk_medium": "中風險",
         "risk_high": "高風險",
         "verdict": "綜合結論",
@@ -740,7 +740,6 @@ STR = {
         "blocked": "屏蔽",
         "failed": "失敗",
         "native": "原生",
-        "dns_unlock": "DNS",
         "port25": "本地連接埠 25 出站",
         "normal": "正常",
         "abnormal": "異常",
@@ -806,8 +805,8 @@ STR = {
         "sec_loc": "複数ソース位置比較",
         "sec_signals6": "レピュテーション信号（ソース別）",
         "v6_score_note": "※ IPv6 スコアは IPv4 と同じ重み・閾値で、脅威を ×5/3、評判を ×2 に校正 (IPv6 ソース少なめ)。プレフィックス/事業者レベルの推定です",
-        "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MB、全体で最大約 {max} MB",
-        "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
+        "speed_max_note": "※ 本セクション {n} ノード、各ノード上限 200 MiB（全体は下の総予算で上限）",
+        "speed_budget_note": "※ 本セクションの総ダウンロード予算 {cap} MiB：予算に達した後のノードは遅延のみ測定し、ダウンロードは行いません",
         "speed_budget_hit": "※ 総ダウンロード予算に達しました；残りのノードは遅延のみ測定しました",
         "v6_prefix_note": "IPv6データはプレフィックス/事業者粒度で、アドレス単位の評価記録はありません",
         "v6_op_est": "事業者レベルの推定",
@@ -860,9 +859,9 @@ STR = {
         "speed_col_latency": "遅延",
         "speed_col_down": "ダウンロード",
         "speed_note": "※ 複数接続のピーク値です。単一接続の実ダウンロードとは異なります（参考値）",
-        "speed_ask": "速度テストはダウンロード流量が発生します (1ノード上限 200 MB; IPv4 {n4} ノード全部で最大約 {max4} MB、デュアルスタック時は IPv6 {n6} ノードで最大約 {max6} MB 追加)。実行しますか? [y/n] (Enter=スキップ): ",
+        "speed_ask": "速度テストはダウンロード流量が発生します (1ノード上限 200 MiB; IPv4 {n4} ノード、デュアルスタック時は IPv6 {n6} ノード追加、各セクション総予算 {cap} MiB、合計最大約 {cap2} MiB)。実行しますか? [y/n] (Enter=スキップ): ",
         "speed_skipped": "速度テストをスキップしました",
-        "speed_traffic": "このセクションのダウンロード合計: 約 {mb} MB",
+        "speed_traffic": "このセクションのダウンロード合計: 約 {mb} MiB",
         "speed6_note": "※ IPv6 速度測定はデュアルスタックのエンドポイントを使用します (IPv4 の28地域とは異なります)",
         "diag_speed_testing": "プロキシのスループットを測定中 (地域別ノード)…",
         "diag_speed_ok": "最速: %s · ダウンロード %.1f Mbps",
@@ -917,9 +916,9 @@ STR = {
         "diag_reputation_fail": "レピュテーション確認失敗: %s",
         "diag_dns_testing": "DNS 出口一致性を確認中...",
         "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN/国 ≠ 出口 ASN/国（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
-        "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN と出口 ASN が一致",
+        "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN/国 と出口 ASN/国 が一致",
         "diag_dns_unknown": "[確認不可] DNS 出口一致性確認失敗",
-        "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口 ASN とプロキシ出口 ASN のみを比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
+        "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口の ASN と国をプロキシ出口の ASN と国のみと比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
         "diag_tcp_testing": "TCP遅延をテスト中 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms、ジッタ %.1f ms、損失 %.1f%%",
         "diag_tcp_fail": "✗ TCP接続失敗",
@@ -934,6 +933,7 @@ STR = {
         "dim_platform": "プラットフォーム互換性",
         "combined": "総合",
         "risk_low": "低リスク",
+        "risk_minor": "軽微なリスク",
         "risk_medium": "中リスク",
         "risk_high": "高リスク",
         "verdict": "総合判定",
@@ -961,7 +961,6 @@ STR = {
         "blocked": "ブロック",
         "failed": "失敗",
         "native": "ネイティブ",
-        "dns_unlock": "DNS",
         "port25": "ローカル25番ポート送信",
         "normal": "正常",
         "abnormal": "異常",
@@ -1026,8 +1025,8 @@ STR = {
         "sec_type": "Атрибуты типа IP",
         "sec_signals6": "Сигналы репутации (по источникам)",
         "v6_score_note": "※ Оценка IPv6 — те же веса/пороги, что IPv4; угроза калибруется x5/3, репутация x2 (меньше источников IPv6); уровень префикса/оператора",
-        "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МБ на узел, всего до ~{max} МБ трафика",
-        "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МБ; после его исчерпания у остальных узлов измеряется только задержка",
+        "speed_max_note": "※ В этом разделе {n} узлов, лимит 200 МиБ на узел (итог раздела ограничен бюджетом ниже)",
+        "speed_budget_note": "※ Общий бюджет загрузки для этого раздела: {cap} МиБ; после его исчерпания у остальных узлов измеряется только задержка",
         "speed_budget_hit": "※ Общий бюджет загрузки исчерпан; у остальных узлов измерена только задержка",
         "v6_prefix_note": "Данные IPv6 — на уровне префикса/оператора; у инструмента нет данных о репутации отдельных адресов",
         "v6_op_est": "оценка на уровне оператора",
@@ -1081,9 +1080,9 @@ STR = {
         "speed_col_latency": "Задержка",
         "speed_col_down": "Загрузка",
         "speed_note": "※ Пиковая пропускная способность в несколько потоков; отличается от одиночной загрузки, только для справки",
-        "speed_ask": "Тест скорости скачивает данные (лимит 200 МБ на узел; все {n4} {u4} IPv4 — до ~{max4} МБ, при двойном стеке ещё {n6} {u6} IPv6 — до ~{max6} МБ). Выполнить? [y/n] (Enter — пропуск): ",
+        "speed_ask": "Тест скорости скачивает данные (лимит 200 МиБ на узел; {n4} {u4} IPv4 и ещё {n6} {u6} IPv6 при двойном стеке, общий бюджет {cap} МиБ на раздел, всего до ~{cap2} МиБ). Выполнить? [y/n] (Enter — пропуск): ",
         "speed_skipped": "Тест скорости пропущен",
-        "speed_traffic": "Всего скачано в этом разделе: около {mb} МБ",
+        "speed_traffic": "Всего скачано в этом разделе: около {mb} МиБ",
         "speed6_note": "※ Тест IPv6 идёт по двухстековым точкам, а не по 28 регионам IPv4",
         "diag_speed_testing": "Измерение пропускной способности прокси (региональные узлы)…",
         "diag_speed_ok": "Быстрее всего: %s · Загрузка %.1f Mbps",
@@ -1138,9 +1137,9 @@ STR = {
         "diag_reputation_fail": "Ошибка проверки репутации: %s",
         "diag_dns_testing": "Проверка согласованности DNS-выхода...",
         "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN/страна резолвера ≠ ASN/стране выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
-        "diag_dns_clean": "✓ DNS-выход согласован: ASN резолвера совпадает с ASN выхода",
+        "diag_dns_clean": "✓ DNS-выход согласован: ASN/страна резолвера совпадает с ASN/страной выхода",
         "diag_dns_unknown": "[Не проверено] Ошибка проверки согласованности DNS-выхода",
-        "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN выхода системного DNS-резолвера IPv4 хоста с ASN выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
+        "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN и страну выхода системного DNS-резолвера IPv4 хоста с ASN и страной выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
         "diag_tcp_testing": "Тестирование задержки TCP %s:%s...",
         "diag_tcp_ok": "сред. %.1f мс, джиттер %.1f мс, потери %.1f%%",
         "diag_tcp_fail": "✗ Ошибка TCP соединения",
@@ -1155,6 +1154,7 @@ STR = {
         "dim_platform": "Совместимость",
         "combined": "Итого",
         "risk_low": "Низкий риск",
+        "risk_minor": "Незначительный риск",
         "risk_medium": "Средний риск",
         "risk_high": "Высокий риск",
         "verdict": "Вердикт",
@@ -1182,7 +1182,6 @@ STR = {
         "blocked": "Блок",
         "failed": "Ошибка",
         "native": "Нативный",
-        "dns_unlock": "DNS",
         "port25": "Исходящий порт 25",
         "normal": "Норма",
         "abnormal": "Аномалия",
@@ -1246,8 +1245,8 @@ STR = {
         "sec_basic": "اطلاعات پایه و ASN/BGP",
         "sec_signals6": "سیگنال‌های اعتبار (به تفکیک منبع)",
         "v6_score_note": "※ امتیاز IPv6 با همان وزن‌ها/آستانه‌های IPv4؛ تهدید ×5/3 و اعتبار ×2 کالیبره می‌شوند (منابع IPv6 کمتر)؛ برآورد سطح پیشوند/اپراتور است",
-        "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مگابایت، در مجموع حداکثر حدود {max} مگابایت",
-        "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مگابایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
+        "speed_max_note": "※ این بخش {n} گره دارد، سقف دانلود هر گره ۲۰۰ مبی‌بایت (مجموع بخش با بودجه زیر محدود می‌شود)",
+        "speed_budget_note": "※ بودجه کل دانلود این بخش {cap} مبی‌بایت است؛ پس از رسیدن به آن، گره‌های باقی‌مانده فقط تأخیر را می‌سنجند",
         "speed_budget_hit": "※ بودجه کل دانلود به پایان رسید؛ گره‌های باقی‌مانده فقط از نظر تأخیر سنجیده شدند",
         "v6_prefix_note": "داده‌های IPv6 در سطح پیشوند/اپراتور است؛ این ابزار داده سابقه اعتبار برای تک‌آدرس ندارد",
         "v6_op_est": "برآورد سطح اپراتور",
@@ -1302,9 +1301,9 @@ STR = {
         "speed_col_latency": "تأخیر",
         "speed_col_down": "دانلود",
         "speed_note": "※ معیار اندازه‌گیری، سرعت اوج با چند اتصال هم‌زمان است؛ با سرعت واقعی دانلود با یک اتصال تفاوت دارد و فقط برای اطلاع ارائه می‌شود",
-        "speed_ask": "تست سرعت داده دانلود می‌کند (سقف ۲۰۰ مگابایت برای هر گره؛ همه {n4} گره IPv4 حداکثر حدود {max4} مگابایت، در حالت دوپشته {n6} گره IPv6 نیز حداکثر حدود {max6} مگابایت اضافه می‌شود). اجرا شود؟ [y/n] (Enter = رد کردن): ",
+        "speed_ask": "تست سرعت داده دانلود می‌کند (سقف ۲۰۰ مبی‌بایت برای هر گره؛ {n4} گره IPv4 و در حالت دوپشته {n6} گره IPv6 دیگر، بودجه کل هر بخش {cap} مبی‌بایت، در مجموع حداکثر حدود {cap2} مبی‌بایت). اجرا شود؟ [y/n] (Enter = رد کردن): ",
         "speed_skipped": "تست سرعت رد شد",
-        "speed_traffic": "مجموع دانلود این بخش: حدود {mb} مگابایت",
+        "speed_traffic": "مجموع دانلود این بخش: حدود {mb} مبی‌بایت",
         "speed6_note": "※ تست سرعت IPv6 از نقاط پایانی دوپشته استفاده می‌کند که با گره‌های IPv4 در ۲۸ منطقه متفاوت‌اند",
         "diag_speed_testing": "در حال اندازه‌گیری توان عملیاتی پروکسی (گره‌ها در چند منطقه)…",
         "diag_speed_ok": "سریع‌ترین: %s · دانلود %.1f Mbps",
@@ -1359,9 +1358,9 @@ STR = {
         "diag_reputation_fail": "خطا در بررسی اعتبار: %s",
         "diag_dns_testing": "در حال بررسی سازگاری خروجی DNS...",
         "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN/کشور حل‌کننده ≠ ASN/کشور خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
-        "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN حل‌کننده با ASN خروجی مطابقت دارد",
+        "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN/کشور حل‌کننده با ASN/کشور خروجی مطابقت دارد",
         "diag_dns_unknown": "[غیرقابل تأیید] خطا در بررسی سازگاری خروجی DNS",
-        "diag_dns_scope": "※ دامنه: این گام فقط ASN خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
+        "diag_dns_scope": "※ دامنه: این گام فقط ASN و کشور خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN و کشور خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
         "diag_tcp_testing": "در حال تست تأخیر TCP %s:%s...",
         "diag_tcp_ok": "میانگین %.1f میلی‌ثانیه، جیتر %.1f میلی‌ثانیه، اتلاف بسته %.1f%%",
         "diag_tcp_fail": "✗ خطای اتصال TCP",
@@ -1376,6 +1375,7 @@ STR = {
         "dim_platform": "سازگاری پلتفرم",
         "combined": "ترکیبی",
         "risk_low": "ریسک کم",
+        "risk_minor": "ریسک جزئی",
         "risk_medium": "ریسک متوسط",
         "risk_high": "ریسک بالا",
         "verdict": "جمع‌بندی",
@@ -1403,7 +1403,6 @@ STR = {
         "blocked": "مسدود",
         "failed": "ناموفق",
         "native": "بومی",
-        "dns_unlock": "DNS",
         "port25": "خروجی پورت 25 محلی",
         "normal": "عادی",
         "abnormal": "غیرعادی",
@@ -3401,7 +3400,7 @@ class StopForumSpam(Provider):
                 "frequency": freq,
                 "appears": appears,
                 "confidence": conf,
-                "last_seen": ip_data.get("lastseen", ""),
+                "last_seen": _clean_str(ip_data.get("lastseen")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -3773,7 +3772,7 @@ _CC_EN = {'united states': 'US', 'united states of america': 'US', 'canada': 'CA
 # 返回简体 "中国"/"德国" 或日语 "ドイツ" 时反查不到代码，同名借用循环又因
 # 名称不一致排除了他源，country_code 整批清空。键一律小写（查表前 lower）。
 '中国': 'CN', '美国': 'US', '加拿大': 'CA', '德国': 'DE', '法国': 'FR', '日本': 'JP', '韩国': 'KR', '新加坡': 'SG', '印度': 'IN', '巴西': 'BR', '俄罗斯': 'RU', '英国': 'GB', '荷兰': 'NL', '瑞士': 'CH', '瑞典': 'SE', '挪威': 'NO', '芬兰': 'FI', '丹麦': 'DK', '奥地利': 'AT', '比利时': 'BE', '爱尔兰': 'IE', '波兰': 'PL', '土耳其': 'TR', '墨西哥': 'MX', '阿根廷': 'AR', '智利': 'CL', '哥伦比亚': 'CO', '秘鲁': 'PE', '埃及': 'EG', '尼日利亚': 'NG', '肯尼亚': 'KE', '摩洛哥': 'MA', '以色列': 'IL', '阿联酋': 'AE', '沙特阿拉伯': 'SA', '卡塔尔': 'QA', '科威特': 'KW', '伊朗': 'IR', '伊拉克': 'IQ', '巴基斯坦': 'PK', '孟加拉国': 'BD', '泰国': 'TH', '越南': 'VN', '印度尼西亚': 'ID', '马来西亚': 'MY', '菲律宾': 'PH', '台湾': 'TW', '香港': 'HK', '澳大利亚': 'AU', '新西兰': 'NZ', '南非': 'ZA', '希腊': 'GR', '葡萄牙': 'PT', '捷克': 'CZ', '匈牙利': 'HU', '罗马尼亚': 'RO', '乌克兰': 'UA', '意大利': 'IT', '西班牙': 'ES',
-'ドイツ': 'DE', 'フランス': 'FR', 'イギリス': 'GB', 'アメリカ': 'US', 'カナダ': 'CA', 'オーストラリア': 'AU', 'ニュージーランド': 'NZ', 'オランダ': 'NL', 'イタリア': 'IT', 'スペイン': 'ES', 'ロシア': 'RU', 'スイス': 'CH', 'スウェーデン': 'SE', 'ノルウェー': 'NO', 'フィンランド': 'FI', 'デンマーク': 'DK', 'オーストリア': 'AT', 'ベルギー': 'BE', 'アイルランド': 'IE', 'ポーランド': 'PL', 'トルコ': 'TR', 'メキシコ': 'MX', 'ブラジル': 'BR', 'インド': 'IN', 'シンガポール': 'SG', 'タイ': 'TH', 'ベトナム': 'VN', 'インドネシア': 'ID', 'マレーシア': 'MY', 'フィリピン': 'PH', '韓国': 'KR', '中国': 'CN', '台湾': 'TW', '香港': 'HK', '南アフリカ': 'ZA', 'ギリシャ': 'GR', 'ポルトガル': 'PT', 'チェコ': 'CZ', 'ハンガリー': 'HU', 'ルーマニア': 'RO', 'ウクライナ': 'UA', 'エジプト': 'EG', 'ナイジェリア': 'NG', 'ケニア': 'KE', 'モロッコ': 'MA', 'イスラエル': 'IL', 'サウジアラビア': 'SA', 'カタール': 'QA', 'クウェート': 'KW', 'イラン': 'IR', 'イラク': 'IQ', 'パキスタン': 'PK', 'バングラデシュ': 'BD'}
+'ドイツ': 'DE', 'フランス': 'FR', 'イギリス': 'GB', 'アメリカ': 'US', 'カナダ': 'CA', 'オーストラリア': 'AU', 'ニュージーランド': 'NZ', 'オランダ': 'NL', 'イタリア': 'IT', 'スペイン': 'ES', 'ロシア': 'RU', 'スイス': 'CH', 'スウェーデン': 'SE', 'ノルウェー': 'NO', 'フィンランド': 'FI', 'デンマーク': 'DK', 'オーストリア': 'AT', 'ベルギー': 'BE', 'アイルランド': 'IE', 'ポーランド': 'PL', 'トルコ': 'TR', 'メキシコ': 'MX', 'ブラジル': 'BR', 'インド': 'IN', 'シンガポール': 'SG', 'タイ': 'TH', 'ベトナム': 'VN', 'インドネシア': 'ID', 'マレーシア': 'MY', 'フィリピン': 'PH', '韓国': 'KR', '南アフリカ': 'ZA', 'ギリシャ': 'GR', 'ポルトガル': 'PT', 'チェコ': 'CZ', 'ハンガリー': 'HU', 'ルーマニア': 'RO', 'ウクライナ': 'UA', 'エジプト': 'EG', 'ナイジェリア': 'NG', 'ケニア': 'KE', 'モロッコ': 'MA', 'イスラエル': 'IL', 'サウジアラビア': 'SA', 'カタール': 'QA', 'クウェート': 'KW', 'イラン': 'IR', 'イラク': 'IQ', 'パキスタン': 'PK', 'バングラデシュ': 'BD'}
 _COUNTRY_NAMES = {'zh': {'US': '美国', 'CA': '加拿大', 'DE': '德国', 'FR': '法国', 'JP': '日本', 'KR': '韩国', 'SG': '新加坡', 'IN': '印度', 'BR': '巴西', 'RU': '俄罗斯', 'GB': '英国', 'NL': '荷兰', 'CH': '瑞士', 'SE': '瑞典', 'NO': '挪威', 'FI': '芬兰', 'DK': '丹麦', 'AT': '奥地利', 'BE': '比利时', 'IE': '爱尔兰', 'PL': '波兰', 'TR': '土耳其', 'MX': '墨西哥', 'AR': '阿根廷', 'CL': '智利', 'CO': '哥伦比亚', 'PE': '秘鲁', 'EG': '埃及', 'NG': '尼日利亚', 'KE': '肯尼亚', 'MA': '摩洛哥', 'IL': '以色列', 'AE': '阿联酋', 'SA': '沙特阿拉伯', 'QA': '卡塔尔', 'KW': '科威特', 'IR': '伊朗', 'IQ': '伊拉克', 'PK': '巴基斯坦', 'BD': '孟加拉国', 'TH': '泰国', 'VN': '越南', 'ID': '印度尼西亚', 'MY': '马来西亚', 'PH': '菲律宾', 'TW': '台湾', 'HK': '香港', 'CN': '中国', 'AU': '澳大利亚', 'NZ': '新西兰', 'ZA': '南非', 'GR': '希腊', 'PT': '葡萄牙', 'CZ': '捷克', 'HU': '匈牙利', 'RO': '罗马尼亚', 'UA': '乌克兰', 'IT': '意大利', 'ES': '西班牙'}, 'zh-TW': {'US': '美國', 'CA': '加拿大', 'DE': '德國', 'FR': '法國', 'JP': '日本', 'KR': '韓國', 'SG': '新加坡', 'IN': '印度', 'BR': '巴西', 'RU': '俄羅斯', 'GB': '英國', 'NL': '荷蘭', 'CH': '瑞士', 'SE': '瑞典', 'NO': '挪威', 'FI': '芬蘭', 'DK': '丹麥', 'AT': '奧地利', 'BE': '比利時', 'IE': '愛爾蘭', 'PL': '波蘭', 'TR': '土耳其', 'MX': '墨西哥', 'AR': '阿根廷', 'CL': '智利', 'CO': '哥倫比亞', 'PE': '秘魯', 'EG': '埃及', 'NG': '奈及利亞', 'KE': '肯亞', 'MA': '摩洛哥', 'IL': '以色列', 'AE': '阿聯酋', 'SA': '沙烏地阿拉伯', 'QA': '卡達', 'KW': '科威特', 'IR': '伊朗', 'IQ': '伊拉克', 'PK': '巴基斯坦', 'BD': '孟加拉國', 'TH': '泰國', 'VN': '越南', 'ID': '印度尼西亞', 'MY': '馬來西亞', 'PH': '菲律賓', 'TW': '台灣', 'HK': '香港', 'CN': '中國', 'AU': '澳大利亞', 'NZ': '紐西蘭', 'ZA': '南非', 'GR': '希臘', 'PT': '葡萄牙', 'CZ': '捷克', 'HU': '匈牙利', 'RO': '羅馬尼亞', 'UA': '烏克蘭', 'IT': '義大利', 'ES': '西班牙'}, 'ja': {'US': 'アメリカ', 'CA': 'カナダ', 'DE': 'ドイツ', 'FR': 'フランス', 'JP': '日本', 'KR': '韓国', 'SG': 'シンガポール', 'IN': 'インド', 'BR': 'ブラジル', 'RU': 'ロシア', 'GB': 'イギリス', 'NL': 'オランダ', 'CH': 'スイス', 'SE': 'スウェーデン', 'NO': 'ノルウェー', 'FI': 'フィンランド', 'DK': 'デンマーク', 'AT': 'オーストリア', 'BE': 'ベルギー', 'IE': 'アイルランド', 'PL': 'ポーランド', 'TR': 'トルコ', 'MX': 'メキシコ', 'AR': 'アルゼンチン', 'CL': 'チリ', 'CO': 'コロンビア', 'PE': 'ペルー', 'EG': 'エジプト', 'NG': 'ナイジェリア', 'KE': 'ケニア', 'MA': 'モロッコ', 'IL': 'イスラエル', 'AE': 'アラブ首長国連邦', 'SA': 'サウジアラビア', 'QA': 'カタール', 'KW': 'クウェート', 'IR': 'イラン', 'IQ': 'イラク', 'PK': 'パキスタン', 'BD': 'バングラデシュ', 'TH': 'タイ', 'VN': 'ベトナム', 'ID': 'インドネシア', 'MY': 'マレーシア', 'PH': 'フィリピン', 'TW': '台湾', 'HK': '香港', 'CN': '中国', 'AU': 'オーストラリア', 'NZ': 'ニュージーランド', 'ZA': '南アフリカ', 'GR': 'ギリシャ', 'PT': 'ポルトガル', 'CZ': 'チェコ', 'HU': 'ハンガリー', 'RO': 'ルーマニア', 'UA': 'ウクライナ', 'IT': 'イタリア', 'ES': 'スペイン'}, 'ru': {'US': 'США', 'CA': 'Канада', 'DE': 'Германия', 'FR': 'Франция', 'JP': 'Япония', 'KR': 'Южная Корея', 'SG': 'Сингапур', 'IN': 'Индия', 'BR': 'Бразилия', 'RU': 'Россия', 'GB': 'Великобритания', 'NL': 'Нидерланды', 'CH': 'Швейцария', 'SE': 'Швеция', 'NO': 'Норвегия', 'FI': 'Финляндия', 'DK': 'Дания', 'AT': 'Австрия', 'BE': 'Бельгия', 'IE': 'Ирландия', 'PL': 'Польша', 'TR': 'Турция', 'MX': 'Мексика', 'AR': 'Аргентина', 'CL': 'Чили', 'CO': 'Колумбия', 'PE': 'Перу', 'EG': 'Египет', 'NG': 'Нигерия', 'KE': 'Кения', 'MA': 'Марокко', 'IL': 'Израиль', 'AE': 'ОАЭ', 'SA': 'Саудовская Аравия', 'QA': 'Катар', 'KW': 'Кувейт', 'IR': 'Иран', 'IQ': 'Ирак', 'PK': 'Пакистан', 'BD': 'Бангладеш', 'TH': 'Таиланд', 'VN': 'Вьетнам', 'ID': 'Индонезия', 'MY': 'Малайзия', 'PH': 'Филиппины', 'TW': 'Тайвань', 'HK': 'Гонконг', 'CN': 'Китай', 'AU': 'Австралия', 'NZ': 'Новая Зеландия', 'ZA': 'ЮАР', 'GR': 'Греция', 'PT': 'Португалия', 'CZ': 'Чехия', 'HU': 'Венгрия', 'RO': 'Румыния', 'UA': 'Украина', 'IT': 'Италия', 'ES': 'Испания'}, 'fa': {'US': 'آمریکا', 'CA': 'کانادا', 'DE': 'آلمان', 'FR': 'فرانسه', 'JP': 'ژاپن', 'KR': 'کره جنوبی', 'SG': 'سنگاپور', 'IN': 'هند', 'BR': 'برزیل', 'RU': 'روسیه', 'GB': 'بریتانیا', 'NL': 'هلند', 'CH': 'سوئیس', 'SE': 'سوئد', 'NO': 'نروژ', 'FI': 'فنلاند', 'DK': 'دانمارک', 'AT': 'اتریش', 'BE': 'بلژیک', 'IE': 'ایرلند', 'PL': 'لهستان', 'TR': 'ترکیه', 'MX': 'مکزیک', 'AR': 'آرژانتین', 'CL': 'شیلی', 'CO': 'کلمبیا', 'PE': 'پرو', 'EG': 'مصر', 'NG': 'نیجریه', 'KE': 'کنیا', 'MA': 'مراکش', 'IL': 'اسرائیل', 'AE': 'امارات', 'SA': 'عربستان سعودی', 'QA': 'قطر', 'KW': 'کویت', 'IR': 'ایران', 'IQ': 'عراق', 'PK': 'پاکستان', 'BD': 'بنگلادش', 'TH': 'تایلند', 'VN': 'ویتنام', 'ID': 'اندونزی', 'MY': 'مالزی', 'PH': 'فیلیپین', 'TW': 'تایوان', 'HK': 'هنگ\u200cکنگ', 'CN': 'چین', 'AU': 'استرالیا', 'NZ': 'نیوزیلند', 'ZA': 'آفریقای جنوبی', 'GR': 'یونان', 'PT': 'پرتغال', 'CZ': 'چک', 'HU': 'مجارستان', 'RO': 'رومانی', 'UA': 'اوکراین', 'IT': 'ایتالیا', 'ES': 'اسپانیا'}}
 _CC_EN.update({'afghanistan': 'AF', 'albania': 'AL', 'algeria': 'DZ', 'american samoa': 'AS', 'andorra': 'AD', 'angola': 'AO', 'anguilla': 'AI', 'antarctica': 'AQ', 'antigua and barbuda': 'AG', 'armenia': 'AM', 'aruba': 'AW', 'azerbaijan': 'AZ', 'bahamas': 'BS', 'bahrain': 'BH', 'barbados': 'BB', 'belarus': 'BY', 'belize': 'BZ', 'benin': 'BJ', 'bermuda': 'BM', 'bhutan': 'BT', 'bolivia': 'BO', 'bosnia and herzegovina': 'BA', 'botswana': 'BW', 'brunei': 'BN', 'bulgaria': 'BG', 'burkina faso': 'BF', 'burundi': 'BI', 'cambodia': 'KH', 'cameroon': 'CM', 'cape verde': 'CV', 'cayman islands': 'KY', 'central african republic': 'CF', 'chad': 'TD', 'comoros': 'KM', 'congo': 'CG', 'congo (democratic republic)': 'CD', 'cook islands': 'CK', 'costa rica': 'CR', 'croatia': 'HR', 'cuba': 'CU', 'cyprus': 'CY', 'djibouti': 'DJ', 'dominica': 'DM', 'dominican republic': 'DO', 'ecuador': 'EC', 'el salvador': 'SV', 'equatorial guinea': 'GQ', 'eritrea': 'ER', 'estonia': 'EE', 'eswatini': 'SZ', 'ethiopia': 'ET', 'falkland islands': 'FK', 'faroe islands': 'FO', 'fiji': 'FJ', 'gabon': 'GA', 'gambia': 'GM', 'georgia': 'GE', 'ghana': 'GH', 'gibraltar': 'GI', 'greenland': 'GL', 'grenada': 'GD', 'guam': 'GU', 'guatemala': 'GT', 'guinea': 'GN', 'guinea-bissau': 'GW', 'guyana': 'GY', 'haiti': 'HT', 'honduras': 'HN', 'iceland': 'IS', 'jamaica': 'JM', 'jordan': 'JO', 'kazakhstan': 'KZ', 'kiribati': 'KI', 'kosovo': 'XK', 'kyrgyzstan': 'KG', 'laos': 'LA', 'latvia': 'LV', 'lebanon': 'LB', 'lesotho': 'LS', 'liberia': 'LR', 'libya': 'LY', 'liechtenstein': 'LI', 'lithuania': 'LT', 'luxembourg': 'LU', 'macau': 'MO', 'madagascar': 'MG', 'malawi': 'MW', 'maldives': 'MV', 'mali': 'ML', 'malta': 'MT', 'marshall islands': 'MH', 'mauritania': 'MR', 'mauritius': 'MU', 'micronesia': 'FM', 'moldova': 'MD', 'monaco': 'MC', 'mongolia': 'MN', 'montenegro': 'ME', 'mozambique': 'MZ', 'myanmar': 'MM', 'namibia': 'NA', 'nepal': 'NP', 'nicaragua': 'NI', 'niger': 'NE', 'north korea': 'KP', 'north macedonia': 'MK', 'northern mariana islands': 'MP', 'oman': 'OM', 'palau': 'PW', 'palestine': 'PS', 'panama': 'PA', 'papua new guinea': 'PG', 'paraguay': 'PY', 'puerto rico': 'PR', 'rwanda': 'RW', 'saint kitts and nevis': 'KN', 'saint lucia': 'LC', 'samoa': 'WS', 'san marino': 'SM', 'sao tome and principe': 'ST', 'senegal': 'SN', 'serbia': 'RS', 'seychelles': 'SC', 'sierra leone': 'SL', 'slovakia': 'SK', 'slovenia': 'SI', 'solomon islands': 'SB', 'somalia': 'SO', 'south sudan': 'SS', 'sri lanka': 'LK', 'sudan': 'SD', 'suriname': 'SR', 'syria': 'SY', 'tajikistan': 'TJ', 'tanzania': 'TZ', 'timor-leste': 'TL', 'togo': 'TG', 'tonga': 'TO', 'trinidad and tobago': 'TT', 'tunisia': 'TN', 'turkmenistan': 'TM', 'tuvalu': 'TV', 'uganda': 'UG', 'uruguay': 'UY', 'uzbekistan': 'UZ', 'vanuatu': 'VU', 'venezuela': 'VE', 'yemen': 'YE', 'zambia': 'ZM', 'zimbabwe': 'ZW', 'guernsey': 'GG', 'jersey': 'JE', 'isle of man': 'IM', 'aland': 'AX', 'curacao': 'CW', 'sint maarten': 'SX', 'bonaire': 'BQ', 'saint barthelemy': 'BL', 'saint martin': 'MF', 'mayotte': 'YT', 'reunion': 'RE', 'martinique': 'MQ', 'guadeloupe': 'GP', 'french guiana': 'GF', 'french polynesia': 'PF', 'new caledonia': 'NC', 'niue': 'NU', 'norfolk island': 'NF', 'christmas island': 'CX', 'pitcairn': 'PN', 'saint helena': 'SH', 'montserrat': 'MS', 'british virgin islands': 'VG', 'u.s. virgin islands': 'VI', 'turks and caicos': 'TC', 'cote d\'ivoire': 'CI', 'côte d\'ivoire': 'CI', 'ivory coast': 'CI', 'saint vincent and the grenadines': 'VC', 'czech republic': 'CZ'})
 # fix440a L-01/L-02：补英文国名/缩写（此前缺失致守卫失明）：'u.s.a.'（美国缩写）、
@@ -4022,6 +4021,9 @@ del _dropped_lower
 
 # ---- 在线地名兜底 (本地表未收录时查 Wikidata 官方条目名, 结果仅用于显示层) ----
 _GEO_EXTRA = {"lang": None, "city": {}, "region": {}}
+# v4150 N-28：动态 any2en 条目登记（kind -> {译名: 英文名}），
+# 语言切换时据此移除旧语言动态条目。
+_GEO_DYNAMIC_ANY2EN = {"city": {}, "region": {}}
 _WD_LANGS = {"zh": ["zh-cn", "zh-hans", "zh"], "zh-TW": ["zh-tw", "zh-hant", "zh"],
              "ja": ["ja"], "ru": ["ru"], "fa": ["fa"]}
 # F06 注: 简体界面明确标签 (zh-cn/zh-hans) 优先于通用 zh; 通用 zh 仅作最后
@@ -4468,6 +4470,14 @@ def _resolve_geo_online(jobs):
         return
     if _GEO_EXTRA["lang"] != LANG:
         _GEO_EXTRA.update({"lang": LANG, "city": {}, "region": {}})
+        # v4150 N-28：动态 any2en 条目随语言重置——旧语言写入的同形
+        # 译名不得在新语言下永久占位错归（静态表条目不动）。
+        for _kind, _dyn in _GEO_DYNAMIC_ANY2EN.items():
+            _any2en = _ANY_CITY2EN if _kind == "city" else _ANY_REGION2EN
+            for _v, _en in list(_dyn.items()):
+                if _any2en.get(_v) == _en:
+                    del _any2en[_v]
+            _dyn.clear()
     todo, seen = [], set()
     for kind, name, ctx in jobs:
         # H-10: name 可能为非字符串（上游 city/region 直传 dict/list 时经
@@ -4494,20 +4504,26 @@ def _resolve_geo_online(jobs):
 
     def _one(job):
         kind, name, ctx = job
-        v = _wd_label(name, kind, ctx)
-        if v:
+        return job, _wd_label(name, kind, ctx)
+
+    if todo:
+        with _DaemonThreadPoolExecutor(max_workers=4) as ex:
+            _results = list(ex.map(_one, todo))
+        # v4150 N-28：主线程按 todo 顺序写回——any2en check-then-set
+        # 不再由网络完成顺序决定胜者（同译名异英文名时先到者胜的
+        # 竞态消除，结果确定性）。
+        for (kind, name, ctx), v in _results:
+            if not v:
+                continue
             _GEO_EXTRA[kind][(name, ctx or "")] = v
             any2en = _ANY_CITY2EN if kind == "city" else _ANY_REGION2EN
             # fix440a r2b-16：在线标签不得覆盖静态反向映射——译文已在
             # 反向映射中（静态收录）或属静态歧义名（如奥克兰，_any2en
-            # 刻意丢弃）时，写回会覆盖静态归属（且与线程顺序有关、跨
-            # 语言切换残留）；只在两者皆不沾时才写。
+            # 刻意丢弃）时，写回会覆盖静态归属；只在两者皆不沾时才写。
             if v not in any2en and v not in _geo_static_ambig(kind):
-                any2en[v] = any2en.get(name, name)
-
-    if todo:
-        with _DaemonThreadPoolExecutor(max_workers=4) as ex:
-            list(ex.map(_one, todo))
+                _en = any2en.get(name, name)
+                any2en[v] = _en
+                _GEO_DYNAMIC_ANY2EN[kind][v] = _en
 
 
 _GEO_INDEX = {"city": {}, "region": {}}
@@ -5233,6 +5249,12 @@ class IPWhoIs(Provider):
                 return {"ok": False, "err": _clean_str(d.get("message")) or "query failed"}
             # fix440b F1：connection 只认 dict（真值非 dict 不得进 .get()）。
             conn = _as_dict(d.get("connection"))
+            # v4150 Top3-3 集成修正：S1 实测（2026-12-07）ipwho.is 免费
+            # 响应本无 security 子对象，fail-closed 会整源误杀地理/ASN
+            # 证据；旗标缺失按弃权（None）处理，与共识投票口径一致，
+            # 空壳响应仍由下方国家/证据门拦截。security 在位时仍
+            # 照常读旗标（见 _b），connection 内嵌旗标亦可作证据。
+            # （原 fail-closed 守卫已撤，理由见上。）
             sec = d.get("security") if isinstance(d.get("security"), dict) else {}
 
             def _b(k):
@@ -5312,9 +5334,11 @@ class IPInfo(Provider):
                 return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
-                "org": org,
+                # v4150 N-28：org/country 走 _clean_str（控制字符/BiDi
+                # 不得进画像与 --json；_asn 已在清洗前解析，不受影响）。
+                "org": _clean_str(org),
                 "asn": _asn,
-                "country": d.get("country", "") if isinstance(d.get("country"), str) else "",
+                "country": _clean_str(d.get("country")),
                 # fix441 C4-01：region/city 走 _clean_str（F4 同机制残留）。
                 "region": _clean_str(d.get("region")),
                 "city": _clean_str(d.get("city")),
@@ -5345,6 +5369,15 @@ class SANSISC(Provider):
             # fix440b F8a/r2b-3：count 严格转非负整数——"abc" 不得抛错丢整
             # 源（落 None 保其余字段），bool/小数/负数不得当计数。
             count = _safe_nonneg_int(ipinfo.get("count"))
+            # v4150 Top3-2：count 键缺失/改名即整源失败；S1 实测
+            # （2026-12-07）干净 IP count 合法为 null，落 None 不误杀。
+            if "count" not in ipinfo:
+                return {"ok": False, "err": "missing count field"}
+            # v4150F L2: count 非空但不可解析 ("abc"/bool/小数/负数)
+            # 是 schema 漂移, 不得标 ok 抬高威胁覆盖率 (confidence
+            # 封顶); 合法 null (干净 IP) 仍 ok 落 None。
+            if ipinfo.get("count") is not None and count is None:
+                return {"ok": False, "err": "malformed count field"}
             return {
                 "ok": True,
                 "attack_count": count,
@@ -5398,7 +5431,7 @@ class GreyNoise(Provider):
                 "ok": True,
                 "noise": d.get("noise"),
                 "riot": d.get("riot"),
-                "classification": d.get("classification", ""),
+                "classification": _clean_str(d.get("classification")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -5450,6 +5483,11 @@ class ProxyCheck(Provider):
                         "err": root.get("message") or "empty ip object"}
             # G62-10：detections 缺失/为空时弃权，不丢 network/location
             # 的有效独立字段（旧解析器保留这种部分结果）。
+            # v4150 Top1 + v4150F M2 仲裁: detections 缺失/改名时风险
+            # 字段弃权 (None), 但 network/location 独立证据保留——
+            # 未知顶层键 (上游加元数据) 不得连带丢弃地理/ASN 并把
+            # 源计失败 (与 ipwhois/SANS 集成仲裁同口径)。三者皆空的
+            # 空壳仍在下方判失败。
             det = d.get("detections") \
                 if isinstance(d.get("detections"), dict) else {}
             net = d.get("network") if isinstance(d.get("network"), dict) else {}
@@ -5656,8 +5694,15 @@ class ShodanInternetDB(Provider):
             return {"ok": False, "err": raw}
         try:
             d = json.loads(raw)
+            if not isinstance(d, dict):
+                return {"ok": False, "err": "unexpected response"}
             if "error" in d:
                 return {"ok": False, "err": str(d["error"])[:80]}
+            # v4150 N-6：{}/detail 体/字段改名时五字段全 None 仍标 ok
+            # ——零有效字段即失败；部分字段（r3-3 未知口径）保留。
+            if not any(isinstance(d.get(k), list) for k in
+                       ("ports", "vulns", "tags", "hostnames", "cpes")):
+                return {"ok": False, "err": "unexpected response"}
             return {
                 "ok": True,
                 # fix440b r3-3：缺失字段是“未知”，不是“已查明为空”——未返回
@@ -6057,6 +6102,9 @@ class IPLocate(Provider):
                 return {"ok": False, "err": "unexpected response"}
             # fix440b F1：嵌套对象只认 dict。
             asn = _as_dict(d.get("asn"))
+            # v4150 Top3-3 + v4150F M2 仲裁: privacy 缺失/改名时风险
+            # 旗标弃权 (None), 地理/ASN 独立证据保留; 空壳由下方
+            # 国家/旗标门拦截 (同 ipwhois 集成仲裁口径)。
             pv = _as_dict(d.get("privacy"))
             ho = _as_dict(d.get("hosting"))
             _proxy = _strict_bool(pv.get("is_proxy"))
@@ -6114,6 +6162,9 @@ class IPQuery(Provider):
             # fix440b F1：嵌套对象只认 dict。
             loc = _as_dict(d.get("location"))
             isp = _as_dict(d.get("isp"))
+            # v4150 Top3-3 + v4150F M2 仲裁: risk 缺失/改名时风险旗标
+            # 弃权 (None), 地理/ASN 独立证据保留; 空壳由下方国家/
+            # 旗标门拦截 (同 ipwhois 集成仲裁口径)。
             risk = _as_dict(d.get("risk"))
             _proxy = _strict_bool(risk.get("is_proxy"))
             _vpn = _strict_bool(risk.get("is_vpn"))
@@ -6158,18 +6209,26 @@ class IpapiCo(Provider):
             return {"ok": False, "err": raw}
         try:
             d = json.loads(raw)
-            if d.get("error") or not d.get("country_name"):
-                return {"ok": False, "err": str(d.get("reason", "error"))[:60]}
+            # v4150 N-6：country_name 只认去空白后非空字符串——空白串/
+            # list 软错误体不得标 ok 且原样透传脏类型进 --json。
+            if not isinstance(d, dict) or d.get("error") \
+                    or not _valid_country(d.get("country_name")):
+                _reason = d.get("reason", "error") if isinstance(d, dict) else "error"
+                return {"ok": False, "err": str(_reason)[:60]}
             return {
                 "ok": True,
-                "country": d.get("country_name", ""), "country_code": d.get("country_code", ""),
-                "region": d.get("region", ""), "city": d.get("city", ""),
+                "country": _clean_str(d.get("country_name")),
+                "country_code": _clean_str(d.get("country_code")),
+                "region": _clean_str(d.get("region")),
+                "city": _clean_str(d.get("city")),
                 # H-10: 经纬度须经有限性/范围校验；限流提示串（如 "Sign up to access"）
                 # 未转 float 会原样流入画像并拼进 Nominatim URL。
                 "latitude": _clean_coord(d.get("latitude"), -90, 90),
                 "longitude": _clean_coord(d.get("longitude"), -180, 180),
-                "timezone": d.get("timezone", ""),
-                "asn": _parse_asn(d.get("asn")), "org": d.get("org", ""), "isp": d.get("org", ""),
+                "timezone": _clean_str(d.get("timezone")),
+                "asn": _parse_asn(d.get("asn")),
+                "org": _clean_str(d.get("org")),
+                "isp": _clean_str(d.get("org")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -6276,7 +6335,10 @@ class OTX(Provider):
             _country = _clean_str(d.get("country_name"))
             _city = _clean_str(d.get("city"))
             _asn = _parse_asn(d.get("asn"))
-            if "reputation" not in d and _rep is None and _pul is None and not cloud \
+            # v4150 Top3：reputation=null＋pulse_info 畸形时键在位豁免
+            # 令全空结果标 ok——值级门不再看键在位，全空即失败
+            # （有任一可用值时非法 reputation 落 None 保源口径不变）。
+            if _rep is None and _pul is None and not cloud \
                     and not _country and not _city and _asn is None:
                 return {"ok": False, "err": "unexpected response"}
             return {
@@ -6496,8 +6558,9 @@ class RDAP(Provider):
                     break
         return {
             "ok": True,
-            "netname": (d.get("name") if isinstance(d.get("name"), str) else ""), "org": org,
-            "country": (d.get("country") if isinstance(d.get("country"), str) else ""), "cidr": cidr,
+            # v4150 N-28：netname/org/country 走 _clean_str。
+            "netname": _clean_str(d.get("name")), "org": _clean_str(org),
+            "country": _clean_str(d.get("country")), "cidr": cidr,
             "ts": now_iso(),
         }
 
@@ -6645,10 +6708,13 @@ class HackerTarget(Provider):
                 return {"ok": False, "err": "empty geo"}
             return {
                 "ok": True,
-                "country": _country, "region": _region,
-                "city": _city,
+                # v4150 N-28：文本字段走 _clean_str（prefix 经 CIDR
+                # 形态来自 aslookup、仍清洗纵深）。
+                "country": _clean_str(_country), "region": _clean_str(_region),
+                "city": _clean_str(_city),
                 "latitude": _lat, "longitude": _lon,
-                "asn": _asn, "prefix": prefix, "netname": netname,
+                "asn": _asn, "prefix": _clean_str(prefix),
+                "netname": _clean_str(netname),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -6749,9 +6815,12 @@ def _build_unified_profile(s, ip=None):
         def _cc_stripped(d, k="country_code"):
             _v = d.get(k)
             return _clean_str(_v)
+        # v4150 N-9：回退链补 ipapiis（ai）——仅码形态时在线码不得
+        # 整体丢失后被离线码顶替。
         country_code = (_cc_stripped(wi) or _cc_stripped(wa) or _cc_stripped(gj)
                         or _cc_stripped(il) or _cc_stripped(iq) or _cc_stripped(co)
-                        or _cc_stripped(ti) or _cc_stripped(ci)
+                        or _cc_stripped(ti) or _cc_stripped(ai)
+                        or _cc_stripped(ci)
                         or _cc_stripped(rd, "country") or "")
     # CONF-7.1: region/city/经纬度/时区只取与已选国家一致的来源；
     # 来源国家无法确定（既无 country 名又无 country_code）时宁可留空，
@@ -6819,6 +6888,10 @@ def _build_unified_profile(s, ip=None):
     # 惰性加载：仅真正需要兜底时才建实例、读盘；城市级离线不做。
     # 一次画像只取一个快照：country/asn 都查同一代 GeoDB（G62-05），
     # 实际来源（缓存 meta["source"]）经 geo_source_detail 透传（G62-L2）。
+    # v4150F L1: 在线码不在已知 ISO 集 (ZZ 等占位/畸形码) 按缺失
+    # 处理, 不得否决离线回退、留下空国名+无效码。
+    if country_code and country_code.upper() not in _GEO_CC_OK:
+        country_code = ""
     _geo_source = None
     _geo_source_detail = None
     if ip is not None and (not country or not country_code or asn is None):
@@ -6828,7 +6901,11 @@ def _build_unified_profile(s, ip=None):
             if _snap is not None:
                 if not country:
                     _occ = _snap.country(str(ip))
-                    if _occ:
+                    # v4150 N-9：在线已给码、离线码与之矛盾时不得把离线
+                    # 码填进 country 拼出名码矛盾画像（country='US' +
+                    # country_code='DE'）；在线码为准，country 留空。
+                    if _occ and (not country_code
+                                 or country_code.upper() == _occ):
                         # 离线只给 ISO 码；画像 country 字段接受代码形态
                         # （_loc_country_name 与 _cc 派生均认 2 字母码）。
                         country = _occ
@@ -6874,7 +6951,7 @@ def _build_unified_profile(s, ip=None):
 
 SCORING_RULES = {
     "zh": """
-评分规则 (v4.14.43 免 Key 公开版):
+评分规则 (v4.15.0 免 Key 公开版):
   [威胁行为 0-100] 实际恶意行为证据
     StopForumSpam 垃圾举报命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻击记录 (5 + count//5, 上限25)
@@ -6890,15 +6967,14 @@ SCORING_RULES = {
     BGP 前缀存活不足 1.0 年           +10
     无 PTR 反向解析记录               +5
   [平台兼容 0-100] 机房/代理属性 (非恶意分)
-    ISP/组织含机房关键词或托管属性    +30
+    ISP/组织含机房关键词, 或多源共识托管属性 (True 票多于 False 票) +30
     多源共识代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多数认定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多数认定）：True 票多于 False 票即成立，源不可用或字段缺失计弃权票；分别累计
     Tor 节点                          +30
-  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15
+  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15; 威胁≤15 时综合最高 49; 命中恶意名单且 (威胁≥50 或 威胁≥25 且欺诈≥85), 或欺诈≥90 且声誉≥25 且平台≥30 时, 综合最低为 50; 封顶优先于保底 (威胁≤15 时保底不适用)
   [纯净度] = 100 - 综合 (本工具自有换算，非第三方评分)
   [流媒体解锁方式]
     原生: 平台直接认可出口 IP 的地区与信誉
-    DNS 解锁 (Smart DNS): 域名解析被导向解锁服务商节点, 经其 SNI 代理转发
-    未知: 本次检测未获得明确信号
+    未知: 未获得明确信号; DNS 解锁与合法多 PoP GeoDNS 无法区分时亦标未知, 不下 DNS 解锁结论
   [IPv6]
     被动查询仅做前缀/运营商粒度: 地理/ASN/类型/Spamhaus DROPv6 名单
     评分与 IPv4 同权重同阈值; IPv6 威胁数据源较少 (原始上限 60), 威胁分按 ×5/3 校准至上限 100; 声誉数据源较少 (原始上限 15), 声誉分按 ×2 校准至与 IPv4 相同的上限 30; 欺诈/平台不校准。属前缀级估计; 信誉信号另逐源透传
@@ -6906,7 +6982,7 @@ SCORING_RULES = {
     主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测
 """,
     "zh-TW": """
-評分規則 (v4.14.43 免 Key 公開版):
+評分規則 (v4.15.0 免 Key 公開版):
   [威脅行為 0-100] 實際惡意行為證據
     StopForumSpam 垃圾舉報命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻擊記錄 (5 + count//5, 上限25)
@@ -6922,15 +6998,14 @@ SCORING_RULES = {
     BGP 前綴存活不足 1.0 年           +10
     無 PTR 反向解析記錄               +5
   [平台相容 0-100] 機房/代理屬性 (非惡意分)
-    ISP/組織含機房關鍵詞或託管屬性    +30
+    ISP/組織含機房關鍵詞, 或多源共識託管屬性 (True 票多於 False 票) +30
     多源共識代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多數認定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多數認定）：True 票多於 False 票即成立，源不可用或字段缺失計棄權票；分別累計
     Tor 節點                          +30
-  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15
+  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15; 威脅≤15 時綜合最高 49; 命中惡意名單且 (威脅≥50 或 威脅≥25 且欺詐≥85), 或欺詐≥90 且聲譽≥25 且平台≥30 時, 綜合最低為 50; 封頂優先於保底 (威脅≤15 時保底不適用)
   [純淨度] = 100 - 綜合 (本工具自有換算，非第三方評分)
   [串流解鎖方式]
     原生: 平台直接認可出口 IP 的地區與信譽
-    DNS 解鎖 (Smart DNS): 網域解析被導向解鎖服務商節點, 經其 SNI 代理轉發
-    未知: 本次檢測未獲得明確信號
+    未知: 未獲得明確信號; DNS 解鎖與合法多 PoP GeoDNS 無法區分時亦標未知, 不下 DNS 解鎖結論
   [IPv6]
     被動查詢僅做前綴/營運商粒度: 地理/ASN/類型/Spamhaus DROPv6 名單
     評分與 IPv4 同權重同閾值; IPv6 威脅資料源較少 (原始上限 60), 威脅分按 ×5/3 校準至上限 100; 聲譽資料源較少 (原始上限 15), 聲譽分按 ×2 校準至與 IPv4 相同的上限 30; 欺詐/平台不校準。屬前綴級估計; 信譽信號另逐源透傳
@@ -6938,7 +7013,7 @@ SCORING_RULES = {
     主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測
 """,
     "en": """
-Scoring rules (v4.14.43 Keyless Public Edition):
+Scoring rules (v4.15.0 Keyless Public Edition):
   [Threat 0-100] Evidence of malicious behavior
     StopForumSpam abuse hits (+3 each, max 25)
     SANS ISC honeypot attacks (5 + count//5, max 25)
@@ -6954,15 +7029,14 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     BGP prefix < 1.0 year             +10
     No PTR record                     +5
   [Platform 0-100] DC/proxy traits (not malice)
-    ISP/Org datacenter/hosting trait  +30
+    ISP/Org datacenter keyword, or multi-source consensus hosting trait (True votes outnumber False) +30
     Multi-source consensus proxy +40, VPN +40 (majority of proxycheck/ipwho.is/freeipapi/iplocate/ipquery for proxy, majority of proxycheck/ipwho.is/iplocate/ipquery/X4BNet for VPN: established when True votes outnumber False votes; unavailable sources or missing fields count as abstentions; accumulate separately)
     Tor node                          +30
-  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15
+  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15; capped at 49 when threat ≤15; at least 50 when a malicious list is hit and (threat ≥50, or threat ≥25 with fraud ≥85), or fraud ≥90 with reputation ≥25 and platform ≥30; the cap takes precedence over the floor (the floor does not apply when threat ≤15)
   [Purity] = 100 - Combined (own conversion, not third-party)
   [Streaming unlock methods]
     Native: the platform accepts the egress IP's region and reputation directly
-    DNS unlock (Smart DNS): resolution is steered to an unblocking provider's node and relayed via an SNI proxy
-    Unknown: no clear signal was obtained in this run
+    Unknown: no clear signal; DNS unlocking cannot be distinguished from legitimate multi-PoP GeoDNS, so it is also reported as unknown, never as DNS unlock
   [IPv6]
     Passive lookups are prefix/operator-level only: geo/ASN/type/Spamhaus DROPv6
     Scores use the IPv4 weights and thresholds; IPv6 has fewer threat
@@ -6971,10 +7045,10 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     calibrated x2 to the IPv4 ceiling of 30; fraud/platform are not
     calibrated. Prefix-level estimates; signals also pass through per source
     This tool has no per-address reputation data; not listed does not mean clean
-    Active mode is dual-stack: IPv6 egress/leak check, per-stack streaming & speed
+    Active mode is dual-stack: IPv6 egress consistency check, per-stack streaming & speed
 """,
     "ja": """
-スコアリングルール (v4.14.43 キー不要公開版):
+スコアリングルール (v4.15.0 キー不要公開版):
   [脅威行為 0-100] 悪意ある活動の証拠
     StopForumSpam スパム報告 (+3/件, 最大25)
     SANS ISC ハニーポット攻撃記録 (5 + count//5, 最大25)
@@ -6990,15 +7064,14 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     BGP プレフィックス 1.0年未満      +10
     PTR レコードなし                  +5
   [プラットフォーム互換性 0-100] DC/プロキシ属性 (非悪意スコア)
-    データセンター/ホスティング属性   +30
+    データセンターキーワード、または複数ソース合意のホスティング属性 (True 票が False 票を上回る) +30
     複数ソースの合意によるプロキシ +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery の多数決）、VPN 検出 +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet の多数決：True 票が False 票を上回れば成立、ソース利用不可またはフィールド欠損は棄権票；それぞれ加算）
     Tor ノード                        +30
-  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15
+  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15; 脅威≤15 のとき総合は最高49; 悪意リストに該当し (脅威≥50、または脅威≥25 かつ不正≥85)、または不正≥90 かつ履歴≥25 かつ互換≥30 のとき総合は最低50; 上限が下限に優先 (脅威≤15 のとき下限は適用されない)
   [純度] = 100 - 総合 (独自換算、第三者スコアではない)
   [ストリーミング解除方式]
     ネイティブ: プラットフォームが出口 IP の地域と評価を直接認める
-    DNS 解除 (Smart DNS): 名前解決が解除プロバイダのノードへ誘導され、SNI プロキシ経由で中継される
-    不明: 今回の検出では明確な信号が得られなかった
+    不明: 明確な信号なし。DNS 解除は正当な複数 PoP の GeoDNS と区別できないため不明とし、DNS 解除とは判定しない
   [IPv6]
     受動検索はプレフィックス/事業者粒度のみ: 地理/ASN/種別/Spamhaus DROPv6
     スコアは IPv4 と同じ重み・閾値。IPv6 は脅威ソースが少ない (素の上限 60) ため脅威を ×5/3 で上限 100 に校正し、評判ソースも少ない (素の上限 15) ため評判を ×2 で IPv4 と同じ上限 30 に校正。詐欺/プラットフォームは校正しない。プレフィックスレベルの推定。信号はソースごとにも表示
@@ -7006,7 +7079,7 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測
 """,
     "ru": """
-Правила оценки (v4.14.43 Публичная версия без ключей):
+Правила оценки (v4.15.0 Публичная версия без ключей):
   [Угрозы 0-100] Доказательства вредоносной активности
     StopForumSpam жалобы (+3 за каждую, макс. 25)
     SANS ISC атаки (5 + count//5, макс. 25)
@@ -7022,15 +7095,14 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     Префикс BGP младше 1.0 года       +10
     Нет PTR-записи                    +5
   [Совместимость 0-100] Признаки ДЦ/прокси (не оценка вредоносности)
-    Признаки дата-центра / хостинга   +30
+    Признаки дата-центра, или хостинг по консенсусу источников (True больше False) +30
     Прокси +40, VPN +40 по консенсусу источников (большинство из proxycheck/ipwho.is/freeipapi/iplocate/ipquery для прокси, большинство из proxycheck/ipwho.is/iplocate/ipquery/X4BNet для VPN: засчитывается при перевесе True над False; недоступные источники или отсутствующие поля — воздержавшиеся; суммируются)
     Узел Tor                          +30
-  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15
+  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15; при угрозах ≤15 итого не выше 49; не ниже 50 при попадании в вредоносный список и (угрозы ≥50, или угрозы ≥25 и мошенничество ≥85), либо мошенничество ≥90 при репутации ≥25 и совместимости ≥30; потолок имеет приоритет над полом (пол не применяется при угрозах ≤15)
   [Чистота] = 100 - Итого (собственный расчёт, не сторонняя оценка)
   [Способы разблокировки стриминга]
     Нативная: платформа напрямую принимает регион и репутацию исходящего IP
-    DNS-разблокировка (Smart DNS): разрешение имени направляется на узел провайдера разблокировки и ретранслируется через SNI-прокси
-    Неизвестно: в этом запуске чёткий сигнал не получен
+    Неизвестно: чёткого сигнала нет; DNS-разблокировку нельзя отличить от легитимного multi-PoP GeoDNS, поэтому она тоже помечается как неизвестно, а не как DNS-разблокировка
   [IPv6]
     Пассивные запросы — только на уровне префикса/оператора: гео/ASN/тип/Spamhaus DROPv6
     Балл — с теми же весами и порогами, что IPv4; источников угроз для IPv6 меньше (сырой потолок 60), поэтому угроза калибруется x5/3 до потолка 100, а источников репутации меньше (сырой потолок 15), поэтому репутация калибруется x2 до потолка IPv4 30; мошенничество/платформа не калибруются. Оценка уровня префикса; сигналы также показываются по источникам
@@ -7038,7 +7110,7 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам
 """,
     "fa": """
-قوانین امتیازدهی (نسخه عمومی بدون کلید v4.14.43):
+قوانین امتیازدهی (نسخه عمومی بدون کلید v4.15.0):
   [رفتار تهدید 0-100] شواهد فعالیت مخرب
     StopForumSpam گزارش اسپم (+3 هر مورد، حداکثر 25)
     SANS ISC حملات ثبت‌شده (5 + count//5، حداکثر 25)
@@ -7054,15 +7126,14 @@ Scoring rules (v4.14.43 Keyless Public Edition):
     عمر پیشوند BGP کمتر از 1.0 سال    +10
     نبود رکورد PTR                    +5
   [سازگاری پلتفرم 0-100] ویژگی دیتاسنتر/پروکسی (امتیاز مخرب نیست)
-    ویژگی دیتاسنتر یا میزبانی         +30
+    ویژگی دیتاسنتر، یا میزبانی بر اساس اجماع چند منبع (آرای موافق بیشتر از مخالف) +30
     پروکسی +40، VPN +40 بر اساس اجماع چند منبع (اکثریت proxycheck/ipwho.is/freeipapi/iplocate/ipquery برای پروکسی، اکثریت proxycheck/ipwho.is/iplocate/ipquery/X4BNet برای VPN؛ هرگاه آرای موافق از مخالف بیشتر شود برقرار است؛ منابع در دسترس‌نبوده یا فیلدهای بدون مقدار رأی ممتنع محسوب می‌شوند؛ هر دو جداگانه جمع می‌شوند)
     گره Tor                           +30
-  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15
+  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15؛ وقتی تهدید ≤15 است ترکیبی حداکثر 49 است؛ در صورت ثبت در فهرست مخرب و (تهدید ≥50، یا تهدید ≥25 و تقلب ≥85)، یا تقلب ≥90 با اعتبار ≥25 و پلتفرم ≥30، ترکیبی حداقل 50 است؛ سقف بر کف مقدم است (وقتی تهدید ≤15 است کف اعمال نمی‌شود)
   [خلوص] = 100 - ترکیبی (محاسبه داخلی ابزار، امتیاز شخص ثالث نیست)
   [روش‌های رفع مسدودیت استریم]
     بومی: پلتفرم مستقیماً منطقه و اعتبار IP خروجی را می‌پذیرد
-    رفع مسدودیت DNS ‏(Smart DNS): حل نام به گره ارائه‌دهنده رفع مسدودیت هدایت و از طریق پروکسی SNI بازپخش می‌شود
-    نامشخص: در این اجرا سیگنال روشنی به دست نیامد
+    نامشخص: سیگنال روشنی نیست؛ رفع مسدودیت DNS از GeoDNS چند PoP مشروع قابل تشخیص نیست، پس آن هم نامشخص گزارش می‌شود و هرگز رفع مسدودیت DNS اعلام نمی‌شود
   [IPv6]
     جست‌وجوی غیرفعال فقط در سطح پیشوند/اپراتور است: جغرافیا/ASN/نوع/Spamhaus DROPv6
     امتیاز با همان وزن‌ها و آستانه‌های IPv4 است؛ منابع تهدید IPv6 کمترند (سقف خام 60)، پس تهدید با ×5/3 تا سقف 100 کالیبره می‌شود و منابع اعتبار کمترند (سقف خام 15)، پس اعتبار با ×2 تا سقف IPv4 یعنی 30 کالیبره می‌شود؛ تقلب/پلتفرم کالیبره نمی‌شوند. برآورد سطح پیشوند؛ سیگنال‌ها نیز به تفکیک منبع نمایش داده می‌شوند
@@ -7247,6 +7318,41 @@ def _calibrate_v6_dims(t_pts, r_pts):
     return t, r
 
 
+def _combined_score(t_pts, f_pts, r_pts, p_pts, malicious_listed):
+    """综合分 (v4.15.0 清零 A 腿 A/B/C 比选胜者 C: GPT 候选 + 名单地板;
+    评分集与分数见 finalcheck/v4150/leg-A.md)。四维权重不重调:
+    威胁≤15 时封顶 49 (单欺诈源不得独推中档); 命中恶意名单且
+    (威胁≥50 或 威胁≥25 且欺诈≥85) 或欺诈≥90 且声誉≥25 且平台≥30
+    时保底 50 (Spamhaus+高欺诈、Tor+高欺诈等高危组合不被权重稀释
+    成轻微档)。普通机房 (威胁 0) 与稀疏单源均不触发保底。"""
+    combined = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
+    if t_pts <= 15:
+        return min(combined, 49)
+    if malicious_listed and (t_pts >= 50
+                             or (t_pts >= 25 and f_pts >= 85)):
+        return max(combined, 50)
+    if f_pts >= 90 and r_pts >= 25 and p_pts >= 30:
+        return max(combined, 50)
+    return combined
+
+
+def _confidence(completeness, core_ok, core_total, threat_ok, threat_total):
+    """置信度 (裁决10③ A/B/C 比选胜者 C): 原口径 completeness×0.7 +
+    core 比例×30, 再按威胁源覆盖率 q 封顶 round(60+40q)——威胁源
+    全挂时最高 60 (原口径可达 82+, 对威胁失明), 覆盖齐全时与原口径
+    逐分一致; 无预期威胁源时 q=1 不封顶。"""
+    core_ratio = (core_ok / core_total) if core_total else 0
+    conf = min(100, int(round(completeness * 0.7 + core_ratio * 30)))
+    q = (threat_ok / threat_total) if threat_total else 1
+    return min(conf, round(60 + 40 * q))
+
+
+# v4/v6 预期威胁源 (confidence 覆盖率分母; 与 score_threat 消费源一致)
+_THREAT_KEYS_V4 = ("stopforumspam", "sansisc", "shodan_idb", "feodo",
+                   "et_compromised", "spamhaus", "tor_exit")
+_THREAT_KEYS_V6 = ("shodan_idb", "spamhaus")
+
+
 RESIDENTIAL_ISPS = (
     "broadband", "cable", "dsl", "fiber", "fibre", "mobile", "wireless",
     "residential", "consumer", "internet service", "broadband service",
@@ -7284,7 +7390,7 @@ DATACENTER_KEYWORDS = (
     "ovh", "ovhcloud", "hetzner", "contabo", "rackspace",
     "choopa", "constant company", "frantech", "buyvm",
     "datacentr", "datacenter", "data center",
-    "hosting", "vps", "virtual private server", "dedicated",
+    "hosting", "vps", "virtual private server", "dedicated server",
     "colocation", "colo", "serverius", "serverspace", "selectel",
     "cloud computing", "cdn", "akamai", "fastly", "cloudflare",
     "leaseweb", "worldstream", "servers.com", "psychz",
@@ -7305,10 +7411,25 @@ def _term_in(term, text):
     return term in text
 
 
+# 强机房词 (裁决10③ A/B 比选胜者 B): 明确托管/云产品词压过家宽品牌
+# 白名单——运营商云臂 (China Telecom Cloud Computing / AT&T Hosting /
+# Orange Cloud) 不得被品牌词短路成家宽; 弱机房词仍让位于白名单。
+_STRONG_DC_KEYWORDS = (
+    "hosting", "cloud computing", "cloud", "datacenter", "data center",
+    "datacentr", "colocation", "vps", "virtual private server",
+    "dedicated server", "天翼云", "ctyun", "alibabacloud", "tencent cloud",
+    "huawei cloud", "oracle cloud", "google cloud",
+)
+
+
 def is_datacenter_heuristic(isp, org):
-    """家宽白名单优先于机房词；机房词与白名单均按词边界匹配（ASCII 词），
-    防止 oci/colo/cdn 类短词子串误伤无关组织名（如 Société、Colorado）。"""
+    """强机房词优先于家宽白名单, 弱机房词让位于白名单；均按词边界
+    匹配（ASCII 词），防止 oci/colo/cdn 类短词子串误伤无关组织名
+    （如 Société、Colorado）。"""
     text = f"{isp} {org}".lower()
+    for pat in _STRONG_DC_KEYWORDS:
+        if _term_in(pat, text):
+            return True, pat
     for w in RESIDENTIAL_ISPS:
         if _term_in(w, text):
             return False, ""
@@ -7345,20 +7466,6 @@ def score_platform(s):
     xv = s.get("x4bvpn", {})
     te = s.get("tor_exit", {})
 
-    dc, pat = is_datacenter_heuristic(prof.get("isp", ""), prof.get("org", ""))
-    pc_type = str(pc.get("type", "")).lower() if pc.get("ok") else ""
-    if dc:
-        pts += 30
-        ev.append(f"DC keyword '{pat}' +30")
-    elif ((wi.get("ok") and _strict_bool(wi.get("hosting")))
-          or ("hosting" in pc_type)
-          or (il.get("ok") and (_strict_bool(il.get("hosting"))
-                                or il.get("asn_type") == "hosting"))
-          or (iq.get("ok") and _strict_bool(iq.get("datacenter")))
-          or (ti.get("ok") and _strict_bool(ti.get("hosting")))):
-        pts += 30
-        ev.append("Hosting/DC trait +30")
-
     def _consensus(*vals):
         # 与 _print_streaming_inference 同口径：True 票多于 False 票即成立；
         # None 为弃权票（源不可用或字段缺失），不参与比较。故单源独标仅在有反票时
@@ -7380,6 +7487,59 @@ def score_platform(s):
             return None
         return _strict_bool(d.get("vpn"))
 
+    dc, pat = is_datacenter_heuristic(prof.get("isp", ""), prof.get("org", ""))
+    _pc_type_raw = pc.get("type") if pc.get("ok") else None
+    pc_type = _pc_type_raw.strip().lower() \
+        if isinstance(_pc_type_raw, str) else ""
+    if dc:
+        pts += 30
+        ev.append(f"DC keyword '{pat}' +30")
+    else:
+        # 裁决10③ A/B 比选胜者 A: 托管属性改多源共识 (与代理/VPN 同
+        # 口径 True 票>False 票), 不再任一源一票触发; 稀疏单源
+        # 1 True/0 False 仍成立 (完整度门另行强制证据不足 verdict)。
+        def _host_vote(d, field):
+            if not d.get("ok"):
+                return None
+            return _strict_bool(d.get(field))
+        _il_host = None
+        if il.get("ok"):
+            _il_host = _strict_bool(il.get("hosting"))
+            if _il_host is None:
+                # v4150F M1: asn_type 未知值弃权, 不得当反票; 仅已知
+                # 非托管类型 (isp/business/...) 才投反票。
+                _at = il.get("asn_type")
+                _at = _at.strip().lower() if isinstance(_at, str) else ""
+                if _at == "hosting":
+                    _il_host = True
+                elif _at in ("isp", "business", "residential", "mobile",
+                             "education", "government"):
+                    _il_host = False
+        _pc_host = None
+        if pc.get("ok"):
+            # v4150F M1: type 是单标签派生 (tor>vpn>proxy>hosting),
+            # 非 Hosting 标签不证明非托管 (hosting=True 可被 Proxy
+            # 标签遮盖), 不得投反票; 显式 hosting 字段为准, 标签
+            # 仅作正票兼容, 未知/缺失弃权。
+            _pc_host = _strict_bool(pc.get("hosting"))
+            if _pc_host is None and pc_type == "hosting":
+                _pc_host = True
+            if _pc_host is None:
+                # usage_type (network.type) 是明确的网络类型分类:
+                # 已知非托管类投反票, 未知类弃权 (v4150F M1)。
+                _ut = pc.get("usage_type")
+                _ut = _ut.strip().lower() if isinstance(_ut, str) else ""
+                if "hosting" in _ut:
+                    _pc_host = True
+                elif _ut in ("residential", "business", "mobile", "isp",
+                             "education", "government"):
+                    _pc_host = False
+        if _consensus(_host_vote(wi, "hosting"), _pc_host, _il_host,
+                      _host_vote(iq, "datacenter"),
+                      _host_vote(ti, "hosting")):
+            pts += 30
+            ev.append("Hosting/DC trait +30")
+
     is_prx = _consensus(
         _p(pc), _p(wi),
         None if (not fp.get("ok") or fp.get("proxy") is None) else _strict_bool(fp.get("proxy")),
@@ -7398,11 +7558,23 @@ def score_platform(s):
     if is_vpn:
         pts += 40
         ev.append("VPN detected +40")
+    def _tor_vote(d):
+        if not d.get("ok"):
+            return None
+        return _strict_bool(d.get("tor"))
+    _pc_tor = None
+    if pc.get("ok"):
+        if _strict_bool(pc.get("tor")) or str(pc.get("type") or "").upper() == "TOR":
+            _pc_tor = True
+        elif _strict_bool(pc.get("tor")) is False:
+            # v4150F M1: 非 TOR 标签 (Business/VPN/...) 不证明非 Tor,
+            # 仅显式 tor=False 投反票, 其余弃权。
+            _pc_tor = False
+    # tor_exit 名单命中是名单事实, 单独成立; 其余源 tor 旗标改共识
+    # (与托管同口径, 裁决10③), 不再一票触发。
     if ((te.get("ok") and te.get("is_tor_exit"))
-            or (wi.get("ok") and _strict_bool(wi.get("tor"))) or (str(pc.get("type") or "").upper() == "TOR")
-            or (pc.get("ok") and _strict_bool(pc.get("tor")))
-            or (il.get("ok") and _strict_bool(il.get("tor")))
-            or (iq.get("ok") and _strict_bool(iq.get("tor")))):
+            or _consensus(_tor_vote(wi), _pc_tor,
+                          _tor_vote(il), _tor_vote(iq))):
         pts += 30
         ev.append("Tor node +30")
     return min(pts, 100), ev
@@ -7441,7 +7613,7 @@ def _risk_bar(v, width=30):
     if v < 25:
         lvl, col = T("risk_low"), C.green
     elif v < 50:
-        lvl, col = T("risk_low"), C.yellow
+        lvl, col = T("risk_minor"), C.yellow
     elif v < 75:
         lvl, col = T("risk_medium"), C.yellow
     else:
@@ -8042,7 +8214,15 @@ def run_passive(ip, json_mode=False):
     f_pts, f_ev = score_fraud(sources)
     r_pts, r_ev = score_reputation(sources)
     p_pts, p_ev = score_platform(sources)
-    combined = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
+    _malicious_listed = any(
+        sources.get(k, {}).get("ok") and sources.get(k, {}).get("listed")
+        for k in ("feodo", "et_compromised", "spamhaus"))
+    combined = _combined_score(t_pts, f_pts, r_pts, p_pts,
+                               _malicious_listed)
+    _combined_base = round(t_pts * 0.4 + f_pts * 0.3
+                           + r_pts * 0.15 + p_pts * 0.15)
+    if combined != _combined_base:
+        t_ev.append(f"Combined floor/cap: {_combined_base} -> {combined}")
 
     _supp = {"greynoise"}  # 周限额源（50/周），不拉低完整度分母；failed 保留全量以保透明
     # fix446 N-4 适用性口径：N/A 源（na True，如 IPsum 查 IPv6）不适用
@@ -8080,11 +8260,13 @@ def run_passive(ip, json_mode=False):
         bool(sources.get("ripestat", {}).get("ok")),
     ]
     core_ok = sum(1 for c_ok in core_checks if c_ok)
-    confidence = min(100, int(round(completeness * 0.7 + (core_ok / len(core_checks)) * 30)))
+    _threat_keys = [k for k in _THREAT_KEYS_V4
+                    if any(p.key == k for p in avail_providers)]
+    confidence = _confidence(
+        completeness, core_ok, len(core_checks),
+        sum(1 for k in _threat_keys if sources.get(k, {}).get("ok")),
+        len(_threat_keys))
 
-    _malicious_listed = any(
-        sources.get(k, {}).get("ok") and sources.get(k, {}).get("listed")
-        for k in ("feodo", "et_compromised", "spamhaus"))
     verdict = _verdict_label(combined, core_ok, completeness, _malicious_listed)
 
     # OPT-4 回收：逆地理与评分并行跑完后取回（_prof 已在评分前建成，
@@ -8199,7 +8381,9 @@ def _print_streaming_inference(res):
     xv = s.get("x4bvpn", {})
     fp = s.get("freeipapi", {})
     ti = s.get("twoip", {})
-    if pc.get("ok") and "hosting" in str(pc.get("type", "")).lower():
+    if pc.get("ok") and (_strict_bool(pc.get("hosting"))
+                         or str(pc.get("type") or "").strip().lower()
+                         == "hosting"):
         is_dc = True
     # B-8-2: 同 score_platform, Hosting/DC 旗标须经 _strict_bool 判定；
     # 字符串 "false" 不得置 is_dc (truthiness 误判)。
@@ -9314,10 +9498,10 @@ V6_PROVIDER_KEYS = ("ipwhois", "ipwhoisapp", "ipapiis", "ipinfo",
                     # fix446 N-4：IPsum 已移出——其名单无 IPv6 记录，
                     # 查 v6 恒未命中会伪造完整度并稀释因子行（与上方
                     # 排除原则一致）；IPsum.check 另有地址族 N/A 守卫。
-                    # blocklist.de 数据集含 IPv6 地址（pfSense/ipv64
-                    # 二手源，2026-12-06 核），但 api.php 对 v6 的
-                    # 逐址匹配 [无法核实]（无已知已列 v6 样本可对照），
-                    # 故保留不删，待实测样本再定。
+                    # blocklist.de v6 逐址匹配已实测核实（2026-12-07
+                    # S2：lists/all.txt 含 330 条 IPv6，抽 13 条已列
+                    # v6 查 api.php 10 条 attacks>0 命中，v4 已列对照
+                    # 命中、未列 v6/v4 均为 0），保留在 V6 键内。
                     "blocklistde")
 
 
@@ -9437,7 +9621,12 @@ def run_passive6(ip, json_mode=False):
     if r_pts > 0:
         r_ev.append("IPv6 calibration: reputation x2 (ceiling 15->30)")
     t_pts, r_pts = _calibrate_v6_dims(t_pts, r_pts)
-    combined6 = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
+    _malicious6 = bool(sources.get("spamhaus", {}).get("ok") and sources.get("spamhaus", {}).get("listed"))
+    combined6 = _combined_score(t_pts, f_pts, r_pts, p_pts, _malicious6)
+    _combined6_base = round(t_pts * 0.4 + f_pts * 0.3
+                            + r_pts * 0.15 + p_pts * 0.15)
+    if combined6 != _combined6_base:
+        t_ev.append(f"Combined floor/cap: {_combined6_base} -> {combined6}")
 
     # 与 run_passive 同口径：核心源权重 + 置信度 + 综合 verdict；
     # v6 排除 feodo/et（仅 IPv4 名单），恶意名单事实只取 spamhaus。
@@ -9448,8 +9637,12 @@ def run_passive6(ip, json_mode=False):
         bool(sources.get("ripestat", {}).get("ok")),
     ]
     _core_ok6 = sum(1 for c_ok in _core_checks6 if c_ok)
-    _confidence6 = min(100, int(round(completeness * 0.7 + (_core_ok6 / len(_core_checks6)) * 30)))
-    _malicious6 = bool(sources.get("spamhaus", {}).get("ok") and sources.get("spamhaus", {}).get("listed"))
+    _threat_keys6 = [k for k in _THREAT_KEYS_V6
+                     if any(p.key == k for p in avail)]
+    _confidence6 = _confidence(
+        completeness, _core_ok6, len(_core_checks6),
+        sum(1 for k in _threat_keys6 if sources.get(k, {}).get("ok")),
+        len(_threat_keys6))
     _verdict6 = _verdict_label(combined6, _core_ok6, completeness, _malicious6)
 
     # OPT-4 回收（v6）：见 run_passive 同款注释。
@@ -9759,7 +9952,8 @@ def get_egress_ip(budget=None):
         _to = min(6, _rem)
         # B-9-1: 按 docstring, 每源各取 min(6, 剩余) 的绝对截止；打开与读
         # 阶段皆受每源截止约束, 不得用总 deadline 令首源吃光整预算。
-        _src_dl = time.monotonic() + _to
+        # v4150 E3：二次取时不得越过总截止。
+        _src_dl = min(_dl, time.monotonic() + _to)
         try:
             _ua = {"User-Agent": "A-Check/" + VERSION + " (+https://github.com/alariclin/A-Check)"} if "ipinfo.io" in url else {"User-Agent": UA_BROWSER}
             req = urllib.request.Request(url, headers=_ua)
@@ -10039,7 +10233,7 @@ def _https_get_pinned6(host, path, timeout=6, deadline=None):
         sk = None
         ss = None
         try:
-            ctx = ssl.create_default_context()
+            ctx = _get_shared_ssl_ctx()
             _rem = _dl - time.monotonic()
             if _rem <= 0:
                 break
@@ -10162,9 +10356,18 @@ def get_egress_ip6(budget=None):
                                          headers={"User-Agent": UA_BROWSER})
             # F19：首选路径亦走绝对截止打开（urlopen 超时不覆 DNS 解析），
             # 读阶段用剩余预算；超时/失败均进 _https_get_pinned6 备用路径。
-            _r6 = _open_bounded(
-                lambda _req=req, _dl=_dl6: _get_opener_follow().open(
-                    _req, timeout=max(0.1, _dl - time.monotonic())), _dl6)
+            def _open6(_req=req, _dl=_dl6):
+                # v4150 E4：短预算 socket timeout 不得被 max(0.1,...)
+                # 放大；剩余耗尽即失败进备用路。
+                # v4150F: opener 先取（惰性初始化/等锁耗时），再按
+                # 绝对截止重算剩余，过期预算不得发起请求。
+                _opener6 = _get_opener_follow()
+                _rem6 = _dl - time.monotonic()
+                if _rem6 <= 0:
+                    raise TimeoutError("egress6 open deadline exceeded")
+                return _opener6.open(_req, timeout=_rem6)
+
+            _r6 = _open_bounded(_open6, _dl6)
             if _r6 is None:
                 raise TimeoutError("egress6 open deadline exceeded")
             with _r6 as r:
@@ -10229,9 +10432,12 @@ def _is_public_unicast(ip):
         # fix446 加固：过渡/翻译前缀显式拒收，不依赖各版本标准库
         # is_global 口径（3.8 与新版对这些段判定不一）——本地 NAT64
         # 64:ff9b:1::/48、6to4 2002::/16、Teredo 2001::/32、IPv4
-        # 翻译 ::ffff:0:0/96 内嵌地址均非可直连全球单播，fail-closed。
+        # 翻译 ::ffff:0:0:0/96 内嵌地址均非可直连全球单播，fail-closed。
+        # v4150 B3/D1：3fff::/20 文档段显式拒（is_global 误放行）；
+        # IPv4 翻译前缀为 ::ffff:0:0:0/96（旧 ::ffff:0:0/96 是 mapped
+        # 段、已被 ipv4_mapped 分支先行处理，显式条目为死规则）。
         for _net in ("64:ff9b:1::/48", "2002::/16", "2001::/32",
-                     "::ffff:0:0/96"):
+                     "::ffff:0:0:0/96", "3fff::/20"):
             if ip in ipaddress.ip_network(_net):
                 return False
         return ip.is_global and not ip.is_reserved
@@ -10480,6 +10686,23 @@ _opener_safe = None
 _OPENER_LOCK = threading.Lock()
 
 
+# O-10: shared read-only SSLContext for the raw-socket TLS call sites
+# (pinned v6 HTTPS, DoT x2, DoH6, proxy egress). One DNS round used to
+# build 32 contexts (CA bundle re-parsed each time); wrap_socket only
+# reads the context, so sharing is safe. Lazy + double-checked lock,
+# same pattern as the openers below.
+_shared_ssl_ctx = None
+
+
+def _get_shared_ssl_ctx():
+    global _shared_ssl_ctx
+    if _shared_ssl_ctx is None:
+        with _OPENER_LOCK:
+            if _shared_ssl_ctx is None:
+                _shared_ssl_ctx = ssl.create_default_context()
+    return _shared_ssl_ctx
+
+
 def _get_opener_follow():
     global _opener_follow
     if _opener_follow is None:
@@ -10540,12 +10763,13 @@ def _lower_headers(h):
     if not h:
         return {}
     try:
-        _out = {}
+        # v4150 B4：parts 列表 join，避免重复头逐个拼接 O(N^2) 复制。
+        _parts = {}
         for k, v in h.items():
             _k = str(k).lower()
             _v = v if isinstance(v, str) else str(v)
-            _out[_k] = _out[_k] + ", " + _v if _k in _out else _v
-        return _out
+            _parts.setdefault(_k, []).append(_v)
+        return {_k: ", ".join(_vs) for _k, _vs in _parts.items()}
     except Exception:
         return {}
 
@@ -11128,48 +11352,11 @@ _unlock_cache = {}
 _unlock_lock = threading.Lock()
 
 
-_TWO_LABEL_PUBLIC_SUFFIXES = frozenset({
-    # 常见双段公共后缀（fix440 r4-5）：末两段比较会把共享此类后缀的
-    # 不同注册域当成同一域，须先剥到注册域再比较。
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "co.jp", "co.kr", "com.au",
-    "net.au", "org.au", "co.nz", "com.br", "com.cn", "net.cn", "org.cn",
-    "co.in", "com.mx", "com.ar", "com.tr", "co.za", "com.tw", "co.il",
-})
-
-
-def _reg_domain(name):
-    """取注册域（fix440 r4-5）：末两段为公共后缀时取末三段，否则取
-    末两段；不足两段时取全名。"""
-    _n = (name or "").strip().rstrip(".").lower()
-    if not _n:
-        return ""
-    _parts = _n.split(".")
-    if len(_parts) <= 2:
-        return _n
-    if ".".join(_parts[-2:]) in _TWO_LABEL_PUBLIC_SUFFIXES:
-        return ".".join(_parts[-3:]) if len(_parts) >= 3 else _n
-    return ".".join(_parts[-2:])
-
-
-def _cnames_share_reg_domain(sys_cnames, pub_cnames):
-    """两路 CNAME 是否共享同一注册域（fix440 r4-5）：比较注册域，
-    不是末两段——edge.alpha.co.uk 与 edge.beta.co.uk 注册域不同，
-    不算共享；a1.cloudfront.net 与 a2.cloudfront.net 共享。"""
-    if not sys_cnames or not pub_cnames:
-        return False
-    _sys = {_reg_domain(c) for c in sys_cnames if c}
-    _pub = {_reg_domain(c) for c in pub_cnames if c}
-    _sys.discard("")
-    _pub.discard("")
-    return bool(_sys & _pub)
-
-
 def get_unlock_type(domain, local_ip=None):
-    """结合 CNAME 链与多公共 DNS (1.1.1.1/8.8.8.8) 对比，区分原生解锁与 DNS 解锁。
-    三态：True 原生 / False DNS 解锁 / None 不可判定（缺输入或仅有弱信号时不下确定结论）。
-    真值表（overlap/suffix）：(T,T)→True，(T,F)→True，(F,T)→None，(F,F)→None
-    （fix440 D-12/r4-3：无重叠、无同注册域后缀时，合法多 PoP GeoDNS
-    与 DNS 解锁无法区分，保守返 None；本函数不再下确定 False 结论）。
+    """结合多公共 DNS (1.1.1.1/8.8.8.8) 对比判定原生解锁。
+    二态：True 原生 / None 不可判定（N-27：fix440 D-12/r4-3 已定
+    不再下 False——合法多 PoP GeoDNS 与 DNS 解锁无法区分，保守返
+    None；死 False 分支与 suffix 白算已删，文案口径同步未知）。
     前缀：v4 /24、v6 /64，均经 ipaddress 归一化（v4 由现行 /16 收紧至 /24，若原生误判 False 可放宽回 /16）。
     查询族按目标定：IPv6 出口（local_ip 含 : 或 _FORCE_FAMILY==6）查 AAAA，否则查 A；
     无 IPv4 出口时即使未传 local_ip 也查 AAAA（fix440 r4-2）。
@@ -11218,7 +11405,7 @@ def get_unlock_type(domain, local_ip=None):
             pub_ips_2, pub_cnames_2 = _f2.result()
 
     pub_ips = (pub_ips_1 or []) + (pub_ips_2 or [])
-    pub_cnames = set((pub_cnames_1 or []) + (pub_cnames_2 or []))
+    _pub_cnames = set((pub_cnames_1 or []) + (pub_cnames_2 or []))  # N-27: kept for debug, no longer compared
 
     if not sys_ips or not pub_ips:
         res = None
@@ -11248,17 +11435,9 @@ def get_unlock_type(domain, local_ip=None):
         sys_prefixes = {_pfx(ip) for ip in sys_ips}
         pub_prefixes = {_pfx(ip) for ip in pub_ips}
         overlap = bool(sys_prefixes & pub_prefixes)
-        suffix = _cnames_share_reg_domain(sys_cnames, pub_cnames)
-        # 真值表（§0-4/§0-II-a，字面执行）：overlap→True；仅 suffix→None（保守，无法区分合法多 PoP
-        # 与保留官方 CNAME 的 DNS 解锁）；余者→None（fix440 D-12/r4-3：
-        # 无重叠、无同注册域后缀时，合法 GeoDNS 多 PoP 与 DNS 解锁无法
-        # 区分，不得下确定 False 结论）。
-        if overlap:
-            res = True
-        elif suffix:
-            res = None
-        else:
-            res = None
+        # overlap→True；余者→None（fix440 D-12/r4-3：无重叠时合法
+        # GeoDNS 多 PoP 与 DNS 解锁无法区分，不得下确定 False 结论）。
+        res = True if overlap else None
 
     return res
 
@@ -11266,8 +11445,6 @@ def get_unlock_type(domain, local_ip=None):
 def _unlock_label(v):
     if v is True:
         return T("native")
-    if v is False:
-        return T("dns_unlock")
     return T("unknown")
 
 
@@ -11942,7 +12119,7 @@ def test_youtube(local_ip=None):
 
 
 def test_primevideo(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://www.primevideo.com/")
+    code, body, final_url, _complete, hdrs = _active_get("https://www.primevideo.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -11961,6 +12138,17 @@ def test_primevideo(local_ip=None):
         if ("not available in your region" in _vis
                 or "not available in your country" in _vis):
             return T("blocked"), "", None
+        # v4150 探针补验：阳性判定须确认最终页归属（Prime Video 可
+        # 落 primevideo.com 或 Amazon 区域站，防误杀白名单含区域域；
+        # 锁区 blocked 判定在上方已先行，不受归属门影响）。
+        if not _final_url_host_ok(
+                final_url, "primevideo.com", "amazon.com", "amazon.co.uk",
+                "amazon.de", "amazon.co.jp", "amazon.ca", "amazon.com.au",
+                "amazon.in", "amazon.fr", "amazon.it", "amazon.es",
+                "amazon.com.br", "amazon.com.mx", "amazon.nl", "amazon.se",
+                "amazon.pl", "amazon.sg", "amazon.ae", "amazon.sa",
+                "amazon.eg", "amazon.tr", "amazon.co.za"):
+            return T("unknown"), "", None
         _terr = _scoped_json_field(body, ("currentTerritory", "territory"),
                                  ("main",))
         region = f"[{_terr}]" if _terr else ""
@@ -11972,7 +12160,7 @@ def test_primevideo(local_ip=None):
 
 
 def test_reddit(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://www.reddit.com/")
+    code, body, final_url, _complete, hdrs = _active_get("https://www.reddit.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -11982,6 +12170,9 @@ def test_reddit(local_ip=None):
     if code == 200 and not _complete and not _reddit_blocked(body):
         return T("unknown"), "", None
     if code == 200 and not _reddit_blocked(body):
+        if not _final_url_host_ok(final_url, "reddit.com",
+                                  "redditmedia.com"):
+            return T("unknown"), "", None
         return T("unlocked"), "", get_unlock_type("www.reddit.com", local_ip)
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -12158,7 +12349,7 @@ def test_claude(local_ip=None):
 
 
 def test_grok(local_ip=None):
-    code, body, _, complete, hdrs = _active_get("https://grok.com/")
+    code, body, final_url, complete, hdrs = _active_get("https://grok.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12172,6 +12363,8 @@ def test_grok(local_ip=None):
     if code == 200 and not complete and not _error_title_or_h1(body, r"access\s+denied"):
         return T("unknown"), "", None
     if code == 200 and not _error_title_or_h1(body, r"access\s+denied"):
+        if not _final_url_host_ok(final_url, "grok.com", "x.ai"):
+            return T("unknown"), "", None
         return T("unlocked"), "", get_unlock_type("grok.com", local_ip)
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -12263,7 +12456,7 @@ def test_x(local_ip=None):
 
 
 def test_line(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://www.line.me/")
+    code, body, final_url, _complete, hdrs = _active_get("https://www.line.me/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12274,6 +12467,8 @@ def test_line(local_ip=None):
     if code == 200 and not _complete:
         return T("unknown"), "", None
     if code == 200:
+        if not _final_url_host_ok(final_url, "line.me", "linecorp.com"):
+            return T("unknown"), "", None
         return T("reachable"), "", None
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -12324,7 +12519,7 @@ def test_github(local_ip=None):
 
 
 def test_deepseek(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://www.deepseek.com/")
+    code, body, final_url, _complete, hdrs = _active_get("https://www.deepseek.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12335,6 +12530,8 @@ def test_deepseek(local_ip=None):
     if code == 200 and not _complete:
         return T("unknown"), "", None
     if code == 200:
+        if not _final_url_host_ok(final_url, "deepseek.com"):
+            return T("unknown"), "", None
         return T("reachable"), "", None
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -12343,7 +12540,7 @@ def test_deepseek(local_ip=None):
 
 
 def test_appletv(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://tv.apple.com/")
+    code, body, final_url, _complete, hdrs = _active_get("https://tv.apple.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12360,6 +12557,8 @@ def test_appletv(local_ip=None):
         if ("not available in your region" in _vis
                 or "not available in your country" in _vis):
             return T("blocked"), "", None
+        if not _final_url_host_ok(final_url, "apple.com"):
+            return T("unknown"), "", None
         return T("reachable"), "", None
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -13200,12 +13399,17 @@ def test_dns_servers(timeout=3):
         try:
             tid, pkt = _bq()
             fr = struct.pack(">H", len(pkt)) + pkt
-            ctx = ssl.create_default_context()
+            ctx = _get_shared_ssl_ctx()
             t0 = time.monotonic()
-            sk = socket.create_connection((ip, 853), timeout=timeout)
+            # v4150 N-19：建连/握手/发送/读体共享单一截止，各阶段
+            # 只分剩余预算（旧版每阶段重置完整 timeout、最坏 4 倍）。
+            dl = t0 + timeout
+            sk = socket.create_connection(
+                (ip, 853), timeout=max(0.0, dl - time.monotonic()))
+            sk.settimeout(max(0.0, dl - time.monotonic()))
             ss = ctx.wrap_socket(sk, server_hostname=sni)
+            ss.settimeout(max(0.0, dl - time.monotonic()))
             ss.sendall(fr)
-            dl = time.monotonic() + timeout
             len_bytes = _recv_exact(ss, 2, dl)
             if len_bytes is None:
                 return {"name": name, "ip": ip, "proto": "DoT853", "ok": False, "rtt_ms": None}
@@ -13354,12 +13558,16 @@ def test_dns_servers6(timeout=3):
         try:
             tid, pkt = _bq()
             fr = struct.pack(">H", len(pkt)) + pkt
-            ctx = ssl.create_default_context()
+            ctx = _get_shared_ssl_ctx()
             t0 = time.monotonic()
-            sk = socket.create_connection((ip, 853), timeout=timeout)
+            # v4150 N-19：共享单一截止（同 _tt）。
+            dl = t0 + timeout
+            sk = socket.create_connection(
+                (ip, 853), timeout=max(0.0, dl - time.monotonic()))
+            sk.settimeout(max(0.0, dl - time.monotonic()))
             ss = ctx.wrap_socket(sk, server_hostname=sni)
+            ss.settimeout(max(0.0, dl - time.monotonic()))
             ss.sendall(fr)
-            dl = time.monotonic() + timeout
             len_bytes = _recv_exact(ss, 2, dl)
             if len_bytes is None:
                 return {"name": name, "ip": ip, "proto": "DoT853", "ok": False, "rtt_ms": None}
@@ -13388,10 +13596,16 @@ def test_dns_servers6(timeout=3):
         ss = None
         try:
             tid, pkt = _bq()
-            ctx = ssl.create_default_context()
+            ctx = _get_shared_ssl_ctx()
             t0 = time.monotonic()
-            sk = socket.create_connection((ip, 443), timeout=max(timeout, 5))
+            # v4150 N-19：建连/握手/发送/读体共享单一截止
+            # max(timeout,5)，各阶段只分剩余（旧版最坏约 4 倍）。
+            _dl6 = t0 + max(timeout, 5)
+            sk = socket.create_connection(
+                (ip, 443), timeout=max(0.0, _dl6 - time.monotonic()))
+            sk.settimeout(max(0.0, _dl6 - time.monotonic()))
             ss = ctx.wrap_socket(sk, server_hostname=host)
+            ss.settimeout(max(0.0, _dl6 - time.monotonic()))
             req = (
                 f"POST {path} HTTP/1.1\r\nHost: {host}\r\n"
                 "Accept: application/dns-message\r\n"
@@ -13399,7 +13613,7 @@ def test_dns_servers6(timeout=3):
                 f"Content-Length: {len(pkt)}\r\nConnection: close\r\n\r\n"
             ).encode() + pkt
             ss.sendall(req)
-            dl = time.monotonic() + max(timeout, 5)
+            dl = _dl6
             # 增量解析：头完整后按定界（chunked / Content-Length / 关闭定界）取体，
             # 完整即停，不等 EOF（慢关/不关不再膨胀 RTT 或误判失败）；长度不足或
             # 分块未结束拒成功；每次 recv 前按剩余时间设超时，成功前复核 dl。
@@ -13542,9 +13756,11 @@ def print_dns6_test(results):
         all_ok.extend(ok_list)
         print(f"\n  {_c(C.bold, titles[key])} ({len(ok_list)}/{len(lst)})")
         for r in ok_list:
-            print(f"    {_c(C.green, '✓')} {r['name']:12} {r['ip']:40} {r['rtt_ms']:6.1f}ms")
+            # v4150 N-23.1：名称列宽 18（Cloudflare-DoH 14 字符不撑歪，
+            # 与 v4 表同宽）。
+            print(f"    {_c(C.green, '✓')} {r['name']:18} {r['ip']:40} {r['rtt_ms']:6.1f}ms")
         for r in fail_list:
-            print(f"    {_c(C.red, '✗')} {r['name']:12} {r['ip']:40}")
+            print(f"    {_c(C.red, '✗')} {r['name']:18} {r['ip']:40}")
     if all_ok:
         best = min(all_ok, key=lambda x: x["rtt_ms"])
         fast_lbl = _L("★ 最快: ", "★ Fastest: ", "★ 最速: ", "★ Самый быстрый: ", "★ سریع‌ترین: ")
@@ -13726,9 +13942,10 @@ def _speed_allowed(json_mode):
         try:
             _ask = T("speed_ask")
             try:
-                _cap_mb = DL_CAP_BYTES // 1048576
-                _ask = _ask.format(n4=len(SPEED_REGIONS), max4=len(SPEED_REGIONS) * _cap_mb,
-                                   n6=len(SPEED6_ENDPOINTS), max6=len(SPEED6_ENDPOINTS) * _cap_mb,
+                _ask = _ask.format(n4=len(SPEED_REGIONS),
+                                   n6=len(SPEED6_ENDPOINTS),
+                                   cap=_SPEED_RUN_CAP_BYTES // 1048576,
+                                   cap2=2 * (_SPEED_RUN_CAP_BYTES // 1048576),
                                    u4=_ru_plural(len(SPEED_REGIONS), "узел", "узла", "узлов"),
                                    u6=_ru_plural(len(SPEED6_ENDPOINTS), "узел", "узла", "узлов"))
             except Exception:
@@ -13764,7 +13981,7 @@ def print_speed_section(json_mode=False, family=0, gated=False):
     print(f"  {_c(C.yellow, warn_txt)}")
     try:
         _sn = SPEED6_ENDPOINTS if family == 6 else SPEED_REGIONS
-        print(f"  {_c(C.dim, T('speed_max_note').format(n=len(_sn), max=len(_sn) * (DL_CAP_BYTES // 1048576)))}")
+        print(f"  {_c(C.dim, T('speed_max_note').format(n=len(_sn)))}")
     except Exception:
         pass
     try:
@@ -13789,10 +14006,14 @@ def print_speed_section(json_mode=False, family=0, gated=False):
         print(f"  {_c(C.dim, T('speed6_note'))}")
     rows = regional_speed_test(on_result=_row, family=family)
     print(f"  {_c(C.yellow, T('speed_note'))}")
-    _total_mb = sum(r.get("dl_bytes", 0) for r in rows) / 1e6
-    if _total_mb >= 0.5:
-        print(f"  {_c(C.yellow, T('speed_traffic').format(mb=int(round(_total_mb))))}")
-    if _total_mb >= _SPEED_RUN_CAP_BYTES / 1e6:
+    _total_bytes = sum(r.get("dl_bytes", 0) for r in rows)
+    _total_mib = _total_bytes / 1048576
+    if _total_mib >= 0.5:
+        print(f"  {_c(C.yellow, T('speed_traffic').format(mb=int(round(_total_mib))))}")
+    # N-34: remaining budget < _SPEED_MIN_SAMPLE_BYTES already
+    # stops downloads, so the hit note must fire in that
+    # window too, not only at the exact cap.
+    if _total_bytes >= _SPEED_RUN_CAP_BYTES - _SPEED_MIN_SAMPLE_BYTES + 1:
         try:
             print(f"  {_c(C.yellow, T('speed_budget_hit'))}")
         except Exception:
@@ -13812,17 +14033,69 @@ def _cgroup_shows_container():
         return False
 
 
+def _winreg_str(subkey, name):
+    """读 HKLM\\<subkey> 的字符串值（v4.15.0 W-O1/O-6）；winreg 延迟导入
+    （非 Windows 平台 import 本模块不得触碰 winreg），任一失败/非字符串/
+    空值一律返 ""，由调用方回退原有探测链。值经 _clean_str 剥控制字符。"""
+    try:
+        import winreg
+    except Exception:
+        return ""
+    _key = None
+    try:
+        _key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey)
+        _val, _type = winreg.QueryValueEx(_key, name)
+    except Exception:
+        return ""
+    finally:
+        if _key is not None:
+            try:
+                winreg.CloseKey(_key)
+            except Exception:
+                pass
+    return _clean_str(_val)
+
+
 def get_system_info():
     """跨平台获取系统信息：CPU/内存/磁盘/系统/虚拟化 (兼容 Windows 11 24H2+, ARM64, 容器)。"""
     info = {}
-    info["os"] = f"{platform.system()} {platform.release()}"
-    info["arch"] = platform.machine()
     is_win = sys.platform == "win32"
+    if sys.platform == "darwin":
+        # N-23.4：显示用户认知的 macOS 版本而非 Darwin 内核号；
+        # mac_ver 取不到时回退原 Darwin release 显示。
+        try:
+            _mac_ver = platform.mac_ver()[0]
+        except Exception:
+            _mac_ver = ""
+        info["os"] = ("macOS " + _mac_ver) if _mac_ver else \
+            f"{platform.system()} {platform.release()}"
+    else:
+        info["os"] = f"{platform.system()} {platform.release()}"
+    info["arch"] = platform.machine()
+    if sys.platform == "darwin" and info["arch"] == "x86_64":
+        # Rosetta 标注：x86_64 Python 在 Apple Silicon 上经 Rosetta 2
+        # 转译时 machine() 报 x86_64 而非真实硬件架构；sysctl
+        # proc_translated=1 即转译中，标注之。探测失败不标注、不猜。
+        try:
+            _out = subprocess.run(
+                ["sysctl", "-n", "sysctl.proc_translated"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if _out.returncode == 0 and _out.stdout.strip() == "1":
+                info["arch"] = "x86_64 (Rosetta)"
+        except Exception:
+            pass
 
     # CPU
     try:
         if is_win:
-            info["cpu"] = platform.processor() or platform.machine()
+            # W-O1：注册表 ProcessorNameString 是 CPU 营销名（与 Linux
+            # model name / macOS brand_string 同口径）；platform.processor()
+            # 在 Windows 只给 PROCESSOR_IDENTIFIER 串。读不到回退原链。
+            info["cpu"] = _winreg_str(
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                "ProcessorNameString",
+            ) or platform.processor() or platform.machine()
         elif os.path.exists("/proc/cpuinfo"):
             with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
                 cpuinfo = f.read()
@@ -13899,16 +14172,29 @@ def get_system_info():
         if is_win:
             o = ""
             probed = False
-            try:
-                out = subprocess.run(
-                    ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Model"],
-                    capture_output=True, text=True, timeout=8,
-                )
-                if out.returncode == 0 and out.stdout.strip():
-                    o = out.stdout.lower()
-                    probed = True
-            except Exception:
-                pass
+            # O-6：BIOS 注册表 SystemProductName/SystemManufacturer 与
+            # Win32_ComputerSystem Model/Manufacturer 同源（SMBIOS），
+            # 进程内读取免去每次横幅重绘串行拉起 PowerShell；任一值
+            # 读不到才回退原 PowerShell/wmic 链。判定词表与云裸金属
+            # 逻辑不变。
+            _reg_model = _winreg_str(
+                r"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName")
+            _reg_mfr = _winreg_str(
+                r"HARDWARE\DESCRIPTION\System\BIOS", "SystemManufacturer")
+            if _reg_model:
+                o = _reg_model.lower()
+                probed = True
+            if not probed:
+                try:
+                    out = subprocess.run(
+                        ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Model"],
+                        capture_output=True, text=True, timeout=8,
+                    )
+                    if out.returncode == 0 and out.stdout.strip():
+                        o = out.stdout.lower()
+                        probed = True
+                except Exception:
+                    pass
             if not probed:
                 try:
                     out = subprocess.run(
@@ -13928,16 +14214,17 @@ def get_system_info():
                 else:
                     # CONF-13a.1：未命中关键词 ≠ 确认物理机（EC2 实例型号串即实例类型
                     # 本就不含关键词）；补读 Manufacturer 第二信号，仍无信号时保留 "?"。
-                    mfr = ""
-                    try:
-                        out2 = subprocess.run(
-                            ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Manufacturer"],
-                            capture_output=True, text=True, timeout=8,
-                        )
-                        if out2.returncode == 0 and out2.stdout.strip():
-                            mfr = out2.stdout.lower()
-                    except Exception:
-                        pass
+                    mfr = _reg_mfr.lower()
+                    if not mfr:
+                        try:
+                            out2 = subprocess.run(
+                                ["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_ComputerSystem).Manufacturer"],
+                                capture_output=True, text=True, timeout=8,
+                            )
+                            if out2.returncode == 0 and out2.stdout.strip():
+                                mfr = out2.stdout.lower()
+                        except Exception:
+                            pass
                     if not mfr:
                         try:
                             out2 = subprocess.run(
@@ -14063,12 +14350,49 @@ def _overlay_backing_ft(opts, mounts):
         if not os.path.exists(upper):
             return None
         seen.add(upper)
+        # v4150F: mount-table order is not visibility after
+        # mount --move (a moved mount keeps its old position). The
+        # visible mount for upper is the one sharing upper's device;
+        # prefer dev-matching candidates when stat is available.
+        try:
+            _upper_dev = os.stat(upper).st_dev
+        except OSError:
+            _upper_dev = None
+        _cands = []
+        for _midx, (mp, ft, o) in enumerate(mounts):
+            if upper == mp or upper.startswith(mp + "/" if mp != "/" else "/"):
+                # v4150 N-18：与 _get_real_disk_tempdir B-12-1 同口径——
+                # 后挂的非根祖先遮盖先挂子挂载，被遮盖者跳过（根豁免）。
+                _shadowed = False
+                for _mp2, _ft2, _o2 in mounts[_midx + 1:]:
+                    if _mp2 != "/" and _mp2 != mp and mp.startswith(
+                            _mp2 + "/"):
+                        _shadowed = True
+                        break
+                _dev_match = False
+                if _upper_dev is not None:
+                    try:
+                        _dev_match = os.stat(mp).st_dev == _upper_dev
+                    except OSError:
+                        _dev_match = False
+                _cands.append((mp, ft, o, _shadowed, _dev_match))
+        # Dev discriminates only when exactly one candidate matches
+        # (bind mounts / same-fs ancestors share the device; then
+        # mount order + shadow logic decides as before).
+        _dev_hits = [c for c in _cands if c[4]]
+        _use_dev = len(_dev_hits) == 1
         best_ft = best_opts = None
         best_len = -1
-        for mp, ft, o in mounts:
-            if upper == mp or upper.startswith(mp + "/" if mp != "/" else "/"):
-                if len(mp) >= best_len:
-                    best_len, best_ft, best_opts = len(mp), ft, o
+        best_dev_match = False
+        for mp, ft, o, _shadowed, _dev_match in _cands:
+            _dev_match = _dev_match and _use_dev
+            if _shadowed and not _dev_match:
+                continue
+            if (_dev_match and not best_dev_match) or (
+                    _dev_match == best_dev_match
+                    and len(mp) >= best_len):
+                best_len, best_ft, best_opts = len(mp), ft, o
+                best_dev_match = _dev_match
         if best_ft is None:
             return None
         if best_ft != "overlay":
@@ -14495,8 +14819,6 @@ def _run_streaming_table_impl(egress, json_mode=False):
         lbl = _unlock_label(ul)
         if ul is True:
             return _c(C.green, _pad(lbl, 11))
-        if ul is False:
-            return _c(C.yellow, _pad(lbl, 11))
         return _c(C.dim, _pad(lbl, 11))
 
     streaming_json = {}
@@ -14518,7 +14840,7 @@ def _run_streaming_table_impl(egress, json_mode=False):
             n: {
                 "status": st,
                 "region": rg.strip("[]") if rg else "",
-                "method": "native" if ul is True else ("dns_unlock" if ul is False else "unknown"),
+                "method": "native" if ul is True else "unknown",
             }
             for n, (st, rg, ul) in results
         }
@@ -14656,6 +14978,18 @@ def _run_active6(json_mode, egress6):
                      "dnsbl_ipv6": _dnsbl6}
     if json_mode:
         out["profile"] = _localize_profile_copy(out.get("profile") or {})
+        # v4150 N-14：嵌套 active.ipv6_report.profile 同样本地化
+        # （与 run_active F4-1 同口径，逐层浅拷贝不原地改 res6）。
+        _act = out.get("active")
+        if isinstance(_act, dict):
+            _act_json = dict(_act)
+            _v6rep = _act.get("ipv6_report")
+            if isinstance(_v6rep, dict):
+                _v6rep_json = dict(_v6rep)
+                _v6rep_json["profile"] = _localize_profile_copy(
+                    _v6rep.get("profile") or {})
+                _act_json["ipv6_report"] = _v6rep_json
+            out["active"] = _act_json
         # H-10: 输出边界清洗非有限 float，保证 --json 为标准 JSON。
         print(json.dumps(_json_safe(out), indent=2, default=str, ensure_ascii=False))
     return out
@@ -14993,13 +15327,58 @@ def _sock_readn(s, n, deadline=None):
     return d
 
 
+class _SockReader(object):
+    """O-11: stateful buffered line reader over one socket.
+
+    Replaces byte-at-a-time recv(1) (one syscall + monotonic + settimeout
+    per byte) with block recv; bytes past the CRLF stay in the leftover
+    buffer for the next readline, so nothing is over-read or lost.
+    Semantics preserved exactly: at most `limit` bytes per line, stop
+    after CRLF inclusive, EOF returns the partial line, deadline expiry
+    raises socket.timeout before a recv, and the socket timeout is
+    reset to the remaining budget before every recv. A complete line
+    already in the buffer is returned without a deadline check (the
+    bytes already arrived; the old reader could not have them either).
+    """
+
+    def __init__(self, s, deadline=None):
+        self._s = s
+        self._deadline = deadline
+        self._buf = b""
+        self._eof = False
+
+    def readline(self, limit=512):
+        while True:
+            idx = self._buf.find(b"\r\n", 0, limit)
+            if idx >= 0:
+                line, self._buf = self._buf[:idx + 2], self._buf[idx + 2:]
+                return line
+            if len(self._buf) >= limit:
+                line, self._buf = self._buf[:limit], self._buf[limit:]
+                return line
+            if self._eof:
+                line, self._buf = self._buf, b""
+                return line
+            if self._deadline is not None:
+                remain = self._deadline - time.monotonic()
+                if remain <= 0:
+                    raise socket.timeout("read deadline exceeded")
+                self._s.settimeout(remain)
+            chunk = self._s.recv(4096)
+            if not chunk:
+                self._eof = True
+            else:
+                self._buf += chunk
+
+
 def _sock_readline(s, limit=512, deadline=None):
-    """限长读一行（至 CRLF）：超限/EOF 即返已读内容，调用方验完整性
-    （状态行无 CRLF 即非合法响应，不得当成功）。socket 超时即限时。
-    deadline 给定时为单调时钟总截止：每次 recv 前按剩余重设超时，耗尽即抛
-    socket.timeout（调用方按失败处理）；缺省时沿旧语义（不动 socket 超时）。"""
-    out = b""
-    while len(out) < limit:
+    """Compat wrapper: single line. v4150F: byte-at-a-time recv(1) --
+    a block reader here would over-read past the CRLF and discard the
+    leftover when the temporary _SockReader dies, losing bytes the
+    caller expects to read next from the raw socket. Multi-line
+    internal readers hold a persistent _SockReader instead (O-11)."""
+    buf = b""
+    while len(buf) < limit:
         if deadline is not None:
             remain = deadline - time.monotonic()
             if remain <= 0:
@@ -15008,21 +15387,22 @@ def _sock_readline(s, limit=512, deadline=None):
         c = s.recv(1)
         if not c:
             break
-        out += c
-        if out.endswith(b"\r\n"):
+        buf += c
+        if buf.endswith(b"\r\n"):
             break
-    return out
+    return buf
 
 
 def _probe_body_empty(s, deadline=None):
     """200 兼容校验：读满头块至空行，要求显式 Content-Length: 0；
     无 CL / 任何 Transfer-Encoding / 冲突 CL / 头块不完整（EOF、超 32 行或无 CRLF
     截断）皆不认（无法验证空体）。"""
+    _reader = s if hasattr(s, "readline") else _SockReader(s, deadline=deadline)
     try:
         _cl_values = []
         _te_present = False
         for _ in range(32):
-            ln = _sock_readline(s, deadline=deadline)
+            ln = _reader.readline()
             if ln == b"\r\n":
                 break  # 头块完整：据收集到的 CL/TE 判定
             if ln == b"":
@@ -15256,8 +15636,9 @@ _PROBE_FIELD_LINE = re.compile(
 
 def _probe_headers_complete(s, deadline=None):
     """204 / 临时响应：验证字段行并读到空行；读取异常交调用方报告。"""
+    _reader = s if hasattr(s, "readline") else _SockReader(s, deadline=deadline)
     for _ in range(32):
-        ln = _sock_readline(s, deadline=deadline)
+        ln = _reader.readline()
         if ln == b"\r\n":
             return True
         if _PROBE_FIELD_LINE.fullmatch(ln) is None:
@@ -15290,17 +15671,18 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
         # 严格验状态行：协议版本 + 三位状态码（子串匹配会把 b"garbage200xx" 当成功）。
         # /generate_204 优先 204；200 兼容须另验预期内容（此处为空体：CL=0）。
         _deadline = time.monotonic() + timeout
+        _reader = _SockReader(s, deadline=_deadline)
         ok = False
         line = b""; code = b""
         n_info = 0
         while True:
-            line = _sock_readline(s, deadline=_deadline)
+            line = _reader.readline()
             m = re.match(rb"HTTP/\d\.\d (\d{3})(?:[ \t].*)?\r\n$", line)
             if not m:
                 code = b""; break
             code = m.group(1)
             if code == b"200":
-                ok = _probe_body_empty(s, deadline=_deadline)
+                ok = _probe_body_empty(_reader)
                 break
             if code == b"101":
                 break  # 本请求没有要求 Upgrade；不能再按 HTTP 状态行往下读
@@ -15310,7 +15692,7 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
             if interim and n_info >= 8:
                 break  # 已消费 8 个临时响应；第 9 个判失败
             try:
-                complete = _probe_headers_complete(s, deadline=_deadline)
+                complete = _probe_headers_complete(_reader)
             except OSError as e:
                 return {"ok": False, "error": "header read failed: %s" % e,
                         "auth_unused": False,
@@ -15348,6 +15730,9 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
     错误，调用方可换端点重试；代理接入/认证/协议失败才返 _SocksStageError，
     调用方立即返回。兜底：未走结构化异常的 "CONNECT failed: ..." 文案
     同样按目标失败处理。"""
+    # v4150 N-19：SOCKS5/TLS/发送/读体共享单一截止（旧版握手后
+    # 恢复完整 timeout、读体再起新截止，最坏约 3 倍/端点）。
+    _dl_all = time.monotonic() + timeout
     try:
         s, _ = socks5_connect(ph, pp, host, 443,
                               username=username, password=password,
@@ -15359,16 +15744,25 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
             return None, str(e)
         return None, _SocksStageError(str(e))
     try:
-        # M-08(b)：握手残留超时可近乎为零，TLS 握手前先恢复完整 timeout。
-        s.settimeout(timeout)
-        ctx = ssl.create_default_context()
+        # M-08(b)/N-19 语义：TLS 阶段拿到共享截止的剩余预算
+        # （握手残留近零超时被剩余值覆盖），而非重置完整 timeout。
+        # v4150F: acquire the (possibly lazy/locked) shared context
+        # BEFORE computing the remaining budget, so cold-start wait
+        # cannot leave the handshake running on a stale timeout past
+        # the shared deadline.
+        ctx = _get_shared_ssl_ctx()
+        _rem_all = _dl_all - time.monotonic()
+        if _rem_all <= 0:
+            return None, "timeout: shared deadline exceeded"
+        s.settimeout(_rem_all)
         tls = ctx.wrap_socket(s, server_hostname=host)
         try:
+            tls.settimeout(max(0.0, _dl_all - time.monotonic()))
             tls.sendall(b"GET / HTTP/1.1\r\nHost: " + host.encode() + b"\r\n"
                         b"Connection: close\r\n\r\n")
             raw = b""
             eof = False
-            _deadline = time.monotonic() + timeout
+            _deadline = _dl_all
             while True:
                 remain = _deadline - time.monotonic()
                 if remain <= 0:
@@ -15384,8 +15778,10 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
                 raw += c
                 if len(raw) > 65536:
                     break
-            head, sep, body_b = raw.partition(b"\r\n\r\n")
-            if not sep:
+            # v4150 N-19：跳过 1xx 临时头（103 Early Hints 等），
+            # 与 _th6/_https_get_pinned6 同口径取最终头。
+            head, body_b = _split_final_head(raw)
+            if head is None:
                 return None, "invalid response: no header terminator"
             if not _http_status_ok(head):
                 return None, "invalid response: unexpected status"
@@ -15966,12 +16362,43 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
         if egress:
             _submit_asn(egress)
 
+        # O-4: submit all three resolver probes up front instead of
+        # serially (same hostname; serial rounds tripled the wait on
+        # slow links while cached resolvers returned the same IP).
+        # v4150F: consume in completion order so a slow first probe
+        # cannot block ASN submission for IPs already landed; and if
+        # the concurrent round merged into a single resolver (a
+        # forwarder may coalesce in-flight same-name queries), run
+        # serial re-probes -- serial queries cannot coalesce and may
+        # reveal a second upstream the merged round hid.
         resolvers = []
-        for _ in range(3):
-            if not left():
+        _probe_futs = [submit(lambda t: get_resolver_ips(probes=1, timeout=t),
+                              []) for _ in range(3)] if left() else []
+        _pending = [f for f in _probe_futs if f is not None]
+        while _pending and left():
+            _done, _pending_set = wait(_pending, timeout=left(),
+                                       return_when=FIRST_COMPLETED)
+            if not _done:
                 break
-            ips = take(submit(lambda t: get_resolver_ips(probes=1, timeout=t),
-                              []), [])
+            _pending = [f for f in _pending if f not in _done]
+            for _pf in _done:
+                try:
+                    ips = _pf.result()
+                except Exception:
+                    ips = []
+                for ip in ips:
+                    if ip not in resolvers:
+                        resolvers.append(ip)
+                        _submit_asn(ip)
+        for _pf in _pending:
+            _pf.cancel()
+        _serial_rounds = 0
+        while len(resolvers) == 1 and _serial_rounds < 2 and left() > 1:
+            _serial_rounds += 1
+            try:
+                ips = get_resolver_ips(probes=1, timeout=left())
+            except Exception:
+                ips = []
             for ip in ips:
                 if ip not in resolvers:
                     resolvers.append(ip)
@@ -15999,8 +16426,9 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             # fix446 Q9：同 ASN 跨国亦判不一致——cc 两边都有且不同
             # （大小写/空白归一后）即 same=False；cc 缺失不下结论、
             # 不翻案（维持 ASN 判定，避免查询字段缺失误报）。
-            if same and e_cc and r_cc and \
-                    str(e_cc).strip().casefold() != str(r_cc).strip().casefold():
+            _e_cc = str(e_cc).strip().casefold() if e_cc is not None else ""
+            _r_cc = str(r_cc).strip().casefold() if r_cc is not None else ""
+            if same and _e_cc and _r_cc and _e_cc != _r_cc:
                 same = False
             if not same:
                 asn_mismatch = True
@@ -16021,6 +16449,7 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
     零 root, 跨平台。"""
     import statistics
     samples = []
+    _err_kind = None
     try:
         if family:
             _infos = _getaddrinfo_timed(host, port, socket.AF_INET6 if family == 6 else socket.AF_INET)
@@ -16029,6 +16458,7 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
         addrs = [(af, sa) for af, _t, _p, _n, sa in _infos]
     except Exception:
         addrs = []
+        _err_kind = "dns"
     t_all0 = time.perf_counter()
     for _try in range(count):
         if not addrs:
@@ -16041,7 +16471,16 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
             s.settimeout(timeout)
             s.connect(_sa)
             samples.append((time.perf_counter() - t0) * 1000)
-        except Exception:
+        except Exception as _e:
+            # v4150F: classify -- refused/unreachable is definitive,
+            # timeout may be loss/queueing on a usable node.
+            if isinstance(_e, (socket.timeout, TimeoutError)):
+                _err_kind = "timeout"
+            elif isinstance(_e, ConnectionRefusedError) or getattr(
+                    _e, "errno", None) in (111, 61, 10061, 101, 65, 51):
+                _err_kind = "refused"
+            elif _err_kind is None:
+                _err_kind = "other"
             pass
         finally:
             if s is not None:
@@ -16052,6 +16491,7 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
     if not samples:
         sent = count if addrs and count > 0 else 0
         return {"ok": False, "sent": sent, "ok_count": 0,
+                "error_kind": _err_kind or "other",
                 "loss_pct": loss if sent else None,
                 "total_ms": round(total_ms, 1),
                 "min_ms": None, "avg_ms": None, "max_ms": None,
@@ -16103,6 +16543,17 @@ def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
     out = {"proxy": "%s:%s" % (proxy_host, proxy_port),
            "socks5": None, "egress": None, "egress_ip": None,
            "egress_reputation": None, "dns_leak": None, "tcp_ping": None}
+    # v4150 N-21.1：单边账密（用户名有、密码空等）在入口拦截并给
+    # 一次友好提示——旧版深入 socks5_probe/proxy_egress_ip 各抛一
+    # 次英文内部错误刷屏两次。用户名不 strip（B-18-2 设计不变）。
+    if bool(username) != bool(password):
+        out["socks5"] = {"ok": False, "error": T("proxy_auth_one_sided")}
+        if json_mode:
+            print(json.dumps(_json_safe(out), indent=2, default=str,
+                             ensure_ascii=False))
+        else:
+            print(f"  {_c(C.red, T('proxy_auth_one_sided'))}")
+        return out
     # R3-M-07：入口即定测速门禁（JSON/非交互默认关、--with-speed 开、
     # 交互终端问一次），吞吐段与 F41 共用此判定，不再只看 _NO_SPEED。
     _spd_ok = _speed_allowed(json_mode)
@@ -16294,22 +16745,27 @@ def _parse_node_line(line):
     if "://" in rest:
         return None  # 非 socks5 方案（如 socks5h://）一律拒，防账密落入 host/标签
     try:
+        # v4150 N-15：端口段须 ASCII 纯数字（与 _parse_host_port_strict
+        # /_node_line_reason 同口径）——拒 int() 的 1_080/+80/空白/
+        # 非 ASCII 数字宽松写法。
         if rest.startswith("["):
             hend = rest.index("]")
             if hend + 1 >= len(rest) or rest[hend + 1] != ":":
                 return None
             host = rest[1:hend]
-            port = int(rest[hend + 2:])
+            _p = rest[hend + 2:]
         else:
             host, _p = rest.rsplit(":", 1)
-            port = int(_p)
             if ":" in host:
                 return None  # 裸 IPv6 须用 [v6]:port，rsplit 误切拒绝
+        if not _p.isascii() or not _p.isdigit():
+            return None
+        port = int(_p)
     except Exception:
         return None
     if not host or not (0 < port < 65536):
         return None
-    if "@" in host:
+    if "@" in host or "/" in host:
         return None  # 非 socks5 解析后 host 仍含 @：裸 userinfo 账密不得落入 host/标签
     if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
            for ch in host):
@@ -16324,7 +16780,17 @@ def batch_node_test(nodes, ping_count=5):
         r = {"node": nd}
         r["tcp"] = tcp_ping_stats(nd["host"], nd["port"],
                                   count=ping_count, timeout=2)
-        if nd["proto"] == "socks5":
+        if nd["proto"] == "socks5" and not r["tcp"].get("ok") and \
+                r["tcp"].get("error_kind") in ("refused", "dns"):
+            # O-7 + v4150F: short-circuit only on definitive failure
+            # (refused/unreachable/DNS). A short-budget TCP timeout
+            # may be loss/queueing on a node whose handshake would
+            # succeed within the longer probe budget -- probe it.
+            r["socks5"] = {"ok": False, "skipped": True,
+                           "error": "tcp unreachable (probe skipped)",
+                           "auth_unused": False, "latency_ms": None,
+                           "handshake_ms": None, "total_ms": 0.0}
+        elif nd["proto"] == "socks5":
             r["socks5"] = socks5_probe(nd["host"], nd["port"],
                                        username=nd["user"],
                                        password=nd["pass"], timeout=5)
@@ -16564,47 +17030,72 @@ def run_batch_nodes(json_mode=False):
         if not _tty:
             return input()
         if sys.platform == "win32":
+            # A3：恢复标志在关回显调用之前置位、整体 try/finally 包裹
+            # ——Ctrl-C 落在 SetConsoleMode 已生效、旧 try 尚未进入的
+            # 窗口时，finally 仍恢复原模式，终端回显不残留关闭。
+            _k32 = None
+            _handle = None
+            _old_mode = None
+            _restore = False
             try:
-                import ctypes
-                import msvcrt
-                _k32 = ctypes.windll.kernel32
-                _k32.GetConsoleMode.argtypes = [
-                    ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
-                _k32.SetConsoleMode.argtypes = [
-                    ctypes.c_void_p, ctypes.c_ulong]
-                # fix446 Leg F A1：关回显句柄必须与实际读取的
-                # sys.stdin 同一句柄。STD_INPUT_HANDLE 可被父进程
-                # 改指向 CONOUT$ 等输出句柄，0x0004 在输出句柄上
-                # 是 ENABLE_VIRTUAL_TERMINAL_PROCESSING 而非输入
-                # 回显，SetConsoleMode 成功亦会明文回显账密。
-                _handle = msvcrt.get_osfhandle(sys.stdin.fileno())
-                if not _handle or _handle == -1:
-                    raise OSError("get_osfhandle failed")
-                _mode = ctypes.c_ulong(0)
-                if not _k32.GetConsoleMode(_handle, ctypes.byref(_mode)):
-                    raise OSError("GetConsoleMode failed")
-                _old_mode = _mode.value
-                if not _k32.SetConsoleMode(_handle, _old_mode & ~0x0004):
-                    raise OSError("SetConsoleMode failed")
-            except Exception as _e:
-                raise _EchoUnavailable(str(_e))
-            try:
+                try:
+                    import ctypes
+                    import msvcrt
+                    _k32 = ctypes.windll.kernel32
+                    _k32.GetConsoleMode.argtypes = [
+                        ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+                    _k32.SetConsoleMode.argtypes = [
+                        ctypes.c_void_p, ctypes.c_ulong]
+                    # fix446 Leg F A1：关回显句柄必须与实际读取的
+                    # sys.stdin 同一句柄。STD_INPUT_HANDLE 可被父进程
+                    # 改指向 CONOUT$ 等输出句柄，0x0004 在输出句柄上
+                    # 是 ENABLE_VIRTUAL_TERMINAL_PROCESSING 而非输入
+                    # 回显，SetConsoleMode 成功亦会明文回显账密。
+                    _handle = msvcrt.get_osfhandle(sys.stdin.fileno())
+                    if not _handle or _handle == -1:
+                        raise OSError("get_osfhandle failed")
+                    _mode = ctypes.c_ulong(0)
+                    if not _k32.GetConsoleMode(_handle, ctypes.byref(_mode)):
+                        raise OSError("GetConsoleMode failed")
+                    _old_mode = _mode.value
+                    _restore = True
+                    if not _k32.SetConsoleMode(_handle, _old_mode & ~0x0004):
+                        raise OSError("SetConsoleMode failed")
+                except Exception as _e:
+                    raise _EchoUnavailable(str(_e))
                 return sys.stdin.readline()
             finally:
-                _k32.SetConsoleMode(_handle, _old_mode)
+                if _restore:
+                    try:
+                        _k32.SetConsoleMode(_handle, _old_mode)
+                    except Exception:
+                        pass  # restore error suppressed: never mask
+                        # the primary error / Ctrl-C (v4150F)
+        # A3：同 Windows 分支——恢复标志先于 tcsetattr 置位，关回显与
+        # 读行整体 try/finally 包裹，Ctrl-C 落窗口亦恢复 ECHO。
+        _termios = None
+        _fd = None
+        _old = None
+        _restore = False
         try:
-            import termios
-            _fd = sys.stdin.fileno()
-            _old = termios.tcgetattr(_fd)
-            _new = termios.tcgetattr(_fd)
-            _new[3] = _new[3] & ~termios.ECHO
-            termios.tcsetattr(_fd, termios.TCSANOW, _new)
-        except Exception as _e:
-            raise _EchoUnavailable(str(_e))
-        try:
+            try:
+                import termios as _termios
+                _fd = sys.stdin.fileno()
+                _old = _termios.tcgetattr(_fd)
+                _new = _termios.tcgetattr(_fd)
+                _new[3] = _new[3] & ~_termios.ECHO
+                _restore = True
+                _termios.tcsetattr(_fd, _termios.TCSANOW, _new)
+            except Exception as _e:
+                raise _EchoUnavailable(str(_e))
             return sys.stdin.readline()
         finally:
-            termios.tcsetattr(_fd, termios.TCSANOW, _old)
+            if _restore:
+                try:
+                    _termios.tcsetattr(_fd, _termios.TCSANOW, _old)
+                except Exception:
+                    pass  # restore error suppressed: never mask the
+                    # primary _EchoUnavailable / Ctrl-C (v4150F)
 
     nodes = []
     invalid_lines = []
@@ -17404,10 +17895,15 @@ def print_menu():
 
 
 def _parse_version(v):
-    """解析 x.y.z 式版本号为可比元组；无法解析返回 None。"""
+    """解析 x.y.z 式版本号为可比元组；无法解析返回 None。
+    v4150 N-16：段数/段长设上限——4000 位版本号不得通过后全长
+    打印刷屏（上游异常 tag 按 response 归类）。"""
+    _pieces = str(v).strip().split(".")
+    if len(_pieces) > 4:
+        return None
     parts = []
-    for piece in str(v).strip().split("."):
-        if not piece.isascii() or not piece.isdigit():
+    for piece in _pieces:
+        if not piece.isascii() or not piece.isdigit() or len(piece) > 10:
             return None
         try:
             parts.append(int(piece))
@@ -17420,6 +17916,7 @@ def check_update():
     """菜单 6: 对比 GitHub 最新 Release 与本地版本。"""
     cause = None
     tag = ""
+    _upd_t0 = time.monotonic()  # v4150 N-16：打开+读体共享 8s 截止
     try:
         req = urllib.request.Request(
             "https://api.github.com/repos/alariclin/A-Check/releases/latest",
@@ -17443,7 +17940,9 @@ def check_update():
         else:
             with r:
                 try:
-                    _d = json.loads(_read_limited(r, timeout=8).decode(
+                    _d = json.loads(_read_limited(
+                        r, timeout=max(
+                            0.0, 8 - (time.monotonic() - _upd_t0))).decode(
                         "utf-8"))
                     # r5b-11：顶层非 dict（如 "[]"）时 .get 会抛
                     # AttributeError、被误归为 unknown；显式校验并抛
@@ -17479,13 +17978,23 @@ def check_update():
         # 响应体不可解析/超限：属响应侧问题，非请求异常。
         tag = ""
         cause = "response"
+    except http.client.HTTPException:
+        # v4150 N-16：IncompleteRead 等读体协议异常属响应侧，
+        # 不得误归 unknown。
+        tag = ""
+        cause = "response"
+    except OSError:
+        # v4150 N-16：读体阶段连接异常属 connection（URLError/
+        # 超时已在上方先判）。
+        tag = ""
+        cause = "connection"
     except Exception:
         tag = ""
         cause = "unknown"
     if not isinstance(tag, str):
         tag = ""
-    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.14.43" 剥成
-    # "4.14.43" 当作新版本；留一个 "v" 后 _parse_version 失败，走
+    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.15.0" 剥成
+    # "4.15.0" 当作新版本；留一个 "v" 后 _parse_version 失败，走
     # cause 'response'（响应侧错误）。
     latest = tag[1:] if tag.startswith("v") else tag
     if latest and _parse_version(latest) is None:
@@ -17833,10 +18342,43 @@ def shortcut_paths(scope, home=None, sysroot=None):
         "bin_dir": bin_dir,
         "state_path": os.path.join(data_dir, SHORTCUT_STATE_FILE),
         "managed_script": os.path.join(data_dir, SHORTCUT_MANAGED_SCRIPT),
+        "managed_pyc": os.path.join(data_dir, "__pycache__", "acheck.pyc"),
     }
 
 
-def shortcut_launcher_content(interpreter, script_path, instance_id):
+# O-9: pyc bootstrap executed via `interp -I -c`. Cold script start
+# pays full compile of the 1.25MB source every launch; a hash-based
+# pyc cuts --help wall time ~556ms -> ~127ms (local A/B).
+# v4150F (GPT High x2): -I isolated mode keeps cwd/script-dir off
+# sys.path and ignores PYTHON* env, so no cwd module can shadow
+# stdlib imports before verification. The bootstrap reads the source
+# and pyc bytes itself, verifies both sha256 against the launcher-
+# embedded pair, and execs exactly those verified bytes (marshal of
+# the pyc body on hit, compiled source on miss) -- never import-by-
+# name, so a rejected pyc cannot be loaded anyway when deletion
+# fails, and a post-verify file swap cannot substitute content.
+_SHORTCUT_BOOTSTRAP = """import sys,os,hashlib,marshal
+script,pyc,src_sha,pyc_sha=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4]
+sys.argv=[script]+sys.argv[5:]
+def _read(p):
+ with open(p,'rb') as f: return f.read()
+src=_read(script);code=None
+if pyc_sha and hashlib.sha256(src).hexdigest()==src_sha:
+ try:
+  _pb=_read(pyc)
+  if hashlib.sha256(_pb).hexdigest()==pyc_sha:
+   code=marshal.loads(_pb[16:])
+ except Exception: code=None
+if code is None: code=compile(src,script,'exec')
+g={'__name__':'__main__','__file__':script,'__package__':None,
+   '__cached__':pyc,'__loader__':None,'__spec__':None}
+exec(code,g)
+"""
+_SHORTCUT_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def shortcut_launcher_content(interpreter, script_path, instance_id,
+                              src_sha="", pyc_sha="", pyc_path=""):
     """薄 POSIX sh 启动器: exec + 钉死路径 + "$@" (禁 $*/eval/重拼接/cd)。
     instance_id 只许 [A-Za-z0-9_-]{1,64}, 换行/元字符一律拒绝 (防注入启动器)。"""
     if not isinstance(instance_id, str) \
@@ -17847,11 +18389,16 @@ def shortcut_launcher_content(interpreter, script_path, instance_id):
                               "Недопустимый id экземпляра: %r" % (instance_id,),
                               "شناسهٔ نمونه نامعتبر است: %r" % (instance_id,),
                               "無效的執行個體 ID：%r" % (instance_id,)))
+    for _sha in (src_sha, pyc_sha):
+        if _sha and not _SHORTCUT_SHA_RE.match(_sha):
+            raise ShortcutError("invalid sha256 for launcher: %r" % (_sha,))
     return ("#!/bin/sh\n"
             "# acheck-managed: %s\n"
-            "exec %s %s \"$@\"\n"
+            "exec %s -I -c %s %s %s %s %s \"$@\"\n"
             % (instance_id, shlex.quote(interpreter),
-               shlex.quote(script_path)))
+               shlex.quote(_SHORTCUT_BOOTSTRAP),
+               shlex.quote(script_path), shlex.quote(pyc_path),
+               shlex.quote(src_sha), shlex.quote(pyc_sha)))
 
 
 def _shortcut_sha256_bytes(data):
@@ -17919,6 +18466,59 @@ def _shortcut_read_launcher_capped(fd):
     return b"".join(chunks)
 
 
+def _shortcut_parse_launcher(text, instance_id):
+    """Parse a managed launcher (new pyc-bootstrap format or legacy
+    4-field format). Returns dict(interp, script, src_sha, pyc_sha,
+    old_format) or None. Field-based (B-15b-2): quoted paths/bootstrap
+    may span lines; structure is shebang + marker + one exec command."""
+    if not text.startswith("#!/bin/sh\n"):
+        return None
+    _rest = text[len("#!/bin/sh\n"):]
+    _marker_line = "# acheck-managed: %s\n" % instance_id
+    if not _rest.startswith(_marker_line):
+        return None
+    _exec_text = _rest[len(_marker_line):]
+    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
+        return None
+    try:
+        parts = shlex.split(_exec_text[:-1])
+    except ValueError:
+        return None
+    if len(parts) == 4 and parts[0] == "exec" and parts[3] == "$@":
+        return {"interp": parts[1], "script": parts[2], "src_sha": "",
+                "pyc_sha": "", "pyc_path": "", "old_format": True}
+    if len(parts) == 8 and parts[0] == "exec" and parts[2] == "-c" \
+            and parts[7] == "$@":
+        # v4.15.0 pre-F bootstrap format (no -I, import-by-name):
+        # parse only so install migrates/overwrites it as a fork.
+        return {"interp": parts[1], "script": parts[4],
+                "src_sha": parts[5], "pyc_sha": parts[6],
+                "pyc_path": "", "old_format": True}
+    if len(parts) == 10 and parts[0] == "exec" and parts[2] == "-I" \
+            and parts[3] == "-c" \
+            and parts[4] == _SHORTCUT_BOOTSTRAP and parts[9] == "$@" \
+            and all(not s or _SHORTCUT_SHA_RE.match(s)
+                    for s in (parts[7], parts[8])):
+        return {"interp": parts[1], "script": parts[5],
+                "pyc_path": parts[6],
+                "src_sha": parts[7], "pyc_sha": parts[8],
+                "old_format": False}
+    return None
+
+
+def _shortcut_launcher_canon(parsed, instance_id):
+    """Rebuild the canonical launcher text for a parsed launcher
+    (GPT-H2 byte-equality check in fork detection)."""
+    if parsed["old_format"]:
+        return ("#!/bin/sh\n# acheck-managed: %s\nexec %s %s \"$@\"\n"
+                % (instance_id, shlex.quote(parsed["interp"]),
+                   shlex.quote(parsed["script"])))
+    return shortcut_launcher_content(parsed["interp"], parsed["script"],
+                                     instance_id, parsed["src_sha"],
+                                     parsed["pyc_sha"],
+                                     parsed.get("pyc_path", ""))
+
+
 def _shortcut_entry_intact(path, entry, instance_id):
     """归属核对: 须为普通文件 (非符号链接) 且内容 sha256 与状态记录一致、
     且 marker 与本次安装实例一致。内容里出现 acheck.py 不算归属。
@@ -17952,20 +18552,7 @@ def _shortcut_entry_intact(path, entry, instance_id):
     # 路径包进单引号，exec 行随之跨行；行数校验会把自家生成器产物当
     # 外来文件拒掉。结构仍须恰为 shebang 行 + marker 行 + 一条 exec
     # 命令加单个换行结尾（exec 行后追加垃圾行会使字段数超 4 而被拒）。
-    if not text.startswith("#!/bin/sh\n"):
-        return False
-    _rest = text[len("#!/bin/sh\n"):]
-    _marker_line = "# acheck-managed: %s\n" % instance_id
-    if not _rest.startswith(_marker_line):
-        return False
-    _exec_text = _rest[len(_marker_line):]
-    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
-        return False
-    try:
-        parts = shlex.split(_exec_text[:-1])
-    except ValueError:
-        return False
-    if len(parts) != 4 or parts[0] != "exec" or parts[3] != "$@":
+    if _shortcut_parse_launcher(text, instance_id) is None:
         return False
     if entry.get("marker") is not None \
             and entry.get("marker") != instance_id:
@@ -18007,22 +18594,10 @@ def _shortcut_launcher_fork(path, instance_id, managed_script, interp):
     # 会把含 LF 的合法路径包进单引号，exec 行随之跨行；行数校验会把自家
     # 生成器产物当外来文件拒掉。结构仍须恰为 shebang 行 + marker 行 +
     # 一条 exec 命令加单个换行结尾（exec 行后追加垃圾行会使字段数超 4 而被拒）。
-    if not text.startswith("#!/bin/sh\n"):
+    _parsed = _shortcut_parse_launcher(text, instance_id)
+    if _parsed is None:
         return False
-    _rest = text[len("#!/bin/sh\n"):]
-    _marker_line = "# acheck-managed: %s\n" % instance_id
-    if not _rest.startswith(_marker_line):
-        return False
-    _exec_text = _rest[len(_marker_line):]
-    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
-        return False
-    try:
-        parts = shlex.split(_exec_text[:-1])
-    except ValueError:
-        return False
-    if len(parts) != 4 or parts[0] != "exec" or parts[3] != "$@":
-        return False
-    if _shortcut_canon_entry(parts[2]) != \
+    if _shortcut_canon_entry(_parsed["script"]) != \
             _shortcut_canon_entry(managed_script):
         return False
     # GPT-H2：shlex.split 把未加引号的换行当空白，分行篡改文件（exec
@@ -18031,12 +18606,15 @@ def _shortcut_launcher_fork(path, instance_id, managed_script, interp):
     # 判为旧解释器分叉。字段校验后用生成器重建规范启动器并要求逐字
     # 节相等：含 LF 合法路径的生成器产物仍重合，分行篡改则不等。
     try:
-        _canon = shortcut_launcher_content(parts[1], parts[2], instance_id)
+        _canon = _shortcut_launcher_canon(_parsed, instance_id)
     except ShortcutError:
         return False
     if text != _canon:
         return False
-    return parts[1] != interp
+    # O-9: legacy-format launchers are also forks (format migration),
+    # so an upgrade install may replace them even when the state entry
+    # sha no longer matches.
+    return _parsed["interp"] != interp or _parsed["old_format"]
 
 
 def _shortcut_unlink_if_intact(path, entry, instance_id):
@@ -18210,9 +18788,14 @@ def _shortcut_save_state(paths, state):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
             f.write("\n")
+            # v4150 N-29：replace 前 fsync 文件、后 fsync 目录——
+            # 保存瞬间断电不得留下 0 字节状态文件锁死管理入口。
+            f.flush()
+            os.fsync(f.fileno())
         if paths.get("scope") == "system":
             os.chmod(tmp, 0o644)
         os.replace(tmp, paths["state_path"])
+        _fsync_dir(paths["data_dir"])
     except Exception:
         try:
             os.unlink(tmp)
@@ -18572,6 +19155,33 @@ def shortcut_install(names=None, scope="user", accept_ac_risk=False,
         return result
 
 
+def _shortcut_compile_pyc(interp, managed_script, managed_pyc):
+    """O-9: build the hash-based pyc at the explicit managed path
+    using the launcher's own interpreter (magic must match it, which
+    may differ from the installing interpreter). v4150F: -I isolated
+    (cwd py_compile.py cannot shadow) and explicit cfile (cache tag /
+    PYTHONPYCACHEPREFIX of either process cannot relocate the
+    artifact; install/status/remove/bootstrap all use this path).
+    Returns pyc sha256, or "" on any failure (launcher then execs
+    the verified source bytes, never blocks install)."""
+    try:
+        os.makedirs(os.path.dirname(managed_pyc), exist_ok=True)
+        _r = subprocess.run(
+            [interp, "-I", "-c",
+             "import py_compile,sys;"
+             "py_compile.compile(sys.argv[1],cfile=sys.argv[2],"
+             "doraise=True,"
+             "invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)",
+             managed_script, managed_pyc],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30)
+        if _r.returncode != 0:
+            return ""
+        return _shortcut_sha256_file_nofollow(managed_pyc)
+    except Exception:
+        return ""
+
+
 def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                            interactive=False, input_fn=None, home=None,
                            sysroot=None, source_path=None, interpreter=None,
@@ -18872,7 +19482,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                              "名字 %s 已在本次安裝清單中。" % new))
                     continue
                 fl = shortcut_check_name(new, paths["bin_dir"],
-                                         own_entry_paths=own_paths,
+                                         own_entry_paths=own_paths + fork_paths,
                                          path_dirs=path_dirs,
                                          system_dirs=system_dirs)
                 if _shortcut_blocked(fl):
@@ -19015,6 +19625,10 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                                   "نمی‌توان در اسکریپت مدیریت‌شده نوشت: %s" % e,
                                   "無法寫入受管理指令碼：%s" % e))
         return result
+    # O-9: hash-based pyc for the managed script (best-effort; empty
+    # sha degrades the launcher to source import, never blocks install).
+    _pyc_sha = _shortcut_compile_pyc(interp, paths["managed_script"],
+                                     paths["managed_pyc"])
     # ---- 第三阶段: 逐个发布启动器 (先验证临时启动器, 再原子替换/排他创建) ----
     entries = dict((state or {}).get("entries", {}))
     for nm in want:
@@ -19022,7 +19636,8 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         old_entry = entries.get(nm)
         try:
             content = shortcut_launcher_content(
-                interp, paths["managed_script"], instance_id)
+                interp, paths["managed_script"], instance_id,
+                src_sha, _pyc_sha, paths["managed_pyc"])
         except ShortcutError as e:
             result["failed"].append(nm)
             result["errors"].append(str(e))
@@ -19213,6 +19828,8 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         "scope": scope,
         "managed_script": paths["managed_script"],
         "managed_sha256": src_sha,
+        "managed_pyc_sha256": _pyc_sha,
+        "managed_pyc": "__pycache__/acheck.pyc",
         "interpreter": interp,
         "bin_dir": paths["bin_dir"],
         "entries": entries,
@@ -19393,9 +20010,21 @@ def shortcut_status(scope="user", home=None, sysroot=None, path_dirs=None,
                         paths["managed_script"]) == state.get("managed_sha256")
                 except OSError:
                     ok_m = False
+            # O-9: pyc integrity is part of status (registered sha).
+            _pyc_sha = state.get("managed_pyc_sha256")
+            if _pyc_sha:
+                try:
+                    _pyc_ok = _shortcut_sha256_file_nofollow(
+                        paths["managed_pyc"]) == _pyc_sha
+                except Exception:
+                    _pyc_ok = False
+                _pyc_status = "OK" if _pyc_ok else "CHANGED"
+            else:
+                _pyc_status = "NONE"
             doc["managed_script"] = {
                 "path": paths["managed_script"],
-                "status": "OK" if ok_m else "CHANGED"}
+                "status": "OK" if ok_m else "CHANGED",
+                "pyc_status": _pyc_status}
         entries = []
         for nm, entry in sorted((state.get("entries") or {}).items()):
             p = entry.get("path", "") if isinstance(entry, dict) else ""
@@ -19794,8 +20423,21 @@ def _shortcut_change_impl(old_name, new_name=None, scope="user",
                                                paths["bin_dir"])
                  and _shortcut_entry_intact(e.get("path", ""), e,
                                             state["instance_id"])]
+    # v4150 N-29：rename 重检同 install 口径——分叉入口（本实例旧
+    # 解释器版）视作自有，不得误判 target_foreign 阻断改名。
+    _fork_paths = []
+    for _ent in entries.values():
+        if not isinstance(_ent, dict):
+            continue
+        _p = _ent.get("path", "")
+        if _p and _shortcut_path_in_bin_dir(_p, paths["bin_dir"]) \
+                and _p not in own_paths \
+                and _shortcut_launcher_fork(
+                    _p, state["instance_id"], paths["managed_script"],
+                    state.get("interpreter") or ""):
+            _fork_paths.append(_p)
     findings = shortcut_check_name(new_name, paths["bin_dir"],
-                                   own_entry_paths=own_paths,
+                                   own_entry_paths=own_paths + _fork_paths,
                                    path_dirs=path_dirs,
                                    system_dirs=system_dirs)
     if _shortcut_blocked(findings):
@@ -19867,8 +20509,11 @@ def _shortcut_change_impl(old_name, new_name=None, scope="user",
         return result
     # 建新入口并最小验证
     try:
-        content = shortcut_launcher_content(interp, _ms,
-                                            state["instance_id"])
+        content = shortcut_launcher_content(
+            interp, _ms, state["instance_id"],
+            state.get("managed_sha256") or "",
+            state.get("managed_pyc_sha256") or "",
+            paths["managed_pyc"])
     except ShortcutError as e:
         result["errors"].append(str(e))
         return result
@@ -20162,9 +20807,19 @@ def shortcut_remove(scope="user", interactive=False, input_fn=None,
         paths = shortcut_paths(scope, home=home, sysroot=sysroot)
     except ShortcutError:
         return _shortcut_remove_impl(**_kw)
+    # v4150F: record which managed dirs pre-exist the lock (which
+    # makedirs data_dir); state-none remove may only recycle dirs
+    # this call created, never user pre-created empty dirs.
+    _pre_dirs = []
+    _d = paths["data_dir"]
+    for _ in range(3):
+        if os.path.isdir(_d):
+            _pre_dirs.append(_d)
+        _d = os.path.dirname(_d)
     try:
         with _ShortcutStateLock(paths) as _lock:
-            return _shortcut_remove_impl(_held_lock_fd=_lock.fd, **_kw)
+            return _shortcut_remove_impl(
+                _held_lock_fd=_lock.fd, _pre_dirs=_pre_dirs, **_kw)
     except ShortcutError as e:
         result["errors"].append(str(e))
         result["rc"] = 1
@@ -20172,7 +20827,8 @@ def shortcut_remove(scope="user", interactive=False, input_fn=None,
 
 
 def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
-                          home=None, sysroot=None, _held_lock_fd=None):
+                          home=None, sysroot=None, _held_lock_fd=None,
+                          _pre_dirs=None):
     """移除实现（须经 shortcut_remove 持锁调用）: 只删确认属于自己的
     入口, 不碰系统命令; 删后提示刷新缓存。_held_lock_fd 为包装层已持
     flock 的 fd，末尾删锁文件时据此避免同进程第二 fd 自冲突。"""
@@ -20208,6 +20864,34 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
                "狀態檔案已損壞：%s（拒絕刪除任何內容）" % paths["state_path"]))
         return result
     if state is None:
+        # v4150 C7：从未安装时 remove 不得留置管理目录与锁文件——
+        # 持锁期间安全清理（同 inode 才 unlink 锁、目录空才 rmdir；
+        # 并发建锁的 ENOENT 竞态由 _ShortcutStateLock 重试兜底）。
+        _lock_path = paths["state_path"] + ".lock"
+        try:
+            _lock_st = os.lstat(_lock_path)
+        except OSError:
+            _lock_st = None
+        if _lock_st is not None:
+            try:
+                if stat.S_ISLNK(_lock_st.st_mode) or (
+                        _held_lock_fd is not None
+                        and os.fstat(_held_lock_fd).st_ino
+                        == _lock_st.st_ino):
+                    os.unlink(_lock_path)
+            except OSError:
+                pass
+        # v4150F: recycle only dirs this call created (lock makedirs);
+        # user pre-created empty dirs (permissions/ACL) are kept.
+        _d = paths["data_dir"]
+        for _ in range(3):
+            if _pre_dirs is not None and _d in _pre_dirs:
+                break
+            try:
+                os.rmdir(_d)
+            except OSError:
+                break
+            _d = os.path.dirname(_d)
         result["ok"] = True
         result["rc"] = 0
         result["errors"].append(_L("未安装任何入口（范围 %s）" % scope,
@@ -20428,6 +21112,26 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
                    % ms))
             _cleanup_failed = True
         if not _cleanup_failed:
+            # O-9 + v4150F: remove only the registered pyc artifact.
+            # __pycache__ opened O_DIRECTORY|O_NOFOLLOW via dir_fd:
+            # a symlinked cache dir is never followed, so files
+            # outside the managed dir cannot be deleted through it.
+            try:
+                _cache_dir = os.path.join(paths["data_dir"], "__pycache__")
+                _cfd = os.open(_cache_dir,
+                               os.O_RDONLY | os.O_DIRECTORY
+                               | os.O_NOFOLLOW)
+                try:
+                    for _fn in os.listdir(_cfd):
+                        if _fn == "acheck.pyc" or (
+                                _fn.startswith("acheck.")
+                                and _fn.endswith(".pyc")):
+                            os.unlink(_fn, dir_fd=_cfd)
+                finally:
+                    os.close(_cfd)
+                os.rmdir(_cache_dir)
+            except OSError:
+                pass
             try:
                 os.unlink(paths["state_path"])
             except OSError as e:
@@ -21255,6 +21959,7 @@ Examples:
   python3 acheck.py --proxy 127.0.0.1:1080              # عیب‌یابی پروکسی
   python3 acheck.py --proxy 127.0.0.1:1080 --json       # عیب‌یابی پروکسی JSON
   python3 acheck.py --speed                             # تست سرعت چندمنطقه‌ای
+  python3 acheck.py --shortcut install --names acheck,ac  # نصب میانبرهای فرمان
 """
     _helps = {"zh": help_zh, "zh-TW": help_zhtw, "en": help_en,
               "ja": help_ja, "ru": help_ru, "fa": help_fa}
@@ -21423,7 +22128,7 @@ def parse_dbip_asn(raw_gz_bytes):
     """DB-IP Lite ASN CSV.gz -> (v4, v6)，元素 (start, end, asn:int)。"""
     text = _gunzip_limited(raw_gz_bytes).decode("utf-8", "replace")
     v4, v6 = [], []
-    for row in csv.reader(io.StringIO(text)):
+    for row in csv.reader(io.StringIO(text, newline="")):
         if len(row) < 3:
             continue
         a, b = row[0], row[1]
@@ -21593,6 +22298,13 @@ def _unpack_section(buf, off, v6, payload_fmt):
         payloads = bytes(payload_raw)
         if not payloads.isascii():
             raise ValueError("non-ascii country payload")
+        # v4150 N-7②：国家码逐项验 ISO 合法集（ZZ 为旧缓存哨兵、
+        # 查询层当未命中，保留放行）——控制字符码/非法码整表作废。
+        _ok_codes = {c.encode("ascii") for c in _GEO_CC_OK}
+        _ok_codes.add(b"ZZ")
+        for _i in range(n):
+            if payloads[_i * 2:_i * 2 + 2] not in _ok_codes:
+                raise ValueError("invalid country payload")
     else:
         payload_raw = buf[off:off + n * 4]
         off += n * 4
@@ -21642,11 +22354,18 @@ class GeoDB(object):
         if ver != _GEO_FORMAT_VERSION:
             raise ValueError("unsupported version %d" % ver)
         self.meta = json.loads(buf[14:14 + meta_len].decode())
+        # v4150 N-7①：meta 非 dict（本地篡改/损坏）整表作废重下，
+        # 不得加载成功后在画像/更新路径以 AttributeError 半失效。
+        if not isinstance(self.meta, dict):
+            raise ValueError("geo meta is not an object")
         off = 14 + meta_len
         self.v4c, off = _unpack_section(buf, off, False, "2s")
         self.v6c, off = _unpack_section(buf, off, True, "2s")
         self.v4a, off = _unpack_section(buf, off, False, "I")
         self.v6a, off = _unpack_section(buf, off, True, "I")
+        # v4150 N-7②：尾部脏数据整表作废（完整性宽松不得放行）。
+        if off != len(buf):
+            raise ValueError("geo file has trailing garbage")
 
     @staticmethod
     def _lookup(section, ip):
@@ -21809,6 +22528,15 @@ class _GeoRedirectHandler(_SafeRedirectHandler):
         super().__init__()
         self._deadline = deadline
         self._box = box
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # v4150 B1：super() 内含 DNS 公开性校验（可耗时越过截止），
+        # 校验后、打开下一跳前复查截止——过期不再发出后台连接。
+        _new_req = super().redirect_request(req, fp, code, msg, headers,
+                                            newurl)
+        if _new_req is not None and time.monotonic() >= self._deadline:
+            raise TimeoutError("geo fetch deadline exceeded at redirect")
+        return _new_req
 
     def http_error_302(self, req, fp, code, msg, headers):
         if time.monotonic() >= self._deadline:
@@ -22159,7 +22887,8 @@ def _geo_candidates():
     均不可写时用脚本同目录（若可写）否则用户隔离的 tempfile 目录。"""
     cands = []
     xdg = os.environ.get("XDG_CACHE_HOME")
-    if xdg:
+    # v4150 N-23.3：XDG 规范——相对路径应忽略（与 shortcut_paths 同口径）。
+    if xdg and os.path.isabs(xdg):
         cands.append(os.path.join(xdg, "acheck", "geo"))
     cands.append(os.path.join(os.path.expanduser("~"), ".cache", "acheck",
                               "geo"))
@@ -22240,10 +22969,11 @@ def _geo_validated_publish(path, entry):
 
 
 def _geo_validated_take(path, sig):
-    _entry = _GEO_VALIDATED.get(os.fspath(path))
+    # v4150 N-7③：pop 原子取用——get/del 两步在并发 publish clear()
+    # 落入窗口时抛 KeyError 并误标健康缓存失效。
+    _entry = _GEO_VALIDATED.pop(os.fspath(path), None)
     if _entry is None or _entry[0] != sig:
         return None
-    del _GEO_VALIDATED[os.fspath(path)]
     return _entry[1]
 
 
@@ -22289,15 +23019,40 @@ def data_dir():
     return _pick_writable_dir(cands)
 
 
+def _fsync_dir(dir_path):
+    """目录 fsync（rename 持久化，v4150 N-7④/N-29）：尽力而为，
+    平台/文件系统不支持时静默（Windows 无目录 fd 语义）。"""
+    try:
+        _fd = os.open(dir_path or ".", os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(_fd)
+
+
 def _atomic_write_gz(path, data_bytes):
     # G62-06：同进程并发写同一目标也不共用临时文件——临时名含 pid +
     # 线程 ident + 随机串；写失败时尽力清掉临时文件。
     tmp = "%s.tmp.%d.%d.%s" % (path, os.getpid(), threading.get_ident(),
                                uuid.uuid4().hex[:12])
     try:
-        with gzip.open(tmp, "wb", compresslevel=6) as f:
-            f.write(data_bytes)
+        # v4150F: close the GzipFile first (final compressed data,
+        # CRC and length trailer are written at close), THEN fsync
+        # the underlying file -- fsync before close does not persist
+        # the trailer, so a power loss after replace could leave a
+        # truncated cache where the old usable one was.
+        with open(tmp, "wb") as _raw:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=_raw,
+                               compresslevel=6) as f:
+                f.write(data_bytes)
+            _raw.flush()
+            os.fsync(_raw.fileno())
         os.replace(tmp, path)
+        _fsync_dir(os.path.dirname(os.path.abspath(path)))
     except Exception:
         try:
             os.unlink(tmp)
@@ -22939,6 +23694,44 @@ def _main_impl():
         sys.exit(2)
     _FORCE_STACK = "4" if ns.ipv4_only else ("6" if ns.ipv6_only else None)
 
+    # v4150 N-21.3：元选项（--help/--explain/--shortcut）与功能旗
+    # 同现时被忽略者须告警（旧版静默丢弃）；告警走 stderr，stdout
+    # 的帮助/说明/JSON 不受污染。优先级 help > explain > shortcut。
+    _func_flags = []
+    if ns.active:
+        _func_flags.append("--active")
+    if ns.speed:
+        _func_flags.append("--speed")
+    if ns.proxy is not None:
+        _func_flags.append("--proxy")
+    if ns.batch is not None:
+        _func_flags.append("--batch")
+    if ns.ip:
+        _func_flags.append("IP")
+    _meta = None
+    _ignored = []
+    if ns.help:
+        _meta = "--help"
+        _ignored = (["--explain"] if ns.explain else []) \
+            + (["--shortcut"] if ns.shortcut is not None else []) \
+            + _func_flags
+    elif ns.explain:
+        _meta = "--explain"
+        _ignored = (["--shortcut"] if ns.shortcut is not None else []) \
+            + _func_flags
+    elif ns.shortcut is not None:
+        _meta = "--shortcut"
+        _ignored = _func_flags
+    if _meta and _ignored:
+        print(_L("警告：%s 优先，忽略：%s",
+                 "Warning: %s takes precedence, ignoring: %s",
+                 "警告：%s が優先され、次を無視します：%s",
+                 "Предупреждение: %s имеет приоритет, "
+                 "игнорируется: %s",
+                 "هشدار: %s اولویت دارد، نادیده گرفته شد: %s",
+                 zhtw="警告：%s 優先，忽略：%s")
+              % (_meta, ", ".join(_ignored)), file=sys.stderr)
+
     if ns.help:
         _print_cli_help()
         return
@@ -22965,10 +23758,22 @@ def _main_impl():
     # ACHECK_NO_GEO_UPDATE=1 禁用自动更新（已有缓存仍可用）。
     # fix441 R8 候选 B/GPT：普通自动检查只提交后台任务（实例构造也在
     # 任务内，主线程不阻塞）；--geo-update 仍同步、受 main() 守卫保护。
-    if ns.geo_update:
-        _get_offline_geo().maybe_update(background=False, force=True)
-    elif not ns.no_geo_update:
-        _geo_init_background()
+    # N-33: geo startup moved below semantic validation and into the
+    # branches that actually consume OfflineGeo (active / proxy /
+    # passive / menu). --speed/--batch never use it; invalid arguments
+    # no longer trigger a download or the exit-join wait. An explicit
+    # --geo-update is still honored in every mode (after that mode's
+    # own validation), since the user asked for the refresh itself.
+    _geo_started = []
+
+    def _start_geo(consume=True):
+        if _geo_started:
+            return
+        _geo_started.append(True)
+        if ns.geo_update:
+            _get_offline_geo().maybe_update(background=False, force=True)
+        elif consume and not ns.no_geo_update:
+            _geo_init_background()
 
     # 模式冲突告警：按既有优先级链（active > speed > proxy > batch），
     # 后者被静默丢弃时告警（--help/--explain 为元选项，不参与）。
@@ -23000,6 +23805,7 @@ def _main_impl():
                          "※ %s 模式忽略指定的 IP 參數")
 
     if ns.active:
+        _start_geo()
         if ns.ip and not ns.json:
             print(_c(C.yellow, T("active_ip_ignored")))
         if run_active(json_mode=ns.json) is None:
@@ -23007,6 +23813,7 @@ def _main_impl():
         return
 
     if ns.speed:
+        _start_geo(consume=False)
         if ns.ip and not ns.json:
             print(_c(C.yellow, _ip_ignored_tpl % "--speed"))
         run_speed_only(json_mode=ns.json)
@@ -23018,9 +23825,14 @@ def _main_impl():
         #（socks5://user:pass@host:port 此前靠附带冒号检查才被拒）。
         _hp = _parse_host_port_strict(_pp)
         if _hp is None:
-            print(json.dumps({"error": "invalid --proxy format, want HOST:PORT"},
-                             ensure_ascii=False) if ns.json
-                  else T("invalid_proxy_format"))
+            if ns.json:
+                print(json.dumps(
+                    {"error": "invalid --proxy format, want HOST:PORT"},
+                    ensure_ascii=False))
+            else:
+                # v4150 N-21.2：非 JSON 报错走 stderr（与同函数其余
+                # 错误同口径），stdout 只留结果。
+                print(T("invalid_proxy_format"), file=sys.stderr)
             sys.exit(2)
         _ph, _pt = _hp
         if ns.ip and not ns.json:
@@ -23037,6 +23849,7 @@ def _main_impl():
                 print("[Error] " + T("proxy_auth_one_sided"),
                       file=sys.stderr)
             sys.exit(2)
+        _start_geo()
         _diag = run_proxy_diag(_ph, _pt, username=_pu,
                                password=_ppw, json_mode=ns.json)
         if not (_diag.get("socks5") or {}).get("ok") \
@@ -23058,9 +23871,13 @@ def _main_impl():
                     _invalid.append({"line": _i,
                                      "reason": _node_line_reason(_spec)})
         if not _nodes:
-            print(json.dumps({"error": "no valid nodes"}, ensure_ascii=False)
-                  if ns.json else T("no_valid_nodes"))
+            if ns.json:
+                print(json.dumps({"error": "no valid nodes"},
+                                 ensure_ascii=False))
+            else:
+                print(T("no_valid_nodes"), file=sys.stderr)
             sys.exit(2)
+        _start_geo(consume=False)
         if ns.ip and not ns.json:
             print(_c(C.yellow, _ip_ignored_tpl % "--batch"))
         _res = batch_node_test(_nodes)
@@ -23084,6 +23901,7 @@ def _main_impl():
         if ip is None:
             print(json.dumps({"error": "invalid or non-public IP address"}, ensure_ascii=False))
             sys.exit(1)
+        _start_geo()
         res = run_passive6(ip, json_mode=ns.json) if ver == 6 else run_passive(ip, json_mode=ns.json)
         _res_json = dict(res)
         _res_json["profile"] = _localize_profile_copy(res.get("profile") or {})
@@ -23095,8 +23913,9 @@ def _main_impl():
         raw_ip = ns.ip.strip()
         ip, ver = parse_any_ip(raw_ip)
         if ip is None:
-            print(T(ver))
+            print(T(ver), file=sys.stderr)
             sys.exit(1)
+        _start_geo()
         if ver == 6:
             res = run_passive6(ip)
             print_report6(res)
@@ -23112,6 +23931,7 @@ def _main_impl():
         except Exception:
             print("[Info] " + T("no_tty"), file=sys.stderr)
             sys.exit(2)  # 交互启动失败：非零退出（避开 130 中断码）
+    _start_geo()
     try:
         _menu_first = True
         while True:

@@ -3,7 +3,7 @@
   <h1>A-Check</h1>
   <p><b>IP 纯净度与网络质量检测工具</b> — 多源聚合 · 双模式 · 零依赖单文件</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v4.14.43-blue" alt="version">
+    <img src="https://img.shields.io/badge/version-v4.15.0-blue" alt="version">
     <img src="https://img.shields.io/badge/python-3.8+-green" alt="python">
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="license">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
@@ -81,7 +81,7 @@ A-Check 是一个单文件 Python 脚本（`acheck.py`，仅标准库、零外�
 | 9 | TCP 延迟测试 | 对任意 host:port 测延迟 / 抖动 / 丢包（min / avg / max） |
 | 10 | 评分规则说明 | 评分维度、扣分项与等级划分的完整说明 |
 | 11 | 批量节点测速优选 | 粘贴多个 host:port 或 SOCKS5 代理，并发测延迟与可用性，排名输出、最优标绿，并对最优代理实测下载吞吐 |
-| 12 | 网络测速（多地区） | 28 个地区节点下载测速表（多连接峰值口径），附本机上下行 |
+| 12 | 网络测速（多地区） | 28 个地区节点下载测速表（多连接峰值口径） |
 | 13 | 管理命令入口 | 安装 / 查看 / 改名 / 移除 `acheck` / `ac` 命令入口（`--shortcut`，`--names` / `--old-name` / `--new-name`） |
 
 流媒体实测覆盖 18 个平台：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、视频（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、社交及其他（Facebook / Instagram / Reddit / X / WhatsApp / Line），区分原生解锁与 DNS 解锁（Smart DNS）。
@@ -98,37 +98,37 @@ A-Check 是一个单文件 Python 脚本（`acheck.py`，仅标准库、零外�
 
 macOS：
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
 ```
 
 macOS（脚本包）：
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
 ```
 
 Linux / VPS：
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
 ```
 
 任意系统（单文件，需 Python 3.8+）：
 ```
-curl -sL https://raw.githubusercontent.com/alariclin/A-Check/v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **CDN 镜像——GitHub 直连困难的地区（如中国大陆）可用。单文件版，功能完整：**
 gh-proxy（大陆直连）：
 ```
-curl -sL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr：
 ```
-curl -sL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 也可以直接运行脚本本体（需 Python 3.8+）：
 
@@ -157,7 +157,10 @@ python3 acheck.py [IP] [选项]
 | `--shortcut install/status/change/remove` | 管理命令入口（安装时加 `--names`，改名时加 `--old-name` / `--new-name`；`--system` 为系统级位置） |
 | `--accept-ac-risk` | 接受 ac 已知命名风险 (非交互安装 ac 时必填) |
 | `--explain` | 输出评分规则说明 |
-| `--json` | 以 JSON 输出（可与 IP / --active / --proxy 组合） |
+| `--json` | 以 JSON 输出（可与 IP / --active / --proxy / --speed / --batch / --explain 组合；--shortcut 仅 status 支持） |
+| `--geo-update` | 强制同步刷新一次离线 Geo 数据 |
+| `--no-geo-update` | 禁用离线 Geo 数据自动更新 |
+| `-h` / `--help` | 显示帮助 |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | 指定输出语言 |
 
 ## 数据来源
@@ -183,6 +186,8 @@ python3 acheck.py [IP] [选项]
 ## 首次打开被系统拦截时
 
 - **macOS**：A-Check.app 未做苹果开发者签名，首次打开可能提示「来自身份不明的开发者」无法打开。到「系统设置 → 隐私与安全性」里点「仍要打开」，只需操作一次；旧版 macOS（Sequoia 之前）也可右键点击 `A-Check.app`（或 `run.command`）→「打开」→ 在弹窗里再点一次「打开」
+- **macOS 控制 Terminal 权限（自动化 Automation / TCC）**：`A-Check.app` 通过 Apple Events 打开 Terminal，首次启动 macOS 会询问是否允许 A-Check 控制 Terminal，请点「好/允许」。若误点「不允许」，之后双击会像没反应一样；到「系统设置 → 隐私与安全性 → 自动化 → A-Check → Terminal」重新打开即可。`run.command` 不需要自动化权限，可作备选。
+- **macOS 终端宽度**：英文/波斯文主菜单宽 82 列，而 Terminal 默认窗口只有 80 列，菜单行会折行。把窗口拉宽到至少 82 列（Terminal → 设置 → 窗口 → 列数，或直接拖宽）。
 - **Windows**：首次运行 `run.bat` 可能弹出 SmartScreen 提示，点「更多信息」→「仍要运行」
 
 ## 许可

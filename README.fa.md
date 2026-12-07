@@ -3,7 +3,7 @@
   <h1>A-Check</h1>
   <p><b>ابزار بررسی پاکی IP و کیفیت شبکه</b> — تجمیع چندمنبعی · دو حالت · تک‌فایل بدون وابستگی</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v4.14.43-blue" alt="version">
+    <img src="https://img.shields.io/badge/version-v4.15.0-blue" alt="version">
     <img src="https://img.shields.io/badge/python-3.8+-green" alt="python">
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="license">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
@@ -81,7 +81,7 @@ A-Check یک اسکریپت تک‌فایل پایتون است (`acheck.py`، �
 | 9 | تست تأخیر TCP | تأخیر / لرزش / از دست رفتن بسته تا هر host:port ‏(min / avg / max) |
 | 10 | توضیح قواعد امتیازدهی | شرح کامل ابعاد امتیاز، کسرها و سطوح |
 | 11 | تست سرعت دسته‌ای گره‌ها | چند host:port یا پروکسی SOCKS5 بچسبانید؛ سنجش هم‌زمان تأخیر و دسترس‌پذیری، خروجی رتبه‌بندی‌شده با بهترین گره به رنگ سبز، به‌همراه سرعت دانلود واقعی بهترین پروکسی |
-| 12 | تست سرعت شبکه (مناطق) | جدول دانلود ۲۸ گره منطقه‌ای (اوج چنداتصاله) به‌همراه سرعت ارسال/دریافت محلی |
+| 12 | تست سرعت شبکه (مناطق) | جدول دانلود ۲۸ گره منطقه‌ای (اوج چنداتصاله) |
 | 13 | مدیریت میانبرهای فرمان | نصب / وضعیت / تغییر نام / حذف میانبرهای فرمان `acheck` / `ac` (`--shortcut`، `--names` / `--old-name` / `--new-name`) |
 
 تست واقعی استریم ۱۸ پلتفرم را پوشش می‌دهد: هوش مصنوعی (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub)، ویدیو (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+)، اجتماعی و دیگر (Facebook / Instagram / Reddit / X / WhatsApp / Line)، با تمایز میان رفع مسدودیت بومی و رفع مسدودیت DNS ‏(Smart DNS).
@@ -98,37 +98,37 @@ A-Check یک اسکریپت تک‌فایل پایتون است (`acheck.py`، �
 
 macOS:
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
 ```
 
 macOS (بستهٔ اسکریپت):
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
 ```
 
 Linux / VPS:
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
 ```
 
 هر سیستم (تک‌فایل، Python 3.8+ لازم است):
 ```
-curl -sL https://raw.githubusercontent.com/alariclin/A-Check/v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **آینهٔ CDN — برای مناطقی که دسترسی مستقیم به GitHub دشوار است (مانند چین). نسخهٔ تک‌فایل، با امکانات کامل:**
 gh-proxy (دسترسی مستقیم از چین):
 ```
-curl -sL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr:
 ```
-curl -sL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 یا اسکریپت را مستقیم اجرا کنید (Python 3.8+ لازم است):
 
@@ -157,7 +157,10 @@ python3 acheck.py [IP] [گزینه‌ها]
 | `--shortcut install/status/change/remove` | مدیریت میانبرهای فرمان (برای نصب `--names`، برای تغییر نام `--old-name` / `--new-name`؛ `--system` برای مسیرهای سیستمی) |
 | `--accept-ac-risk` | پذیرش ریسک شناخته‌شدهٔ نام ac (برای نصب غیرتعاملی ac الزامی است) |
 | `--explain` | چاپ قواعد امتیازدهی |
-| `--json` | خروجی JSON (قابل ترکیب با IP / --active / --proxy) |
+| `--json` | خروجی JSON (قابل ترکیب با IP / --active / --proxy / --speed / --batch / --explain؛ --shortcut فقط status) |
+| `--geo-update` | به‌روزرسانی همگام اجباری داده‌های جغرافیایی آفلاین |
+| `--no-geo-update` | غیرفعال‌کردن به‌روزرسانی خودکار داده‌های جغرافیایی آفلاین |
+| `-h` / `--help` | نمایش راهنما |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | زبان خروجی |
 
 ## منابع داده
@@ -183,6 +186,8 @@ python3 acheck.py [IP] [گزینه‌ها]
 ## اگر سیستم جلوی نخستین اجرا را گرفت
 
 - **macOS**: ‏A-Check.app امضای Apple Developer ندارد، پس نخستین اجرا ممکن است مسدود شود («توسعه‌دهنده ناشناس»). از «System Settings ← Privacy & Security» اجازه دهید؛ فقط یک بار لازم است. در نسخه‌های قدیمی‌تر macOS (پیش از Sequoia) هم می‌توانید روی `A-Check.app` (یا `run.command`) راست‌کلیک کنید ← «Open» ← در پنجره تأیید دوباره «Open» را بزنید.
+- **macOS: اجازهٔ کنترل Terminal (اتوماسیون Automation / TCC)**: ‏`A-Check.app` از طریق Apple Events برنامهٔ Terminal را باز می‌کند، پس در نخستین اجرا macOS می‌پرسد آیا به A-Check اجازهٔ کنترل Terminal داده شود — روی «Allow» بزنید. اگر «Don't Allow» را زده باشید، دوبار کلیک‌های بعدی بی‌واکنش به نظر می‌رسند؛ از «System Settings ← Privacy & Security ← Automation ← A-Check ← Terminal» دوباره فعالش کنید. ‏`run.command` به اجازهٔ اتوماسیون نیاز ندارد و گزینهٔ جایگزین است.
+- **macOS: پهنای ترمینال**: منوی اصلی به انگلیسی/فارسی 82 ستون پهنا دارد، در حالی که پنجرهٔ پیش‌فرض Terminal ‏80 ستون است و خط‌ها می‌شکنند. پنجره را دست‌کم تا 82 ستون پهن کنید (Terminal ← Settings ← Window ← Columns، یا لبه‌اش را بکشید).
 - **Windows**: نخستین اجرای `run.bat` ممکن است هشدار SmartScreen بدهد — «More info» و سپس «Run anyway» را بزنید
 
 ## مجوز

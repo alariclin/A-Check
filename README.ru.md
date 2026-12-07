@@ -3,7 +3,7 @@
   <h1>A-Check</h1>
   <p><b>Проверка чистоты IP и качества сети</b> — агрегация многих источников · два режима · один файл без зависимостей</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v4.14.43-blue" alt="version">
+    <img src="https://img.shields.io/badge/version-v4.15.0-blue" alt="version">
     <img src="https://img.shields.io/badge/python-3.8+-green" alt="python">
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="license">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
@@ -81,7 +81,7 @@ A-Check — однофайловый Python-скрипт (`acheck.py`, толь�
 | 9 | Тест задержки TCP | Задержка / джиттер / потери пакетов до любого host:port (min / avg / max) |
 | 10 | Правила оценки | Полное объяснение измерений оценки, вычетов и уровней |
 | 11 | Пакетный тест узлов | Вставьте несколько host:port или SOCKS5-прокси; параллельная проверка задержки и доступности, рейтинг с лучшим узлом зелёным, плюс фактическая скорость загрузки лучшего прокси |
-| 12 | Тест скорости (регионы) | Таблица загрузки для 28 региональных узлов (пик по нескольким соединениям) и скорости вашего канала |
+| 12 | Тест скорости (регионы) | Таблица загрузки для 28 региональных узлов (пик по нескольким соединениям) |
 | 13 | Управление ярлыками команд | Установка / проверка / переименование / удаление ярлыков `acheck` / `ac` (`--shortcut`, `--names` / `--old-name` / `--new-name`) |
 
 Фактические тесты стриминга охватывают 18 платформ: ИИ (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub), видео (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+), соцсети и прочее (Facebook / Instagram / Reddit / X / WhatsApp / Line), с различением нативной разблокировки и разблокировки через DNS (Smart DNS).
@@ -98,37 +98,37 @@ A-Check — однофайловый Python-скрипт (`acheck.py`, толь�
 
 macOS:
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
 ```
 
 macOS (пакет скриптов):
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
 ```
 
 Linux / VPS:
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.14.43/A-Check-v4.14.43-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
 ```
 
 Любая система (один файл, нужен Python 3.8+):
 ```
-curl -sL https://raw.githubusercontent.com/alariclin/A-Check/v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **Зеркало CDN — для регионов, где GitHub труднодоступен (например, материковый Китай). Один файл, полный функционал:**
 gh-proxy (прямой доступ из Китая):
 ```
-curl -sL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr:
 ```
-curl -sL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.14.43/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 Или запустите скрипт напрямую (нужен Python 3.8+):
 
@@ -157,7 +157,10 @@ python3 acheck.py [IP] [опции]
 | `--shortcut install/status/change/remove` | Управление ярлыками команд (для установки — `--names`, для переименования — `--old-name` / `--new-name`; `--system` — системные каталоги) |
 | `--accept-ac-risk` | Принять известный риск имени ac (обязательно для неинтерактивной установки ac) |
 | `--explain` | Вывести правила оценки |
-| `--json` | Вывод в JSON (сочетается с IP / --active / --proxy) |
+| `--json` | Вывод в JSON (сочетается с IP / --active / --proxy / --speed / --batch / --explain; --shortcut — только status) |
+| `--geo-update` | Принудительно синхронно обновить офлайн-геоданные |
+| `--no-geo-update` | Отключить автообновление офлайн-геоданных |
+| `-h` / `--help` | Показать справку |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | Язык вывода |
 
 ## Источники данных
@@ -183,6 +186,8 @@ python3 acheck.py [IP] [опции]
 ## Если система блокирует первый запуск
 
 - **macOS**: у A-Check.app нет подписи Apple Developer, поэтому первый запуск может быть заблокирован («разработчик не установлен»). Разрешите в «Системные настройки → Конфиденциальность и безопасность» (требуется только один раз). На старых версиях macOS (до Sequoia) можно также щёлкнуть правой кнопкой по `A-Check.app` (или `run.command`) → «Открыть» → подтвердить ещё раз кнопкой «Открыть».
+- **macOS: разрешение на управление Terminal (Автоматизация Automation / TCC)**: `A-Check.app` открывает Terminal через Apple Events, поэтому при первом запуске macOS спросит, разрешить ли A-Check управлять Terminal, — нажмите «Разрешить». Если вы нажали «Не разрешать», последующие двойные щелчки будут выглядеть как отсутствие реакции; включите снова в «Системные настройки → Конфиденциальность и безопасность → Автоматизация → A-Check → Terminal». `run.command` разрешения на автоматизацию не требует и служит запасным вариантом.
+- **macOS: ширина терминала**: главное меню на английском/персидском имеет ширину 82 столбца, а окно Terminal по умолчанию — 80 столбцов, поэтому строки переносятся. Расширьте окно минимум до 82 столбцов (Terminal → Настройки → Окно → Столбцы, или просто потяните край).
 - **Windows**: при первом запуске `run.bat` может появиться SmartScreen — нажмите «Подробнее» → «Выполнить в любом случае»
 
 ## Лицензия
