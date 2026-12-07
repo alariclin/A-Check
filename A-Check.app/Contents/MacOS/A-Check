@@ -2,7 +2,13 @@
 # A-Check macOS 启动器
 # 双击运行：在终端中启动交互式 IP 检测
 
-APP_DIR="$(cd "$(dirname "$0")/../Resources" && pwd)"
+APP_DIR="$(cd "$(dirname "$0")/../Resources" && pwd)" || exit 1
+
+# N-35(d)：LANG 未设/C/POSIX 时兜底 UTF-8 locale（Finder 启动环境常无
+# LANG，终端编码与 acheck 语言判定都受益）；用户已有 locale 不动。
+case "${LANG:-}" in
+    ""|C|POSIX) export LANG="en_US.UTF-8" ;;
+esac
 
 # 候选解释器（按序）：Homebrew (Apple Silicon)、Homebrew (Intel)、
 # python.org 框架版，最后取 PATH 中的 python3。只认 >= 3.8 的解释器。
@@ -28,14 +34,22 @@ done
 if [ -z "$PY" ]; then
     _pv="$(command -v python3 || true)"
     if [ -n "$_pv" ]; then
-        _FOUND_ANY=1
         if [ "$_pv" = "/usr/bin/python3" ]; then
-            # xcrun 桩：先确认 CLT 已装，否则调用会弹安装提示
-            if xcode-select -p >/dev/null 2>&1 && _py_ok "$_pv"; then
+            # xcrun 桩：先确认 CLT 已装，否则调用会弹安装提示。
+            # N-17：桩本身不是已装的 Python，不得提前置 _FOUND_ANY，
+            # 否则全新 Mac 误弹「需要 Python 3.8+」而非「需要 Python 3」；
+            # CLT 已装时它才是真解释器，版本不达标才算 _FOUND_ANY。
+            if xcode-select -p >/dev/null 2>&1; then
+                _FOUND_ANY=1
+                if _py_ok "$_pv"; then
+                    PY="$_pv"
+                fi
+            fi
+        else
+            _FOUND_ANY=1
+            if _py_ok "$_pv"; then
                 PY="$_pv"
             fi
-        elif _py_ok "$_pv"; then
-            PY="$_pv"
         fi
     fi
 fi
@@ -43,9 +57,9 @@ fi
 # 检查 python3
 if [ -z "$PY" ]; then
     if [ -z "$_FOUND_ANY" ]; then
-        osascript -e 'display alert "需要 Python 3" message "请先安装 Python 3: https://www.python.org/downloads/"'
+        osascript -e 'display alert "需要 Python 3 / Python 3 required" message "请先安装 Python 3 / Please install Python 3 first: https://www.python.org/downloads/"'
     else
-        osascript -e 'display alert "需要 Python 3.8+" message "请先安装 Python 3.8 或更高版本: https://www.python.org/downloads/"'
+        osascript -e 'display alert "需要 Python 3.8+ / Python 3.8+ required" message "请先安装 Python 3.8 或更高版本 / Please install Python 3.8 or newer: https://www.python.org/downloads/"'
     fi
     exit 1
 fi
@@ -53,13 +67,20 @@ fi
 # 在终端中运行：路径经 osascript 参数传入（不在 AppleScript 源码中拼接），
 # AppleScript 内用 quoted form of 转义后拼 shell 命令，目录名含 ' / " / 空格亦安全。
 # VAR=1 前缀在 tcsh 下是语法错误，改走 /usr/bin/env 设环境变量。
-osascript - "$APP_DIR" "$PY" <<'APPLESCRIPT'
+# N-17：osascript 失败（如 TCC 自动化权限被拒）不得静默无反应——
+# 弹双语提示指引去「隐私与安全性 → 自动化」放行，并以非零码退出。
+if ! osascript - "$APP_DIR" "$PY" "$LANG" <<'APPLESCRIPT'
 on run argv
     set appDir to item 1 of argv
     set pyBin to item 2 of argv
+    set langVal to item 3 of argv
     tell application "Terminal"
         activate
-        do script "cd " & quoted form of appDir & " && /usr/bin/env FORCE_COLOR=1 " & quoted form of pyBin & " acheck.py"
+        do script "cd " & quoted form of appDir & " && /usr/bin/env FORCE_COLOR=1 LANG=" & quoted form of langVal & " " & quoted form of pyBin & " acheck.py"
     end tell
 end run
 APPLESCRIPT
+then
+    osascript -e 'display alert "无法打开 Terminal / Could not open Terminal" message "请在「系统设置 → 隐私与安全性 → 自动化」中允许 A-Check 控制 Terminal 后重试 / Allow A-Check to control Terminal under System Settings > Privacy & Security > Automation, then try again."' 2>/dev/null
+    exit 1
+fi

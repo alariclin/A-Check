@@ -183,6 +183,8 @@ Factors and scores are multi-source aggregates, with one deliberate exception: a
 ## If the system blocks the first launch
 
 - **macOS**: A-Check.app is not signed with an Apple Developer certificate, so the first launch may be blocked ("unidentified developer"). Allow it under System Settings → Privacy & Security (needed once only). On older macOS versions (before Sequoia), you can also right-click `A-Check.app` (or `run.command`) → Open → confirm with Open again.
+- **macOS Terminal control permission (Automation / TCC)**: `A-Check.app` opens Terminal via Apple Events, so on first launch macOS asks whether to allow A-Check to control Terminal — click "Allow". If you clicked "Don't Allow", double-clicking later appears to do nothing; re-enable it under System Settings → Privacy & Security → Automation → A-Check → Terminal. `run.command` needs no Automation permission and is the fallback.
+- **macOS terminal width**: the main menu is 82 columns wide in English/Farsi, while a default Terminal window is 80 columns, so lines wrap. Widen the window to at least 82 columns (Terminal → Settings → Window → Columns, or just drag it wider).
 - **Windows**: the first run of `run.bat` may trigger a SmartScreen prompt — click "More info" → "Run anyway"
 
 ## License

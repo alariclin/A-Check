@@ -3,6 +3,12 @@
 
 set -e
 
+# N-35(d)：LANG 未设/C/POSIX 时兜底 UTF-8 locale（Finder 启动环境常无
+# LANG，终端编码与 acheck 语言判定都受益）；用户已有 locale 不动。
+case "${LANG:-}" in
+    ""|C|POSIX) export LANG="en_US.UTF-8" ;;
+esac
+
 _py_ok() {  # $1=解释器路径：存在、可执行且版本 >= 3.8 即真
     [ -x "$1" ] || return 1
     "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null
@@ -48,7 +54,7 @@ else
     done
 fi
 if [ -z "$PY" ]; then
-    echo "未找到 Python 3.8+，请先安装: https://www.python.org/downloads/"
+    echo "未找到 Python 3.8+，请先安装 / Python 3.8+ not found, please install it first: https://www.python.org/downloads/"
     exit 1
 fi
 # L-01：$0 可能是指向本文件的符号链接（如 PATH 上的 acheck 入口）；
@@ -67,7 +73,7 @@ _HOPS=0
 while [ -L "$_SRC" ]; do
     _HOPS=$((_HOPS + 1))
     if [ "$_HOPS" -gt 40 ]; then
-        echo "run.sh: 符号链接跳数超过 40，疑似环路：$0" >&2
+        echo "run.sh: 符号链接跳数超过 40，疑似环路 / symlink hops exceed 40, possible loop: $0" >&2
         exit 1
     fi
     _DIR="$(dirname "$_SRC"; printf 'x')"; _DIR="${_DIR%x}"; _DIR="${_DIR%$'\n'}"
@@ -76,7 +82,7 @@ while [ -L "$_SRC" ]; do
     # 空目标不是合法链接目标，必是解析失败——立即报错退出，不得
     # 静默按目录路径继续（会跑错上一级目录的 acheck.py）。
     if [ -z "$_TGT" ]; then
-        echo "run.sh: 无法解析符号链接：$_SRC（readlink 失败或不可用）" >&2
+        echo "run.sh: 无法解析符号链接 / cannot resolve symlink: $_SRC (readlink 失败或不可用 / readlink failed or unavailable)" >&2
         exit 1
     fi
     case "$_TGT" in

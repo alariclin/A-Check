@@ -4,6 +4,12 @@
 
 cd "$(dirname "$0")" || exit 1
 
+# N-35(d)：LANG 未设/C/POSIX 时兜底 UTF-8 locale（Finder 启动环境常无
+# LANG，终端编码与 acheck 语言判定都受益）；用户已有 locale 不动。
+case "${LANG:-}" in
+    ""|C|POSIX) export LANG="en_US.UTF-8" ;;
+esac
+
 # 候选解释器（按序，与 A-Check.app 启动器同款）：Homebrew (Apple Silicon)、
 # Homebrew (Intel)、python.org 框架版，最后取 PATH 中的 python3。
 # 只认 >= 3.8 的解释器。注意：/usr/bin/python3 在未装 CLT 时是 xcrun 桩，
@@ -28,21 +34,29 @@ done
 if [ -z "$PY" ]; then
     _pv="$(command -v python3 || true)"
     if [ -n "$_pv" ]; then
-        _FOUND_ANY=1
         if [ "$_pv" = "/usr/bin/python3" ]; then
-            # xcrun 桩：先确认 CLT 已装，否则调用会弹安装提示
-            if xcode-select -p >/dev/null 2>&1 && _py_ok "$_pv"; then
+            # xcrun 桩：先确认 CLT 已装，否则调用会弹安装提示。
+            # N-17：桩本身不是已装的 Python，不得提前置 _FOUND_ANY，
+            # 否则全新 Mac 误弹「需要 Python 3.8+」而非「需要 Python 3」；
+            # CLT 已装时它才是真解释器，版本不达标才算 _FOUND_ANY。
+            if xcode-select -p >/dev/null 2>&1; then
+                _FOUND_ANY=1
+                if _py_ok "$_pv"; then
+                    PY="$_pv"
+                fi
+            fi
+        else
+            _FOUND_ANY=1
+            if _py_ok "$_pv"; then
                 PY="$_pv"
             fi
-        elif _py_ok "$_pv"; then
-            PY="$_pv"
         fi
     fi
 fi
 if [ -z "$PY" ]; then
-    echo "未找到 Python 3.8+，请先安装"
-    echo "下载: https://www.python.org/downloads/"
-    read -p "按回车退出..."
+    echo "未找到 Python 3.8+，请先安装 / Python 3.8+ not found, please install it first"
+    echo "下载 / Download: https://www.python.org/downloads/"
+    read -r -p "按回车退出 / Press Enter to exit..."
     exit 1
 fi
 

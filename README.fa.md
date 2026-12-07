@@ -183,6 +183,8 @@ python3 acheck.py [IP] [گزینه‌ها]
 ## اگر سیستم جلوی نخستین اجرا را گرفت
 
 - **macOS**: ‏A-Check.app امضای Apple Developer ندارد، پس نخستین اجرا ممکن است مسدود شود («توسعه‌دهنده ناشناس»). از «System Settings ← Privacy & Security» اجازه دهید؛ فقط یک بار لازم است. در نسخه‌های قدیمی‌تر macOS (پیش از Sequoia) هم می‌توانید روی `A-Check.app` (یا `run.command`) راست‌کلیک کنید ← «Open» ← در پنجره تأیید دوباره «Open» را بزنید.
+- **macOS: اجازهٔ کنترل Terminal (اتوماسیون Automation / TCC)**: ‏`A-Check.app` از طریق Apple Events برنامهٔ Terminal را باز می‌کند، پس در نخستین اجرا macOS می‌پرسد آیا به A-Check اجازهٔ کنترل Terminal داده شود — روی «Allow» بزنید. اگر «Don't Allow» را زده باشید، دوبار کلیک‌های بعدی بی‌واکنش به نظر می‌رسند؛ از «System Settings ← Privacy & Security ← Automation ← A-Check ← Terminal» دوباره فعالش کنید. ‏`run.command` به اجازهٔ اتوماسیون نیاز ندارد و گزینهٔ جایگزین است.
+- **macOS: پهنای ترمینال**: منوی اصلی به انگلیسی/فارسی 82 ستون پهنا دارد، در حالی که پنجرهٔ پیش‌فرض Terminal ‏80 ستون است و خط‌ها می‌شکنند. پنجره را دست‌کم تا 82 ستون پهن کنید (Terminal ← Settings ← Window ← Columns، یا لبه‌اش را بکشید).
 - **Windows**: نخستین اجرای `run.bat` ممکن است هشدار SmartScreen بدهد — «More info» و سپس «Run anyway» را بزنید
 
 ## مجوز
