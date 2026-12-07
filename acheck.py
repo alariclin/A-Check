@@ -69,7 +69,6 @@ import uuid
 import zlib
 from concurrent.futures import CancelledError, Executor, Future, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
-from decimal import Decimal
 import argparse
 import atexit
 
@@ -3401,7 +3400,7 @@ class StopForumSpam(Provider):
                 "frequency": freq,
                 "appears": appears,
                 "confidence": conf,
-                "last_seen": ip_data.get("lastseen", ""),
+                "last_seen": _clean_str(ip_data.get("lastseen")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -3773,7 +3772,7 @@ _CC_EN = {'united states': 'US', 'united states of america': 'US', 'canada': 'CA
 # 返回简体 "中国"/"德国" 或日语 "ドイツ" 时反查不到代码，同名借用循环又因
 # 名称不一致排除了他源，country_code 整批清空。键一律小写（查表前 lower）。
 '中国': 'CN', '美国': 'US', '加拿大': 'CA', '德国': 'DE', '法国': 'FR', '日本': 'JP', '韩国': 'KR', '新加坡': 'SG', '印度': 'IN', '巴西': 'BR', '俄罗斯': 'RU', '英国': 'GB', '荷兰': 'NL', '瑞士': 'CH', '瑞典': 'SE', '挪威': 'NO', '芬兰': 'FI', '丹麦': 'DK', '奥地利': 'AT', '比利时': 'BE', '爱尔兰': 'IE', '波兰': 'PL', '土耳其': 'TR', '墨西哥': 'MX', '阿根廷': 'AR', '智利': 'CL', '哥伦比亚': 'CO', '秘鲁': 'PE', '埃及': 'EG', '尼日利亚': 'NG', '肯尼亚': 'KE', '摩洛哥': 'MA', '以色列': 'IL', '阿联酋': 'AE', '沙特阿拉伯': 'SA', '卡塔尔': 'QA', '科威特': 'KW', '伊朗': 'IR', '伊拉克': 'IQ', '巴基斯坦': 'PK', '孟加拉国': 'BD', '泰国': 'TH', '越南': 'VN', '印度尼西亚': 'ID', '马来西亚': 'MY', '菲律宾': 'PH', '台湾': 'TW', '香港': 'HK', '澳大利亚': 'AU', '新西兰': 'NZ', '南非': 'ZA', '希腊': 'GR', '葡萄牙': 'PT', '捷克': 'CZ', '匈牙利': 'HU', '罗马尼亚': 'RO', '乌克兰': 'UA', '意大利': 'IT', '西班牙': 'ES',
-'ドイツ': 'DE', 'フランス': 'FR', 'イギリス': 'GB', 'アメリカ': 'US', 'カナダ': 'CA', 'オーストラリア': 'AU', 'ニュージーランド': 'NZ', 'オランダ': 'NL', 'イタリア': 'IT', 'スペイン': 'ES', 'ロシア': 'RU', 'スイス': 'CH', 'スウェーデン': 'SE', 'ノルウェー': 'NO', 'フィンランド': 'FI', 'デンマーク': 'DK', 'オーストリア': 'AT', 'ベルギー': 'BE', 'アイルランド': 'IE', 'ポーランド': 'PL', 'トルコ': 'TR', 'メキシコ': 'MX', 'ブラジル': 'BR', 'インド': 'IN', 'シンガポール': 'SG', 'タイ': 'TH', 'ベトナム': 'VN', 'インドネシア': 'ID', 'マレーシア': 'MY', 'フィリピン': 'PH', '韓国': 'KR', '中国': 'CN', '台湾': 'TW', '香港': 'HK', '南アフリカ': 'ZA', 'ギリシャ': 'GR', 'ポルトガル': 'PT', 'チェコ': 'CZ', 'ハンガリー': 'HU', 'ルーマニア': 'RO', 'ウクライナ': 'UA', 'エジプト': 'EG', 'ナイジェリア': 'NG', 'ケニア': 'KE', 'モロッコ': 'MA', 'イスラエル': 'IL', 'サウジアラビア': 'SA', 'カタール': 'QA', 'クウェート': 'KW', 'イラン': 'IR', 'イラク': 'IQ', 'パキスタン': 'PK', 'バングラデシュ': 'BD'}
+'ドイツ': 'DE', 'フランス': 'FR', 'イギリス': 'GB', 'アメリカ': 'US', 'カナダ': 'CA', 'オーストラリア': 'AU', 'ニュージーランド': 'NZ', 'オランダ': 'NL', 'イタリア': 'IT', 'スペイン': 'ES', 'ロシア': 'RU', 'スイス': 'CH', 'スウェーデン': 'SE', 'ノルウェー': 'NO', 'フィンランド': 'FI', 'デンマーク': 'DK', 'オーストリア': 'AT', 'ベルギー': 'BE', 'アイルランド': 'IE', 'ポーランド': 'PL', 'トルコ': 'TR', 'メキシコ': 'MX', 'ブラジル': 'BR', 'インド': 'IN', 'シンガポール': 'SG', 'タイ': 'TH', 'ベトナム': 'VN', 'インドネシア': 'ID', 'マレーシア': 'MY', 'フィリピン': 'PH', '韓国': 'KR', '南アフリカ': 'ZA', 'ギリシャ': 'GR', 'ポルトガル': 'PT', 'チェコ': 'CZ', 'ハンガリー': 'HU', 'ルーマニア': 'RO', 'ウクライナ': 'UA', 'エジプト': 'EG', 'ナイジェリア': 'NG', 'ケニア': 'KE', 'モロッコ': 'MA', 'イスラエル': 'IL', 'サウジアラビア': 'SA', 'カタール': 'QA', 'クウェート': 'KW', 'イラン': 'IR', 'イラク': 'IQ', 'パキスタン': 'PK', 'バングラデシュ': 'BD'}
 _COUNTRY_NAMES = {'zh': {'US': '美国', 'CA': '加拿大', 'DE': '德国', 'FR': '法国', 'JP': '日本', 'KR': '韩国', 'SG': '新加坡', 'IN': '印度', 'BR': '巴西', 'RU': '俄罗斯', 'GB': '英国', 'NL': '荷兰', 'CH': '瑞士', 'SE': '瑞典', 'NO': '挪威', 'FI': '芬兰', 'DK': '丹麦', 'AT': '奥地利', 'BE': '比利时', 'IE': '爱尔兰', 'PL': '波兰', 'TR': '土耳其', 'MX': '墨西哥', 'AR': '阿根廷', 'CL': '智利', 'CO': '哥伦比亚', 'PE': '秘鲁', 'EG': '埃及', 'NG': '尼日利亚', 'KE': '肯尼亚', 'MA': '摩洛哥', 'IL': '以色列', 'AE': '阿联酋', 'SA': '沙特阿拉伯', 'QA': '卡塔尔', 'KW': '科威特', 'IR': '伊朗', 'IQ': '伊拉克', 'PK': '巴基斯坦', 'BD': '孟加拉国', 'TH': '泰国', 'VN': '越南', 'ID': '印度尼西亚', 'MY': '马来西亚', 'PH': '菲律宾', 'TW': '台湾', 'HK': '香港', 'CN': '中国', 'AU': '澳大利亚', 'NZ': '新西兰', 'ZA': '南非', 'GR': '希腊', 'PT': '葡萄牙', 'CZ': '捷克', 'HU': '匈牙利', 'RO': '罗马尼亚', 'UA': '乌克兰', 'IT': '意大利', 'ES': '西班牙'}, 'zh-TW': {'US': '美國', 'CA': '加拿大', 'DE': '德國', 'FR': '法國', 'JP': '日本', 'KR': '韓國', 'SG': '新加坡', 'IN': '印度', 'BR': '巴西', 'RU': '俄羅斯', 'GB': '英國', 'NL': '荷蘭', 'CH': '瑞士', 'SE': '瑞典', 'NO': '挪威', 'FI': '芬蘭', 'DK': '丹麥', 'AT': '奧地利', 'BE': '比利時', 'IE': '愛爾蘭', 'PL': '波蘭', 'TR': '土耳其', 'MX': '墨西哥', 'AR': '阿根廷', 'CL': '智利', 'CO': '哥倫比亞', 'PE': '秘魯', 'EG': '埃及', 'NG': '奈及利亞', 'KE': '肯亞', 'MA': '摩洛哥', 'IL': '以色列', 'AE': '阿聯酋', 'SA': '沙烏地阿拉伯', 'QA': '卡達', 'KW': '科威特', 'IR': '伊朗', 'IQ': '伊拉克', 'PK': '巴基斯坦', 'BD': '孟加拉國', 'TH': '泰國', 'VN': '越南', 'ID': '印度尼西亞', 'MY': '馬來西亞', 'PH': '菲律賓', 'TW': '台灣', 'HK': '香港', 'CN': '中國', 'AU': '澳大利亞', 'NZ': '紐西蘭', 'ZA': '南非', 'GR': '希臘', 'PT': '葡萄牙', 'CZ': '捷克', 'HU': '匈牙利', 'RO': '羅馬尼亞', 'UA': '烏克蘭', 'IT': '義大利', 'ES': '西班牙'}, 'ja': {'US': 'アメリカ', 'CA': 'カナダ', 'DE': 'ドイツ', 'FR': 'フランス', 'JP': '日本', 'KR': '韓国', 'SG': 'シンガポール', 'IN': 'インド', 'BR': 'ブラジル', 'RU': 'ロシア', 'GB': 'イギリス', 'NL': 'オランダ', 'CH': 'スイス', 'SE': 'スウェーデン', 'NO': 'ノルウェー', 'FI': 'フィンランド', 'DK': 'デンマーク', 'AT': 'オーストリア', 'BE': 'ベルギー', 'IE': 'アイルランド', 'PL': 'ポーランド', 'TR': 'トルコ', 'MX': 'メキシコ', 'AR': 'アルゼンチン', 'CL': 'チリ', 'CO': 'コロンビア', 'PE': 'ペルー', 'EG': 'エジプト', 'NG': 'ナイジェリア', 'KE': 'ケニア', 'MA': 'モロッコ', 'IL': 'イスラエル', 'AE': 'アラブ首長国連邦', 'SA': 'サウジアラビア', 'QA': 'カタール', 'KW': 'クウェート', 'IR': 'イラン', 'IQ': 'イラク', 'PK': 'パキスタン', 'BD': 'バングラデシュ', 'TH': 'タイ', 'VN': 'ベトナム', 'ID': 'インドネシア', 'MY': 'マレーシア', 'PH': 'フィリピン', 'TW': '台湾', 'HK': '香港', 'CN': '中国', 'AU': 'オーストラリア', 'NZ': 'ニュージーランド', 'ZA': '南アフリカ', 'GR': 'ギリシャ', 'PT': 'ポルトガル', 'CZ': 'チェコ', 'HU': 'ハンガリー', 'RO': 'ルーマニア', 'UA': 'ウクライナ', 'IT': 'イタリア', 'ES': 'スペイン'}, 'ru': {'US': 'США', 'CA': 'Канада', 'DE': 'Германия', 'FR': 'Франция', 'JP': 'Япония', 'KR': 'Южная Корея', 'SG': 'Сингапур', 'IN': 'Индия', 'BR': 'Бразилия', 'RU': 'Россия', 'GB': 'Великобритания', 'NL': 'Нидерланды', 'CH': 'Швейцария', 'SE': 'Швеция', 'NO': 'Норвегия', 'FI': 'Финляндия', 'DK': 'Дания', 'AT': 'Австрия', 'BE': 'Бельгия', 'IE': 'Ирландия', 'PL': 'Польша', 'TR': 'Турция', 'MX': 'Мексика', 'AR': 'Аргентина', 'CL': 'Чили', 'CO': 'Колумбия', 'PE': 'Перу', 'EG': 'Египет', 'NG': 'Нигерия', 'KE': 'Кения', 'MA': 'Марокко', 'IL': 'Израиль', 'AE': 'ОАЭ', 'SA': 'Саудовская Аравия', 'QA': 'Катар', 'KW': 'Кувейт', 'IR': 'Иран', 'IQ': 'Ирак', 'PK': 'Пакистан', 'BD': 'Бангладеш', 'TH': 'Таиланд', 'VN': 'Вьетнам', 'ID': 'Индонезия', 'MY': 'Малайзия', 'PH': 'Филиппины', 'TW': 'Тайвань', 'HK': 'Гонконг', 'CN': 'Китай', 'AU': 'Австралия', 'NZ': 'Новая Зеландия', 'ZA': 'ЮАР', 'GR': 'Греция', 'PT': 'Португалия', 'CZ': 'Чехия', 'HU': 'Венгрия', 'RO': 'Румыния', 'UA': 'Украина', 'IT': 'Италия', 'ES': 'Испания'}, 'fa': {'US': 'آمریکا', 'CA': 'کانادا', 'DE': 'آلمان', 'FR': 'فرانسه', 'JP': 'ژاپن', 'KR': 'کره جنوبی', 'SG': 'سنگاپور', 'IN': 'هند', 'BR': 'برزیل', 'RU': 'روسیه', 'GB': 'بریتانیا', 'NL': 'هلند', 'CH': 'سوئیس', 'SE': 'سوئد', 'NO': 'نروژ', 'FI': 'فنلاند', 'DK': 'دانمارک', 'AT': 'اتریش', 'BE': 'بلژیک', 'IE': 'ایرلند', 'PL': 'لهستان', 'TR': 'ترکیه', 'MX': 'مکزیک', 'AR': 'آرژانتین', 'CL': 'شیلی', 'CO': 'کلمبیا', 'PE': 'پرو', 'EG': 'مصر', 'NG': 'نیجریه', 'KE': 'کنیا', 'MA': 'مراکش', 'IL': 'اسرائیل', 'AE': 'امارات', 'SA': 'عربستان سعودی', 'QA': 'قطر', 'KW': 'کویت', 'IR': 'ایران', 'IQ': 'عراق', 'PK': 'پاکستان', 'BD': 'بنگلادش', 'TH': 'تایلند', 'VN': 'ویتنام', 'ID': 'اندونزی', 'MY': 'مالزی', 'PH': 'فیلیپین', 'TW': 'تایوان', 'HK': 'هنگ\u200cکنگ', 'CN': 'چین', 'AU': 'استرالیا', 'NZ': 'نیوزیلند', 'ZA': 'آفریقای جنوبی', 'GR': 'یونان', 'PT': 'پرتغال', 'CZ': 'چک', 'HU': 'مجارستان', 'RO': 'رومانی', 'UA': 'اوکراین', 'IT': 'ایتالیا', 'ES': 'اسپانیا'}}
 _CC_EN.update({'afghanistan': 'AF', 'albania': 'AL', 'algeria': 'DZ', 'american samoa': 'AS', 'andorra': 'AD', 'angola': 'AO', 'anguilla': 'AI', 'antarctica': 'AQ', 'antigua and barbuda': 'AG', 'armenia': 'AM', 'aruba': 'AW', 'azerbaijan': 'AZ', 'bahamas': 'BS', 'bahrain': 'BH', 'barbados': 'BB', 'belarus': 'BY', 'belize': 'BZ', 'benin': 'BJ', 'bermuda': 'BM', 'bhutan': 'BT', 'bolivia': 'BO', 'bosnia and herzegovina': 'BA', 'botswana': 'BW', 'brunei': 'BN', 'bulgaria': 'BG', 'burkina faso': 'BF', 'burundi': 'BI', 'cambodia': 'KH', 'cameroon': 'CM', 'cape verde': 'CV', 'cayman islands': 'KY', 'central african republic': 'CF', 'chad': 'TD', 'comoros': 'KM', 'congo': 'CG', 'congo (democratic republic)': 'CD', 'cook islands': 'CK', 'costa rica': 'CR', 'croatia': 'HR', 'cuba': 'CU', 'cyprus': 'CY', 'djibouti': 'DJ', 'dominica': 'DM', 'dominican republic': 'DO', 'ecuador': 'EC', 'el salvador': 'SV', 'equatorial guinea': 'GQ', 'eritrea': 'ER', 'estonia': 'EE', 'eswatini': 'SZ', 'ethiopia': 'ET', 'falkland islands': 'FK', 'faroe islands': 'FO', 'fiji': 'FJ', 'gabon': 'GA', 'gambia': 'GM', 'georgia': 'GE', 'ghana': 'GH', 'gibraltar': 'GI', 'greenland': 'GL', 'grenada': 'GD', 'guam': 'GU', 'guatemala': 'GT', 'guinea': 'GN', 'guinea-bissau': 'GW', 'guyana': 'GY', 'haiti': 'HT', 'honduras': 'HN', 'iceland': 'IS', 'jamaica': 'JM', 'jordan': 'JO', 'kazakhstan': 'KZ', 'kiribati': 'KI', 'kosovo': 'XK', 'kyrgyzstan': 'KG', 'laos': 'LA', 'latvia': 'LV', 'lebanon': 'LB', 'lesotho': 'LS', 'liberia': 'LR', 'libya': 'LY', 'liechtenstein': 'LI', 'lithuania': 'LT', 'luxembourg': 'LU', 'macau': 'MO', 'madagascar': 'MG', 'malawi': 'MW', 'maldives': 'MV', 'mali': 'ML', 'malta': 'MT', 'marshall islands': 'MH', 'mauritania': 'MR', 'mauritius': 'MU', 'micronesia': 'FM', 'moldova': 'MD', 'monaco': 'MC', 'mongolia': 'MN', 'montenegro': 'ME', 'mozambique': 'MZ', 'myanmar': 'MM', 'namibia': 'NA', 'nepal': 'NP', 'nicaragua': 'NI', 'niger': 'NE', 'north korea': 'KP', 'north macedonia': 'MK', 'northern mariana islands': 'MP', 'oman': 'OM', 'palau': 'PW', 'palestine': 'PS', 'panama': 'PA', 'papua new guinea': 'PG', 'paraguay': 'PY', 'puerto rico': 'PR', 'rwanda': 'RW', 'saint kitts and nevis': 'KN', 'saint lucia': 'LC', 'samoa': 'WS', 'san marino': 'SM', 'sao tome and principe': 'ST', 'senegal': 'SN', 'serbia': 'RS', 'seychelles': 'SC', 'sierra leone': 'SL', 'slovakia': 'SK', 'slovenia': 'SI', 'solomon islands': 'SB', 'somalia': 'SO', 'south sudan': 'SS', 'sri lanka': 'LK', 'sudan': 'SD', 'suriname': 'SR', 'syria': 'SY', 'tajikistan': 'TJ', 'tanzania': 'TZ', 'timor-leste': 'TL', 'togo': 'TG', 'tonga': 'TO', 'trinidad and tobago': 'TT', 'tunisia': 'TN', 'turkmenistan': 'TM', 'tuvalu': 'TV', 'uganda': 'UG', 'uruguay': 'UY', 'uzbekistan': 'UZ', 'vanuatu': 'VU', 'venezuela': 'VE', 'yemen': 'YE', 'zambia': 'ZM', 'zimbabwe': 'ZW', 'guernsey': 'GG', 'jersey': 'JE', 'isle of man': 'IM', 'aland': 'AX', 'curacao': 'CW', 'sint maarten': 'SX', 'bonaire': 'BQ', 'saint barthelemy': 'BL', 'saint martin': 'MF', 'mayotte': 'YT', 'reunion': 'RE', 'martinique': 'MQ', 'guadeloupe': 'GP', 'french guiana': 'GF', 'french polynesia': 'PF', 'new caledonia': 'NC', 'niue': 'NU', 'norfolk island': 'NF', 'christmas island': 'CX', 'pitcairn': 'PN', 'saint helena': 'SH', 'montserrat': 'MS', 'british virgin islands': 'VG', 'u.s. virgin islands': 'VI', 'turks and caicos': 'TC', 'cote d\'ivoire': 'CI', 'côte d\'ivoire': 'CI', 'ivory coast': 'CI', 'saint vincent and the grenadines': 'VC', 'czech republic': 'CZ'})
 # fix440a L-01/L-02：补英文国名/缩写（此前缺失致守卫失明）：'u.s.a.'（美国缩写）、
@@ -4022,6 +4021,9 @@ del _dropped_lower
 
 # ---- 在线地名兜底 (本地表未收录时查 Wikidata 官方条目名, 结果仅用于显示层) ----
 _GEO_EXTRA = {"lang": None, "city": {}, "region": {}}
+# v4150 N-28：动态 any2en 条目登记（kind -> {译名: 英文名}），
+# 语言切换时据此移除旧语言动态条目。
+_GEO_DYNAMIC_ANY2EN = {"city": {}, "region": {}}
 _WD_LANGS = {"zh": ["zh-cn", "zh-hans", "zh"], "zh-TW": ["zh-tw", "zh-hant", "zh"],
              "ja": ["ja"], "ru": ["ru"], "fa": ["fa"]}
 # F06 注: 简体界面明确标签 (zh-cn/zh-hans) 优先于通用 zh; 通用 zh 仅作最后
@@ -4468,6 +4470,14 @@ def _resolve_geo_online(jobs):
         return
     if _GEO_EXTRA["lang"] != LANG:
         _GEO_EXTRA.update({"lang": LANG, "city": {}, "region": {}})
+        # v4150 N-28：动态 any2en 条目随语言重置——旧语言写入的同形
+        # 译名不得在新语言下永久占位错归（静态表条目不动）。
+        for _kind, _dyn in _GEO_DYNAMIC_ANY2EN.items():
+            _any2en = _ANY_CITY2EN if _kind == "city" else _ANY_REGION2EN
+            for _v, _en in list(_dyn.items()):
+                if _any2en.get(_v) == _en:
+                    del _any2en[_v]
+            _dyn.clear()
     todo, seen = [], set()
     for kind, name, ctx in jobs:
         # H-10: name 可能为非字符串（上游 city/region 直传 dict/list 时经
@@ -4494,20 +4504,26 @@ def _resolve_geo_online(jobs):
 
     def _one(job):
         kind, name, ctx = job
-        v = _wd_label(name, kind, ctx)
-        if v:
+        return job, _wd_label(name, kind, ctx)
+
+    if todo:
+        with _DaemonThreadPoolExecutor(max_workers=4) as ex:
+            _results = list(ex.map(_one, todo))
+        # v4150 N-28：主线程按 todo 顺序写回——any2en check-then-set
+        # 不再由网络完成顺序决定胜者（同译名异英文名时先到者胜的
+        # 竞态消除，结果确定性）。
+        for (kind, name, ctx), v in _results:
+            if not v:
+                continue
             _GEO_EXTRA[kind][(name, ctx or "")] = v
             any2en = _ANY_CITY2EN if kind == "city" else _ANY_REGION2EN
             # fix440a r2b-16：在线标签不得覆盖静态反向映射——译文已在
             # 反向映射中（静态收录）或属静态歧义名（如奥克兰，_any2en
-            # 刻意丢弃）时，写回会覆盖静态归属（且与线程顺序有关、跨
-            # 语言切换残留）；只在两者皆不沾时才写。
+            # 刻意丢弃）时，写回会覆盖静态归属；只在两者皆不沾时才写。
             if v not in any2en and v not in _geo_static_ambig(kind):
-                any2en[v] = any2en.get(name, name)
-
-    if todo:
-        with _DaemonThreadPoolExecutor(max_workers=4) as ex:
-            list(ex.map(_one, todo))
+                _en = any2en.get(name, name)
+                any2en[v] = _en
+                _GEO_DYNAMIC_ANY2EN[kind][v] = _en
 
 
 _GEO_INDEX = {"city": {}, "region": {}}
@@ -5233,6 +5249,12 @@ class IPWhoIs(Provider):
                 return {"ok": False, "err": _clean_str(d.get("message")) or "query failed"}
             # fix440b F1：connection 只认 dict（真值非 dict 不得进 .get()）。
             conn = _as_dict(d.get("connection"))
+            # v4150 Top3-3：security 子对象缺失/改名时安全旗标全 None
+            # 静默弃权、完整度仍计满——与 Shodan/SANS 同口径 fail-closed；
+            # connection 内嵌旗标（旧形态）仍可作证据保留。
+            if not isinstance(d.get("security"), dict) and not any(
+                    k in conn for k in ("proxy", "hosting", "vpn", "tor")):
+                return {"ok": False, "err": "missing security field"}
             sec = d.get("security") if isinstance(d.get("security"), dict) else {}
 
             def _b(k):
@@ -5312,9 +5334,11 @@ class IPInfo(Provider):
                 return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
-                "org": org,
+                # v4150 N-28：org/country 走 _clean_str（控制字符/BiDi
+                # 不得进画像与 --json；_asn 已在清洗前解析，不受影响）。
+                "org": _clean_str(org),
                 "asn": _asn,
-                "country": d.get("country", "") if isinstance(d.get("country"), str) else "",
+                "country": _clean_str(d.get("country")),
                 # fix441 C4-01：region/city 走 _clean_str（F4 同机制残留）。
                 "region": _clean_str(d.get("region")),
                 "city": _clean_str(d.get("city")),
@@ -5345,6 +5369,10 @@ class SANSISC(Provider):
             # fix440b F8a/r2b-3：count 严格转非负整数——"abc" 不得抛错丢整
             # 源（落 None 保其余字段），bool/小数/负数不得当计数。
             count = _safe_nonneg_int(ipinfo.get("count"))
+            # v4150 Top3-2：ip 对象在但 count 缺失/改名时 attack_count
+            # 静默 None 计成功——无计数证据即整源失败（{} 已由上方守卫）。
+            if count is None:
+                return {"ok": False, "err": "missing count field"}
             return {
                 "ok": True,
                 "attack_count": count,
@@ -5398,7 +5426,7 @@ class GreyNoise(Provider):
                 "ok": True,
                 "noise": d.get("noise"),
                 "riot": d.get("riot"),
-                "classification": d.get("classification", ""),
+                "classification": _clean_str(d.get("classification")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -5450,6 +5478,14 @@ class ProxyCheck(Provider):
                         "err": root.get("message") or "empty ip object"}
             # G62-10：detections 缺失/为空时弃权，不丢 network/location
             # 的有效独立字段（旧解析器保留这种部分结果）。
+            # v4150 Top1：detections 改名（分片出现未知顶层键）时检出
+            # 全 None 静默降级、核心源照计——schema 漂移 fail-closed。
+            # 合法缺失（G62-10：无未知键）仍弃权保留 network/location。
+            if not isinstance(d.get("detections"), dict) or not d.get("detections"):
+                _known = {"detections", "network", "location",
+                          "detection_history", "attack_history"}
+                if set(d) - _known:
+                    return {"ok": False, "err": "unexpected detections schema"}
             det = d.get("detections") \
                 if isinstance(d.get("detections"), dict) else {}
             net = d.get("network") if isinstance(d.get("network"), dict) else {}
@@ -5656,8 +5692,15 @@ class ShodanInternetDB(Provider):
             return {"ok": False, "err": raw}
         try:
             d = json.loads(raw)
+            if not isinstance(d, dict):
+                return {"ok": False, "err": "unexpected response"}
             if "error" in d:
                 return {"ok": False, "err": str(d["error"])[:80]}
+            # v4150 N-6：{}/detail 体/字段改名时五字段全 None 仍标 ok
+            # ——零有效字段即失败；部分字段（r3-3 未知口径）保留。
+            if not any(isinstance(d.get(k), list) for k in
+                       ("ports", "vulns", "tags", "hostnames", "cpes")):
+                return {"ok": False, "err": "unexpected response"}
             return {
                 "ok": True,
                 # fix440b r3-3：缺失字段是“未知”，不是“已查明为空”——未返回
@@ -6057,6 +6100,9 @@ class IPLocate(Provider):
                 return {"ok": False, "err": "unexpected response"}
             # fix440b F1：嵌套对象只认 dict。
             asn = _as_dict(d.get("asn"))
+            # v4150 Top3-3：privacy 子对象缺失/改名 fail-closed（同 ipwhois）。
+            if not isinstance(d.get("privacy"), dict):
+                return {"ok": False, "err": "missing privacy field"}
             pv = _as_dict(d.get("privacy"))
             ho = _as_dict(d.get("hosting"))
             _proxy = _strict_bool(pv.get("is_proxy"))
@@ -6114,6 +6160,9 @@ class IPQuery(Provider):
             # fix440b F1：嵌套对象只认 dict。
             loc = _as_dict(d.get("location"))
             isp = _as_dict(d.get("isp"))
+            # v4150 Top3-3：risk 子对象缺失/改名 fail-closed（同 ipwhois）。
+            if not isinstance(d.get("risk"), dict):
+                return {"ok": False, "err": "missing risk field"}
             risk = _as_dict(d.get("risk"))
             _proxy = _strict_bool(risk.get("is_proxy"))
             _vpn = _strict_bool(risk.get("is_vpn"))
@@ -6158,18 +6207,26 @@ class IpapiCo(Provider):
             return {"ok": False, "err": raw}
         try:
             d = json.loads(raw)
-            if d.get("error") or not d.get("country_name"):
-                return {"ok": False, "err": str(d.get("reason", "error"))[:60]}
+            # v4150 N-6：country_name 只认去空白后非空字符串——空白串/
+            # list 软错误体不得标 ok 且原样透传脏类型进 --json。
+            if not isinstance(d, dict) or d.get("error") \
+                    or not _valid_country(d.get("country_name")):
+                _reason = d.get("reason", "error") if isinstance(d, dict) else "error"
+                return {"ok": False, "err": str(_reason)[:60]}
             return {
                 "ok": True,
-                "country": d.get("country_name", ""), "country_code": d.get("country_code", ""),
-                "region": d.get("region", ""), "city": d.get("city", ""),
+                "country": _clean_str(d.get("country_name")),
+                "country_code": _clean_str(d.get("country_code")),
+                "region": _clean_str(d.get("region")),
+                "city": _clean_str(d.get("city")),
                 # H-10: 经纬度须经有限性/范围校验；限流提示串（如 "Sign up to access"）
                 # 未转 float 会原样流入画像并拼进 Nominatim URL。
                 "latitude": _clean_coord(d.get("latitude"), -90, 90),
                 "longitude": _clean_coord(d.get("longitude"), -180, 180),
-                "timezone": d.get("timezone", ""),
-                "asn": _parse_asn(d.get("asn")), "org": d.get("org", ""), "isp": d.get("org", ""),
+                "timezone": _clean_str(d.get("timezone")),
+                "asn": _parse_asn(d.get("asn")),
+                "org": _clean_str(d.get("org")),
+                "isp": _clean_str(d.get("org")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -6276,7 +6333,10 @@ class OTX(Provider):
             _country = _clean_str(d.get("country_name"))
             _city = _clean_str(d.get("city"))
             _asn = _parse_asn(d.get("asn"))
-            if "reputation" not in d and _rep is None and _pul is None and not cloud \
+            # v4150 Top3：reputation=null＋pulse_info 畸形时键在位豁免
+            # 令全空结果标 ok——值级门不再看键在位，全空即失败
+            # （有任一可用值时非法 reputation 落 None 保源口径不变）。
+            if _rep is None and _pul is None and not cloud \
                     and not _country and not _city and _asn is None:
                 return {"ok": False, "err": "unexpected response"}
             return {
@@ -6496,8 +6556,9 @@ class RDAP(Provider):
                     break
         return {
             "ok": True,
-            "netname": (d.get("name") if isinstance(d.get("name"), str) else ""), "org": org,
-            "country": (d.get("country") if isinstance(d.get("country"), str) else ""), "cidr": cidr,
+            # v4150 N-28：netname/org/country 走 _clean_str。
+            "netname": _clean_str(d.get("name")), "org": _clean_str(org),
+            "country": _clean_str(d.get("country")), "cidr": cidr,
             "ts": now_iso(),
         }
 
@@ -6645,10 +6706,13 @@ class HackerTarget(Provider):
                 return {"ok": False, "err": "empty geo"}
             return {
                 "ok": True,
-                "country": _country, "region": _region,
-                "city": _city,
+                # v4150 N-28：文本字段走 _clean_str（prefix 经 CIDR
+                # 形态来自 aslookup、仍清洗纵深）。
+                "country": _clean_str(_country), "region": _clean_str(_region),
+                "city": _clean_str(_city),
                 "latitude": _lat, "longitude": _lon,
-                "asn": _asn, "prefix": prefix, "netname": netname,
+                "asn": _asn, "prefix": _clean_str(prefix),
+                "netname": _clean_str(netname),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -6749,9 +6813,12 @@ def _build_unified_profile(s, ip=None):
         def _cc_stripped(d, k="country_code"):
             _v = d.get(k)
             return _clean_str(_v)
+        # v4150 N-9：回退链补 ipapiis（ai）——仅码形态时在线码不得
+        # 整体丢失后被离线码顶替。
         country_code = (_cc_stripped(wi) or _cc_stripped(wa) or _cc_stripped(gj)
                         or _cc_stripped(il) or _cc_stripped(iq) or _cc_stripped(co)
-                        or _cc_stripped(ti) or _cc_stripped(ci)
+                        or _cc_stripped(ti) or _cc_stripped(ai)
+                        or _cc_stripped(ci)
                         or _cc_stripped(rd, "country") or "")
     # CONF-7.1: region/city/经纬度/时区只取与已选国家一致的来源；
     # 来源国家无法确定（既无 country 名又无 country_code）时宁可留空，
@@ -6828,7 +6895,11 @@ def _build_unified_profile(s, ip=None):
             if _snap is not None:
                 if not country:
                     _occ = _snap.country(str(ip))
-                    if _occ:
+                    # v4150 N-9：在线已给码、离线码与之矛盾时不得把离线
+                    # 码填进 country 拼出名码矛盾画像（country='US' +
+                    # country_code='DE'）；在线码为准，country 留空。
+                    if _occ and (not country_code
+                                 or country_code.upper() == _occ):
                         # 离线只给 ISO 码；画像 country 字段接受代码形态
                         # （_loc_country_name 与 _cc 派生均认 2 字母码）。
                         country = _occ
@@ -9845,7 +9916,8 @@ def get_egress_ip(budget=None):
         _to = min(6, _rem)
         # B-9-1: 按 docstring, 每源各取 min(6, 剩余) 的绝对截止；打开与读
         # 阶段皆受每源截止约束, 不得用总 deadline 令首源吃光整预算。
-        _src_dl = time.monotonic() + _to
+        # v4150 E3：二次取时不得越过总截止。
+        _src_dl = min(_dl, time.monotonic() + _to)
         try:
             _ua = {"User-Agent": "A-Check/" + VERSION + " (+https://github.com/alariclin/A-Check)"} if "ipinfo.io" in url else {"User-Agent": UA_BROWSER}
             req = urllib.request.Request(url, headers=_ua)
@@ -10248,9 +10320,15 @@ def get_egress_ip6(budget=None):
                                          headers={"User-Agent": UA_BROWSER})
             # F19：首选路径亦走绝对截止打开（urlopen 超时不覆 DNS 解析），
             # 读阶段用剩余预算；超时/失败均进 _https_get_pinned6 备用路径。
-            _r6 = _open_bounded(
-                lambda _req=req, _dl=_dl6: _get_opener_follow().open(
-                    _req, timeout=max(0.1, _dl - time.monotonic())), _dl6)
+            def _open6(_req=req, _dl=_dl6):
+                # v4150 E4：短预算 socket timeout 不得被 max(0.1,...)
+                # 放大；剩余耗尽即失败进备用路。
+                _rem6 = _dl - time.monotonic()
+                if _rem6 <= 0:
+                    raise TimeoutError("egress6 open deadline exceeded")
+                return _get_opener_follow().open(_req, timeout=_rem6)
+
+            _r6 = _open_bounded(_open6, _dl6)
             if _r6 is None:
                 raise TimeoutError("egress6 open deadline exceeded")
             with _r6 as r:
@@ -10315,9 +10393,12 @@ def _is_public_unicast(ip):
         # fix446 加固：过渡/翻译前缀显式拒收，不依赖各版本标准库
         # is_global 口径（3.8 与新版对这些段判定不一）——本地 NAT64
         # 64:ff9b:1::/48、6to4 2002::/16、Teredo 2001::/32、IPv4
-        # 翻译 ::ffff:0:0/96 内嵌地址均非可直连全球单播，fail-closed。
+        # 翻译 ::ffff:0:0:0/96 内嵌地址均非可直连全球单播，fail-closed。
+        # v4150 B3/D1：3fff::/20 文档段显式拒（is_global 误放行）；
+        # IPv4 翻译前缀为 ::ffff:0:0:0/96（旧 ::ffff:0:0/96 是 mapped
+        # 段、已被 ipv4_mapped 分支先行处理，显式条目为死规则）。
         for _net in ("64:ff9b:1::/48", "2002::/16", "2001::/32",
-                     "::ffff:0:0/96"):
+                     "::ffff:0:0:0/96", "3fff::/20"):
             if ip in ipaddress.ip_network(_net):
                 return False
         return ip.is_global and not ip.is_reserved
@@ -10626,12 +10707,13 @@ def _lower_headers(h):
     if not h:
         return {}
     try:
-        _out = {}
+        # v4150 B4：parts 列表 join，避免重复头逐个拼接 O(N^2) 复制。
+        _parts = {}
         for k, v in h.items():
             _k = str(k).lower()
             _v = v if isinstance(v, str) else str(v)
-            _out[_k] = _out[_k] + ", " + _v if _k in _out else _v
-        return _out
+            _parts.setdefault(_k, []).append(_v)
+        return {_k: ", ".join(_vs) for _k, _vs in _parts.items()}
     except Exception:
         return {}
 
@@ -11981,7 +12063,7 @@ def test_youtube(local_ip=None):
 
 
 def test_primevideo(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://www.primevideo.com/")
+    code, body, final_url, _complete, hdrs = _active_get("https://www.primevideo.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12000,6 +12082,17 @@ def test_primevideo(local_ip=None):
         if ("not available in your region" in _vis
                 or "not available in your country" in _vis):
             return T("blocked"), "", None
+        # v4150 探针补验：阳性判定须确认最终页归属（Prime Video 可
+        # 落 primevideo.com 或 Amazon 区域站，防误杀白名单含区域域；
+        # 锁区 blocked 判定在上方已先行，不受归属门影响）。
+        if not _final_url_host_ok(
+                final_url, "primevideo.com", "amazon.com", "amazon.co.uk",
+                "amazon.de", "amazon.co.jp", "amazon.ca", "amazon.com.au",
+                "amazon.in", "amazon.fr", "amazon.it", "amazon.es",
+                "amazon.com.br", "amazon.com.mx", "amazon.nl", "amazon.se",
+                "amazon.pl", "amazon.sg", "amazon.ae", "amazon.sa",
+                "amazon.eg", "amazon.tr", "amazon.co.za"):
+            return T("unknown"), "", None
         _terr = _scoped_json_field(body, ("currentTerritory", "territory"),
                                  ("main",))
         region = f"[{_terr}]" if _terr else ""
@@ -12011,7 +12104,7 @@ def test_primevideo(local_ip=None):
 
 
 def test_reddit(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://www.reddit.com/")
+    code, body, final_url, _complete, hdrs = _active_get("https://www.reddit.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12021,6 +12114,9 @@ def test_reddit(local_ip=None):
     if code == 200 and not _complete and not _reddit_blocked(body):
         return T("unknown"), "", None
     if code == 200 and not _reddit_blocked(body):
+        if not _final_url_host_ok(final_url, "reddit.com",
+                                  "redditmedia.com"):
+            return T("unknown"), "", None
         return T("unlocked"), "", get_unlock_type("www.reddit.com", local_ip)
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -12197,7 +12293,7 @@ def test_claude(local_ip=None):
 
 
 def test_grok(local_ip=None):
-    code, body, _, complete, hdrs = _active_get("https://grok.com/")
+    code, body, final_url, complete, hdrs = _active_get("https://grok.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12211,6 +12307,8 @@ def test_grok(local_ip=None):
     if code == 200 and not complete and not _error_title_or_h1(body, r"access\s+denied"):
         return T("unknown"), "", None
     if code == 200 and not _error_title_or_h1(body, r"access\s+denied"):
+        if not _final_url_host_ok(final_url, "grok.com", "x.ai"):
+            return T("unknown"), "", None
         return T("unlocked"), "", get_unlock_type("grok.com", local_ip)
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -12302,7 +12400,7 @@ def test_x(local_ip=None):
 
 
 def test_line(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://www.line.me/")
+    code, body, final_url, _complete, hdrs = _active_get("https://www.line.me/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12313,6 +12411,8 @@ def test_line(local_ip=None):
     if code == 200 and not _complete:
         return T("unknown"), "", None
     if code == 200:
+        if not _final_url_host_ok(final_url, "line.me", "linecorp.com"):
+            return T("unknown"), "", None
         return T("reachable"), "", None
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -12363,7 +12463,7 @@ def test_github(local_ip=None):
 
 
 def test_deepseek(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://www.deepseek.com/")
+    code, body, final_url, _complete, hdrs = _active_get("https://www.deepseek.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12374,6 +12474,8 @@ def test_deepseek(local_ip=None):
     if code == 200 and not _complete:
         return T("unknown"), "", None
     if code == 200:
+        if not _final_url_host_ok(final_url, "deepseek.com"):
+            return T("unknown"), "", None
         return T("reachable"), "", None
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -12382,7 +12484,7 @@ def test_deepseek(local_ip=None):
 
 
 def test_appletv(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://tv.apple.com/")
+    code, body, final_url, _complete, hdrs = _active_get("https://tv.apple.com/")
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12399,6 +12501,8 @@ def test_appletv(local_ip=None):
         if ("not available in your region" in _vis
                 or "not available in your country" in _vis):
             return T("blocked"), "", None
+        if not _final_url_host_ok(final_url, "apple.com"):
+            return T("unknown"), "", None
         return T("reachable"), "", None
     _ft = _http_fallthrough(code)
     if _ft is not None:
@@ -13241,10 +13345,15 @@ def test_dns_servers(timeout=3):
             fr = struct.pack(">H", len(pkt)) + pkt
             ctx = ssl.create_default_context()
             t0 = time.monotonic()
-            sk = socket.create_connection((ip, 853), timeout=timeout)
+            # v4150 N-19：建连/握手/发送/读体共享单一截止，各阶段
+            # 只分剩余预算（旧版每阶段重置完整 timeout、最坏 4 倍）。
+            dl = t0 + timeout
+            sk = socket.create_connection(
+                (ip, 853), timeout=max(0.0, dl - time.monotonic()))
+            sk.settimeout(max(0.0, dl - time.monotonic()))
             ss = ctx.wrap_socket(sk, server_hostname=sni)
+            ss.settimeout(max(0.0, dl - time.monotonic()))
             ss.sendall(fr)
-            dl = time.monotonic() + timeout
             len_bytes = _recv_exact(ss, 2, dl)
             if len_bytes is None:
                 return {"name": name, "ip": ip, "proto": "DoT853", "ok": False, "rtt_ms": None}
@@ -13395,10 +13504,14 @@ def test_dns_servers6(timeout=3):
             fr = struct.pack(">H", len(pkt)) + pkt
             ctx = ssl.create_default_context()
             t0 = time.monotonic()
-            sk = socket.create_connection((ip, 853), timeout=timeout)
+            # v4150 N-19：共享单一截止（同 _tt）。
+            dl = t0 + timeout
+            sk = socket.create_connection(
+                (ip, 853), timeout=max(0.0, dl - time.monotonic()))
+            sk.settimeout(max(0.0, dl - time.monotonic()))
             ss = ctx.wrap_socket(sk, server_hostname=sni)
+            ss.settimeout(max(0.0, dl - time.monotonic()))
             ss.sendall(fr)
-            dl = time.monotonic() + timeout
             len_bytes = _recv_exact(ss, 2, dl)
             if len_bytes is None:
                 return {"name": name, "ip": ip, "proto": "DoT853", "ok": False, "rtt_ms": None}
@@ -13429,8 +13542,14 @@ def test_dns_servers6(timeout=3):
             tid, pkt = _bq()
             ctx = ssl.create_default_context()
             t0 = time.monotonic()
-            sk = socket.create_connection((ip, 443), timeout=max(timeout, 5))
+            # v4150 N-19：建连/握手/发送/读体共享单一截止
+            # max(timeout,5)，各阶段只分剩余（旧版最坏约 4 倍）。
+            _dl6 = t0 + max(timeout, 5)
+            sk = socket.create_connection(
+                (ip, 443), timeout=max(0.0, _dl6 - time.monotonic()))
+            sk.settimeout(max(0.0, _dl6 - time.monotonic()))
             ss = ctx.wrap_socket(sk, server_hostname=host)
+            ss.settimeout(max(0.0, _dl6 - time.monotonic()))
             req = (
                 f"POST {path} HTTP/1.1\r\nHost: {host}\r\n"
                 "Accept: application/dns-message\r\n"
@@ -13438,7 +13557,7 @@ def test_dns_servers6(timeout=3):
                 f"Content-Length: {len(pkt)}\r\nConnection: close\r\n\r\n"
             ).encode() + pkt
             ss.sendall(req)
-            dl = time.monotonic() + max(timeout, 5)
+            dl = _dl6
             # 增量解析：头完整后按定界（chunked / Content-Length / 关闭定界）取体，
             # 完整即停，不等 EOF（慢关/不关不再膨胀 RTT 或误判失败）；长度不足或
             # 分块未结束拒成功；每次 recv 前按剩余时间设超时，成功前复核 dl。
@@ -13581,9 +13700,11 @@ def print_dns6_test(results):
         all_ok.extend(ok_list)
         print(f"\n  {_c(C.bold, titles[key])} ({len(ok_list)}/{len(lst)})")
         for r in ok_list:
-            print(f"    {_c(C.green, '✓')} {r['name']:12} {r['ip']:40} {r['rtt_ms']:6.1f}ms")
+            # v4150 N-23.1：名称列宽 18（Cloudflare-DoH 14 字符不撑歪，
+            # 与 v4 表同宽）。
+            print(f"    {_c(C.green, '✓')} {r['name']:18} {r['ip']:40} {r['rtt_ms']:6.1f}ms")
         for r in fail_list:
-            print(f"    {_c(C.red, '✗')} {r['name']:12} {r['ip']:40}")
+            print(f"    {_c(C.red, '✗')} {r['name']:18} {r['ip']:40}")
     if all_ok:
         best = min(all_ok, key=lambda x: x["rtt_ms"])
         fast_lbl = _L("★ 最快: ", "★ Fastest: ", "★ 最速: ", "★ Самый быстрый: ", "★ سریع‌ترین: ")
@@ -14171,8 +14292,18 @@ def _overlay_backing_ft(opts, mounts):
         seen.add(upper)
         best_ft = best_opts = None
         best_len = -1
-        for mp, ft, o in mounts:
+        for _midx, (mp, ft, o) in enumerate(mounts):
             if upper == mp or upper.startswith(mp + "/" if mp != "/" else "/"):
+                # v4150 N-18：与 _get_real_disk_tempdir B-12-1 同口径——
+                # 后挂的非根祖先遮盖先挂子挂载，被遮盖者跳过（根豁免）。
+                _shadowed = False
+                for _mp2, _ft2, _o2 in mounts[_midx + 1:]:
+                    if _mp2 != "/" and _mp2 != mp and mp.startswith(
+                            _mp2 + "/"):
+                        _shadowed = True
+                        break
+                if _shadowed:
+                    continue
                 if len(mp) >= best_len:
                     best_len, best_ft, best_opts = len(mp), ft, o
         if best_ft is None:
@@ -14760,6 +14891,18 @@ def _run_active6(json_mode, egress6):
                      "dnsbl_ipv6": _dnsbl6}
     if json_mode:
         out["profile"] = _localize_profile_copy(out.get("profile") or {})
+        # v4150 N-14：嵌套 active.ipv6_report.profile 同样本地化
+        # （与 run_active F4-1 同口径，逐层浅拷贝不原地改 res6）。
+        _act = out.get("active")
+        if isinstance(_act, dict):
+            _act_json = dict(_act)
+            _v6rep = _act.get("ipv6_report")
+            if isinstance(_v6rep, dict):
+                _v6rep_json = dict(_v6rep)
+                _v6rep_json["profile"] = _localize_profile_copy(
+                    _v6rep.get("profile") or {})
+                _act_json["ipv6_report"] = _v6rep_json
+            out["active"] = _act_json
         # H-10: 输出边界清洗非有限 float，保证 --json 为标准 JSON。
         print(json.dumps(_json_safe(out), indent=2, default=str, ensure_ascii=False))
     return out
@@ -15452,6 +15595,9 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
     错误，调用方可换端点重试；代理接入/认证/协议失败才返 _SocksStageError，
     调用方立即返回。兜底：未走结构化异常的 "CONNECT failed: ..." 文案
     同样按目标失败处理。"""
+    # v4150 N-19：SOCKS5/TLS/发送/读体共享单一截止（旧版握手后
+    # 恢复完整 timeout、读体再起新截止，最坏约 3 倍/端点）。
+    _dl_all = time.monotonic() + timeout
     try:
         s, _ = socks5_connect(ph, pp, host, 443,
                               username=username, password=password,
@@ -15463,16 +15609,21 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
             return None, str(e)
         return None, _SocksStageError(str(e))
     try:
-        # M-08(b)：握手残留超时可近乎为零，TLS 握手前先恢复完整 timeout。
-        s.settimeout(timeout)
+        # M-08(b) 语义保留：TLS 阶段拿到共享截止的剩余预算（握手
+        # 残留近零超时被剩余值覆盖），而非重置完整 timeout。
+        _rem_all = _dl_all - time.monotonic()
+        if _rem_all <= 0:
+            return None, "timeout: shared deadline exceeded"
+        s.settimeout(_rem_all)
         ctx = ssl.create_default_context()
         tls = ctx.wrap_socket(s, server_hostname=host)
         try:
+            tls.settimeout(max(0.0, _dl_all - time.monotonic()))
             tls.sendall(b"GET / HTTP/1.1\r\nHost: " + host.encode() + b"\r\n"
                         b"Connection: close\r\n\r\n")
             raw = b""
             eof = False
-            _deadline = time.monotonic() + timeout
+            _deadline = _dl_all
             while True:
                 remain = _deadline - time.monotonic()
                 if remain <= 0:
@@ -15488,8 +15639,10 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
                 raw += c
                 if len(raw) > 65536:
                     break
-            head, sep, body_b = raw.partition(b"\r\n\r\n")
-            if not sep:
+            # v4150 N-19：跳过 1xx 临时头（103 Early Hints 等），
+            # 与 _th6/_https_get_pinned6 同口径取最终头。
+            head, body_b = _split_final_head(raw)
+            if head is None:
                 return None, "invalid response: no header terminator"
             if not _http_status_ok(head):
                 return None, "invalid response: unexpected status"
@@ -16208,6 +16361,17 @@ def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
     out = {"proxy": "%s:%s" % (proxy_host, proxy_port),
            "socks5": None, "egress": None, "egress_ip": None,
            "egress_reputation": None, "dns_leak": None, "tcp_ping": None}
+    # v4150 N-21.1：单边账密（用户名有、密码空等）在入口拦截并给
+    # 一次友好提示——旧版深入 socks5_probe/proxy_egress_ip 各抛一
+    # 次英文内部错误刷屏两次。用户名不 strip（B-18-2 设计不变）。
+    if bool(username) != bool(password):
+        out["socks5"] = {"ok": False, "error": T("proxy_auth_one_sided")}
+        if json_mode:
+            print(json.dumps(_json_safe(out), indent=2, default=str,
+                             ensure_ascii=False))
+        else:
+            print(f"  {_c(C.red, T('proxy_auth_one_sided'))}")
+        return out
     # R3-M-07：入口即定测速门禁（JSON/非交互默认关、--with-speed 开、
     # 交互终端问一次），吞吐段与 F41 共用此判定，不再只看 _NO_SPEED。
     _spd_ok = _speed_allowed(json_mode)
@@ -16399,22 +16563,27 @@ def _parse_node_line(line):
     if "://" in rest:
         return None  # 非 socks5 方案（如 socks5h://）一律拒，防账密落入 host/标签
     try:
+        # v4150 N-15：端口段须 ASCII 纯数字（与 _parse_host_port_strict
+        # /_node_line_reason 同口径）——拒 int() 的 1_080/+80/空白/
+        # 非 ASCII 数字宽松写法。
         if rest.startswith("["):
             hend = rest.index("]")
             if hend + 1 >= len(rest) or rest[hend + 1] != ":":
                 return None
             host = rest[1:hend]
-            port = int(rest[hend + 2:])
+            _p = rest[hend + 2:]
         else:
             host, _p = rest.rsplit(":", 1)
-            port = int(_p)
             if ":" in host:
                 return None  # 裸 IPv6 须用 [v6]:port，rsplit 误切拒绝
+        if not _p.isascii() or not _p.isdigit():
+            return None
+        port = int(_p)
     except Exception:
         return None
     if not host or not (0 < port < 65536):
         return None
-    if "@" in host:
+    if "@" in host or "/" in host:
         return None  # 非 socks5 解析后 host 仍含 @：裸 userinfo 账密不得落入 host/标签
     if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
            for ch in host):
@@ -17526,10 +17695,15 @@ def print_menu():
 
 
 def _parse_version(v):
-    """解析 x.y.z 式版本号为可比元组；无法解析返回 None。"""
+    """解析 x.y.z 式版本号为可比元组；无法解析返回 None。
+    v4150 N-16：段数/段长设上限——4000 位版本号不得通过后全长
+    打印刷屏（上游异常 tag 按 response 归类）。"""
+    _pieces = str(v).strip().split(".")
+    if len(_pieces) > 4:
+        return None
     parts = []
-    for piece in str(v).strip().split("."):
-        if not piece.isascii() or not piece.isdigit():
+    for piece in _pieces:
+        if not piece.isascii() or not piece.isdigit() or len(piece) > 10:
             return None
         try:
             parts.append(int(piece))
@@ -17542,6 +17716,7 @@ def check_update():
     """菜单 6: 对比 GitHub 最新 Release 与本地版本。"""
     cause = None
     tag = ""
+    _upd_t0 = time.monotonic()  # v4150 N-16：打开+读体共享 8s 截止
     try:
         req = urllib.request.Request(
             "https://api.github.com/repos/alariclin/A-Check/releases/latest",
@@ -17565,7 +17740,9 @@ def check_update():
         else:
             with r:
                 try:
-                    _d = json.loads(_read_limited(r, timeout=8).decode(
+                    _d = json.loads(_read_limited(
+                        r, timeout=max(
+                            0.0, 8 - (time.monotonic() - _upd_t0))).decode(
                         "utf-8"))
                     # r5b-11：顶层非 dict（如 "[]"）时 .get 会抛
                     # AttributeError、被误归为 unknown；显式校验并抛
@@ -17601,6 +17778,16 @@ def check_update():
         # 响应体不可解析/超限：属响应侧问题，非请求异常。
         tag = ""
         cause = "response"
+    except http.client.HTTPException:
+        # v4150 N-16：IncompleteRead 等读体协议异常属响应侧，
+        # 不得误归 unknown。
+        tag = ""
+        cause = "response"
+    except OSError:
+        # v4150 N-16：读体阶段连接异常属 connection（URLError/
+        # 超时已在上方先判）。
+        tag = ""
+        cause = "connection"
     except Exception:
         tag = ""
         cause = "unknown"
@@ -18332,9 +18519,14 @@ def _shortcut_save_state(paths, state):
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False, indent=2)
             f.write("\n")
+            # v4150 N-29：replace 前 fsync 文件、后 fsync 目录——
+            # 保存瞬间断电不得留下 0 字节状态文件锁死管理入口。
+            f.flush()
+            os.fsync(f.fileno())
         if paths.get("scope") == "system":
             os.chmod(tmp, 0o644)
         os.replace(tmp, paths["state_path"])
+        _fsync_dir(paths["data_dir"])
     except Exception:
         try:
             os.unlink(tmp)
@@ -18994,7 +19186,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                              "名字 %s 已在本次安裝清單中。" % new))
                     continue
                 fl = shortcut_check_name(new, paths["bin_dir"],
-                                         own_entry_paths=own_paths,
+                                         own_entry_paths=own_paths + fork_paths,
                                          path_dirs=path_dirs,
                                          system_dirs=system_dirs)
                 if _shortcut_blocked(fl):
@@ -19916,8 +20108,21 @@ def _shortcut_change_impl(old_name, new_name=None, scope="user",
                                                paths["bin_dir"])
                  and _shortcut_entry_intact(e.get("path", ""), e,
                                             state["instance_id"])]
+    # v4150 N-29：rename 重检同 install 口径——分叉入口（本实例旧
+    # 解释器版）视作自有，不得误判 target_foreign 阻断改名。
+    _fork_paths = []
+    for _ent in entries.values():
+        if not isinstance(_ent, dict):
+            continue
+        _p = _ent.get("path", "")
+        if _p and _shortcut_path_in_bin_dir(_p, paths["bin_dir"]) \
+                and _p not in own_paths \
+                and _shortcut_launcher_fork(
+                    _p, state["instance_id"], paths["managed_script"],
+                    state.get("interpreter") or ""):
+            _fork_paths.append(_p)
     findings = shortcut_check_name(new_name, paths["bin_dir"],
-                                   own_entry_paths=own_paths,
+                                   own_entry_paths=own_paths + _fork_paths,
                                    path_dirs=path_dirs,
                                    system_dirs=system_dirs)
     if _shortcut_blocked(findings):
@@ -20330,6 +20535,32 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
                "狀態檔案已損壞：%s（拒絕刪除任何內容）" % paths["state_path"]))
         return result
     if state is None:
+        # v4150 C7：从未安装时 remove 不得留置管理目录与锁文件——
+        # 持锁期间安全清理（同 inode 才 unlink 锁、目录空才 rmdir；
+        # 并发建锁的 ENOENT 竞态由 _ShortcutStateLock 重试兜底）。
+        _lock_path = paths["state_path"] + ".lock"
+        try:
+            _lock_st = os.lstat(_lock_path)
+        except OSError:
+            _lock_st = None
+        if _lock_st is not None:
+            try:
+                if stat.S_ISLNK(_lock_st.st_mode) or (
+                        _held_lock_fd is not None
+                        and os.fstat(_held_lock_fd).st_ino
+                        == _lock_st.st_ino):
+                    os.unlink(_lock_path)
+            except OSError:
+                pass
+        # 数据目录及其空父目录逐级 rmdir（非空自动失败保留——
+        # 用户文件/副本所在目录不受影响）。
+        _d = paths["data_dir"]
+        for _ in range(3):
+            try:
+                os.rmdir(_d)
+            except OSError:
+                break
+            _d = os.path.dirname(_d)
         result["ok"] = True
         result["rc"] = 0
         result["errors"].append(_L("未安装任何入口（范围 %s）" % scope,
@@ -21546,7 +21777,7 @@ def parse_dbip_asn(raw_gz_bytes):
     """DB-IP Lite ASN CSV.gz -> (v4, v6)，元素 (start, end, asn:int)。"""
     text = _gunzip_limited(raw_gz_bytes).decode("utf-8", "replace")
     v4, v6 = [], []
-    for row in csv.reader(io.StringIO(text)):
+    for row in csv.reader(io.StringIO(text, newline="")):
         if len(row) < 3:
             continue
         a, b = row[0], row[1]
@@ -21716,6 +21947,13 @@ def _unpack_section(buf, off, v6, payload_fmt):
         payloads = bytes(payload_raw)
         if not payloads.isascii():
             raise ValueError("non-ascii country payload")
+        # v4150 N-7②：国家码逐项验 ISO 合法集（ZZ 为旧缓存哨兵、
+        # 查询层当未命中，保留放行）——控制字符码/非法码整表作废。
+        _ok_codes = {c.encode("ascii") for c in _GEO_CC_OK}
+        _ok_codes.add(b"ZZ")
+        for _i in range(n):
+            if payloads[_i * 2:_i * 2 + 2] not in _ok_codes:
+                raise ValueError("invalid country payload")
     else:
         payload_raw = buf[off:off + n * 4]
         off += n * 4
@@ -21765,11 +22003,18 @@ class GeoDB(object):
         if ver != _GEO_FORMAT_VERSION:
             raise ValueError("unsupported version %d" % ver)
         self.meta = json.loads(buf[14:14 + meta_len].decode())
+        # v4150 N-7①：meta 非 dict（本地篡改/损坏）整表作废重下，
+        # 不得加载成功后在画像/更新路径以 AttributeError 半失效。
+        if not isinstance(self.meta, dict):
+            raise ValueError("geo meta is not an object")
         off = 14 + meta_len
         self.v4c, off = _unpack_section(buf, off, False, "2s")
         self.v6c, off = _unpack_section(buf, off, True, "2s")
         self.v4a, off = _unpack_section(buf, off, False, "I")
         self.v6a, off = _unpack_section(buf, off, True, "I")
+        # v4150 N-7②：尾部脏数据整表作废（完整性宽松不得放行）。
+        if off != len(buf):
+            raise ValueError("geo file has trailing garbage")
 
     @staticmethod
     def _lookup(section, ip):
@@ -21932,6 +22177,15 @@ class _GeoRedirectHandler(_SafeRedirectHandler):
         super().__init__()
         self._deadline = deadline
         self._box = box
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # v4150 B1：super() 内含 DNS 公开性校验（可耗时越过截止），
+        # 校验后、打开下一跳前复查截止——过期不再发出后台连接。
+        _new_req = super().redirect_request(req, fp, code, msg, headers,
+                                            newurl)
+        if _new_req is not None and time.monotonic() >= self._deadline:
+            raise TimeoutError("geo fetch deadline exceeded at redirect")
+        return _new_req
 
     def http_error_302(self, req, fp, code, msg, headers):
         if time.monotonic() >= self._deadline:
@@ -22282,7 +22536,8 @@ def _geo_candidates():
     均不可写时用脚本同目录（若可写）否则用户隔离的 tempfile 目录。"""
     cands = []
     xdg = os.environ.get("XDG_CACHE_HOME")
-    if xdg:
+    # v4150 N-23.3：XDG 规范——相对路径应忽略（与 shortcut_paths 同口径）。
+    if xdg and os.path.isabs(xdg):
         cands.append(os.path.join(xdg, "acheck", "geo"))
     cands.append(os.path.join(os.path.expanduser("~"), ".cache", "acheck",
                               "geo"))
@@ -22363,10 +22618,11 @@ def _geo_validated_publish(path, entry):
 
 
 def _geo_validated_take(path, sig):
-    _entry = _GEO_VALIDATED.get(os.fspath(path))
+    # v4150 N-7③：pop 原子取用——get/del 两步在并发 publish clear()
+    # 落入窗口时抛 KeyError 并误标健康缓存失效。
+    _entry = _GEO_VALIDATED.pop(os.fspath(path), None)
     if _entry is None or _entry[0] != sig:
         return None
-    del _GEO_VALIDATED[os.fspath(path)]
     return _entry[1]
 
 
@@ -22412,6 +22668,21 @@ def data_dir():
     return _pick_writable_dir(cands)
 
 
+def _fsync_dir(dir_path):
+    """目录 fsync（rename 持久化，v4150 N-7④/N-29）：尽力而为，
+    平台/文件系统不支持时静默（Windows 无目录 fd 语义）。"""
+    try:
+        _fd = os.open(dir_path or ".", os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(_fd)
+    except OSError:
+        pass
+    finally:
+        os.close(_fd)
+
+
 def _atomic_write_gz(path, data_bytes):
     # G62-06：同进程并发写同一目标也不共用临时文件——临时名含 pid +
     # 线程 ident + 随机串；写失败时尽力清掉临时文件。
@@ -22420,7 +22691,12 @@ def _atomic_write_gz(path, data_bytes):
     try:
         with gzip.open(tmp, "wb", compresslevel=6) as f:
             f.write(data_bytes)
+            # v4150 N-7④：replace 前 fsync 文件、replace 后 fsync
+            # 目录——断电窗口不得留下截断/0 字节缓存冒充新库。
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
+        _fsync_dir(os.path.dirname(os.path.abspath(path)))
     except Exception:
         try:
             os.unlink(tmp)
@@ -23062,6 +23338,44 @@ def _main_impl():
         sys.exit(2)
     _FORCE_STACK = "4" if ns.ipv4_only else ("6" if ns.ipv6_only else None)
 
+    # v4150 N-21.3：元选项（--help/--explain/--shortcut）与功能旗
+    # 同现时被忽略者须告警（旧版静默丢弃）；告警走 stderr，stdout
+    # 的帮助/说明/JSON 不受污染。优先级 help > explain > shortcut。
+    _func_flags = []
+    if ns.active:
+        _func_flags.append("--active")
+    if ns.speed:
+        _func_flags.append("--speed")
+    if ns.proxy is not None:
+        _func_flags.append("--proxy")
+    if ns.batch is not None:
+        _func_flags.append("--batch")
+    if ns.ip:
+        _func_flags.append("IP")
+    _meta = None
+    _ignored = []
+    if ns.help:
+        _meta = "--help"
+        _ignored = (["--explain"] if ns.explain else []) \
+            + (["--shortcut"] if ns.shortcut is not None else []) \
+            + _func_flags
+    elif ns.explain:
+        _meta = "--explain"
+        _ignored = (["--shortcut"] if ns.shortcut is not None else []) \
+            + _func_flags
+    elif ns.shortcut is not None:
+        _meta = "--shortcut"
+        _ignored = _func_flags
+    if _meta and _ignored:
+        print(_L("警告：%s 优先，忽略：%s",
+                 "Warning: %s takes precedence, ignoring: %s",
+                 "警告：%s が優先され、次を無視します：%s",
+                 "Предупреждение: %s имеет приоритет, "
+                 "игнорируется: %s",
+                 "هشدار: %s اولویت دارد، نادیده گرفته شد: %s",
+                 zhtw="警告：%s 優先，忽略：%s")
+              % (_meta, ", ".join(_ignored)), file=sys.stderr)
+
     if ns.help:
         _print_cli_help()
         return
@@ -23141,9 +23455,14 @@ def _main_impl():
         #（socks5://user:pass@host:port 此前靠附带冒号检查才被拒）。
         _hp = _parse_host_port_strict(_pp)
         if _hp is None:
-            print(json.dumps({"error": "invalid --proxy format, want HOST:PORT"},
-                             ensure_ascii=False) if ns.json
-                  else T("invalid_proxy_format"))
+            if ns.json:
+                print(json.dumps(
+                    {"error": "invalid --proxy format, want HOST:PORT"},
+                    ensure_ascii=False))
+            else:
+                # v4150 N-21.2：非 JSON 报错走 stderr（与同函数其余
+                # 错误同口径），stdout 只留结果。
+                print(T("invalid_proxy_format"), file=sys.stderr)
             sys.exit(2)
         _ph, _pt = _hp
         if ns.ip and not ns.json:
@@ -23181,8 +23500,11 @@ def _main_impl():
                     _invalid.append({"line": _i,
                                      "reason": _node_line_reason(_spec)})
         if not _nodes:
-            print(json.dumps({"error": "no valid nodes"}, ensure_ascii=False)
-                  if ns.json else T("no_valid_nodes"))
+            if ns.json:
+                print(json.dumps({"error": "no valid nodes"},
+                                 ensure_ascii=False))
+            else:
+                print(T("no_valid_nodes"), file=sys.stderr)
             sys.exit(2)
         if ns.ip and not ns.json:
             print(_c(C.yellow, _ip_ignored_tpl % "--batch"))
@@ -23218,7 +23540,7 @@ def _main_impl():
         raw_ip = ns.ip.strip()
         ip, ver = parse_any_ip(raw_ip)
         if ip is None:
-            print(T(ver))
+            print(T(ver), file=sys.stderr)
             sys.exit(1)
         if ver == 6:
             res = run_passive6(ip)
