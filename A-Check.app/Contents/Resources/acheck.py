@@ -47,7 +47,6 @@ import math
 import os
 import platform
 import queue
-import random
 import secrets
 from string import Formatter
 import re
@@ -67,9 +66,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-import weakref
 import zlib
-from concurrent.futures import CancelledError, Executor, Future, ThreadPoolExecutor, as_completed, wait, TimeoutError as _CFTimeoutError
+from concurrent.futures import CancelledError, Executor, Future, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
 from decimal import Decimal
 import argparse
@@ -2134,7 +2132,7 @@ def _declared_body_length(resp):
     None（无 CL 关闭定界 / 实际 chunked 解帧定界 / 204、304、1xx 无正文，
     不做长度核对）或 False（CL 非法/重复冲突、TE 含 chunked 字样但
     读取器未实际解帧、头解析丢头类缺陷，调用方须判失败）。
-    合法性口径与 _content_length_valid / _http_content_length 一致：
+    合法性口径与 _http_content_length 一致：
     纯 ASCII 数字串；重复出现（含单行逗号并列）各值须完全一致，等值
     重复折为一个（RFC 9110），冲突/非法不得按关闭定界或首值收体——
     截断正文会冒充完整体。实际解帧时 CL 按 RFC 9112 忽略，完整性由
@@ -2977,7 +2975,16 @@ def _get_system_nameservers():
 
 # Null MX 标记：域名明确声明不收邮件时置位（_dns_query_udp 的 MX 支），
 # 显示层据此给出“不收邮件”说明；mx_results 本身保持 bool/None，JSON 结构不变。
+# N-25.3/GPT-3：值存邮件阶段代次。入口递增代次并清空；上一轮异常
+# 退出后仍在跑的 MX 任务晚写旧代次，打印层只认本轮代次、不误报。
 _MX_NULL = {}
+_MX_GEN = [0]
+_mx_tls = threading.local()
+
+
+def _mx_gen():
+    """当前线程所属邮件阶段代次（_submit_mail 提交时绑定；直调取全局）。"""
+    return getattr(_mx_tls, "gen", _MX_GEN[0])
 
 
 def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames=False):
@@ -3225,7 +3232,7 @@ def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames
         return (None, []) if return_cnames else None
 
     if qtype == 15 and _null_mx and not results:
-        _MX_NULL[domain] = True
+        _MX_NULL[domain] = _mx_gen()
     elif qtype == 15:
         # 此成功路径中，真实 MX 或无 MX 结果均清除旧 Null MX 标记。
         # 查询失败（提前返回 None）不触碰标记（无新知识）。
@@ -10520,7 +10527,6 @@ _STRONG_CHALLENGE_MARKERS = ("just a moment", "cf-chl", "cf_chl",
                              "challenge-platform",
                              "enable javascript and cookies to continue")
 _WEAK_CHALLENGE_MARKERS = ("captcha", "turnstile")
-CHALLENGE_MARKERS = _STRONG_CHALLENGE_MARKERS + _WEAK_CHALLENGE_MARKERS
 
 
 def _lower_headers(h):
@@ -10793,90 +10799,6 @@ def _pinned_opener(family, follow_redirects=True):
 _STREAM_CAP = 512 * 1024
 _STREAM_CHUNK = 65536
 _STREAM_COMP_CAP = 2 * 1024 * 1024
-
-
-def _resp_complete(raw, headers, cap=_STREAM_CAP, total_len=None):
-    """响应体完整性（_active_get 成功/HTTPError 两路径共用）——H-01 新语义：
-    区分「真实截断」与「达到本地采样上限」两个独立信号：
-    CL 在场且合法时须读满 min(CL, cap)——声明 1000 只到 20 字节的干净
-    FIN 仍是不完整；CL 超过 cap 时读满 cap 即算完整（采样上限不是失败）。
-    CL 缺失时：走到本函数的读取已是干净 EOF 或已达 cap，两者都算完整；
-    真实截断（IncompleteRead/读超时）不经过本函数，调用方直接判 False。
-    CL 非法时不完整（保守，沿用旧行为）。
-    total_len：调用方已知的实际读取字节数（压缩分支传压缩传输字节数，
-    此时 raw 为解压后采样、长度单位不同，不得用 len(raw) 核对 CL）。"""
-    cl = None
-    if headers is not None:
-        # fix441 E-06：重复 Content-Length 值冲突时判不完整，与
-        # _content_length_valid 同口径（后者遇矛盾值即判非法）；只取首
-        # 值的旧口径会把截断正文判完整。等值重复折为一个，不劣于现状。
-        try:
-            if hasattr(headers, "get_all"):
-                _vals = list(headers.get_all("Content-Length") or [])
-                _nums = []
-                for _v in _vals:
-                    _v = str(_v).strip()
-                    if not (_v.isascii() and _v.isdigit()):
-                        return False
-                    try:
-                        _nums.append(int(_v))
-                    except (ValueError, OverflowError):
-                        return False
-                if len(set(_nums)) > 1:
-                    return False
-        except Exception:
-            pass
-        try:
-            v = headers.get("Content-Length")
-        except Exception:
-            v = None
-        if v is not None:
-            v = str(v).strip()
-            # B-10-1: 超长数字串 (Python 3.11+ int 转换上限 4300 位) 会使
-            # int() 抛 ValueError；按"CL 非法时不完整"口径守住, 不外逃。
-            if v.isascii() and v.isdigit():
-                try:
-                    cl = int(v)
-                except (ValueError, OverflowError):
-                    cl = False
-            else:
-                cl = False
-    if cl is False:
-        return False
-    if cl is not None:
-        _n = total_len if total_len is not None else len(raw)
-        return _n >= min(cl, cap)
-    return True
-
-
-def _content_length_valid(headers):
-    """Content-Length 头是否合法（fix440 r4-13；G-078）：无头为合法；
-    有头时须为纯 ASCII 数字串且可转为 int，否则非法；重复出现时各值
-    须一致（get_all() 检查，矛盾值不得判完整）。仅判合法性，不核对
-    长度——供读满采样上限的分支使用（上限不得绕过合法性检查）。"""
-    try:
-        if headers is None:
-            return True
-        if hasattr(headers, "get_all"):
-            _vals = headers.get_all("Content-Length")
-            _vals = list(_vals) if _vals is not None else []
-        else:
-            _v = headers.get("Content-Length")
-            _vals = [] if _v is None else [_v]
-    except Exception:
-        return True
-    if not _vals:
-        return True
-    _nums = []
-    for _v in _vals:
-        _v = str(_v).strip()
-        if not (_v.isascii() and _v.isdigit()):
-            return False
-        try:
-            _nums.append(int(_v))
-        except (ValueError, OverflowError):
-            return False
-    return len(set(_nums)) == 1
 
 
 def _decode_body(raw, headers):
@@ -12774,7 +12696,7 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                 # 封顶），3 次失败即退出，不再 tight loop 重连。
                 fails += 1
                 _rem2 = stop - time.monotonic()
-                if _rem2 > 0:
+                if _rem2 > 0 and fails < 3:
                     time.sleep(min(0.2 * (2 ** (fails - 1)), _rem2))
             else:
                 fails = 0
@@ -12783,7 +12705,8 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                 with lock:
                     registry.discard(_resp)
             fails += 1
-            time.sleep(0.2)
+            if fails < 3:
+                time.sleep(0.2)
 
 
 def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None):
@@ -14614,8 +14537,59 @@ def _run_streaming_table_impl(egress, json_mode=False):
 
 
 
+def _submit_mail(family, domains):
+    """邮件相提交（N-25）：outbound + 逐域 MX 并行，family 钉地址族
+    （v4 段 AF_INET、v6 段 AF_INET6，不再 AF_UNSPEC 混测冒充）。
+    返回 (executor, f_p25, f_mxs)；调用方回收后 shutdown。"""
+    ex = _DaemonThreadPoolExecutor(max_workers=4)
+    _gen = _MX_GEN[0]
+
+    def _mx_task(dom):
+        _mx_tls.gen = _gen  # GPT-3：晚写仍记本阶段代次
+        return check_mx_port25(dom, family=family)
+
+    try:
+        f_p25 = ex.submit(check_mail_port25, family=family)
+        f_mxs = [ex.submit(_mx_task, dom) for _, dom in domains]
+    except BaseException:
+        # GPT-2：部分提交后异常（含 Ctrl-C）须回收 executor 再重抛，
+        # 不吞中断、不漏已提交任务。
+        ex.shutdown(wait=False, cancel_futures=True)
+        raise
+    return ex, f_p25, f_mxs
+
+
+def _print_mail_results(p25, mx_results, domains, cloud_note=False):
+    """邮件相文本打印（v4/v6/v6-only 三处共用，文案与旧版逐字一致）。"""
+    if p25:
+        print(f"  {T('port25')}: {_c(C.green, T('normal'))}")
+    else:
+        print(f"  {T('port25')}: {_c(C.red, T('abnormal'))}")
+        if cloud_note:
+            print(
+                f"  {_c(C.dim, _L('※ AWS/GCP 等云厂商默认封锁 25 端口出站，属正常限制', '※ Cloud providers block outbound port 25 by default (a normal restriction)', '※ AWS/GCP などのクラウド事業者は、既定でアウトバウンドのポート 25 をブロックしています（正常な制限です）', '※ Облачные провайдеры (AWS/GCP и др.) по умолчанию блокируют исходящий порт 25 — это нормальное ограничение', '※ ارائه‌دهندگان ابری مانند AWS/GCP به‌طور پیش‌فرض پورت ۲۵ خروجی را مسدود می‌کنند؛ این یک محدودیت عادی است', zhtw='※ AWS/GCP 等雲廠商預設封鎖 25 端口出站，屬正常限制'))}"
+            )
+    mx_ok = sum(1 for r in mx_results if r is True)
+    if mx_ok == len(domains):
+        print(f"  {T('mx_port25')}: {_c(C.green, T('normal'))}")
+    elif all(r is None for r in mx_results):
+        # H-07：三次 MX 查询全失败是“无法核实”，不是“异常”。
+        print(f"  {T('mx_port25')}: {_c(C.yellow, T('unverifiable'))}")
+    elif mx_ok == 0 and not any(r is None for r in mx_results):
+        # G4：0/N 且无未知项才是“全部不通”；有域名因总截止返 None
+        #（未判定）时落入下方的黄色部分计数，不印红色“异常”。
+        print(f"  {T('mx_port25')}: {_c(C.red, T('abnormal'))}")
+    else:
+        print(f"  {T('mx_port25')}: {_c(C.yellow, f'{mx_ok}/{len(domains)}')}")
+    for _mx_name, _mx_dom in domains:
+        if _MX_NULL.get(_mx_dom) == _MX_GEN[0]:
+            print(f"    {_c(C.dim, _L('不收邮件（Null MX）', 'Does not accept mail (Null MX)', 'メールを受け付けません（Null MX）', 'Не принимает почту (Null MX)', 'نامه دریافت نمی‌کند (Null MX)', zhtw='不收郵件（Null MX）'))} {_c(C.dim, '(' + _mx_name + ')')}")
+
+
 def _run_active6(json_mode, egress6):
     """仅 IPv6 自检: v6 报告 + v6 DNS + v6 流媒体 + v6 测速 + 系统/磁盘/25 端口/DNSBL"""
+    _MX_GEN[0] += 1
+    _MX_NULL.clear()  # N-25.3：入口换代+清残留，注记只认本轮查询
     res6 = run_passive6(egress6, json_mode=json_mode)
     dns6_res = test_dns_servers6()
     si6 = get_system_info()
@@ -14631,10 +14605,8 @@ def _run_active6(json_mode, egress6):
     # 相开始时提交，DNSBL 相后回收；超时/判定语义与打印顺序均不变
     # （邮件相文本输出仍在下方原位置）。
     mx_domains6 = [("Gmail", "gmail.com"), ("Outlook", "outlook.com"), ("QQ", "qq.com")]
-    _mail_ex6 = _DaemonThreadPoolExecutor(max_workers=4)
+    _mail_ex6, f_p25_6, f_mxs_6 = _submit_mail(socket.AF_INET6, mx_domains6)
     try:
-        f_p25_6 = _mail_ex6.submit(check_mail_port25, family=socket.AF_INET6)
-        f_mxs_6 = [_mail_ex6.submit(check_mx_port25, dom, family=socket.AF_INET6) for _, dom in mx_domains6]
         streaming6 = _run_streaming_table(egress6, json_mode=json_mode, family=6)
         speed6 = print_speed_section(json_mode=json_mode, family=6, gated=True)
         dnsbl6_total, dnsbl6_clean, dnsbl6_marked, dnsbl6_bl, dnsbl6_pbl = check_dnsbl(egress6, json_mode=json_mode)
@@ -14646,25 +14618,7 @@ def _run_active6(json_mode, egress6):
         _mail_ex6.shutdown(wait=False, cancel_futures=True)
     if not json_mode:
         _section(T("sec_mail"))
-        if p25_6:
-            print(f"  {T('port25')}: {_c(C.green, T('normal'))}")
-        else:
-            print(f"  {T('port25')}: {_c(C.red, T('abnormal'))}")
-        mx6_ok = sum(1 for r in mx6_results if r is True)
-        if mx6_ok == len(mx_domains6):
-            print(f"  {T('mx_port25')}: {_c(C.green, T('normal'))}")
-        elif all(r is None for r in mx6_results):
-            # H-07：三次 MX 查询全失败是“无法核实”，不是“异常”。
-            print(f"  {T('mx_port25')}: {_c(C.yellow, T('unverifiable'))}")
-        elif mx6_ok == 0 and not any(r is None for r in mx6_results):
-            # G4：0/N 且无未知项才是“全部不通”；有域名因总截止返 None
-            #（未判定）时落入下方的黄色部分计数，不印红色“异常”。
-            print(f"  {T('mx_port25')}: {_c(C.red, T('abnormal'))}")
-        else:
-            print(f"  {T('mx_port25')}: {_c(C.yellow, f'{mx6_ok}/{len(mx_domains6)}')}")
-        for _mx_name6, _mx_dom6 in mx_domains6:
-            if _MX_NULL.get(_mx_dom6):
-                print(f"    {_c(C.dim, _L('不收邮件（Null MX）', 'Does not accept mail (Null MX)', 'メールを受け付けません（Null MX）', 'Не принимает почту (Null MX)', 'نامه دریافت نمی‌کند (Null MX)', zhtw='不收郵件（Null MX）'))} {_c(C.dim, '(' + _mx_name6 + ')')}")
+        _print_mail_results(p25_6, mx6_results, mx_domains6)
         _dnsbl_lbl6 = _L("IP地址黑名单数据库", "DNSBL", "DNSBL（IPブラックリスト）", "DNSBL (чёрные списки IP)", "DNSBL (فهرست سیاه IP)", zhtw="IP 位址黑名單資料庫")
         print(
             f"  {_dnsbl_lbl6} (IPv6): {_c(C.dim, _L('有效', 'Valid', '有効', 'Действительных:', 'معتبر'))} {_c(C.cyan, str(dnsbl6_total))}  "
@@ -14715,6 +14669,8 @@ def run_active(json_mode=False, stack=None):
         _unlock_cache.clear()
     with _cache_lock:
         _cache.clear()
+    _MX_GEN[0] += 1
+    _MX_NULL.clear()  # N-25.3：入口换代+清残留，注记只认本轮查询
 
     if stack is None:
         stack = _FORCE_STACK or "auto"
@@ -14814,11 +14770,10 @@ def run_active(json_mode=False, stack=None):
     # 打印顺序不变：邮件相的文本输出仍在速度段之后（见下方原位置），
     # 结果只在原回收点之后使用。
     mx_domains = [("Gmail", "gmail.com"), ("Outlook", "outlook.com"), ("QQ", "qq.com")]
-    _mail_family = socket.AF_INET if stack == "4" else socket.AF_UNSPEC
-    _mail_ex = _DaemonThreadPoolExecutor(max_workers=4)
+    # N-25.1：v4 段钉 AF_INET。旧版 auto 时传 AF_UNSPEC，v4 25 封、
+    # v6 25 通会假冒 v4 正常（JSON active.mail 归属为 v4）。
+    _mail_ex, f_p25, f_mxs = _submit_mail(socket.AF_INET, mx_domains)
     try:
-        f_p25 = _mail_ex.submit(check_mail_port25, family=_mail_family)
-        f_mxs = [_mail_ex.submit(check_mx_port25, dom, family=_mail_family) for _, dom in mx_domains]
         streaming_json = _run_streaming_table(egress, json_mode=json_mode, family=4)
         if not json_mode:
             dns_res = print_dns_test(None)
@@ -14836,31 +14791,7 @@ def run_active(json_mode=False, stack=None):
 
     if not json_mode:
         _section(T("sec_mail"))
-        p25_lbl = T("port25")
-        if p25:
-            print(f"  {p25_lbl}: {_c(C.green, T('normal'))}")
-        else:
-            print(f"  {p25_lbl}: {_c(C.red, T('abnormal'))}")
-            print(
-                f"  {_c(C.dim, _L('※ AWS/GCP 等云厂商默认封锁 25 端口出站，属正常限制', '※ Cloud providers block outbound port 25 by default (a normal restriction)', '※ AWS/GCP などのクラウド事業者は、既定でアウトバウンドのポート 25 をブロックしています（正常な制限です）', '※ Облачные провайдеры (AWS/GCP и др.) по умолчанию блокируют исходящий порт 25 — это нормальное ограничение', '※ ارائه‌دهندگان ابری مانند AWS/GCP به‌طور پیش‌فرض پورت ۲۵ خروجی را مسدود می‌کنند؛ این یک محدودیت عادی است', zhtw='※ AWS/GCP 等雲廠商預設封鎖 25 端口出站，屬正常限制'))}"
-            )
-
-        mx_ok = sum(1 for r in mx_results if r is True)
-        mx_total = len(mx_domains)
-        if mx_ok == mx_total:
-            print(f"  {T('mx_port25')}: {_c(C.green, T('normal'))}")
-        elif all(r is None for r in mx_results):
-            # H-07：三次 MX 查询全失败是“无法核实”，不是“异常”。
-            print(f"  {T('mx_port25')}: {_c(C.yellow, T('unverifiable'))}")
-        elif mx_ok == 0 and not any(r is None for r in mx_results):
-            # G4：0/N 且无未知项才是“全部不通”；有域名因总截止返 None
-            #（未判定）时落入下方的黄色部分计数，不印红色“异常”。
-            print(f"  {T('mx_port25')}: {_c(C.red, T('abnormal'))}")
-        else:
-            print(f"  {T('mx_port25')}: {_c(C.yellow, f'{mx_ok}/{mx_total}')}")
-        for _mx_name, _mx_dom in mx_domains:
-            if _MX_NULL.get(_mx_dom):
-                print(f"    {_c(C.dim, _L('不收邮件（Null MX）', 'Does not accept mail (Null MX)', 'メールを受け付けません（Null MX）', 'Не принимает почту (Null MX)', 'نامه دریافت نمی‌کند (Null MX)', zhtw='不收郵件（Null MX）'))} {_c(C.dim, '(' + _mx_name + ')')}")
+        _print_mail_results(p25, mx_results, mx_domains, cloud_note=True)
 
         _dnsbl_lbl = _L("IP地址黑名单数据库", "DNSBL", "DNSBL（IPブラックリスト）", "DNSBL (чёрные списки IP)", "DNSBL (فهرست سیاه IP)", zhtw="IP 位址黑名單資料庫")
         _eff = _c(C.cyan, str(total))
@@ -14886,6 +14817,8 @@ def run_active(json_mode=False, stack=None):
     streaming6_json = None
     speed6_res = None
     dns6_res = None
+    p25_6 = None
+    mx6_results = []
     if egress6:
         res6 = run_passive6(egress6, json_mode=json_mode)
         dns6_res = test_dns_servers6()
@@ -14903,11 +14836,22 @@ def run_active(json_mode=False, stack=None):
             _section(T("sec_dns") + " (IPv6)")
             print_dns6_test(dns6_res)
             _section(T("sec_stream") + " (IPv6)")
-        streaming6_json = _run_streaming_table(egress6, json_mode=json_mode, family=6)
-        speed6_res = print_speed_section(json_mode=json_mode, family=6, gated=True)
-        dnsbl6_total, dnsbl6_clean, dnsbl6_marked, dnsbl6_bl, dnsbl6_pbl = check_dnsbl(egress6, json_mode=json_mode)
+        # N-25.2：双栈 v6 段补测邮件 25（AF_INET6），与流媒体/测速/
+        # DNSBL 重叠提交、原打印位置回收（OPT-1 同型）；旧版 v6 节
+        # 只有 DNSBL、JSON 无 mail_ipv6。
+        _mail_ex6, f_p25_6, f_mxs_6 = _submit_mail(socket.AF_INET6,
+                                                   mx_domains)
+        try:
+            streaming6_json = _run_streaming_table(egress6, json_mode=json_mode, family=6)
+            speed6_res = print_speed_section(json_mode=json_mode, family=6, gated=True)
+            dnsbl6_total, dnsbl6_clean, dnsbl6_marked, dnsbl6_bl, dnsbl6_pbl = check_dnsbl(egress6, json_mode=json_mode)
+            p25_6 = f_p25_6.result()
+            mx6_results = [f.result() for f in f_mxs_6]
+        finally:
+            _mail_ex6.shutdown(wait=False, cancel_futures=True)
         if not json_mode:
             _section(T("sec_mail") + " (IPv6)")
+            _print_mail_results(p25_6, mx6_results, mx_domains)
             _eff6 = _c(C.cyan, str(dnsbl6_total))
             _ok6 = _c(C.green, str(dnsbl6_clean))
             _bl6 = _c(C.red if dnsbl6_marked > 0 else C.green, str(dnsbl6_marked))
@@ -14959,6 +14903,13 @@ def run_active(json_mode=False, stack=None):
             "listed": dnsbl6_marked,
             "hit_lists": dnsbl6_bl,
             "policy_lists": dnsbl6_pbl,
+        }
+        # N-25.2：与 _run_active6 的 active.mail 同形（dnsbl 同值）。
+        res["active"]["mail_ipv6"] = {
+            "outbound_port25": p25_6,
+            "mx_port25": {name: r for (name, _), r
+                          in zip(mx_domains, mx6_results)},
+            "dnsbl": res["active"]["dnsbl_ipv6"],
         }
 
     if json_mode:
@@ -15015,6 +14966,13 @@ class _SocksConnectError(OSError):
     def __init__(self, message, rep=None):
         super().__init__(message)
         self.rep = rep
+
+
+class _SocksStageFailure(OSError):
+    """代理接入/认证/协议阶段失败（O-8）：与目标 CONNECT 失败
+    （_SocksRetryable/_SocksConnectError）及 TLS/HTTP 目标侧失败区分。
+    仅 _SocksHTTPS.connect 包装 socks5_connect 抛出，供代理测速在
+    首个枢纽即短路剩余枢纽（代理本身坏时逐枢纽重试无意义）。"""
 
 
 def _sock_readn(s, n, deadline=None):
@@ -15507,10 +15465,17 @@ class _SocksHTTPS(http.client.HTTPSConnection):
         _epoch = self._hs_epoch
         self._hs_closed = False
         self._hs_resp_sock = None
-        raw, _ = socks5_connect(self._ph, self._pp, self.host, self.port,
-                                username=self._user, password=self._pwd,
-                                timeout=self.timeout, rdns=True,
-                                sock_box=self._hs_box)
+        try:
+            raw, _ = socks5_connect(self._ph, self._pp, self.host, self.port,
+                                    username=self._user, password=self._pwd,
+                                    timeout=self.timeout, rdns=True,
+                                    sock_box=self._hs_box)
+        except (_SocksRetryable, _SocksConnectError):
+            raise  # 目标 CONNECT 失败：换枢纽仍可能成功，不短路（O-8）
+        except Exception as _e:
+            # O-8：代理接入/认证/协议失败与目标侧失败分开标记；TLS
+            # 握手在下方单独进行，其失败不经此包装、不短路。
+            raise _SocksStageFailure(str(_e)) from _e
         # 先挂 self.sock 再 wrap：覆盖 TLS wrap 阶段，窗口清理能关到它。
         self.sock = raw
         try:
@@ -15597,9 +15562,15 @@ class _SocksHTTPS(http.client.HTTPSConnection):
 
 
 def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
-                       registry=None, cap_box=None, settled=None):
+                       registry=None, cap_box=None, settled=None,
+                       stage_box=None):
     """经代理下载计数 worker: 对指定地区端点循环拉流。
-    单次失败不放弃: 连续 3 次失败才退出 (抗瞬时抖动)。
+    单次失败不放弃: 连续 3 次失败才退出 (抗瞬时抖动)；零字节 EOF
+    同计失败并指数退避（N-24.1，与直连 worker 对齐）。
+    代理阶段失败（_SocksStageFailure）本流立即退出并记 stage_box[0]；
+    任一流证明代理可用（隧道建成/目标 CONNECT 有回包/TLS 阶段失败）
+    记 stage_box[1]。短路由调用方聚合判定（O-8/GPT-1）：单流瞬时
+    失败不误杀后续枢纽。目标 CONNECT/TLS/HTTP 失败照常重试。
     settled 未传时用本 worker 的已结算计数（直接调用亦不把他流预留当已下载）。"""
     if settled is None:
         settled = [0]
@@ -15638,6 +15609,9 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
                 with lock:
                     registry.add(conn)
             conn.connect()  # 握手+TLS 先行：窗口复查在 GET 之前，防握手耗尽窗口后仍发 GET
+            if stage_box is not None:
+                with lock:
+                    stage_box[1] += 1  # GPT-1：隧道建成，代理可用
             if time.monotonic() >= stop:
                 _cleanup(conn, None)
                 break
@@ -15660,6 +15634,8 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
             if resp.status < 200 or resp.status >= 300:
                 _cleanup(conn, resp)
                 raise RuntimeError(f"HTTP {resp.status}")
+            _saw = False  # N-24.1：本连接是否读到过数据
+            _eof_fail = False
             while time.monotonic() < stop:
                 # CONF-11.4: 锁内预留额度再读，读完归还未用部分并按实读累计。
                 with lock:
@@ -15679,10 +15655,16 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
                     with lock:
                         counter[0] -= _take
                     raise
-                if chunk is None or not chunk:
+                if chunk is None:
                     with lock:
                         counter[0] -= _take
-                    break  # 窗口已尽未返回，或 EOF：归还预留
+                    break  # 窗口已尽未返回：归还预留，不计失败
+                if not chunk:
+                    with lock:
+                        counter[0] -= _take
+                    if not _saw:
+                        _eof_fail = True  # 零字节 EOF：计一次失败（N-24.1）
+                    break  # EOF：归还预留
                 # 6-4：读后 stop 检查与锁内结算必须原子化（与 _dl_direct_worker
                 # 对齐）。旧“锁外检查、锁内结算”下，横跨 stop 的迭代可在主
                 # 线程窗口后读数之后才结算，致 32768 字节漏计入窗口。
@@ -15701,20 +15683,49 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
                             cap_box[0] = time.monotonic()
                 if _past_stop:
                     break  # 停滞读在 stop 后才结算时不计入窗口字节
+                _saw = True  # N-24.1：读到数据，EOF 后不计失败
                 if settled[0] >= DL_CAP_BYTES:
                     _cleanup(conn, resp)
                     return
             _cleanup(conn, resp)
-            fails = 0
+            if _eof_fail:
+                # N-24.1：服务端恒空体/立即 EOF 时指数退避（按剩余
+                # 窗口封顶），3 次失败即退出，不再全速重连打自有代理。
+                fails += 1
+                _rem3 = stop - time.monotonic()
+                if _rem3 > 0 and fails < 3:
+                    time.sleep(min(0.2 * (2 ** (fails - 1)), _rem3))
+            else:
+                fails = 0
+        except _SocksStageFailure:
+            # O-8：代理本身接入/认证/协议失败，本流立即退出；是否
+            # 短路剩余枢纽由 regions 聚合判定（GPT-1）。
+            _cleanup(conn, resp)
+            if stage_box is not None:
+                with lock:
+                    stage_box[0] += 1
+            return
+        except (_SocksRetryable, _SocksConnectError, ssl.SSLError):
+            # GPT-1：目标 CONNECT 有回包或已进 TLS 阶段，代理接入与
+            # 认证已被证明可用，不得因他流瞬时失败短路。
+            _cleanup(conn, resp)
+            if stage_box is not None:
+                with lock:
+                    stage_box[1] += 1
+            fails += 1
+            if fails < 3:
+                time.sleep(0.2)
         except Exception:
             _cleanup(conn, resp)
             fails += 1
-            time.sleep(0.2)
+            if fails < 3:
+                time.sleep(0.2)
 
 
 def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
-                           streams=3):
-    """经 SOCKS5 对单个端点多连接下载测速, 返回 Mbps 或 None。"""
+                           streams=3, stage_box=None):
+    """经 SOCKS5 对单个端点多连接下载测速, 返回 Mbps 或 None。
+    stage_box=[阶段失败流数, 代理可用证据数]，调用方聚合（O-8）。"""
     counter, lock = [0], threading.Lock()
     registry = set()
     cap_box = [None]  # CONF-15.1：首次触顶时间（锁内记录）
@@ -15724,7 +15735,8 @@ def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
     ex = _DaemonThreadPoolExecutor(max_workers=streams)
     try:
         futs = [ex.submit(_dl_proxy_worker, ph, pp, user, pwd, host, path,
-                          stop, counter, lock, registry, cap_box, settled)
+                          stop, counter, lock, registry, cap_box, settled,
+                          stage_box)
                 for _ in range(streams)]
         for f in futs:
             try:
@@ -15754,9 +15766,14 @@ def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
         # B-speed01（候选，B-11a-2 同型）：未触顶路径亦用真实 elapsed，仅以
         # 极小值防除零；原 max(0.1, ...) 下限使 50ms 窗口速率报一半。
         elapsed = max(1e-6, min(time.monotonic() - t0, duration or 1e9))
-    if settled[0] == 0:
+    # N-24.2：与直连速率门对齐——settled <= 1 字节或 round 到 0.0
+    # 不报速率（旧版返 0.0，下游 is not None 选 best 标绿「最快」）。
+    if settled[0] <= 1:
         return None
-    return round((settled[0] * 8 / 1e6) / elapsed, 2)
+    mbps = round((settled[0] * 8 / 1e6) / elapsed, 2)
+    if mbps == 0.0:
+        return None
+    return mbps
 
 
 # 经代理测速的枢纽地区 (全量地区逐个走代理太慢/耗流量, 取 5 个代表点)
@@ -15794,28 +15811,36 @@ def proxy_speed_regions(ph, pp, username=None, password=None, duration=4,
                         on_result=None, family=0):
     """经 SOCKS5 代理逐枢纽下载测速。返回 (rows, best_row_or_None)。
     family==6 时用 IPv6 代表点（PROXY_SPEED_HUBS6，取自 SPEED6_ENDPOINTS
-    的 URL，host/path 由 urllib.parse.urlsplit 解析传入）；其余族用 v4 枢纽。"""
-    rows = []
+    的 URL，host/path 由 urllib.parse.urlsplit 解析传入）；其余族用 v4 枢纽。
+    O-8：代理阶段失败（接入/认证/协议）在首个枢纽即短路，剩余枢纽
+    直接填 None 行（on_result 照常逐行回调，行数不变）；目标 CONNECT/
+    TLS/HTTP 失败不短路，逐枢纽照常尝试。"""
     if family == 6:
         _eps = dict((name, url) for name, _h, url in SPEED6_ENDPOINTS)
+        hubs = []
         for name in PROXY_SPEED_HUBS6:
             _u = urllib.parse.urlsplit(_eps[name])
             _path = _u.path + ("?" + _u.query if _u.query else "")
+            hubs.append((name, _u.hostname, _path))
+    else:
+        hosts = dict(SPEED_REGIONS)
+        hubs = [(name, hosts[name], _SPEED_FILE)
+                for name in PROXY_SPEED_HUBS]
+    rows = []
+    _stage_dead = False
+    for name, host, path in hubs:
+        if _stage_dead:
+            mbps = None  # O-8 短路：不再对坏代理逐枢纽重试
+        else:
+            stage_box = [0, 0]
             mbps = measure_download_proxy(ph, pp, username, password,
-                                          _u.hostname, _path,
-                                          duration=duration, streams=3)
-            row = {"region": name, "down_mbps": mbps}
-            rows.append(row)
-            if on_result:
-                on_result(row)
-        ok = [r for r in rows if r["down_mbps"] is not None]
-        best = max(ok, key=lambda r: r["down_mbps"]) if ok else None
-        return rows, best
-    hosts = dict(SPEED_REGIONS)
-    for name in PROXY_SPEED_HUBS:
-        mbps = measure_download_proxy(ph, pp, username, password,
-                                      hosts[name], _SPEED_FILE,
-                                      duration=duration, streams=3)
+                                          host, path,
+                                          duration=duration, streams=3,
+                                          stage_box=stage_box)
+            # GPT-1：本枢纽有阶段失败且零代理可用证据才判代理坏；
+            # 任一流建成隧道/拿到 CONNECT 回包即不短路。
+            if stage_box[0] > 0 and stage_box[1] == 0:
+                _stage_dead = True
         row = {"region": name, "down_mbps": mbps}
         rows.append(row)
         if on_result:
@@ -22635,9 +22660,6 @@ class OfflineGeo(object):
     @no_update.setter
     def no_update(self, value):
         self._explicit_no_update = bool(value)
-
-    def _load(self):
-        self.snapshot()
 
     def snapshot(self):
         """锁内加载并返回当前 GeoDB（同一快照供一次画像的两次查询共用，
