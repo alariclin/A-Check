@@ -9557,7 +9557,7 @@ def get_egress_ip(budget=None):
             # 超时返 None；迟到响应由打开线程自行关闭，不泄漏。
             try:
                 _resp = _open_bounded(
-                    lambda req=req, _to=_to: urllib.request.urlopen(req, timeout=_to),
+                    lambda req=req, _to=_to: _get_opener_safe().open(req, timeout=_to),
                     _src_dl)
             except Exception:
                 continue
@@ -9611,26 +9611,109 @@ def get_egress_ip(budget=None):
 def _decode_chunked(body):
     """严格解析 chunked 传输体：剥离块扩展、校验块后 CRLF、必须有终止零块。
     尺寸须为纯十六进制（空/符号/0x 前缀一律拒）；终止零块后须有 trailer 空行。
-    任一不合规返回 None（调用方按失败处理，不用部分体冒充完整体）。"""
-    out = b""
-    rest = body
+    任一不合规返回 None（调用方按失败处理，不用部分体冒充完整体）。
+    fix446 N-10：游标索引 + parts join 的 O(N) 实现（旧版每块切片拷贝
+    剩余缓冲为 O(N^2)）；合法/畸形输入判定与旧版逐例一致。"""
+    parts = []
+    pos = 0
+    end = len(body)
     while True:
-        ln, sep, rest = rest.partition(b"\r\n")
-        if not sep:
+        idx = body.find(b"\r\n", pos)
+        if idx < 0:
             return None
-        token = ln.split(b";", 1)[0].strip()
+        token = body[pos:idx].split(b";", 1)[0].strip()
         if not re.fullmatch(rb"[0-9a-fA-F]+", token):
             return None
         sz = int(token, 16)
+        pos = idx + 2
         if sz == 0:
             # trailer 头可有可无，但须以空行终结，且空行后无残余
-            if re.fullmatch(rb"(?:[^\r\n]*\r\n)*\r\n", rest):
-                return out
+            while True:
+                idx = body.find(b"\r\n", pos)
+                if idx < 0:
+                    return None
+                line = body[pos:idx]
+                if not line:
+                    return b"".join(parts) if idx + 2 == end else None
+                if b"\r" in line or b"\n" in line:
+                    return None
+                pos = idx + 2
+        if end - pos < sz + 2 or body[pos + sz:pos + sz + 2] != b"\r\n":
             return None
-        if len(rest) < sz + 2 or rest[sz:sz + 2] != b"\r\n":
-            return None
-        out += rest[:sz]
-        rest = rest[sz + 2:]
+        parts.append(body[pos:pos + sz])
+        pos += sz + 2
+
+
+class _ChunkedScanner:
+    """chunked 增量完整性扫描器（fix446 N-10）：逐片 feed 新到达字节，
+    游标只向前推进、每字节至多检视一次，总成本 O(N)——替代增量读
+    循环里每 recv 对全部缓冲重跑 _decode_chunked 的 O(N^2)~O(N^3)。
+    feed 返回 True（终止零块 + trailer 空行收齐且无残余）、False
+    （已到达字节确定畸形：坏块长/块后非 CRLF/trailer 坏行/终止后
+    残余，后续字节不可能修复，调用方 fail-closed 早退）或 None
+    （尚不完整，继续读）。判定口径与 _decode_chunked 一致；正文
+    本体仍由调用方保留，收齐后一次 _decode_chunked 取体。"""
+
+    def __init__(self):
+        self._buf = bytearray()
+        self._pos = 0        # 未消费起点
+        self._scan = 0       # CRLF 搜索续扫点（长行逐片到达不重扫）
+        self._mode = "size"  # size | data | trailer
+        self._left = 0       # data 模式尚缺字节（含块后 CRLF）
+        self._result = None
+
+    def feed(self, data):
+        if self._result is not None:
+            return self._result
+        if data:
+            self._buf += data
+        while True:
+            if self._mode == "data":
+                if len(self._buf) - self._pos < self._left:
+                    return None
+                _tail = self._pos + self._left
+                if bytes(self._buf[_tail - 2:_tail]) != b"\r\n":
+                    self._result = False
+                    return False
+                self._pos = _tail
+                self._scan = self._pos
+                self._mode = "size"
+                continue
+            idx = self._buf.find(b"\r\n", max(self._pos, self._scan))
+            if idx < 0:
+                # 续扫点退一字节：CRLF 可能跨片（\r 已到、\n 未到）
+                self._scan = max(self._pos, len(self._buf) - 1)
+                self._compact()
+                return None
+            line = bytes(self._buf[self._pos:idx])
+            self._pos = idx + 2
+            self._scan = self._pos
+            if self._mode == "trailer":
+                if not line:
+                    self._result = self._pos == len(self._buf)
+                    return self._result
+                if b"\r" in line or b"\n" in line:
+                    self._result = False
+                    return False
+                continue
+            token = line.split(b";", 1)[0].strip()
+            if not re.fullmatch(rb"[0-9a-fA-F]+", token):
+                self._result = False
+                return False
+            sz = int(token, 16)
+            if sz == 0:
+                self._mode = "trailer"
+            else:
+                self._mode = "data"
+                self._left = sz + 2
+            self._compact()
+
+    def _compact(self):
+        # 已消费前缀定期丢弃，缓冲不随总长膨胀（摊销 O(N)）
+        if self._pos >= 65536:
+            del self._buf[:self._pos]
+            self._scan = max(0, self._scan - self._pos)
+            self._pos = 0
 
 
 def _http_status_ok(head):
@@ -9717,6 +9800,10 @@ def _https_get_pinned6(host, path, timeout=6):
             ).encode())
             raw = b""
             eof = False
+            _p6_head = None
+            _p6_head_end = 0
+            _p6_scanner = None
+            _p6_fed = 0
             dl = time.monotonic() + timeout
             while len(raw) < 16384:
                 _rem = dl - time.monotonic()
@@ -9732,19 +9819,28 @@ def _https_get_pinned6(host, path, timeout=6):
                 # Content-Length 到量即完；chunked 收到完整终止零块+trailer
                 # 即完；仅关闭定界才等 EOF。未收齐继续读（chunked 解码失败
                 # 可能是体未收全，须与非法体区分：EOF/截止时后随校验拒收）。
-                _head, _body = _split_final_head(raw)
-                if _head is None:
-                    continue  # 尚无完整最终头（含仅有 1xx 临时头）：继续读
-                if not _http_status_ok(_head):
+                # fix446 N-10：最终头只解析一次并缓存；chunked 完整性
+                # 经 _ChunkedScanner 增量判定（只喂新字节），不再每
+                # recv 对全部缓冲重跑 _decode_chunked。
+                if _p6_head is None:
+                    _p6_head, _body = _split_final_head(raw)
+                    if _p6_head is None:
+                        continue  # 尚无完整最终头（含仅有 1xx）：继续读
+                    _p6_head_end = len(raw) - len(_body)
+                if not _http_status_ok(_p6_head):
                     break  # 非 200：停读，后随校验进下一地址
-                if _http_te_chunked(_head):
-                    if _decode_chunked(_body) is not None:
-                        break
+                if _http_te_chunked(_p6_head):
+                    if _p6_scanner is None:
+                        _p6_scanner = _ChunkedScanner()
+                    _new = raw[_p6_head_end + _p6_fed:]
+                    _p6_fed += len(_new)
+                    if _p6_scanner.feed(_new) is not None:
+                        break  # 收齐或确定畸形：后随校验定夺
                 else:
-                    _cl = _http_content_length(_head)
+                    _cl = _http_content_length(_p6_head)
                     if _cl is False:
                         break  # 非法 CL：停读，后随校验拒收
-                    if _cl is not None and len(_body) >= _cl:
+                    if _cl is not None and len(raw) - _p6_head_end >= _cl:
                         break
                     # _cl 为 None：关闭定界，继续等 EOF
             head, body = _split_final_head(raw)
@@ -9795,7 +9891,7 @@ def get_egress_ip6():
             # 读阶段用剩余预算；超时/失败均进 _https_get_pinned6 备用路径。
             _dl6 = time.monotonic() + 6
             _r6 = _open_bounded(
-                lambda _req=req, _dl=_dl6: urllib.request.urlopen(
+                lambda _req=req, _dl=_dl6: _get_opener_safe().open(
                     _req, timeout=max(0.1, _dl - time.monotonic())), _dl6)
             if _r6 is None:
                 raise TimeoutError("egress6 open deadline exceeded")
@@ -9835,6 +9931,32 @@ def get_egress_ip6():
     return None
 
 
+def _is_public_unicast(ip):
+    """地址是否为全球单播（fix446 N-1）：is_global 之外再拒组播与
+    site-local（fec0::/10）——两者 is_global 均为 True。IPv4-mapped
+    与 NAT64（64:ff9b::/96）解包内嵌 IPv4 复检：内嵌环回/元数据/
+    组播/私网一律拒，内嵌公网放行（不整表复用 parse_any_ip，避免
+    连带拒 NAT64 内嵌公网；mapped 钉住形态由调用方保留原样，地址
+    族不变）。其余 IPv6 另拒 is_reserved（如 5f00::/16）；IPv4 另
+    拒 is_reserved 与基准/特殊段 198.18.0.0/15、192.0.0.0/24 非
+    .9/.10（旧版标准库 is_global 误判的加固，与 parse_any_ip 同
+    口径；本机新版 is_global 本已拒收）。"""
+    if ip.is_multicast or getattr(ip, "is_site_local", False):
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        _mapped = ip.ipv4_mapped
+        if _mapped is not None:
+            return _is_public_unicast(_mapped)
+        if ip in ipaddress.ip_network("64:ff9b::/96"):
+            return _is_public_unicast(
+                ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+        return ip.is_global and not ip.is_reserved
+    return (ip.is_global and not ip.is_reserved
+            and ip not in ipaddress.ip_network("198.18.0.0/15")
+            and not (ip in ipaddress.ip_network("192.0.0.0/24")
+                     and str(ip) not in ("192.0.0.9", "192.0.0.10")))
+
+
 def _resolve_public_ips(host):
     """重定向目标主机名解析一次、校验全部地址为全球单播（R3-M-05）：
     字面量 IP 须为全球单播；主机名须解析且全部解析地址为全球单播；
@@ -9842,10 +9964,11 @@ def _resolve_public_ips(host):
     与内网/环回/链路本地均非全球单播，一律拒收。
     B-09a-1：返回经校验的地址列表，供调用方把连接钉在同一次解析
     结果上（校验与连接不得各解析一次，否则 DNS 重绑定可取到环回）。
-    失败返 None。"""
+    fix446 N-1：校验改走 _is_public_unicast（组播/site-local/NAT64
+    内嵌/mapped 内嵌复检），字面量与 DNS 答案同口径。失败返 None。"""
     try:
         _lit = ipaddress.ip_address(host)
-        return [str(_lit)] if _lit.is_global else None
+        return [str(_lit)] if _is_public_unicast(_lit) else None
     except ValueError:
         pass
     try:
@@ -9863,7 +9986,7 @@ def _resolve_public_ips(host):
             _ip = ipaddress.ip_address(_info[4][0])
         except ValueError:
             return None
-        if not _ip.is_global:
+        if not _is_public_unicast(_ip):
             return None
         _ips.append(str(_ip))
     return _ips if _ips else None
@@ -10026,7 +10149,8 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
                 _blocked = "redirect target host not public: %s" % (_parts.hostname or _target)
         if _blocked is not None:
             raise urllib.error.HTTPError(req.full_url, code, _blocked, headers, fp)
-        _new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        _new_req = super().redirect_request(req, fp, code, msg, headers,
+                                            _target)
         if _new_req is not None:
             if _ips:
                 # G2：钉住全量校验地址（不只首个），连接层按需按族筛选+
@@ -10117,11 +10241,22 @@ CHALLENGE_MARKERS = _STRONG_CHALLENGE_MARKERS + _WEAK_CHALLENGE_MARKERS
 
 
 def _lower_headers(h):
-    """响应头 -> 小写键 dict（缺失/异常时返 {}）。"""
+    """响应头 -> 小写键 dict（缺失/异常时返 {}）。
+    fix446 N-2：重复头多值保留（逗号并列合并，不再后值覆盖）——
+    cf-mitigated: challenge 后跟 none 不得洗掉挑战信号，重复
+    Content-Encoding 令牌全量进入解码判定（br+identity 不得折叠
+    成 identity 把压缩体当明文）。唯一调用方 _active_get 的
+    hdrs 消费方（_headers_is_challenge 令牌判定、Content-Encoding
+    逗号拆分、_decode_body charset 正则）均按并列形态工作。"""
     if not h:
         return {}
     try:
-        return {str(k).lower(): v for k, v in h.items()}
+        _out = {}
+        for k, v in h.items():
+            _k = str(k).lower()
+            _v = v if isinstance(v, str) else str(v)
+            _out[_k] = _out[_k] + ", " + _v if _k in _out else _v
+        return _out
     except Exception:
         return {}
 
@@ -10135,8 +10270,15 @@ def _headers_is_challenge(headers):
     except Exception:
         return False
     for k, v in items:
-        if str(k).lower() == "cf-mitigated" and str(v).strip().lower() == "challenge":
-            return True
+        if str(k).lower() != "cf-mitigated":
+            continue
+        # fix446 N-2：多值（重复头合并/列表）任一令牌为 challenge
+        # 即判挑战，顺序不得决定结论。
+        _vals = v if isinstance(v, (list, tuple)) else [v]
+        for _one in _vals:
+            if any(_tok.strip().lower() == "challenge"
+                   for _tok in str(_one).split(",")):
+                return True
     return False
 
 
@@ -10540,6 +10682,19 @@ def _active_get(url, timeout=10, headers=None, follow_redirects=True):
         except Exception:
             _loc = ""
     _hdrs = _lower_headers(getattr(r, "headers", None))
+    # fix446 N-2：复用 fix445 头校验——CL 非法/重复（含等值重复）/
+    # 复合 TE 含 chunked 字样未实际解帧/裸 CR 吞头/丢头缺陷一律
+    # _declared=False，完整性 fail-closed（正文采样仍保留供挑战
+    # 标记判定）；合法 CL 声明长供完整性核对，chunked/关闭定界
+    # 为 None。实际 chunked 解帧改走 _StrictChunkedReader（截断
+    # 分块裸 0 等半行判失败），无原始 fp 的假对象回退 r.read。
+    _declared = _declared_body_length(r)
+    _head_bad = _declared is False
+    _reader = r
+    if _chunked_framed(r):
+        _raw_fp = _chunked_raw_fp(r)
+        if _raw_fp is not None:
+            _reader = _StrictChunkedReader(_raw_fp)
     # H-01：服务端声明 gzip 即流式解压（16+MAX_WBITS 识别 gzip 头），解压后
     # 采样上限 _STREAM_CAP，压缩输入另设 _STREAM_COMP_CAP 防空块旋转与
     # 压缩炸弹。CL 是传输（压缩后）长度，须按压缩字节核对，而非解压后长度。
@@ -10685,7 +10840,7 @@ def _active_get(url, timeout=10, headers=None, follow_redirects=True):
                 # URL 锁区证据独立于正文，不得因读体失败清掉。
                 return None, "read deadline exceeded", _loc, False, _hdrs
             try:
-                _chunk = _read_timed(r, _STREAM_CHUNK, _remain)
+                _chunk = _read_timed(_reader, _STREAM_CHUNK, _remain)
             except http.client.IncompleteRead as e:
                 _push(e.partial or b"")
                 _st["trunc"] = True
@@ -10730,26 +10885,31 @@ def _active_get(url, timeout=10, headers=None, follow_redirects=True):
             except Exception:
                 _st["trunc"] = True
         _raw = b"".join(_st["out"])
-        if _st["trunc"]:
+        if _st["trunc"] or _head_bad:
             _complete = False
         elif _hit_cap or _st["n"] >= _STREAM_CAP:
-            # 干净读满本地采样上限，不是失败；但 Content-Length 非法时
-            # 仍不完整——采样上限不得绕过 CL 合法性检查（fix440 r4-13）。
-            _complete = _content_length_valid(getattr(r, "headers", None))
+            # 干净读满本地采样上限，不是失败；头缺陷已由 _head_bad
+            # 在先判不完整——采样上限不得绕过头合法性检查
+            # （fix440 r4-13 / fix446 N-2）。
+            _complete = True
         elif _gz["obj"] is not None:
-            # 压缩分支：末成员须完整结束、无残留未喂字节，且按压缩传输
-            # 字节数核对 CL（H-02：gzip 分支此前完全不核 CL）。
+            # 压缩分支：末成员须完整结束、无残留未喂字节，且按压缩
+            # 传输字节数核对声明长（H-02；fix446 N-2 改用
+            # _declared_body_length 的声明值，chunked/关闭定界为
+            # None 不核对、由严格解帧/EOF 保证）。
             _complete = (bool(_gz["member_eof"])
                          and not _gz["obj"].unused_data
-                         and _resp_complete(b"", getattr(r, "headers", None),
-                                            cap=_STREAM_COMP_CAP,
-                                            total_len=_comp_read))
+                         and (_declared is None
+                              or _comp_read >= min(_declared,
+                                                   _STREAM_COMP_CAP)))
         else:
             # H-02：deflate 解压器从未创建 = 首字节不完整（未满 2 字节
-            # 即 EOF），无从确认正文完整，不得判 complete；明文分支沿
-            # 用旧语义（干净 EOF 或达 cap 即完整）。
+            # 即 EOF），无从确认正文完整，不得判 complete；明文分支
+            # 声明长在场须读满 min(声明, 采样上限)，关闭定界/
+            # chunked 干净 EOF 即完整（fix446 N-2）。
             _complete = (False if _gz["kind"] == "deflate"
-                         else _resp_complete(_raw, getattr(r, "headers", None)))
+                         else (_declared is None
+                               or len(_raw) >= min(_declared, _STREAM_CAP)))
         return _status, _decode_body(_raw, _hdrs), _loc, _complete, _hdrs
     finally:
         _resp_shutdown(r)
@@ -12356,8 +12516,9 @@ def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None
     try:
         # 直连恒用显式禁代理 opener：family=0 不再走默认 opener（读环境代理变量），
         # 与地址族选择脱钩；family 非 0 时 _pinned_opener 内亦已禁代理。
-        _op = _pinned_opener(family) if family else urllib.request.build_opener(
-            urllib.request.ProxyHandler({}))
+        # fix446 N-1：family==0 直连路亦走安全重定向（_get_opener_follow
+        # 同为 ProxyHandler({}) 直连 + pin 连接，语义不变）。
+        _op = _pinned_opener(family) if family else _get_opener_follow()
         futs = [ex.submit(_dl_direct_worker, url, stop, counter, lock, _op, registry,
                       cap_box, settled, cap_bytes, read_total)
                 for _ in range(streams)]
@@ -13038,6 +13199,8 @@ def test_dns_servers6(timeout=3):
             head = None
             head_end = 0
             body = b""
+            _scanner = None
+            _fed = 0
             complete = False
             closed = False
             raw = b""
@@ -13074,23 +13237,35 @@ def test_dns_servers6(timeout=3):
                     head_end = _sep + 4
                 if head is None:
                     continue
-                body = raw[head_end:]
                 if _http_te_chunked(head):
-                    if _decode_chunked(body) is not None:
+                    # fix446 N-10：增量扫描只喂新字节（游标推进），
+                    # 不再每 recv 全缓冲重扫 _decode_chunked；确定
+                    # 畸形即 fail-closed 早退，收齐后一次解码取体。
+                    if _scanner is None:
+                        _scanner = _ChunkedScanner()
+                    _new = raw[head_end + _fed:]
+                    _fed += len(_new)
+                    _scan = _scanner.feed(_new)
+                    if _scan is False:
+                        return {"name": f"{name}-DoH", "ip": ip, "proto": "DoH",
+                                "ok": False, "rtt_ms": None}
+                    if _scan is True:
+                        body = raw[head_end:]
                         complete = True
                 else:
                     cl = _http_content_length(head)
                     if cl is False:
                         return {"name": f"{name}-DoH", "ip": ip, "proto": "DoH",
                                 "ok": False, "rtt_ms": None}
-                    if cl is not None and len(body) >= cl:
-                        body = body[:cl]
+                    if cl is not None and len(raw) - head_end >= cl:
+                        body = raw[head_end:head_end + cl]
                         complete = True
                     # cl is None：关闭定界，须等 EOF（closed 分支处理）
             if closed:
                 if head is None:
                     return {"name": f"{name}-DoH", "ip": ip, "proto": "DoH",
                             "ok": False, "rtt_ms": None}
+                body = raw[head_end:]
                 if _http_te_chunked(head):
                     dec = _decode_chunked(body)
                     if dec is None:
@@ -15396,7 +15571,7 @@ def _ip_asn_org(ip, timeout=8):
         _dl = _t0 + timeout
 
         def _do_open():
-            return urllib.request.urlopen(
+            return _get_opener_safe().open(
                 req, timeout=max(0.1, _dl - time.monotonic()))
 
         r = _open_bounded(_do_open, _dl)
@@ -16300,7 +16475,7 @@ def _urlopen_bounded(req, budget):
         return None
     try:
         return _open_bounded(
-            lambda: urllib.request.urlopen(req, timeout=min(5, budget)),
+            lambda: _get_opener_safe().open(req, timeout=min(5, budget)),
             time.monotonic() + budget,
             register=_banner_net_register_worker)
     except urllib.error.HTTPError:
@@ -21056,14 +21231,50 @@ def _publish_sock(box, deadline, sock):
 def _geo_conn_class(base, box, deadline):
     """connect() 一完成就把 socket 发布给协调方：响应头阶段
     （含 100 Continue 临时响应滴漏）卡住时协调方也能 shutdown
-    唤醒 worker，不必等 opener.open() 返回。"""
+    唤醒 worker，不必等 opener.open() 返回。
+    fix446 N-1：消费 _SafeRedirectHandler 钉住的 _redirect_pin_ips
+    直连校验时解析的地址（Host/SNI 仍用原域名），钉住链完整——
+    仅继承 Safe 而无 pin 消费方时 DNS 重绑定防线落空。代理隧道
+    时由代理方解析，退回默认连接（与 _RedirectPin* 同口径）。"""
 
     class _GeoConnection(base):
+        def __init__(self, *a, pin_ip=None, pin_ips=None, **k):
+            super().__init__(*a, **k)
+            self._redirect_pin_ip = pin_ip
+            self._redirect_pin_ips = pin_ips
+
         def connect(self):
-            super().connect()
+            _pins = getattr(self, "_redirect_pin_ips", None) \
+                or getattr(self, "_redirect_pin_ip", None)
+            if _pins and not getattr(self, "_tunnel_host", None):
+                _redirect_pinned_connect(self, _pins)
+                if issubclass(base, http.client.HTTPSConnection):
+                    try:
+                        self.sock = self._context.wrap_socket(
+                            self.sock,
+                            server_hostname=self._tunnel_host or self.host)
+                    except Exception:
+                        try:
+                            self.sock.close()
+                        except Exception:
+                            pass
+                        self.sock = None
+                        raise
+            else:
+                super().connect()
             _publish_sock(box, deadline, self.sock)
 
     return _GeoConnection
+
+
+def _geo_pin_kwargs(req):
+    """重定向钉住地址下发参数：代理请求不钉住（连接目标是代理，
+    钉住目的 IP 会错连代理端口；代理方自行解析，G3 同口径）。"""
+    _pin = getattr(req, "_redirect_pin_ip", None)
+    _pins = getattr(req, "_redirect_pin_ips", None)
+    if _pin is not None and req.has_proxy():
+        return {"pin_ip": None, "pin_ips": None}
+    return {"pin_ip": _pin, "pin_ips": _pins}
 
 
 class _GeoHTTPHandler(urllib.request.HTTPHandler):
@@ -21075,7 +21286,7 @@ class _GeoHTTPHandler(urllib.request.HTTPHandler):
     def http_open(self, req):
         return self.do_open(
             _geo_conn_class(http.client.HTTPConnection, self._box,
-                            self._deadline), req)
+                            self._deadline), req, **_geo_pin_kwargs(req))
 
 
 class _GeoHTTPSHandler(urllib.request.HTTPSHandler):
@@ -21089,15 +21300,20 @@ class _GeoHTTPSHandler(urllib.request.HTTPSHandler):
         check = getattr(self, "_check_hostname", None)
         if check is not None:  # Python <= 3.11 的处理器才有此属性
             kwargs["check_hostname"] = check
+        kwargs.update(_geo_pin_kwargs(req))
         return self.do_open(
             _geo_conn_class(http.client.HTTPSConnection, self._box,
                             self._deadline),
             req, **kwargs)
 
 
-class _GeoRedirectHandler(urllib.request.HTTPRedirectHandler):
+class _GeoRedirectHandler(_SafeRedirectHandler):
     """跟随跳转前查截止（过期不再打开下一跳），并把新一跳的 socket
-    发布给协调方（超时 shutdown 用）。"""
+    发布给协调方（超时 shutdown 用）。
+    fix446 N-1：继承 _SafeRedirectHandler——同协议、目标全球单播
+    校验、钉住地址下发、跨源剥凭据、上限 5 次；中间响应体经
+    _GeoRedirectBody 有界排空（read 直接返空、不无界读中间体）。
+    ftp/file 等异协议与 https->http 降级由 Safe 一并拒绝。"""
 
     def __init__(self, deadline, box):
         super().__init__()
@@ -21107,12 +21323,6 @@ class _GeoRedirectHandler(urllib.request.HTTPRedirectHandler):
     def http_error_302(self, req, fp, code, msg, headers):
         if time.monotonic() >= self._deadline:
             raise TimeoutError("geo fetch deadline exceeded at redirect")
-        # 只跟随 http/https：ftp 等协议不经自定义处理器，socket
-        # 无法发布给协调方取消，且不受字节上限约束。
-        _loc = headers.get("Location") or headers.get("URI") or ""
-        if urllib.parse.urlsplit(_loc).scheme not in ("http", "https", ""):
-            raise urllib.error.URLError(
-                "redirect to non-http(s) URL refused: %s" % _loc)
         resp = super().http_error_302(
             req, _GeoRedirectBody(fp), code, msg, headers)
         if resp is not None:
