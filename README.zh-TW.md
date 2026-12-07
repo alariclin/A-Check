@@ -81,7 +81,7 @@ A-Check 是一個單檔案 Python 腳本（`acheck.py`，僅標準庫、零外�
 | 9 | TCP 延遲測試 | 對任意 host:port 測延遲 / 抖動 / 丟包（min / avg / max） |
 | 10 | 評分規則說明 | 評分維度、扣分項與等級劃分的完整說明 |
 | 11 | 批次節點測速優選 | 貼上多個 host:port 或 SOCKS5 代理，並發測延遲與可用性，排名輸出、最優標綠，並對最優代理實測下載吞吐 |
-| 12 | 網路測速（多地區） | 28 個地區節點下載測速表（多連接峰值口徑），附本機上下行 |
+| 12 | 網路測速（多地區） | 28 個地區節點下載測速表（多連接峰值口徑） |
 | 13 | 管理命令入口 | 安裝 / 查看 / 改名 / 移除 `acheck` / `ac` 命令入口（`--shortcut`，`--names` / `--old-name` / `--new-name`） |
 
 串流實測覆蓋 18 個平台：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、影片（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、社交及其他（Facebook / Instagram / Reddit / X / WhatsApp / Line），區分原生解鎖與 DNS 解鎖（Smart DNS）。
@@ -157,7 +157,10 @@ python3 acheck.py [IP] [選項]
 | `--shortcut install/status/change/remove` | 管理命令入口（安裝時加 `--names`，改名時加 `--old-name` / `--new-name`；`--system` 為系統級位置） |
 | `--accept-ac-risk` | 接受 ac 已知命名風險 (非互動安裝 ac 時必填) |
 | `--explain` | 輸出評分規則說明 |
-| `--json` | 以 JSON 輸出（可與 IP / --active / --proxy 組合） |
+| `--json` | 以 JSON 輸出（可與 IP / --active / --proxy / --speed / --batch / --explain 組合；--shortcut 僅 status 支援） |
+| `--geo-update` | 強制同步重新整理一次離線 Geo 資料 |
+| `--no-geo-update` | 停用離線 Geo 資料自動更新 |
+| `-h` / `--help` | 顯示說明 |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | 指定輸出語言 |
 
 ## 資料來源

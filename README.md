@@ -81,7 +81,7 @@ Self-check mode numbers its sections too. IPv4 runs **[1]–[7]**: measured stre
 | 9 | TCP latency test | Latency / jitter / packet loss to any host:port (min / avg / max) |
 | 10 | Scoring rules | Full explanation of score dimensions, deductions and levels |
 | 11 | Batch node speed ranking | Paste multiple host:port entries or SOCKS5 proxies; concurrent latency & availability checks, ranked output with the best node in green, plus a measured download throughput for the best proxy |
-| 12 | Network speed test (regions) | Download table for 28 regional nodes (multi-connection peak), plus local up/down speeds |
+| 12 | Network speed test (regions) | Download table for 28 regional nodes (multi-connection peak) |
 | 13 | Manage command shortcuts | Install / check / rename / remove the `acheck` / `ac` command shortcuts (`--shortcut`, `--names` / `--old-name` / `--new-name`) |
 
 Measured streaming coverage spans 18 platforms: AI (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub), video (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+), social & more (Facebook / Instagram / Reddit / X / WhatsApp / Line), distinguishing native unlocks from Smart DNS unlocks.
@@ -157,7 +157,10 @@ python3 acheck.py [IP] [options]
 | `--shortcut install/status/change/remove` | Manage command shortcuts (add `--names` for install, `--old-name` / `--new-name` for change; `--system` for system-wide locations) |
 | `--accept-ac-risk` | Accept the known naming risk of ac (required for non-interactive ac install) |
 | `--explain` | Print the scoring rules |
-| `--json` | JSON output (combinable with an IP / --active / --proxy) |
+| `--json` | JSON output (combinable with an IP / --active / --proxy / --speed / --batch / --explain; --shortcut status only) |
+| `--geo-update` | Force a synchronous offline geo data refresh |
+| `--no-geo-update` | Disable automatic offline geo data updates |
+| `-h` / `--help` | Show help |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | Output language |
 
 ## Data sources
