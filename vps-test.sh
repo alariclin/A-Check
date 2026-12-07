@@ -11,7 +11,14 @@ fi
 # N-30: resolve paths before cd (relative SRC/$0 vs caller cwd).
 case "$0" in
     */*) _SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)" ;;
-    *) _SCRIPT_DIR="$(cd "$(dirname "$(command -v "$0")")" && pwd)" ;;
+    # v4150F: bare name -- bash opened ./$0 first when it exists in
+    # the cwd; only fall back to PATH when there is no local copy,
+    # else a PATH namesake's acheck.py gets tested instead.
+    *) if [ -f "./$0" ]; then
+           _SCRIPT_DIR="$PWD"
+       else
+           _SCRIPT_DIR="$(cd "$(dirname "$(command -v "$0")")" && pwd)"
+       fi ;;
 esac
 SRC="${1:-}"
 case "$SRC" in
@@ -35,7 +42,30 @@ _run_timeout() {
     elif command -v gtimeout >/dev/null 2>&1; then
         gtimeout "$_t" "$@"
     else
-        "$@"
+        # v4150F: no GNU timeout (stock macOS) -- enforce the limit
+        # via the Python stdlib instead of running unbounded;
+        # timeout exits 124 like GNU timeout.
+        python3 -c '
+import os, signal, subprocess, sys
+t = float(sys.argv[1]); cmd = sys.argv[2:]
+p = subprocess.Popen(cmd, start_new_session=True)
+try:
+    sys.exit(p.wait(timeout=t))
+except subprocess.TimeoutExpired:
+    try:
+        os.killpg(p.pid, signal.SIGTERM)
+    except OSError:
+        pass
+    try:
+        p.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        p.wait()
+    sys.exit(124)
+' "$_t" "$@"
     fi
 }
 TDIR=$(mktemp -d /tmp/ipcheck-test-XXXXXX)

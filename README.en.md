@@ -98,17 +98,17 @@ Download the package for your system from [Releases](https://github.com/alaricli
 
 macOS:
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
 ```
 
 macOS (script package):
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
 ```
 
 Linux / VPS:
 ```
-curl -sL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.15.0/A-Check-v4.15.0-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
@@ -118,17 +118,17 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.15.0
 
 Any system (single file, Python 3.8+):
 ```
-curl -sL https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **CDN mirror — for regions where GitHub is hard to reach (e.g. mainland China). Single file, full features:**
 gh-proxy (mainland China direct):
 ```
-curl -sL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr:
 ```
-curl -sL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.15.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.15.0/acheck.py -o acheck.py && python3 acheck.py
 ```
 Or run the script directly (Python 3.8+):
 

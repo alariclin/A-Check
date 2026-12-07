@@ -6,8 +6,9 @@ APP_DIR="$(cd "$(dirname "$0")/../Resources" && pwd)" || exit 1
 
 # N-35(d)：LANG 未设/C/POSIX 时兜底 UTF-8 locale（Finder 启动环境常无
 # LANG，终端编码与 acheck 语言判定都受益）；用户已有 locale 不动。
+_LANG_FALLBACK=""
 case "${LANG:-}" in
-    ""|C|POSIX) export LANG="en_US.UTF-8" ;;
+    ""|C|POSIX) export LANG="en_US.UTF-8"; _LANG_FALLBACK=1 ;;
 esac
 
 # 候选解释器（按序）：Homebrew (Apple Silicon)、Homebrew (Intel)、
@@ -69,18 +70,44 @@ fi
 # VAR=1 前缀在 tcsh 下是语法错误，改走 /usr/bin/env 设环境变量。
 # N-17：osascript 失败（如 TCC 自动化权限被拒）不得静默无反应——
 # 弹双语提示指引去「隐私与安全性 → 自动化」放行，并以非零码退出。
-if ! osascript - "$APP_DIR" "$PY" "$LANG" <<'APPLESCRIPT'
+# v4150F: Finder-side LANG fallback must not override a LANG the
+# Terminal login shell already configured -- when the fallback fired,
+# the Terminal command only sets LANG if the shell has none/C/POSIX.
+# osascript failure: only a permission refusal (-1743) gets the
+# Automation guidance; other failures show the real error and point
+# at run.command instead of misdirecting the user to Settings.
+_osa_err="$(osascript - "$APP_DIR" "$PY" "$LANG" "${_LANG_FALLBACK:-0}" 2>&1 >/dev/null <<'APPLESCRIPT'
 on run argv
     set appDir to item 1 of argv
     set pyBin to item 2 of argv
     set langVal to item 3 of argv
+    set langFallback to item 4 of argv
+    set langPrefix to ""
+    set envPart to "/usr/bin/env FORCE_COLOR=1"
+    if langFallback is "1" then
+        set langPrefix to "case \"${LANG:-}\" in ''|C|POSIX) export LANG=" & quoted form of langVal & ";; esac; "
+    else
+        set envPart to envPart & " LANG=" & quoted form of langVal
+    end if
     tell application "Terminal"
         activate
-        do script "cd " & quoted form of appDir & " && /usr/bin/env FORCE_COLOR=1 LANG=" & quoted form of langVal & " " & quoted form of pyBin & " acheck.py"
+        do script "cd " & quoted form of appDir & " && " & langPrefix & envPart & " " & quoted form of pyBin & " acheck.py"
     end tell
 end run
 APPLESCRIPT
-then
-    osascript -e 'display alert "无法打开 Terminal / Could not open Terminal" message "请在「系统设置 → 隐私与安全性 → 自动化」中允许 A-Check 控制 Terminal 后重试 / Allow A-Check to control Terminal under System Settings > Privacy & Security > Automation, then try again."' 2>/dev/null
+)"
+if [ $? -ne 0 ]; then
+    case "$_osa_err" in
+        *-1743*|*"not authorized"*|*自动化*)
+            osascript -e 'display alert "无法打开 Terminal / Could not open Terminal" message "请在「系统设置 → 隐私与安全性 → 自动化」中允许 A-Check 控制 Terminal 后重试 / Allow A-Check to control Terminal under System Settings > Privacy & Security > Automation, then try again."' 2>/dev/null
+            ;;
+        *)
+            osascript - "$_osa_err" <<'APPLESCRIPT' 2>/dev/null
+on run argv
+    display alert "无法打开 Terminal / Could not open Terminal" message ("启动失败 / Launch failed: " & item 1 of argv & return & "可改用 run.command 启动 / You can launch via run.command instead.")
+end run
+APPLESCRIPT
+            ;;
+    esac
     exit 1
 fi

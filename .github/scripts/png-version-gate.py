@@ -60,25 +60,41 @@ def usable(sha):
         git("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
 
 
-def changed_files(base):
-    """Files changed in base...HEAD; base None = empty tree (all files)."""
+def changed_files(base, tip="HEAD"):
+    """Files changed in base...tip; base None = empty tree (all files)."""
     if base is None:
-        r = git("ls-tree", "-r", "--name-only", "HEAD")
+        r = git("ls-tree", "-r", "--name-only", tip)
     else:
-        r = git("diff", "--name-only", f"{base}...HEAD")
+        r = git("diff", "--name-only", f"{base}...{tip}")
     if r.returncode != 0:
         return None
     return set(r.stdout.split())
 
 
-def check_range(base, base_ver, head_ver, how):
+def check_range(base, base_ver, head_ver, how, tip="HEAD"):
     print(f"base: {base or '(root)'} (via {how})")
     print(f"VERSION: base={base_ver} HEAD={head_ver}")
     if base_ver == head_ver:
         print("no VERSION change in cumulative range; gate vacuous")
         print("VERDICT: PASS")
         return 0
-    changed = changed_files(base)
+    # v4150F: screenshots must follow the LAST VERSION bump in the
+    # range, not just any bump: V0->V1 with PNGs then V1->V2 without
+    # must fail even though the cumulative range contains PNG changes.
+    # Walk first-parent history from tip to the newest commit whose
+    # VERSION differs from HEAD's (the pre-last-bump commit); PNGs
+    # must change after it. Bump+PNGs in one commit still passes
+    # (that commit is after the pre-bump commit).
+    shot_base = base
+    if base is not None:
+        r = git("log", "--first-parent", "--format=%H",
+                f"{base}..{tip}")
+        if r.returncode == 0:
+            for sha in r.stdout.split():
+                if version_at(sha) != head_ver:
+                    shot_base = sha
+                    break
+    changed = changed_files(shot_base, tip)
     if changed is None:
         print("ERROR: git diff failed")
         print("VERDICT: ERROR")
@@ -116,10 +132,24 @@ def main_cumulative(head_ver, how):
     """Direct-main / dispatch-on-main / merged-branch cumulative check."""
     tag_ver = newest_tag_version()
     if tag_ver == head_ver:
-        print(f"VERSION {head_ver} == newest merged tag v{tag_ver}; "
-              "bump already released, gate vacuous")
-        print("VERDICT: PASS")
-        return 0
+        # v4150F: tag name alone does not vacate the gate -- a merge
+        # that kept main's old PNGs while taking the new VERSION
+        # would pass on the reachable tag. Vacuous only when HEAD's
+        # PNG blobs are exactly the tagged snapshot's; otherwise
+        # fall through to the pre-bump cumulative check.
+        def _blob(ref, path):
+            r = git("rev-parse", f"{ref}:{path}")
+            return r.stdout.strip() if r.returncode == 0 else None
+        if all(_blob("HEAD", p) == _blob(f"v{tag_ver}", p)
+               for p in PNGS):
+            print(f"VERSION {head_ver} == newest merged tag "
+                  f"v{tag_ver} and PNGs match the tag snapshot; "
+                  "bump already released, gate vacuous")
+            print("VERDICT: PASS")
+            return 0
+        print(f"VERSION {head_ver} == newest merged tag v{tag_ver} "
+              "but PNGs differ from the tag snapshot; "
+              "running cumulative check")
     # Walk first-parent history to the pre-bump commit.
     r = git("log", "--first-parent", "--format=%H", "HEAD")
     if r.returncode != 0:
@@ -156,13 +186,49 @@ def main():
     before_sha = os.environ.get("BEFORE_SHA", "").strip()
     main_ref = os.environ.get("MAIN_REF", "").strip() or "origin/main"
 
-    if event == "pull_request" and usable(base_sha):
-        mb = git("merge-base", base_sha, "HEAD").stdout.strip()
-        if mb:
+    if event:
+        # v4150F: CI fail-closed. A missing/unusable baseline is an
+        # ERROR, never a fallback to an unrelated range (origin/main
+        # for a PR against another branch, or BEFORE_SHA washing a
+        # missing-PNG bump green on the next same-version push).
+        if event == "pull_request":
+            if not usable(base_sha):
+                print("ERROR: PR BASE_SHA missing/unusable in CI")
+                print("VERDICT: ERROR")
+                return 2
+            mb = git("merge-base", base_sha, "HEAD").stdout.strip()
+            if not mb:
+                print("ERROR: no merge-base(BASE_SHA,HEAD) in CI")
+                print("VERDICT: ERROR")
+                return 2
+            # PR HEAD is a synthetic merge commit; first-parent
+            # history runs into the base branch, so walk/diff the
+            # PR branch tip (HEAD^2) when present.
+            tip = "HEAD"
+            parents = git("rev-list", "--parents", "-n", "1",
+                          "HEAD").stdout.split()
+            if len(parents) > 2:
+                tip = parents[2]
             return check_range(mb, version_at(mb), head_ver,
-                               "merge-base(BASE_SHA,HEAD)")
+                               "merge-base(BASE_SHA,HEAD)", tip=tip)
+        if ref == "main":
+            return main_cumulative(head_ver, f"{event} on main")
+        if not usable(main_ref):
+            print(f"ERROR: {main_ref} missing/unusable in CI")
+            print("VERDICT: ERROR")
+            return 2
+        mb = git("merge-base", main_ref, "HEAD").stdout.strip()
+        head = git("rev-parse", "HEAD").stdout.strip()
+        if not mb:
+            print(f"ERROR: no merge-base({main_ref},HEAD) in CI")
+            print("VERDICT: ERROR")
+            return 2
+        if mb == head:
+            return main_cumulative(head_ver, "already-merged branch")
+        return check_range(mb, version_at(mb), head_ver,
+                           f"merge-base({main_ref},HEAD)")
     if ref == "main":
-        return main_cumulative(head_ver, f"{event or 'local'} on main")
+        return main_cumulative(head_ver, "local on main")
     if usable(main_ref):
         mb = git("merge-base", main_ref, "HEAD").stdout.strip()
         head = git("rev-parse", "HEAD").stdout.strip()
@@ -177,7 +243,7 @@ def main():
             return check_range(mb, version_at(mb), head_ver,
                                "merge-base(BASE_SHA,HEAD)")
     if usable(before_sha):
-        # Legacy local use only; CI always supplies event/ref/main.
+        # Legacy local use only (no EVENT_NAME); CI handled above.
         return check_range(before_sha, version_at(before_sha), head_ver,
                            "BEFORE_SHA (legacy)")
     print("ERROR: no usable base: need EVENT_NAME/REF_NAME with "

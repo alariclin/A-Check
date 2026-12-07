@@ -67,7 +67,7 @@ import urllib.parse
 import urllib.request
 import uuid
 import zlib
-from concurrent.futures import CancelledError, Executor, Future, as_completed, wait, TimeoutError as _CFTimeoutError
+from concurrent.futures import CancelledError, Executor, FIRST_COMPLETED, Future, as_completed, wait, TimeoutError as _CFTimeoutError
 from datetime import datetime, timezone
 import argparse
 import atexit
@@ -5373,6 +5373,11 @@ class SANSISC(Provider):
             # （2026-12-07）干净 IP count 合法为 null，落 None 不误杀。
             if "count" not in ipinfo:
                 return {"ok": False, "err": "missing count field"}
+            # v4150F L2: count 非空但不可解析 ("abc"/bool/小数/负数)
+            # 是 schema 漂移, 不得标 ok 抬高威胁覆盖率 (confidence
+            # 封顶); 合法 null (干净 IP) 仍 ok 落 None。
+            if ipinfo.get("count") is not None and count is None:
+                return {"ok": False, "err": "malformed count field"}
             return {
                 "ok": True,
                 "attack_count": count,
@@ -5478,14 +5483,11 @@ class ProxyCheck(Provider):
                         "err": root.get("message") or "empty ip object"}
             # G62-10：detections 缺失/为空时弃权，不丢 network/location
             # 的有效独立字段（旧解析器保留这种部分结果）。
-            # v4150 Top1：detections 改名（分片出现未知顶层键）时检出
-            # 全 None 静默降级、核心源照计——schema 漂移 fail-closed。
-            # 合法缺失（G62-10：无未知键）仍弃权保留 network/location。
-            if not isinstance(d.get("detections"), dict) or not d.get("detections"):
-                _known = {"detections", "network", "location",
-                          "detection_history", "attack_history"}
-                if set(d) - _known:
-                    return {"ok": False, "err": "unexpected detections schema"}
+            # v4150 Top1 + v4150F M2 仲裁: detections 缺失/改名时风险
+            # 字段弃权 (None), 但 network/location 独立证据保留——
+            # 未知顶层键 (上游加元数据) 不得连带丢弃地理/ASN 并把
+            # 源计失败 (与 ipwhois/SANS 集成仲裁同口径)。三者皆空的
+            # 空壳仍在下方判失败。
             det = d.get("detections") \
                 if isinstance(d.get("detections"), dict) else {}
             net = d.get("network") if isinstance(d.get("network"), dict) else {}
@@ -6100,9 +6102,9 @@ class IPLocate(Provider):
                 return {"ok": False, "err": "unexpected response"}
             # fix440b F1：嵌套对象只认 dict。
             asn = _as_dict(d.get("asn"))
-            # v4150 Top3-3：privacy 子对象缺失/改名 fail-closed（同 ipwhois）。
-            if not isinstance(d.get("privacy"), dict):
-                return {"ok": False, "err": "missing privacy field"}
+            # v4150 Top3-3 + v4150F M2 仲裁: privacy 缺失/改名时风险
+            # 旗标弃权 (None), 地理/ASN 独立证据保留; 空壳由下方
+            # 国家/旗标门拦截 (同 ipwhois 集成仲裁口径)。
             pv = _as_dict(d.get("privacy"))
             ho = _as_dict(d.get("hosting"))
             _proxy = _strict_bool(pv.get("is_proxy"))
@@ -6160,9 +6162,9 @@ class IPQuery(Provider):
             # fix440b F1：嵌套对象只认 dict。
             loc = _as_dict(d.get("location"))
             isp = _as_dict(d.get("isp"))
-            # v4150 Top3-3：risk 子对象缺失/改名 fail-closed（同 ipwhois）。
-            if not isinstance(d.get("risk"), dict):
-                return {"ok": False, "err": "missing risk field"}
+            # v4150 Top3-3 + v4150F M2 仲裁: risk 缺失/改名时风险旗标
+            # 弃权 (None), 地理/ASN 独立证据保留; 空壳由下方国家/
+            # 旗标门拦截 (同 ipwhois 集成仲裁口径)。
             risk = _as_dict(d.get("risk"))
             _proxy = _strict_bool(risk.get("is_proxy"))
             _vpn = _strict_bool(risk.get("is_vpn"))
@@ -6886,6 +6888,10 @@ def _build_unified_profile(s, ip=None):
     # 惰性加载：仅真正需要兜底时才建实例、读盘；城市级离线不做。
     # 一次画像只取一个快照：country/asn 都查同一代 GeoDB（G62-05），
     # 实际来源（缓存 meta["source"]）经 geo_source_detail 透传（G62-L2）。
+    # v4150F L1: 在线码不在已知 ISO 集 (ZZ 等占位/畸形码) 按缺失
+    # 处理, 不得否决离线回退、留下空国名+无效码。
+    if country_code and country_code.upper() not in _GEO_CC_OK:
+        country_code = ""
     _geo_source = None
     _geo_source_detail = None
     if ip is not None and (not country or not country_code or asn is None):
@@ -6964,7 +6970,7 @@ SCORING_RULES = {
     ISP/组织含机房关键词, 或多源共识托管属性 (True 票多于 False 票) +30
     多源共识代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多数认定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多数认定）：True 票多于 False 票即成立，源不可用或字段缺失计弃权票；分别累计
     Tor 节点                          +30
-  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15; 威胁≤15 时综合最高 49; 命中恶意名单且 (威胁≥50 或 威胁≥25 且欺诈≥85), 或欺诈≥90 且声誉≥25 且平台≥30 时, 综合最低为 50
+  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15; 威胁≤15 时综合最高 49; 命中恶意名单且 (威胁≥50 或 威胁≥25 且欺诈≥85), 或欺诈≥90 且声誉≥25 且平台≥30 时, 综合最低为 50; 封顶优先于保底 (威胁≤15 时保底不适用)
   [纯净度] = 100 - 综合 (本工具自有换算，非第三方评分)
   [流媒体解锁方式]
     原生: 平台直接认可出口 IP 的地区与信誉
@@ -6995,7 +7001,7 @@ SCORING_RULES = {
     ISP/組織含機房關鍵詞, 或多源共識託管屬性 (True 票多於 False 票) +30
     多源共識代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多數認定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多數認定）：True 票多於 False 票即成立，源不可用或字段缺失計棄權票；分別累計
     Tor 節點                          +30
-  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15; 威脅≤15 時綜合最高 49; 命中惡意名單且 (威脅≥50 或 威脅≥25 且欺詐≥85), 或欺詐≥90 且聲譽≥25 且平台≥30 時, 綜合最低為 50
+  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15; 威脅≤15 時綜合最高 49; 命中惡意名單且 (威脅≥50 或 威脅≥25 且欺詐≥85), 或欺詐≥90 且聲譽≥25 且平台≥30 時, 綜合最低為 50; 封頂優先於保底 (威脅≤15 時保底不適用)
   [純淨度] = 100 - 綜合 (本工具自有換算，非第三方評分)
   [串流解鎖方式]
     原生: 平台直接認可出口 IP 的地區與信譽
@@ -7026,7 +7032,7 @@ Scoring rules (v4.15.0 Keyless Public Edition):
     ISP/Org datacenter keyword, or multi-source consensus hosting trait (True votes outnumber False) +30
     Multi-source consensus proxy +40, VPN +40 (majority of proxycheck/ipwho.is/freeipapi/iplocate/ipquery for proxy, majority of proxycheck/ipwho.is/iplocate/ipquery/X4BNet for VPN: established when True votes outnumber False votes; unavailable sources or missing fields count as abstentions; accumulate separately)
     Tor node                          +30
-  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15; capped at 49 when threat ≤15; at least 50 when a malicious list is hit and (threat ≥50, or threat ≥25 with fraud ≥85), or fraud ≥90 with reputation ≥25 and platform ≥30
+  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15; capped at 49 when threat ≤15; at least 50 when a malicious list is hit and (threat ≥50, or threat ≥25 with fraud ≥85), or fraud ≥90 with reputation ≥25 and platform ≥30; the cap takes precedence over the floor (the floor does not apply when threat ≤15)
   [Purity] = 100 - Combined (own conversion, not third-party)
   [Streaming unlock methods]
     Native: the platform accepts the egress IP's region and reputation directly
@@ -7061,7 +7067,7 @@ Scoring rules (v4.15.0 Keyless Public Edition):
     データセンターキーワード、または複数ソース合意のホスティング属性 (True 票が False 票を上回る) +30
     複数ソースの合意によるプロキシ +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery の多数決）、VPN 検出 +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet の多数決：True 票が False 票を上回れば成立、ソース利用不可またはフィールド欠損は棄権票；それぞれ加算）
     Tor ノード                        +30
-  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15; 脅威≤15 のとき総合は最高49; 悪意リストに該当し (脅威≥50、または脅威≥25 かつ不正≥85)、または不正≥90 かつ履歴≥25 かつ互換≥30 のとき総合は最低50
+  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15; 脅威≤15 のとき総合は最高49; 悪意リストに該当し (脅威≥50、または脅威≥25 かつ不正≥85)、または不正≥90 かつ履歴≥25 かつ互換≥30 のとき総合は最低50; 上限が下限に優先 (脅威≤15 のとき下限は適用されない)
   [純度] = 100 - 総合 (独自換算、第三者スコアではない)
   [ストリーミング解除方式]
     ネイティブ: プラットフォームが出口 IP の地域と評価を直接認める
@@ -7092,7 +7098,7 @@ Scoring rules (v4.15.0 Keyless Public Edition):
     Признаки дата-центра, или хостинг по консенсусу источников (True больше False) +30
     Прокси +40, VPN +40 по консенсусу источников (большинство из proxycheck/ipwho.is/freeipapi/iplocate/ipquery для прокси, большинство из proxycheck/ipwho.is/iplocate/ipquery/X4BNet для VPN: засчитывается при перевесе True над False; недоступные источники или отсутствующие поля — воздержавшиеся; суммируются)
     Узел Tor                          +30
-  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15; при угрозах ≤15 итого не выше 49; не ниже 50 при попадании в вредоносный список и (угрозы ≥50, или угрозы ≥25 и мошенничество ≥85), либо мошенничество ≥90 при репутации ≥25 и совместимости ≥30
+  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15; при угрозах ≤15 итого не выше 49; не ниже 50 при попадании в вредоносный список и (угрозы ≥50, или угрозы ≥25 и мошенничество ≥85), либо мошенничество ≥90 при репутации ≥25 и совместимости ≥30; потолок имеет приоритет над полом (пол не применяется при угрозах ≤15)
   [Чистота] = 100 - Итого (собственный расчёт, не сторонняя оценка)
   [Способы разблокировки стриминга]
     Нативная: платформа напрямую принимает регион и репутацию исходящего IP
@@ -7123,7 +7129,7 @@ Scoring rules (v4.15.0 Keyless Public Edition):
     ویژگی دیتاسنتر، یا میزبانی بر اساس اجماع چند منبع (آرای موافق بیشتر از مخالف) +30
     پروکسی +40، VPN +40 بر اساس اجماع چند منبع (اکثریت proxycheck/ipwho.is/freeipapi/iplocate/ipquery برای پروکسی، اکثریت proxycheck/ipwho.is/iplocate/ipquery/X4BNet برای VPN؛ هرگاه آرای موافق از مخالف بیشتر شود برقرار است؛ منابع در دسترس‌نبوده یا فیلدهای بدون مقدار رأی ممتنع محسوب می‌شوند؛ هر دو جداگانه جمع می‌شوند)
     گره Tor                           +30
-  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15؛ وقتی تهدید ≤15 است ترکیبی حداکثر 49 است؛ در صورت ثبت در فهرست مخرب و (تهدید ≥50، یا تهدید ≥25 و تقلب ≥85)، یا تقلب ≥90 با اعتبار ≥25 و پلتفرم ≥30، ترکیبی حداقل 50 است
+  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15؛ وقتی تهدید ≤15 است ترکیبی حداکثر 49 است؛ در صورت ثبت در فهرست مخرب و (تهدید ≥50، یا تهدید ≥25 و تقلب ≥85)، یا تقلب ≥90 با اعتبار ≥25 و پلتفرم ≥30، ترکیبی حداقل 50 است؛ سقف بر کف مقدم است (وقتی تهدید ≤15 است کف اعمال نمی‌شود)
   [خلوص] = 100 - ترکیبی (محاسبه داخلی ابزار، امتیاز شخص ثالث نیست)
   [روش‌های رفع مسدودیت استریم]
     بومی: پلتفرم مستقیماً منطقه و اعتبار IP خروجی را می‌پذیرد
@@ -7384,7 +7390,7 @@ DATACENTER_KEYWORDS = (
     "ovh", "ovhcloud", "hetzner", "contabo", "rackspace",
     "choopa", "constant company", "frantech", "buyvm",
     "datacentr", "datacenter", "data center",
-    "hosting", "vps", "virtual private server", "dedicated",
+    "hosting", "vps", "virtual private server", "dedicated server",
     "colocation", "colo", "serverius", "serverspace", "selectel",
     "cloud computing", "cdn", "akamai", "fastly", "cloudflare",
     "leaseweb", "worldstream", "servers.com", "psychz",
@@ -7411,7 +7417,7 @@ def _term_in(term, text):
 _STRONG_DC_KEYWORDS = (
     "hosting", "cloud computing", "cloud", "datacenter", "data center",
     "datacentr", "colocation", "vps", "virtual private server",
-    "dedicated", "天翼云", "ctyun", "alibabacloud", "tencent cloud",
+    "dedicated server", "天翼云", "ctyun", "alibabacloud", "tencent cloud",
     "huawei cloud", "oracle cloud", "google cloud",
 )
 
@@ -7482,7 +7488,9 @@ def score_platform(s):
         return _strict_bool(d.get("vpn"))
 
     dc, pat = is_datacenter_heuristic(prof.get("isp", ""), prof.get("org", ""))
-    pc_type = str(pc.get("type", "")).lower() if pc.get("ok") else ""
+    _pc_type_raw = pc.get("type") if pc.get("ok") else None
+    pc_type = _pc_type_raw.strip().lower() \
+        if isinstance(_pc_type_raw, str) else ""
     if dc:
         pts += 30
         ev.append(f"DC keyword '{pat}' +30")
@@ -7497,11 +7505,35 @@ def score_platform(s):
         _il_host = None
         if il.get("ok"):
             _il_host = _strict_bool(il.get("hosting"))
-            if _il_host is None and il.get("asn_type") is not None:
-                _il_host = (il.get("asn_type") == "hosting")
+            if _il_host is None:
+                # v4150F M1: asn_type 未知值弃权, 不得当反票; 仅已知
+                # 非托管类型 (isp/business/...) 才投反票。
+                _at = il.get("asn_type")
+                _at = _at.strip().lower() if isinstance(_at, str) else ""
+                if _at == "hosting":
+                    _il_host = True
+                elif _at in ("isp", "business", "residential", "mobile",
+                             "education", "government"):
+                    _il_host = False
         _pc_host = None
-        if pc.get("ok") and pc_type:
-            _pc_host = ("hosting" in pc_type)
+        if pc.get("ok"):
+            # v4150F M1: type 是单标签派生 (tor>vpn>proxy>hosting),
+            # 非 Hosting 标签不证明非托管 (hosting=True 可被 Proxy
+            # 标签遮盖), 不得投反票; 显式 hosting 字段为准, 标签
+            # 仅作正票兼容, 未知/缺失弃权。
+            _pc_host = _strict_bool(pc.get("hosting"))
+            if _pc_host is None and pc_type == "hosting":
+                _pc_host = True
+            if _pc_host is None:
+                # usage_type (network.type) 是明确的网络类型分类:
+                # 已知非托管类投反票, 未知类弃权 (v4150F M1)。
+                _ut = pc.get("usage_type")
+                _ut = _ut.strip().lower() if isinstance(_ut, str) else ""
+                if "hosting" in _ut:
+                    _pc_host = True
+                elif _ut in ("residential", "business", "mobile", "isp",
+                             "education", "government"):
+                    _pc_host = False
         if _consensus(_host_vote(wi, "hosting"), _pc_host, _il_host,
                       _host_vote(iq, "datacenter"),
                       _host_vote(ti, "hosting")):
@@ -7534,7 +7566,9 @@ def score_platform(s):
     if pc.get("ok"):
         if _strict_bool(pc.get("tor")) or str(pc.get("type") or "").upper() == "TOR":
             _pc_tor = True
-        elif _strict_bool(pc.get("tor")) is False or pc_type:
+        elif _strict_bool(pc.get("tor")) is False:
+            # v4150F M1: 非 TOR 标签 (Business/VPN/...) 不证明非 Tor,
+            # 仅显式 tor=False 投反票, 其余弃权。
             _pc_tor = False
     # tor_exit 名单命中是名单事实, 单独成立; 其余源 tor 旗标改共识
     # (与托管同口径, 裁决10③), 不再一票触发。
@@ -8347,7 +8381,9 @@ def _print_streaming_inference(res):
     xv = s.get("x4bvpn", {})
     fp = s.get("freeipapi", {})
     ti = s.get("twoip", {})
-    if pc.get("ok") and "hosting" in str(pc.get("type", "")).lower():
+    if pc.get("ok") and (_strict_bool(pc.get("hosting"))
+                         or str(pc.get("type") or "").strip().lower()
+                         == "hosting"):
         is_dc = True
     # B-8-2: 同 score_platform, Hosting/DC 旗标须经 _strict_bool 判定；
     # 字符串 "false" 不得置 is_dc (truthiness 误判)。
@@ -10323,10 +10359,13 @@ def get_egress_ip6(budget=None):
             def _open6(_req=req, _dl=_dl6):
                 # v4150 E4：短预算 socket timeout 不得被 max(0.1,...)
                 # 放大；剩余耗尽即失败进备用路。
+                # v4150F: opener 先取（惰性初始化/等锁耗时），再按
+                # 绝对截止重算剩余，过期预算不得发起请求。
+                _opener6 = _get_opener_follow()
                 _rem6 = _dl - time.monotonic()
                 if _rem6 <= 0:
                     raise TimeoutError("egress6 open deadline exceeded")
-                return _get_opener_follow().open(_req, timeout=_rem6)
+                return _opener6.open(_req, timeout=_rem6)
 
             _r6 = _open_bounded(_open6, _dl6)
             if _r6 is None:
@@ -14311,8 +14350,15 @@ def _overlay_backing_ft(opts, mounts):
         if not os.path.exists(upper):
             return None
         seen.add(upper)
-        best_ft = best_opts = None
-        best_len = -1
+        # v4150F: mount-table order is not visibility after
+        # mount --move (a moved mount keeps its old position). The
+        # visible mount for upper is the one sharing upper's device;
+        # prefer dev-matching candidates when stat is available.
+        try:
+            _upper_dev = os.stat(upper).st_dev
+        except OSError:
+            _upper_dev = None
+        _cands = []
         for _midx, (mp, ft, o) in enumerate(mounts):
             if upper == mp or upper.startswith(mp + "/" if mp != "/" else "/"):
                 # v4150 N-18：与 _get_real_disk_tempdir B-12-1 同口径——
@@ -14323,10 +14369,30 @@ def _overlay_backing_ft(opts, mounts):
                             _mp2 + "/"):
                         _shadowed = True
                         break
-                if _shadowed:
-                    continue
-                if len(mp) >= best_len:
-                    best_len, best_ft, best_opts = len(mp), ft, o
+                _dev_match = False
+                if _upper_dev is not None:
+                    try:
+                        _dev_match = os.stat(mp).st_dev == _upper_dev
+                    except OSError:
+                        _dev_match = False
+                _cands.append((mp, ft, o, _shadowed, _dev_match))
+        # Dev discriminates only when exactly one candidate matches
+        # (bind mounts / same-fs ancestors share the device; then
+        # mount order + shadow logic decides as before).
+        _dev_hits = [c for c in _cands if c[4]]
+        _use_dev = len(_dev_hits) == 1
+        best_ft = best_opts = None
+        best_len = -1
+        best_dev_match = False
+        for mp, ft, o, _shadowed, _dev_match in _cands:
+            _dev_match = _dev_match and _use_dev
+            if _shadowed and not _dev_match:
+                continue
+            if (_dev_match and not best_dev_match) or (
+                    _dev_match == best_dev_match
+                    and len(mp) >= best_len):
+                best_len, best_ft, best_opts = len(mp), ft, o
+                best_dev_match = _dev_match
         if best_ft is None:
             return None
         if best_ft != "overlay":
@@ -15306,9 +15372,25 @@ class _SockReader(object):
 
 
 def _sock_readline(s, limit=512, deadline=None):
-    """Compat wrapper: single line, no leftover retention across calls.
-    Internal multi-line readers use _SockReader directly (O-11)."""
-    return _SockReader(s, deadline=deadline).readline(limit)
+    """Compat wrapper: single line. v4150F: byte-at-a-time recv(1) --
+    a block reader here would over-read past the CRLF and discard the
+    leftover when the temporary _SockReader dies, losing bytes the
+    caller expects to read next from the raw socket. Multi-line
+    internal readers hold a persistent _SockReader instead (O-11)."""
+    buf = b""
+    while len(buf) < limit:
+        if deadline is not None:
+            remain = deadline - time.monotonic()
+            if remain <= 0:
+                raise socket.timeout("read deadline exceeded")
+            s.settimeout(remain)
+        c = s.recv(1)
+        if not c:
+            break
+        buf += c
+        if buf.endswith(b"\r\n"):
+            break
+    return buf
 
 
 def _probe_body_empty(s, deadline=None):
@@ -15664,11 +15746,15 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
     try:
         # M-08(b)/N-19 语义：TLS 阶段拿到共享截止的剩余预算
         # （握手残留近零超时被剩余值覆盖），而非重置完整 timeout。
+        # v4150F: acquire the (possibly lazy/locked) shared context
+        # BEFORE computing the remaining budget, so cold-start wait
+        # cannot leave the handshake running on a stale timeout past
+        # the shared deadline.
+        ctx = _get_shared_ssl_ctx()
         _rem_all = _dl_all - time.monotonic()
         if _rem_all <= 0:
             return None, "timeout: shared deadline exceeded"
         s.settimeout(_rem_all)
-        ctx = _get_shared_ssl_ctx()
         tls = ctx.wrap_socket(s, server_hostname=host)
         try:
             tls.settimeout(max(0.0, _dl_all - time.monotonic()))
@@ -16279,12 +16365,40 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
         # O-4: submit all three resolver probes up front instead of
         # serially (same hostname; serial rounds tripled the wait on
         # slow links while cached resolvers returned the same IP).
-        # ASN jobs still submit as each probe lands.
+        # v4150F: consume in completion order so a slow first probe
+        # cannot block ASN submission for IPs already landed; and if
+        # the concurrent round merged into a single resolver (a
+        # forwarder may coalesce in-flight same-name queries), run
+        # serial re-probes -- serial queries cannot coalesce and may
+        # reveal a second upstream the merged round hid.
         resolvers = []
         _probe_futs = [submit(lambda t: get_resolver_ips(probes=1, timeout=t),
                               []) for _ in range(3)] if left() else []
-        for _pf in _probe_futs:
-            ips = take(_pf, [])
+        _pending = [f for f in _probe_futs if f is not None]
+        while _pending and left():
+            _done, _pending_set = wait(_pending, timeout=left(),
+                                       return_when=FIRST_COMPLETED)
+            if not _done:
+                break
+            _pending = [f for f in _pending if f not in _done]
+            for _pf in _done:
+                try:
+                    ips = _pf.result()
+                except Exception:
+                    ips = []
+                for ip in ips:
+                    if ip not in resolvers:
+                        resolvers.append(ip)
+                        _submit_asn(ip)
+        for _pf in _pending:
+            _pf.cancel()
+        _serial_rounds = 0
+        while len(resolvers) == 1 and _serial_rounds < 2 and left() > 1:
+            _serial_rounds += 1
+            try:
+                ips = get_resolver_ips(probes=1, timeout=left())
+            except Exception:
+                ips = []
             for ip in ips:
                 if ip not in resolvers:
                     resolvers.append(ip)
@@ -16335,6 +16449,7 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
     零 root, 跨平台。"""
     import statistics
     samples = []
+    _err_kind = None
     try:
         if family:
             _infos = _getaddrinfo_timed(host, port, socket.AF_INET6 if family == 6 else socket.AF_INET)
@@ -16343,6 +16458,7 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
         addrs = [(af, sa) for af, _t, _p, _n, sa in _infos]
     except Exception:
         addrs = []
+        _err_kind = "dns"
     t_all0 = time.perf_counter()
     for _try in range(count):
         if not addrs:
@@ -16355,7 +16471,16 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
             s.settimeout(timeout)
             s.connect(_sa)
             samples.append((time.perf_counter() - t0) * 1000)
-        except Exception:
+        except Exception as _e:
+            # v4150F: classify -- refused/unreachable is definitive,
+            # timeout may be loss/queueing on a usable node.
+            if isinstance(_e, (socket.timeout, TimeoutError)):
+                _err_kind = "timeout"
+            elif isinstance(_e, ConnectionRefusedError) or getattr(
+                    _e, "errno", None) in (111, 61, 10061, 101, 65, 51):
+                _err_kind = "refused"
+            elif _err_kind is None:
+                _err_kind = "other"
             pass
         finally:
             if s is not None:
@@ -16366,6 +16491,7 @@ def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
     if not samples:
         sent = count if addrs and count > 0 else 0
         return {"ok": False, "sent": sent, "ok_count": 0,
+                "error_kind": _err_kind or "other",
                 "loss_pct": loss if sent else None,
                 "total_ms": round(total_ms, 1),
                 "min_ms": None, "avg_ms": None, "max_ms": None,
@@ -16654,10 +16780,12 @@ def batch_node_test(nodes, ping_count=5):
         r = {"node": nd}
         r["tcp"] = tcp_ping_stats(nd["host"], nd["port"],
                                   count=ping_count, timeout=2)
-        if nd["proto"] == "socks5" and not r["tcp"].get("ok"):
-            # O-7: TCP to the same host:port already failed every
-            # attempt; a SOCKS5 handshake would only re-time-out
-            # (saves up to the full probe timeout per dead node).
+        if nd["proto"] == "socks5" and not r["tcp"].get("ok") and \
+                r["tcp"].get("error_kind") in ("refused", "dns"):
+            # O-7 + v4150F: short-circuit only on definitive failure
+            # (refused/unreachable/DNS). A short-budget TCP timeout
+            # may be loss/queueing on a node whose handshake would
+            # succeed within the longer probe budget -- probe it.
             r["socks5"] = {"ok": False, "skipped": True,
                            "error": "tcp unreachable (probe skipped)",
                            "auth_unused": False, "latency_ms": None,
@@ -16938,7 +17066,11 @@ def run_batch_nodes(json_mode=False):
                 return sys.stdin.readline()
             finally:
                 if _restore:
-                    _k32.SetConsoleMode(_handle, _old_mode)
+                    try:
+                        _k32.SetConsoleMode(_handle, _old_mode)
+                    except Exception:
+                        pass  # restore error suppressed: never mask
+                        # the primary error / Ctrl-C (v4150F)
         # A3：同 Windows 分支——恢复标志先于 tcsetattr 置位，关回显与
         # 读行整体 try/finally 包裹，Ctrl-C 落窗口亦恢复 ECHO。
         _termios = None
@@ -16959,7 +17091,11 @@ def run_batch_nodes(json_mode=False):
             return sys.stdin.readline()
         finally:
             if _restore:
-                _termios.tcsetattr(_fd, _termios.TCSANOW, _old)
+                try:
+                    _termios.tcsetattr(_fd, _termios.TCSANOW, _old)
+                except Exception:
+                    pass  # restore error suppressed: never mask the
+                    # primary _EchoUnavailable / Ctrl-C (v4150F)
 
     nodes = []
     invalid_lines = []
@@ -18206,43 +18342,43 @@ def shortcut_paths(scope, home=None, sysroot=None):
         "bin_dir": bin_dir,
         "state_path": os.path.join(data_dir, SHORTCUT_STATE_FILE),
         "managed_script": os.path.join(data_dir, SHORTCUT_MANAGED_SCRIPT),
+        "managed_pyc": os.path.join(data_dir, "__pycache__", "acheck.pyc"),
     }
 
 
-# O-9: pyc bootstrap executed via `interp -c`. Cold script start pays
-# full compile of the 1.25MB source every launch; a hash-based pyc
-# cuts --help wall time ~556ms -> ~127ms (local A/B). Safety design:
-# cwd/'' are stripped from sys.path before import (no cwd module
-# shadowing, matching script-mode semantics), and both the source and
-# the pyc must match the sha256 pair embedded in the launcher (and
-# registered in state) or the pyc is deleted and the source is
-# imported directly (dont_write_bytecode, so no unregistered pyc is
-# left behind). A tampered checked-hash pyc therefore never executes.
-_SHORTCUT_BOOTSTRAP = """import sys,os,hashlib,importlib.util
-script,src_sha,pyc_sha=sys.argv[1],sys.argv[2],sys.argv[3]
-sys.argv=[script]+sys.argv[4:]
-d=os.path.dirname(os.path.abspath(script));cwd=os.getcwd()
-sys.path=[p for p in sys.path if p not in ('',cwd)]
-sys.path.insert(0,d)
-def _sha(p):
- h=hashlib.sha256()
- with open(p,'rb') as f:
-  for c in iter(lambda:f.read(65536),b''): h.update(c)
- return h.hexdigest()
-pyc=importlib.util.cache_from_source(script);ok=False
-try: ok=(_sha(script)==src_sha and _sha(pyc)==pyc_sha)
-except OSError: ok=False
-if not ok:
- sys.dont_write_bytecode=True
- try: os.remove(pyc)
- except OSError: pass
-import acheck;acheck.main()
+# O-9: pyc bootstrap executed via `interp -I -c`. Cold script start
+# pays full compile of the 1.25MB source every launch; a hash-based
+# pyc cuts --help wall time ~556ms -> ~127ms (local A/B).
+# v4150F (GPT High x2): -I isolated mode keeps cwd/script-dir off
+# sys.path and ignores PYTHON* env, so no cwd module can shadow
+# stdlib imports before verification. The bootstrap reads the source
+# and pyc bytes itself, verifies both sha256 against the launcher-
+# embedded pair, and execs exactly those verified bytes (marshal of
+# the pyc body on hit, compiled source on miss) -- never import-by-
+# name, so a rejected pyc cannot be loaded anyway when deletion
+# fails, and a post-verify file swap cannot substitute content.
+_SHORTCUT_BOOTSTRAP = """import sys,os,hashlib,marshal
+script,pyc,src_sha,pyc_sha=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4]
+sys.argv=[script]+sys.argv[5:]
+def _read(p):
+ with open(p,'rb') as f: return f.read()
+src=_read(script);code=None
+if pyc_sha and hashlib.sha256(src).hexdigest()==src_sha:
+ try:
+  _pb=_read(pyc)
+  if hashlib.sha256(_pb).hexdigest()==pyc_sha:
+   code=marshal.loads(_pb[16:])
+ except Exception: code=None
+if code is None: code=compile(src,script,'exec')
+g={'__name__':'__main__','__file__':script,'__package__':None,
+   '__cached__':pyc,'__loader__':None,'__spec__':None}
+exec(code,g)
 """
 _SHORTCUT_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
 def shortcut_launcher_content(interpreter, script_path, instance_id,
-                              src_sha="", pyc_sha=""):
+                              src_sha="", pyc_sha="", pyc_path=""):
     """薄 POSIX sh 启动器: exec + 钉死路径 + "$@" (禁 $*/eval/重拼接/cd)。
     instance_id 只许 [A-Za-z0-9_-]{1,64}, 换行/元字符一律拒绝 (防注入启动器)。"""
     if not isinstance(instance_id, str) \
@@ -18258,10 +18394,10 @@ def shortcut_launcher_content(interpreter, script_path, instance_id,
             raise ShortcutError("invalid sha256 for launcher: %r" % (_sha,))
     return ("#!/bin/sh\n"
             "# acheck-managed: %s\n"
-            "exec %s -c %s %s %s %s \"$@\"\n"
+            "exec %s -I -c %s %s %s %s %s \"$@\"\n"
             % (instance_id, shlex.quote(interpreter),
                shlex.quote(_SHORTCUT_BOOTSTRAP),
-               shlex.quote(script_path),
+               shlex.quote(script_path), shlex.quote(pyc_path),
                shlex.quote(src_sha), shlex.quote(pyc_sha)))
 
 
@@ -18350,13 +18486,22 @@ def _shortcut_parse_launcher(text, instance_id):
         return None
     if len(parts) == 4 and parts[0] == "exec" and parts[3] == "$@":
         return {"interp": parts[1], "script": parts[2], "src_sha": "",
-                "pyc_sha": "", "old_format": True}
+                "pyc_sha": "", "pyc_path": "", "old_format": True}
     if len(parts) == 8 and parts[0] == "exec" and parts[2] == "-c" \
-            and parts[3] == _SHORTCUT_BOOTSTRAP and parts[7] == "$@" \
-            and all(not s or _SHORTCUT_SHA_RE.match(s)
-                    for s in (parts[5], parts[6])):
+            and parts[7] == "$@":
+        # v4.15.0 pre-F bootstrap format (no -I, import-by-name):
+        # parse only so install migrates/overwrites it as a fork.
         return {"interp": parts[1], "script": parts[4],
                 "src_sha": parts[5], "pyc_sha": parts[6],
+                "pyc_path": "", "old_format": True}
+    if len(parts) == 10 and parts[0] == "exec" and parts[2] == "-I" \
+            and parts[3] == "-c" \
+            and parts[4] == _SHORTCUT_BOOTSTRAP and parts[9] == "$@" \
+            and all(not s or _SHORTCUT_SHA_RE.match(s)
+                    for s in (parts[7], parts[8])):
+        return {"interp": parts[1], "script": parts[5],
+                "pyc_path": parts[6],
+                "src_sha": parts[7], "pyc_sha": parts[8],
                 "old_format": False}
     return None
 
@@ -18370,7 +18515,8 @@ def _shortcut_launcher_canon(parsed, instance_id):
                    shlex.quote(parsed["script"])))
     return shortcut_launcher_content(parsed["interp"], parsed["script"],
                                      instance_id, parsed["src_sha"],
-                                     parsed["pyc_sha"])
+                                     parsed["pyc_sha"],
+                                     parsed.get("pyc_path", ""))
 
 
 def _shortcut_entry_intact(path, entry, instance_id):
@@ -19009,25 +19155,29 @@ def shortcut_install(names=None, scope="user", accept_ac_risk=False,
         return result
 
 
-def _shortcut_compile_pyc(interp, managed_script):
-    """O-9: build the hash-based pyc next to the managed script using
-    the launcher's own interpreter (magic must match it, which may
-    differ from the installing interpreter). Returns pyc sha256, or
-    "" on any failure (launcher then falls back to source import)."""
+def _shortcut_compile_pyc(interp, managed_script, managed_pyc):
+    """O-9: build the hash-based pyc at the explicit managed path
+    using the launcher's own interpreter (magic must match it, which
+    may differ from the installing interpreter). v4150F: -I isolated
+    (cwd py_compile.py cannot shadow) and explicit cfile (cache tag /
+    PYTHONPYCACHEPREFIX of either process cannot relocate the
+    artifact; install/status/remove/bootstrap all use this path).
+    Returns pyc sha256, or "" on any failure (launcher then execs
+    the verified source bytes, never blocks install)."""
     try:
-        import importlib.util
-        _pyc = importlib.util.cache_from_source(managed_script)
+        os.makedirs(os.path.dirname(managed_pyc), exist_ok=True)
         _r = subprocess.run(
-            [interp, "-c",
+            [interp, "-I", "-c",
              "import py_compile,sys;"
-             "py_compile.compile(sys.argv[1],"
+             "py_compile.compile(sys.argv[1],cfile=sys.argv[2],"
+             "doraise=True,"
              "invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)",
-             managed_script],
+             managed_script, managed_pyc],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             timeout=30)
         if _r.returncode != 0:
             return ""
-        return _shortcut_sha256_file_nofollow(_pyc)
+        return _shortcut_sha256_file_nofollow(managed_pyc)
     except Exception:
         return ""
 
@@ -19477,7 +19627,8 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         return result
     # O-9: hash-based pyc for the managed script (best-effort; empty
     # sha degrades the launcher to source import, never blocks install).
-    _pyc_sha = _shortcut_compile_pyc(interp, paths["managed_script"])
+    _pyc_sha = _shortcut_compile_pyc(interp, paths["managed_script"],
+                                     paths["managed_pyc"])
     # ---- 第三阶段: 逐个发布启动器 (先验证临时启动器, 再原子替换/排他创建) ----
     entries = dict((state or {}).get("entries", {}))
     for nm in want:
@@ -19486,7 +19637,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         try:
             content = shortcut_launcher_content(
                 interp, paths["managed_script"], instance_id,
-                src_sha, _pyc_sha)
+                src_sha, _pyc_sha, paths["managed_pyc"])
         except ShortcutError as e:
             result["failed"].append(nm)
             result["errors"].append(str(e))
@@ -19678,6 +19829,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         "managed_script": paths["managed_script"],
         "managed_sha256": src_sha,
         "managed_pyc_sha256": _pyc_sha,
+        "managed_pyc": "__pycache__/acheck.pyc",
         "interpreter": interp,
         "bin_dir": paths["bin_dir"],
         "entries": entries,
@@ -19862,10 +20014,8 @@ def shortcut_status(scope="user", home=None, sysroot=None, path_dirs=None,
             _pyc_sha = state.get("managed_pyc_sha256")
             if _pyc_sha:
                 try:
-                    import importlib.util
                     _pyc_ok = _shortcut_sha256_file_nofollow(
-                        importlib.util.cache_from_source(
-                            paths["managed_script"])) == _pyc_sha
+                        paths["managed_pyc"]) == _pyc_sha
                 except Exception:
                     _pyc_ok = False
                 _pyc_status = "OK" if _pyc_ok else "CHANGED"
@@ -20362,7 +20512,8 @@ def _shortcut_change_impl(old_name, new_name=None, scope="user",
         content = shortcut_launcher_content(
             interp, _ms, state["instance_id"],
             state.get("managed_sha256") or "",
-            state.get("managed_pyc_sha256") or "")
+            state.get("managed_pyc_sha256") or "",
+            paths["managed_pyc"])
     except ShortcutError as e:
         result["errors"].append(str(e))
         return result
@@ -20656,9 +20807,19 @@ def shortcut_remove(scope="user", interactive=False, input_fn=None,
         paths = shortcut_paths(scope, home=home, sysroot=sysroot)
     except ShortcutError:
         return _shortcut_remove_impl(**_kw)
+    # v4150F: record which managed dirs pre-exist the lock (which
+    # makedirs data_dir); state-none remove may only recycle dirs
+    # this call created, never user pre-created empty dirs.
+    _pre_dirs = []
+    _d = paths["data_dir"]
+    for _ in range(3):
+        if os.path.isdir(_d):
+            _pre_dirs.append(_d)
+        _d = os.path.dirname(_d)
     try:
         with _ShortcutStateLock(paths) as _lock:
-            return _shortcut_remove_impl(_held_lock_fd=_lock.fd, **_kw)
+            return _shortcut_remove_impl(
+                _held_lock_fd=_lock.fd, _pre_dirs=_pre_dirs, **_kw)
     except ShortcutError as e:
         result["errors"].append(str(e))
         result["rc"] = 1
@@ -20666,7 +20827,8 @@ def shortcut_remove(scope="user", interactive=False, input_fn=None,
 
 
 def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
-                          home=None, sysroot=None, _held_lock_fd=None):
+                          home=None, sysroot=None, _held_lock_fd=None,
+                          _pre_dirs=None):
     """移除实现（须经 shortcut_remove 持锁调用）: 只删确认属于自己的
     入口, 不碰系统命令; 删后提示刷新缓存。_held_lock_fd 为包装层已持
     flock 的 fd，末尾删锁文件时据此避免同进程第二 fd 自冲突。"""
@@ -20719,10 +20881,12 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
                     os.unlink(_lock_path)
             except OSError:
                 pass
-        # 数据目录及其空父目录逐级 rmdir（非空自动失败保留——
-        # 用户文件/副本所在目录不受影响）。
+        # v4150F: recycle only dirs this call created (lock makedirs);
+        # user pre-created empty dirs (permissions/ACL) are kept.
         _d = paths["data_dir"]
         for _ in range(3):
+            if _pre_dirs is not None and _d in _pre_dirs:
+                break
             try:
                 os.rmdir(_d)
             except OSError:
@@ -20948,14 +21112,23 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
                    % ms))
             _cleanup_failed = True
         if not _cleanup_failed:
-            # O-9: remove the registered pyc (and any sibling-version
-            # acheck pyc) so remove leaves no orphan bytecode; only
-            # inside data_dir/__pycache__, unlink never follows links.
+            # O-9 + v4150F: remove only the registered pyc artifact.
+            # __pycache__ opened O_DIRECTORY|O_NOFOLLOW via dir_fd:
+            # a symlinked cache dir is never followed, so files
+            # outside the managed dir cannot be deleted through it.
             try:
                 _cache_dir = os.path.join(paths["data_dir"], "__pycache__")
-                for _fn in os.listdir(_cache_dir):
-                    if _fn.startswith("acheck.") and _fn.endswith(".pyc"):
-                        os.unlink(os.path.join(_cache_dir, _fn))
+                _cfd = os.open(_cache_dir,
+                               os.O_RDONLY | os.O_DIRECTORY
+                               | os.O_NOFOLLOW)
+                try:
+                    for _fn in os.listdir(_cfd):
+                        if _fn == "acheck.pyc" or (
+                                _fn.startswith("acheck.")
+                                and _fn.endswith(".pyc")):
+                            os.unlink(_fn, dir_fd=_cfd)
+                finally:
+                    os.close(_cfd)
                 os.rmdir(_cache_dir)
             except OSError:
                 pass
@@ -22867,12 +23040,17 @@ def _atomic_write_gz(path, data_bytes):
     tmp = "%s.tmp.%d.%d.%s" % (path, os.getpid(), threading.get_ident(),
                                uuid.uuid4().hex[:12])
     try:
-        with gzip.open(tmp, "wb", compresslevel=6) as f:
-            f.write(data_bytes)
-            # v4150 N-7④：replace 前 fsync 文件、replace 后 fsync
-            # 目录——断电窗口不得留下截断/0 字节缓存冒充新库。
-            f.flush()
-            os.fsync(f.fileno())
+        # v4150F: close the GzipFile first (final compressed data,
+        # CRC and length trailer are written at close), THEN fsync
+        # the underlying file -- fsync before close does not persist
+        # the trailer, so a power loss after replace could leave a
+        # truncated cache where the old usable one was.
+        with open(tmp, "wb") as _raw:
+            with gzip.GzipFile(filename="", mode="wb", fileobj=_raw,
+                               compresslevel=6) as f:
+                f.write(data_bytes)
+            _raw.flush()
+            os.fsync(_raw.fileno())
         os.replace(tmp, path)
         _fsync_dir(os.path.dirname(os.path.abspath(path)))
     except Exception:
