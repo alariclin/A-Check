@@ -44,13 +44,13 @@ Batch node speed test & ranking:
 
 ## What it is
 
-A-Check is a single-file Python script (`acheck.py`, standard library only, zero external dependencies) that evaluates the **reputation and cleanliness** of an IP address and checks your own network's **egress quality**. It queries 32 public data sources and cross-checks them in a single report. Every score is a multi-source aggregate; a single source never decides the result alone.
+A-Check is a single-file Python script (`acheck.py`, standard library only, zero external dependencies) that evaluates the **reputation and cleanliness** of an IP address and checks your own network's **egress quality**. It queries 32 public data sources and cross-checks them in a single report. Scores are multi-source aggregates, but a single high-risk signal can still move the verdict — for example a high Scamalytics fraud score, or a hit on a malicious-IP list, which forces at least a Minor risk verdict. That is a deliberate safety floor, not a vote.
 
 ## Dual mode
 
 | Mode | Purpose | Behaviour |
 |---|---|---|
-| **Self-check (active)** | Inspect your current egress IP and local network | Full reputation check of the egress IP, local system/hardware info, measured streaming unlock tests, DNS leak check & recommendations, port 25 connectivity, multi-region speed test |
+| **Self-check (active)** | Inspect your current egress IP and local network | Full reputation check of the egress IP, local system/hardware info, measured streaming unlock tests, DNS test & recommendations, port 25 connectivity, multi-region speed test |
 | **Look up any IP (passive)** | Vet an IP before buying a VPS or renting a proxy | Queries public intelligence APIs only — **sends no packets to the target IP** |
 
 ## Report structure
@@ -76,8 +76,8 @@ Self-check mode numbers its sections too. IPv4 runs **[1]–[7]**: measured stre
 | 4 | System info & IO test | System / CPU / memory / disk details plus disk read-write speed |
 | 5 | Language | 简体中文 / 繁體中文 / English / 日本語 / Русский / فارسی |
 | 6 | Check for updates | Compares against the latest GitHub Release |
-| 7 | Proxy diagnostics (SOCKS5) | Six steps: handshake → proxy egress IP → egress reputation → DNS leak → TCP latency → throughput via the proxy (fastest of 5 regional hubs) |
-| 8 | DNS egress consistency check | Compares system-resolver vs direct resolution to detect DNS leaking. For WebRTC/DNS leak checks, please verify with a browser tool. |
+| 7 | Proxy diagnostics (SOCKS5) | Six steps: handshake → proxy egress IP → egress reputation → DNS egress consistency → TCP latency → throughput via the proxy (fastest of 5 regional hubs) |
+| 8 | DNS egress consistency check | Compares the system resolver's egress ASN with the direct egress ASN (DNS egress consistency only; it does not test DNS inside a proxy, UDP, IPv6, or WebRTC). For WebRTC/DNS leak checks, please verify with a browser tool. |
 | 9 | TCP latency test | Latency / jitter / packet loss to any host:port (min / avg / max) |
 | 10 | Scoring rules | Full explanation of score dimensions, deductions and levels |
 | 11 | Batch node speed ranking | Paste multiple host:port entries or SOCKS5 proxies; concurrent latency & availability checks, ranked output with the best node in green, plus a measured download throughput for the best proxy |
@@ -113,7 +113,7 @@ curl -sL https://github.com/alariclin/A-Check/releases/download/v4.14.42/A-Check
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.14.42/A-Check-v4.14.42-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -Force; cd acheck-win; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.14.42/A-Check-v4.14.42-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
 ```
 
 Any system (single file, Python 3.8+):
@@ -169,7 +169,7 @@ Multi-source aggregation with per-source attribution, mainly:
 - **Offline geo fallback**: IP Geolocation by DB-IP (https://db-ip.com) — used only to fill in the country code or ASN missing from online results; never overwrites values already provided. Fallback source: RIR delegated statistics (APNIC, RIPE NCC, ARIN, AFRINIC, LACNIC).
 - **Threats & lists**: Spamhaus DROP, Feodo Tracker, Emerging Threats, Tor exit node list, IPsum, X4BNet VPN ranges
 
-Every factor and score is a multi-source vote; a single source's false positive never decides the verdict alone.
+Factors and scores are multi-source aggregates, with one deliberate exception: a single high-risk signal (a high Scamalytics fraud score, or a malicious-list hit) can raise the verdict on its own as a safety floor, so one source's false positive can matter — check the per-source evidence in the report.
 
 ## Notes
 

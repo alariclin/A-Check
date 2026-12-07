@@ -210,6 +210,7 @@ STR = {
         "batch_tp_fail": "最优节点吞吐测试失败",
         "batch_tp_no_usable": "无可用 SOCKS5 节点，跳过吞吐测试",
         "batch_hint": "逐行粘贴节点 (host:port 或 socks5://[user:pass@]host:port)，空行开始测试，b 返回",
+        "batch_echo_unavailable": "[错误] 无法关闭终端回显，已中止输入以免明文显示节点账密；请改用 --batch 或管道输入。",
         "batch_best": "最优",
         "batch_dead": "不可用",
         "batch_col_node": "节点",
@@ -256,6 +257,7 @@ STR = {
         "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN ≠ 出口 ASN（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
         "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 与出口 ASN 相同",
         "diag_dns_unknown": "[无法核实] DNS 出口一致性检测失败",
+        "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与代理出口 ASN；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在测试 TCP 延迟 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms, 抖动 %.1f ms, 丢包 %.1f%%",
         "diag_tcp_fail": "✗ TCP 连接失败",
@@ -429,6 +431,7 @@ STR = {
         "batch_tp_fail": "Best-node throughput test failed",
         "batch_tp_no_usable": "No usable SOCKS5 node, skipping throughput test",
         "batch_hint": "Paste nodes line by line (host:port or socks5://[user:pass@]host:port), empty line to start, b back",
+        "batch_echo_unavailable": "[Error] Could not disable terminal echo; input aborted so node credentials are not shown in plain text. Use --batch or piped input instead.",
         "batch_best": "Best",
         "batch_dead": "unusable",
         "batch_col_node": "Node",
@@ -475,6 +478,7 @@ STR = {
         "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN ≠ egress ASN (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
         "diag_dns_clean": "✓ DNS egress consistent: resolver ASN matches egress ASN",
         "diag_dns_unknown": "[Unverifiable] DNS egress consistency check failed",
+        "diag_dns_scope": "※ Scope: this step only compares the ASN of the host's IPv4 system DNS resolver egress with the proxy egress ASN; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
         "diag_tcp_testing": "Testing TCP latency %s:%s...",
         "diag_tcp_ok": "avg %.1f ms, jitter %.1f ms, loss %.1f%%",
         "diag_tcp_fail": "✗ TCP connection failed",
@@ -648,6 +652,7 @@ STR = {
         "batch_tp_fail": "最優節點吞吐測試失敗",
         "batch_tp_no_usable": "無可用 SOCKS5 節點，跳過吞吐測試",
         "batch_hint": "逐行貼上節點 (host:port 或 socks5://[user:pass@]host:port)，空行開始測試，b 返回",
+        "batch_echo_unavailable": "[錯誤] 無法關閉終端回顯，已中止輸入以免明文顯示節點帳密；請改用 --batch 或管道輸入。",
         "batch_best": "最優",
         "batch_dead": "不可用",
         "batch_col_node": "節點",
@@ -694,6 +699,7 @@ STR = {
         "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN ≠ 出口 ASN（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
         "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN 與出口 ASN 相同",
         "diag_dns_unknown": "[無法核實] DNS 出口一致性檢測失敗",
+        "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與代理出口 ASN；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在測試 TCP 延遲 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms, 抖動 %.1f ms, 丟包 %.1f%%",
         "diag_tcp_fail": "✗ TCP 連接失敗",
@@ -867,6 +873,7 @@ STR = {
         "batch_tp_fail": "最速ノードのスループット測定に失敗しました",
         "batch_tp_no_usable": "利用可能な SOCKS5 ノードがないため、スループット測定をスキップします",
         "batch_hint": "ノードを1行ずつ貼り付け (host:port または socks5://[user:pass@]host:port)、空行で開始、b 戻る",
+        "batch_echo_unavailable": "[エラー] ターミナルのエコーを無効化できないため、ノード認証情報が平文表示されないよう入力を中止しました。--batch またはパイプ入力を使ってください。",
         "batch_best": "最速",
         "batch_dead": "利用不可",
         "batch_col_node": "ノード",
@@ -913,6 +920,7 @@ STR = {
         "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN ≠ 出口 ASN（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
         "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN と出口 ASN が一致",
         "diag_dns_unknown": "[確認不可] DNS 出口一致性確認失敗",
+        "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口 ASN とプロキシ出口 ASN のみを比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
         "diag_tcp_testing": "TCP遅延をテスト中 %s:%s...",
         "diag_tcp_ok": "平均 %.1f ms、ジッタ %.1f ms、損失 %.1f%%",
         "diag_tcp_fail": "✗ TCP接続失敗",
@@ -1086,6 +1094,7 @@ STR = {
         "batch_tp_fail": "Не удалось измерить пропускную способность лучшего узла",
         "batch_tp_no_usable": "Нет доступных узлов SOCKS5, пропуск теста пропускной способности",
         "batch_hint": "Вставляйте узлы по одному (host:port или socks5://[user:pass@]host:port), пустая строка — старт, b назад",
+        "batch_echo_unavailable": "[Ошибка] Не удалось отключить эхо терминала; ввод прерван, чтобы учётные данные узлов не отображались открытым текстом. Используйте --batch или ввод через канал.",
         "batch_best": "Лучший",
         "batch_dead": "недоступен",
         "batch_col_node": "Узел",
@@ -1132,6 +1141,7 @@ STR = {
         "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN резолвера ≠ ASN выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
         "diag_dns_clean": "✓ DNS-выход согласован: ASN резолвера совпадает с ASN выхода",
         "diag_dns_unknown": "[Не проверено] Ошибка проверки согласованности DNS-выхода",
+        "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN выхода системного DNS-резолвера IPv4 хоста с ASN выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
         "diag_tcp_testing": "Тестирование задержки TCP %s:%s...",
         "diag_tcp_ok": "сред. %.1f мс, джиттер %.1f мс, потери %.1f%%",
         "diag_tcp_fail": "✗ Ошибка TCP соединения",
@@ -1305,6 +1315,7 @@ STR = {
         "batch_tp_fail": "آزمایش توان عملیاتی بهترین گره ناموفق بود",
         "batch_tp_no_usable": "گره SOCKS5 قابل استفاده‌ای نیست، آزمایش توان عملیاتی رد شد",
         "batch_hint": "گره‌ها را خط به خط وارد کنید (host:port یا socks5://[user:pass@]host:port)، خط خالی شروع، b بازگشت",
+        "batch_echo_unavailable": "[خطا] خاموش‌کردن پژواک پایانه ممکن نشد؛ ورود متوقف شد تا اعتبارنامه‌های گره به‌صورت متن آشکار نمایش داده نشوند. از --batch یا ورود لوله‌ای استفاده کنید.",
         "batch_best": "بهترین",
         "batch_dead": "غیرقابل استفاده",
         "batch_col_node": "گره",
@@ -1351,6 +1362,7 @@ STR = {
         "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN حل‌کننده ≠ ASN خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
         "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN حل‌کننده با ASN خروجی مطابقت دارد",
         "diag_dns_unknown": "[غیرقابل تأیید] خطا در بررسی سازگاری خروجی DNS",
+        "diag_dns_scope": "※ دامنه: این گام فقط ASN خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
         "diag_tcp_testing": "در حال تست تأخیر TCP %s:%s...",
         "diag_tcp_ok": "میانگین %.1f میلی‌ثانیه، جیتر %.1f میلی‌ثانیه، اتلاف بسته %.1f%%",
         "diag_tcp_fail": "✗ خطای اتصال TCP",
@@ -6460,6 +6472,17 @@ class IPsum(Provider):
     name = "IPsum"
 
     def check(self, ip):
+        # fix446 N-4：IPsum 名单无 IPv6 记录（单 URL、无 v6 变体），
+        # 查 v6 恒未命中是假阴性——入口按地址族判 N/A（ok False +
+        # na True，完整度分子分母均排除），不下载名单、不投否定票。
+        try:
+            _addr = ipaddress.ip_address(str(ip))
+        except ValueError:
+            return {"ok": False, "err": "bad ip"}
+        if _addr.version != 4:
+            return {"ok": False, "na": True,
+                    "err": "not applicable to IPv6"}
+
         def _parse(raw):
             # F10: 第一列须为合法 IP (以规范化地址作键), 第二列须为
             # 纯十进制非负计数 (名单格式约束); 任一不合规即跳过该行,
@@ -6490,10 +6513,6 @@ class IPsum(Provider):
             _parse)
         if lst is None:
             return {"ok": False, "err": "list download failed"}
-        try:
-            _addr = ipaddress.ip_address(str(ip))
-        except ValueError:
-            return {"ok": False, "err": "bad ip"}
         level = lst.get(str(_addr), 0)
         return {"ok": True, "listed": level > 0, "level": level, "ts": now_iso()}
 
@@ -7821,10 +7840,19 @@ def run_passive(ip, json_mode=False):
     combined = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
 
     _supp = {"greynoise"}  # 周限额源（50/周），不拉低完整度分母；failed 保留全量以保透明
-    _denom = [p for p in avail_providers if p.key not in _supp]
+    # fix446 N-4 适用性口径：N/A 源（na True，如 IPsum 查 IPv6）不适用
+    # 于本次查询，移出完整度分子与分母，亦不列入 failed（非失败）；
+    # 否则恒未命中的假阴性会虚增完整度。greynoise supp 口径不变。
+    _na = {p.key for p in avail_providers
+           if isinstance(sources.get(p.key), dict)
+           and sources[p.key].get("na")}
+    _denom = [p for p in avail_providers
+              if p.key not in _supp and p.key not in _na]
     total = len(_denom)
     ok_count = sum(1 for p in _denom if sources.get(p.key, {}).get("ok"))
-    failed = [p.name for p in avail_providers if not sources.get(p.key, {}).get("ok")]
+    failed = [p.name for p in avail_providers
+              if p.key not in _na
+              and not sources.get(p.key, {}).get("ok")]
     # 04-01：限流失败名单（err 为 HTTP 429 的源），供展示层标注与 JSON 消费；
     # 不动分母/评分，只区分失败原因。
     rate_limited = [p.name for p in avail_providers
@@ -8864,7 +8892,7 @@ def _factor_rows(s, wi_server, v6=False):
     ]
     if v6:
         _v4only = {"StopForumSpam", "urlscan.io", "SANS ISC", "GreyNoise",
-                   "Feodo", "EmergingThreats", "Tor Exit"}
+                   "Feodo", "EmergingThreats", "Tor Exit", "IPsum"}
         rows = [r for r in rows if r[0] not in _v4only]
     return rows
 
@@ -9075,10 +9103,17 @@ V6_PROVIDER_KEYS = ("ipwhois", "ipwhoisapp", "ipapiis", "ipinfo",
                     "scamalytics", "proxycheck", "spamhaus", "shodan_idb",
                     "ptr", "iplocate", "ipquery", "ipapico", "twoip", "otx",
                     "rdap", "hackertarget", "x4bvpn", "countryis",
-                    # 5-1：v6 因子行消费二者（IPsum／blocklist.de 黑名单列），
-                    # 且二者均已注册可用、不在上方排除清单内，先前遗漏致
-                    # v6 sources 恒缺、因子恒为 None。
-                    "ipsum", "blocklistde")
+                    # 5-1：v6 因子行消费 blocklist.de 黑名单列，且其已
+                    # 注册可用、不在上方排除清单内，先前遗漏致 v6
+                    # sources 恒缺、因子恒为 None。
+                    # fix446 N-4：IPsum 已移出——其名单无 IPv6 记录，
+                    # 查 v6 恒未命中会伪造完整度并稀释因子行（与上方
+                    # 排除原则一致）；IPsum.check 另有地址族 N/A 守卫。
+                    # blocklist.de 数据集含 IPv6 地址（pfSense/ipv64
+                    # 二手源，2026-12-06 核），但 api.php 对 v6 的
+                    # 逐址匹配 [无法核实]（无已知已列 v6 样本可对照），
+                    # 故保留不删，待实测样本再定。
+                    "blocklistde")
 
 
 def run_passive6(ip, json_mode=False):
@@ -9155,9 +9190,17 @@ def run_passive6(ip, json_mode=False):
         except Exception:
             pass
 
-    total = len(avail)
-    ok_count = sum(1 for p in avail if sources.get(p.key, {}).get("ok"))
-    failed = [p.name for p in avail if not sources.get(p.key, {}).get("ok")]
+    # fix446 N-4 适用性口径（v6 同 v4）：N/A 源移出完整度分子分母，
+    # 不列入 failed。
+    _na6 = {p.key for p in avail
+            if isinstance(sources.get(p.key), dict)
+            and sources[p.key].get("na")}
+    _denom6 = [p for p in avail if p.key not in _na6]
+    total = len(_denom6)
+    ok_count = sum(1 for p in _denom6 if sources.get(p.key, {}).get("ok"))
+    failed = [p.name for p in avail
+              if p.key not in _na6
+              and not sources.get(p.key, {}).get("ok")]
     # 04-01（v6）：同 run_passive，限流失败名单供展示层标注与 JSON 消费。
     rate_limited = [p.name for p in avail
                     if not sources.get(p.key, {}).get("ok")
@@ -15564,7 +15607,7 @@ def _resolve_proxy_auth(username, password):
 def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
                    json_mode=False):
     """代理诊断主流程: SOCKS5 握手 -> 出口 IP -> 出口 IP 信誉 ->
-    DNS 泄漏 -> TCP 延迟。返回 dict。"""
+    DNS 出口一致性 -> TCP 延迟。返回 dict。"""
     out = {"proxy": "%s:%s" % (proxy_host, proxy_port),
            "socks5": None, "egress": None, "egress_ip": None,
            "egress_reputation": None, "dns_leak": None, "tcp_ping": None}
@@ -15619,8 +15662,12 @@ def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
         except Exception as e:
             _note(_c(C.dim, T("diag_reputation_fail") % e))
 
-    # 4. DNS 泄漏 (用代理出口 IP 做对比基准)
+    # 4. DNS 出口一致性 (用代理出口 IP 做对比基准)
     _note(T("diag_dns_testing"))
+    # fix446 裁决10：明示本步范围——只比宿主机 IPv4 系统 DNS 解析器
+    # 出口 ASN 与代理出口 ASN，不测代理内 DNS/UDP/IPv6/WebRTC，
+    # 不得读作完整的 DNS 泄漏结论。
+    _note(_c(C.dim, T("diag_dns_scope")))
     asn_mismatch, dinfo = dns_leak_check(egress_ip=eip, require_egress=True)
     out["dns_leak"] = {"asn_mismatch": asn_mismatch, "detail": dinfo}
     if asn_mismatch is True:
@@ -15941,9 +15988,16 @@ def _batch_best_throughput(results):
         print(f"  {_c(C.dim, T('speed_skipped'))}")
         return
     for r in results:
-        nd = r["node"]
-        usable = r["tcp"].get("ok") and r.get("socks5", {}).get("ok", True)
-        if not usable or nd["proto"] != "socks5":
+        # fix446 N-15：与 _print_batch_results 同口径守卫——r/node/tcp/
+        # socks5 为 None 或缺失不得崩；SOCKS5 握手结果缺失按不可用计
+        # （r5b-1），不再默认 True 选去测速。
+        r = r or {}
+        nd = r.get("node") or {}
+        if not nd:
+            continue
+        tcp = r.get("tcp") or {}
+        usable = bool(tcp.get("ok") and (r.get("socks5") or {}).get("ok"))
+        if not usable or nd.get("proto") != "socks5":
             continue
         print(T("batch_tp_testing"))
         try:
@@ -15990,27 +16044,64 @@ def run_batch_nodes(json_mode=False):
     内可能含明文账密；G-069：只输入无效行时亦返回空 results＋
     partial:true＋脱敏明细，而非 None）。results 经
     _sanitize_batch_results 脱敏（不含 user/pass/raw）。"""
+    class _EchoUnavailable(Exception):
+        pass
+
     def _read_line():
         # r5b-6：交互终端粘贴带认证节点时，input() 会由终端行规程回显
         # 密码明文；stdin 为 TTY 时关 ECHO 读行，管道/重定向仍用 input()。
         # 不用 getpass：它以 TCSADRAIN 改 termios，须等回显队列排空才
         # 返回；对方（pty master）未读回显时即死锁（实测挂死 >120s）。
-        # TCSANOW 立即生效，无此问题；termios 不可用时（Windows）回落。
+        # TCSANOW 立即生效，无此问题。
+        # fix446 N-3：Windows 无 termios，改走 kernel32
+        # GetStdHandle(-10)/GetConsoleMode/SetConsoleMode 清
+        # ENABLE_ECHO_INPUT(0x0004)，finally 恢复原模式。铁律：
+        # TTY 上关回显失败（任一平台）绝不回退 input() 读秘密——
+        # 抛 _EchoUnavailable 中止输入（fail-closed），宁可不读。
         try:
-            if sys.stdin.isatty():
-                import termios
-                _fd = sys.stdin.fileno()
-                _old = termios.tcgetattr(_fd)
-                _new = termios.tcgetattr(_fd)
-                _new[3] = _new[3] & ~termios.ECHO
-                try:
-                    termios.tcsetattr(_fd, termios.TCSANOW, _new)
-                    return sys.stdin.readline()
-                finally:
-                    termios.tcsetattr(_fd, termios.TCSANOW, _old)
+            _tty = sys.stdin.isatty()
         except Exception:
-            pass
-        return input()
+            _tty = False
+        if not _tty:
+            return input()
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                _k32 = ctypes.windll.kernel32
+                _k32.GetStdHandle.restype = ctypes.c_void_p
+                _k32.GetStdHandle.argtypes = [ctypes.c_int]
+                _k32.GetConsoleMode.argtypes = [
+                    ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+                _k32.SetConsoleMode.argtypes = [
+                    ctypes.c_void_p, ctypes.c_ulong]
+                _handle = _k32.GetStdHandle(-10)  # STD_INPUT_HANDLE
+                if not _handle or _handle == ctypes.c_void_p(-1).value:
+                    raise OSError("GetStdHandle failed")
+                _mode = ctypes.c_ulong(0)
+                if not _k32.GetConsoleMode(_handle, ctypes.byref(_mode)):
+                    raise OSError("GetConsoleMode failed")
+                _old_mode = _mode.value
+                if not _k32.SetConsoleMode(_handle, _old_mode & ~0x0004):
+                    raise OSError("SetConsoleMode failed")
+            except Exception as _e:
+                raise _EchoUnavailable(str(_e))
+            try:
+                return sys.stdin.readline()
+            finally:
+                _k32.SetConsoleMode(_handle, _old_mode)
+        try:
+            import termios
+            _fd = sys.stdin.fileno()
+            _old = termios.tcgetattr(_fd)
+            _new = termios.tcgetattr(_fd)
+            _new[3] = _new[3] & ~termios.ECHO
+            termios.tcsetattr(_fd, termios.TCSANOW, _new)
+        except Exception as _e:
+            raise _EchoUnavailable(str(_e))
+        try:
+            return sys.stdin.readline()
+        finally:
+            termios.tcsetattr(_fd, termios.TCSANOW, _old)
 
     nodes = []
     invalid_lines = []
@@ -16022,6 +16113,12 @@ def run_batch_nodes(json_mode=False):
             ln = _read_line()
         except EOFError:
             break
+        except _EchoUnavailable:
+            # fix446 N-3：关回显失败即中止整轮输入，不读秘密、
+            # 不拿已收集节点继续（用户未完成粘贴）。
+            if not json_mode:
+                print(_c(C.red, T("batch_echo_unavailable")))
+            return None
         if ln.strip() == "":
             break
         if ln.strip().lower() == "b":
@@ -20212,7 +20309,7 @@ def _print_cli_help():
   --ipv4-only     配合 --active: 仅检测 IPv4 (跳过 IPv6)
   --ipv6-only     配合 --active: 仅检测 IPv6
   --proxy HOST:PORT
-                  代理诊断模式 (SOCKS5 握手、代理出口 IP、出口 IP 信誉、DNS 泄漏、TCP 延迟)
+                  代理诊断模式 (SOCKS5 握手、代理出口 IP、出口 IP 信誉、DNS 出口一致性、TCP 延迟)
   --proxy-user USER / --proxy-pass PASS （须同时给出）
                   代理认证 (可选；只给其一会报错退出)
   --speed         多地区测速 (各地区节点下载, 多连接峰值口径)
@@ -20261,7 +20358,7 @@ Options:
   --ipv4-only     With --active: IPv4 only (skip IPv6)
   --ipv6-only     With --active: IPv6 only
   --proxy HOST:PORT
-                  Proxy diagnostics (SOCKS5 handshake, proxy egress IP, egress IP reputation, DNS leak check, TCP latency)
+                  Proxy diagnostics (SOCKS5 handshake, proxy egress IP, egress IP reputation, DNS egress consistency, TCP latency)
   --proxy-user USER / --proxy-pass PASS (both required together)
                   Proxy authentication (optional; both or neither — one alone is an error)
   --speed         Multi-region speed test (regional download nodes, multi-connection peak)
@@ -20311,7 +20408,7 @@ Examples:
   --ipv4-only     配合 --active: 僅檢測 IPv4 (跳過 IPv6)
   --ipv6-only     配合 --active: 僅檢測 IPv6
   --proxy HOST:PORT
-                  代理診斷模式 (SOCKS5 握手、代理出口 IP、出口 IP 信譽、DNS 洩漏、TCP 延遲)
+                  代理診斷模式 (SOCKS5 握手、代理出口 IP、出口 IP 信譽、DNS 出口一致性、TCP 延遲)
   --proxy-user USER / --proxy-pass PASS （須同時給出）
                   代理驗證 (可選；只給其一會報錯退出)
   --speed         多地區測速 (各地區節點下載, 多連接峰值口徑)
@@ -20360,7 +20457,7 @@ Examples:
   --ipv4-only     --active と併用: IPv4 のみ (IPv6 をスキップ)
   --ipv6-only     --active と併用: IPv6 のみ
   --proxy HOST:PORT
-                  プロキシ診断 (SOCKS5 ハンドシェイク、プロキシ出口 IP、出口 IP の評価、DNS リーク、TCP 遅延)
+                  プロキシ診断 (SOCKS5 ハンドシェイク、プロキシ出口 IP、出口 IP の評価、DNS 出口一致性、TCP 遅延)
   --proxy-user USER / --proxy-pass PASS （両方同時に指定）
                   プロキシ認証 (任意；片方のみはエラー)
   --speed         多地域スピードテスト (地域別ノードのダウンロード、多重接続のピーク値)
@@ -20409,7 +20506,7 @@ Examples:
   --ipv4-only     С --active: только IPv4 (без IPv6)
   --ipv6-only     С --active: только IPv6
   --proxy HOST:PORT
-                  Диагностика прокси (рукопожатие SOCKS5, выходной IP прокси, репутация выхода, утечка DNS, задержка TCP)
+                  Диагностика прокси (рукопожатие SOCKS5, выходной IP прокси, репутация выхода, согласованность DNS-выхода, задержка TCP)
   --proxy-user USER / --proxy-pass PASS (указываются только вместе)
                   Аутентификация прокси (необязательно; один без другого — ошибка)
   --speed         Мультирегиональный тест скорости (загрузка с региональных узлов, пиковая многопоточная скорость)
@@ -20458,7 +20555,7 @@ Examples:
   --ipv4-only     همراه --active: فقط IPv4 (بدون IPv6)
   --ipv6-only     همراه --active: فقط IPv6
   --proxy HOST:PORT
-                  عیب‌یابی پروکسی (دست‌دهی SOCKS5، IP خروجی پروکسی، اعتبار خروجی، نشت DNS، تأخیر TCP)
+                  عیب‌یابی پروکسی (دست‌دهی SOCKS5، IP خروجی پروکسی، اعتبار خروجی، سازگاری خروجی DNS، تأخیر TCP)
   --proxy-user USER / --proxy-pass PASS (هر دو با هم)
                   احراز هویت پروکسی (اختیاری؛ تنها یکی خطاست)
   --speed         تست سرعت چندمنطقه‌ای (دانلود از گره‌های منطقه‌ای، اوج سرعت با اتصالات همزمان)
