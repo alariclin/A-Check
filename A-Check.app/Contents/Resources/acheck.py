@@ -17900,7 +17900,40 @@ def shortcut_paths(scope, home=None, sysroot=None):
     }
 
 
-def shortcut_launcher_content(interpreter, script_path, instance_id):
+# O-9: pyc bootstrap executed via `interp -c`. Cold script start pays
+# full compile of the 1.25MB source every launch; a hash-based pyc
+# cuts --help wall time ~556ms -> ~127ms (local A/B). Safety design:
+# cwd/'' are stripped from sys.path before import (no cwd module
+# shadowing, matching script-mode semantics), and both the source and
+# the pyc must match the sha256 pair embedded in the launcher (and
+# registered in state) or the pyc is deleted and the source is
+# imported directly (dont_write_bytecode, so no unregistered pyc is
+# left behind). A tampered checked-hash pyc therefore never executes.
+_SHORTCUT_BOOTSTRAP = """import sys,os,hashlib,importlib.util
+script,src_sha,pyc_sha=sys.argv[1],sys.argv[2],sys.argv[3]
+sys.argv=[script]+sys.argv[4:]
+d=os.path.dirname(os.path.abspath(script));cwd=os.getcwd()
+sys.path=[p for p in sys.path if p not in ('',cwd)]
+sys.path.insert(0,d)
+def _sha(p):
+ h=hashlib.sha256()
+ with open(p,'rb') as f:
+  for c in iter(lambda:f.read(65536),b''): h.update(c)
+ return h.hexdigest()
+pyc=importlib.util.cache_from_source(script);ok=False
+try: ok=(_sha(script)==src_sha and _sha(pyc)==pyc_sha)
+except OSError: ok=False
+if not ok:
+ sys.dont_write_bytecode=True
+ try: os.remove(pyc)
+ except OSError: pass
+import acheck;acheck.main()
+"""
+_SHORTCUT_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def shortcut_launcher_content(interpreter, script_path, instance_id,
+                              src_sha="", pyc_sha=""):
     """薄 POSIX sh 启动器: exec + 钉死路径 + "$@" (禁 $*/eval/重拼接/cd)。
     instance_id 只许 [A-Za-z0-9_-]{1,64}, 换行/元字符一律拒绝 (防注入启动器)。"""
     if not isinstance(instance_id, str) \
@@ -17911,11 +17944,16 @@ def shortcut_launcher_content(interpreter, script_path, instance_id):
                               "Недопустимый id экземпляра: %r" % (instance_id,),
                               "شناسهٔ نمونه نامعتبر است: %r" % (instance_id,),
                               "無效的執行個體 ID：%r" % (instance_id,)))
+    for _sha in (src_sha, pyc_sha):
+        if _sha and not _SHORTCUT_SHA_RE.match(_sha):
+            raise ShortcutError("invalid sha256 for launcher: %r" % (_sha,))
     return ("#!/bin/sh\n"
             "# acheck-managed: %s\n"
-            "exec %s %s \"$@\"\n"
+            "exec %s -c %s %s %s %s \"$@\"\n"
             % (instance_id, shlex.quote(interpreter),
-               shlex.quote(script_path)))
+               shlex.quote(_SHORTCUT_BOOTSTRAP),
+               shlex.quote(script_path),
+               shlex.quote(src_sha), shlex.quote(pyc_sha)))
 
 
 def _shortcut_sha256_bytes(data):
@@ -17983,6 +18021,49 @@ def _shortcut_read_launcher_capped(fd):
     return b"".join(chunks)
 
 
+def _shortcut_parse_launcher(text, instance_id):
+    """Parse a managed launcher (new pyc-bootstrap format or legacy
+    4-field format). Returns dict(interp, script, src_sha, pyc_sha,
+    old_format) or None. Field-based (B-15b-2): quoted paths/bootstrap
+    may span lines; structure is shebang + marker + one exec command."""
+    if not text.startswith("#!/bin/sh\n"):
+        return None
+    _rest = text[len("#!/bin/sh\n"):]
+    _marker_line = "# acheck-managed: %s\n" % instance_id
+    if not _rest.startswith(_marker_line):
+        return None
+    _exec_text = _rest[len(_marker_line):]
+    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
+        return None
+    try:
+        parts = shlex.split(_exec_text[:-1])
+    except ValueError:
+        return None
+    if len(parts) == 4 and parts[0] == "exec" and parts[3] == "$@":
+        return {"interp": parts[1], "script": parts[2], "src_sha": "",
+                "pyc_sha": "", "old_format": True}
+    if len(parts) == 8 and parts[0] == "exec" and parts[2] == "-c" \
+            and parts[3] == _SHORTCUT_BOOTSTRAP and parts[7] == "$@" \
+            and all(not s or _SHORTCUT_SHA_RE.match(s)
+                    for s in (parts[5], parts[6])):
+        return {"interp": parts[1], "script": parts[4],
+                "src_sha": parts[5], "pyc_sha": parts[6],
+                "old_format": False}
+    return None
+
+
+def _shortcut_launcher_canon(parsed, instance_id):
+    """Rebuild the canonical launcher text for a parsed launcher
+    (GPT-H2 byte-equality check in fork detection)."""
+    if parsed["old_format"]:
+        return ("#!/bin/sh\n# acheck-managed: %s\nexec %s %s \"$@\"\n"
+                % (instance_id, shlex.quote(parsed["interp"]),
+                   shlex.quote(parsed["script"])))
+    return shortcut_launcher_content(parsed["interp"], parsed["script"],
+                                     instance_id, parsed["src_sha"],
+                                     parsed["pyc_sha"])
+
+
 def _shortcut_entry_intact(path, entry, instance_id):
     """归属核对: 须为普通文件 (非符号链接) 且内容 sha256 与状态记录一致、
     且 marker 与本次安装实例一致。内容里出现 acheck.py 不算归属。
@@ -18016,20 +18097,7 @@ def _shortcut_entry_intact(path, entry, instance_id):
     # 路径包进单引号，exec 行随之跨行；行数校验会把自家生成器产物当
     # 外来文件拒掉。结构仍须恰为 shebang 行 + marker 行 + 一条 exec
     # 命令加单个换行结尾（exec 行后追加垃圾行会使字段数超 4 而被拒）。
-    if not text.startswith("#!/bin/sh\n"):
-        return False
-    _rest = text[len("#!/bin/sh\n"):]
-    _marker_line = "# acheck-managed: %s\n" % instance_id
-    if not _rest.startswith(_marker_line):
-        return False
-    _exec_text = _rest[len(_marker_line):]
-    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
-        return False
-    try:
-        parts = shlex.split(_exec_text[:-1])
-    except ValueError:
-        return False
-    if len(parts) != 4 or parts[0] != "exec" or parts[3] != "$@":
+    if _shortcut_parse_launcher(text, instance_id) is None:
         return False
     if entry.get("marker") is not None \
             and entry.get("marker") != instance_id:
@@ -18071,22 +18139,10 @@ def _shortcut_launcher_fork(path, instance_id, managed_script, interp):
     # 会把含 LF 的合法路径包进单引号，exec 行随之跨行；行数校验会把自家
     # 生成器产物当外来文件拒掉。结构仍须恰为 shebang 行 + marker 行 +
     # 一条 exec 命令加单个换行结尾（exec 行后追加垃圾行会使字段数超 4 而被拒）。
-    if not text.startswith("#!/bin/sh\n"):
+    _parsed = _shortcut_parse_launcher(text, instance_id)
+    if _parsed is None:
         return False
-    _rest = text[len("#!/bin/sh\n"):]
-    _marker_line = "# acheck-managed: %s\n" % instance_id
-    if not _rest.startswith(_marker_line):
-        return False
-    _exec_text = _rest[len(_marker_line):]
-    if not _exec_text.endswith("\n") or _exec_text[:-1].endswith("\n"):
-        return False
-    try:
-        parts = shlex.split(_exec_text[:-1])
-    except ValueError:
-        return False
-    if len(parts) != 4 or parts[0] != "exec" or parts[3] != "$@":
-        return False
-    if _shortcut_canon_entry(parts[2]) != \
+    if _shortcut_canon_entry(_parsed["script"]) != \
             _shortcut_canon_entry(managed_script):
         return False
     # GPT-H2：shlex.split 把未加引号的换行当空白，分行篡改文件（exec
@@ -18095,12 +18151,15 @@ def _shortcut_launcher_fork(path, instance_id, managed_script, interp):
     # 判为旧解释器分叉。字段校验后用生成器重建规范启动器并要求逐字
     # 节相等：含 LF 合法路径的生成器产物仍重合，分行篡改则不等。
     try:
-        _canon = shortcut_launcher_content(parts[1], parts[2], instance_id)
+        _canon = _shortcut_launcher_canon(_parsed, instance_id)
     except ShortcutError:
         return False
     if text != _canon:
         return False
-    return parts[1] != interp
+    # O-9: legacy-format launchers are also forks (format migration),
+    # so an upgrade install may replace them even when the state entry
+    # sha no longer matches.
+    return _parsed["interp"] != interp or _parsed["old_format"]
 
 
 def _shortcut_unlink_if_intact(path, entry, instance_id):
@@ -18636,6 +18695,29 @@ def shortcut_install(names=None, scope="user", accept_ac_risk=False,
         return result
 
 
+def _shortcut_compile_pyc(interp, managed_script):
+    """O-9: build the hash-based pyc next to the managed script using
+    the launcher's own interpreter (magic must match it, which may
+    differ from the installing interpreter). Returns pyc sha256, or
+    "" on any failure (launcher then falls back to source import)."""
+    try:
+        import importlib.util
+        _pyc = importlib.util.cache_from_source(managed_script)
+        _r = subprocess.run(
+            [interp, "-c",
+             "import py_compile,sys;"
+             "py_compile.compile(sys.argv[1],"
+             "invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH)",
+             managed_script],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            timeout=30)
+        if _r.returncode != 0:
+            return ""
+        return _shortcut_sha256_file_nofollow(_pyc)
+    except Exception:
+        return ""
+
+
 def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                            interactive=False, input_fn=None, home=None,
                            sysroot=None, source_path=None, interpreter=None,
@@ -19079,6 +19161,9 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
                                   "نمی‌توان در اسکریپت مدیریت‌شده نوشت: %s" % e,
                                   "無法寫入受管理指令碼：%s" % e))
         return result
+    # O-9: hash-based pyc for the managed script (best-effort; empty
+    # sha degrades the launcher to source import, never blocks install).
+    _pyc_sha = _shortcut_compile_pyc(interp, paths["managed_script"])
     # ---- 第三阶段: 逐个发布启动器 (先验证临时启动器, 再原子替换/排他创建) ----
     entries = dict((state or {}).get("entries", {}))
     for nm in want:
@@ -19086,7 +19171,8 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         old_entry = entries.get(nm)
         try:
             content = shortcut_launcher_content(
-                interp, paths["managed_script"], instance_id)
+                interp, paths["managed_script"], instance_id,
+                src_sha, _pyc_sha)
         except ShortcutError as e:
             result["failed"].append(nm)
             result["errors"].append(str(e))
@@ -19277,6 +19363,7 @@ def _shortcut_install_impl(names=None, scope="user", accept_ac_risk=False,
         "scope": scope,
         "managed_script": paths["managed_script"],
         "managed_sha256": src_sha,
+        "managed_pyc_sha256": _pyc_sha,
         "interpreter": interp,
         "bin_dir": paths["bin_dir"],
         "entries": entries,
@@ -19457,9 +19544,23 @@ def shortcut_status(scope="user", home=None, sysroot=None, path_dirs=None,
                         paths["managed_script"]) == state.get("managed_sha256")
                 except OSError:
                     ok_m = False
+            # O-9: pyc integrity is part of status (registered sha).
+            _pyc_sha = state.get("managed_pyc_sha256")
+            if _pyc_sha:
+                try:
+                    import importlib.util
+                    _pyc_ok = _shortcut_sha256_file_nofollow(
+                        importlib.util.cache_from_source(
+                            paths["managed_script"])) == _pyc_sha
+                except Exception:
+                    _pyc_ok = False
+                _pyc_status = "OK" if _pyc_ok else "CHANGED"
+            else:
+                _pyc_status = "NONE"
             doc["managed_script"] = {
                 "path": paths["managed_script"],
-                "status": "OK" if ok_m else "CHANGED"}
+                "status": "OK" if ok_m else "CHANGED",
+                "pyc_status": _pyc_status}
         entries = []
         for nm, entry in sorted((state.get("entries") or {}).items()):
             p = entry.get("path", "") if isinstance(entry, dict) else ""
@@ -19931,8 +20032,10 @@ def _shortcut_change_impl(old_name, new_name=None, scope="user",
         return result
     # 建新入口并最小验证
     try:
-        content = shortcut_launcher_content(interp, _ms,
-                                            state["instance_id"])
+        content = shortcut_launcher_content(
+            interp, _ms, state["instance_id"],
+            state.get("managed_sha256") or "",
+            state.get("managed_pyc_sha256") or "")
     except ShortcutError as e:
         result["errors"].append(str(e))
         return result
@@ -20492,6 +20595,17 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
                    % ms))
             _cleanup_failed = True
         if not _cleanup_failed:
+            # O-9: remove the registered pyc (and any sibling-version
+            # acheck pyc) so remove leaves no orphan bytecode; only
+            # inside data_dir/__pycache__, unlink never follows links.
+            try:
+                _cache_dir = os.path.join(paths["data_dir"], "__pycache__")
+                for _fn in os.listdir(_cache_dir):
+                    if _fn.startswith("acheck.") and _fn.endswith(".pyc"):
+                        os.unlink(os.path.join(_cache_dir, _fn))
+                os.rmdir(_cache_dir)
+            except OSError:
+                pass
             try:
                 os.unlink(paths["state_path"])
             except OSError as e:
