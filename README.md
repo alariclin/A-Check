@@ -59,7 +59,7 @@ A passive report is printed in numbered sections:
 
 - **[1] Basics** — location, ISP / organisation, AS number; **IP type attributes** (datacentre / residential / mobile / proxy / VPN / Tor flags from multiple sources); a **geolocation group** (country-code badge first: location, timezone, coordinates, map link, coordinate reverse lookup, multi-source location comparison — every distinct verdict on its own labelled row); active mode appends local system info
 - **[2] Risk factors** — proxy / VPN / Tor / server / blacklist / malicious-record: six factors, each with a bar showing the share of sources that flagged the IP
-- **[3] Fraud & dimension scores** — fraud score, threat behaviour, historical reputation, platform compatibility and the combined score, ending with **cleanliness** and a risk level (lower is cleaner)
+- **[3] Fraud & dimension scores** — fraud score, threat behaviour, historical reputation, platform compatibility and the combined score, ending with **cleanliness** and a risk level (a lower combined score means a cleaner IP)
 - **[4] Streaming & platform availability** — **measured** unlock results in self-check mode; **inferred** from reputation signals (with a stated confidence) when looking up an arbitrary IP
 - **[5] DNS recommendations** — nearby resolvers chosen by the IP's location (passive mode)
 - **[6] Data completeness & confidence** — how many sources actually answered and whether the core sources are present, so the report makes it visible when data is thin
@@ -173,6 +173,10 @@ Multi-source aggregation with per-source attribution, mainly:
 - **Threats & lists**: Spamhaus DROP, Feodo Tracker, Emerging Threats, Tor exit node list, IPsum, X4BNet VPN ranges
 
 Factors and scores are multi-source aggregates, with one deliberate exception: a single high-risk signal (a high Scamalytics fraud score, or a malicious-list hit) can raise the verdict on its own as a safety floor, so one source's false positive can matter — check the per-source evidence in the report.
+
+## Privacy
+
+A-Check has no account, telemetry, or analytics. To build a report it sends the looked-up IP address to the third-party data sources listed above (geolocation, reputation, and threat-list APIs); in self-check mode that is your own egress IP, which is also visible to the streaming, DNS, and speed-test endpoints it probes. The offline geo database is downloaded from DB-IP / RIR mirrors. Nothing else leaves your machine — if that disclosure matters for an IP, do not look it up.
 
 ## Notes
 
