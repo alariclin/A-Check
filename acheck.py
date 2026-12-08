@@ -2868,11 +2868,16 @@ def _secondary_ns(tried):
         except ValueError:
             return False
         return isinstance(_ip, ipaddress.IPv6Address) and _ip.is_global
-    if globals().get("_FORCE_FAMILY") == 6 \
-            or globals().get("_FORCE_STACK") == "6" \
-            or not _has_ipv4_egress() \
-            or (_tried and all(":" in x for x in _tried)
-                and any(_global_v6(x) for x in _tried)):
+    _force6 = globals().get("_FORCE_FAMILY") == 6 \
+        or globals().get("_FORCE_STACK") == "6" \
+        or (_tried and all(":" in x for x in _tried)
+            and any(_global_v6(x) for x in _tried))
+    if not _force6:
+        try:
+            _force6 = not _has_ipv4_egress()
+        except Exception:
+            _force6 = False  # 出口探测异常按有 IPv4 回退，不抛错
+    if _force6:
         _cand = "2606:4700:4700::1111"
     else:
         _cand = "1.1.1.1"
@@ -3710,7 +3715,7 @@ class PTRCheck(Provider):
             if ptrs is not None:
                 _ptr_ns = _ns
                 break
-        _sec_ns = _secondary_ns(sys_ns_list)
+        _sec_ns = _secondary_ns(sys_ns_list) if ptrs is None else None
         if ptrs is None and _sec_ns is not None and time.monotonic() < _ptr_deadline:
             ptrs = _dns_query_udp(rev_ip, qtype=12, server=_sec_ns,
                                   timeout=min(2.5, max(0.1, _ptr_deadline - time.monotonic())))
@@ -3765,7 +3770,8 @@ class PTRCheck(Provider):
             # 名发往公共 DNS（内网主机名外泄），也不得被公共答案覆盖。
             # fix440g G-038：兜底须检查回退候选是否已在 _fwd_ns_order 中
             # 问过（答出 PTR 的公共解析器已在首位），不得对同一主机正查两次。
-            _sec_ns = _secondary_ns(_fwd_ns_order)
+            _sec_ns = _secondary_ns(_fwd_ns_order) \
+                if fwd_ips is None else None
             if fwd_ips is None and _sec_ns is not None:
                 # fix447 N-36②：回退前检截止，超时截到剩余预算。
                 _remain = _fwd_deadline - time.monotonic()
