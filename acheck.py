@@ -2859,10 +2859,20 @@ def _secondary_ns(tried):
     出口（纯 IPv6 主机）、或已问解析器全为 IPv6 时用 IPv6 公共 DNS，
     否则 1.1.1.1；候选已问过返 None（判重，不重复问同一解析器）。"""
     _tried = [str(x) for x in (tried or ())]
+    # GPT 复审：已问全 IPv6 仅当含全局 IPv6 解析器才走 IPv6 回退——
+    # 只有 ::1/链路本地说明本地解析器在、公网 IPv6 出口未证，
+    # 有 IPv4 出口时回退 1.1.1.1 不丢可用路径。
+    def _global_v6(x):
+        try:
+            _ip = ipaddress.ip_address(x.split("%", 1)[0])
+        except ValueError:
+            return False
+        return isinstance(_ip, ipaddress.IPv6Address) and _ip.is_global
     if globals().get("_FORCE_FAMILY") == 6 \
             or globals().get("_FORCE_STACK") == "6" \
             or not _has_ipv4_egress() \
-            or (_tried and all(":" in x for x in _tried)):
+            or (_tried and all(":" in x for x in _tried)
+                and any(_global_v6(x) for x in _tried)):
         _cand = "2606:4700:4700::1111"
     else:
         _cand = "1.1.1.1"
@@ -12295,10 +12305,13 @@ def test_chatgpt(local_ip=None):
         return _spans
 
     def _yes_outside(_pat, _spans):
-        # 肯定证据须与所有假值跨度不相交。
+        # 肯定证据须与所有假值跨度不相交。跨度与匹配均按序，
+        # 双指针线性扫描（GPT 复审：逐匹配全跨度比较是平方级）。
+        _i = 0
         for _m in re.finditer(_pat, _api_low):
-            if all(_m.end() <= _s[0] or _m.start() >= _s[1]
-                   for _s in _spans):
+            while _i < len(_spans) and _spans[_i][1] <= _m.start():
+                _i += 1
+            if _i >= len(_spans) or _m.end() <= _spans[_i][0]:
                 return True
         return False
     _blocked_neg_spans = _falsy_spans(_api_low, "blocked")
@@ -14630,10 +14643,11 @@ def disk_io_test(size_mb=64):
             try:
                 # unlink 前核 (st_dev, st_ino) 一致：名下文件被换
                 # （含换成符号链接）则不删他人文件；lstat 不跟随链接。
+                # GPT 复审：单次 lstat 探针定身份（lexists+lstat 双探
+                # 扩大替换窗口）；路径已消失 lstat 抛错落 except。
                 _lst1 = os.lstat(tmp_path)
                 _fst1 = os.fstat(live_fd)
-                if os.path.lexists(tmp_path) and \
-                        (_lst1.st_dev, _lst1.st_ino) == \
+                if (_lst1.st_dev, _lst1.st_ino) == \
                         (_fst1.st_dev, _fst1.st_ino):
                     os.unlink(tmp_path)
             except Exception:
@@ -14655,7 +14669,7 @@ def disk_io_test(size_mb=64):
                 pass
         # Windows 补删：首次 unlink 若因句柄被拒，关后按已记
         # (st_dev, st_ino) 重删（lstat 不跟随符号链接）。
-        if live_id is not None and os.path.lexists(tmp_path):
+        if live_id is not None:
             try:
                 _lst2 = os.lstat(tmp_path)
                 if (_lst2.st_dev, _lst2.st_ino) == live_id:
@@ -22944,6 +22958,32 @@ def _tmp_geo_dir():
                               | os.O_NOFOLLOW)
             except FileNotFoundError:
                 continue  # 检查与创建之间消失了：重试独占创建
+            except PermissionError:
+                # GPT 复审：本人目录无属主读位（如 0o311）时 O_RDONLY
+                # 先 EACCES，旧版 stat+chmod 能修复。lstat 验目录/属主/
+                # 非链接后按路径收紧 0700，再以 dir_fd 复验打开；
+                # inode 复核在下方统一做，换链仍被拒。
+                try:
+                    _lst0 = os.lstat(_d)
+                except OSError:
+                    raise ValueError(
+                        "untrusted tmp geo dir (unstable): %s" % _d)
+                if not stat.S_ISDIR(_lst0.st_mode) or \
+                        (_uid is not None and _lst0.st_uid != _uid):
+                    raise ValueError(
+                        "untrusted tmp geo dir (owner/not-dir): %s" % _d)
+                try:
+                    os.chmod(_d, 0o700)
+                    _fd = os.open(_d, os.O_RDONLY | os.O_DIRECTORY
+                                  | os.O_NOFOLLOW)
+                except OSError:
+                    raise ValueError(
+                        "untrusted tmp geo dir (mode): %s" % _d)
+                if (os.fstat(_fd).st_dev, os.fstat(_fd).st_ino) != \
+                        (_lst0.st_dev, _lst0.st_ino):
+                    os.close(_fd)
+                    raise ValueError(
+                        "untrusted tmp geo dir (swapped): %s" % _d)
             except OSError:
                 raise ValueError(
                     "untrusted tmp geo dir (symlink/not-dir): %s" % _d)
@@ -23204,7 +23244,8 @@ def _geo_lock_open(lock_path):
             except (OSError, AttributeError, NotImplementedError):
                 pass
         return _fd
-    except Exception:
+    except BaseException:
+        # GPT 复审：KeyboardInterrupt 等亦须关 fd 不泄漏。
         os.close(_fd)
         raise
 
