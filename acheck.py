@@ -2853,6 +2853,37 @@ def _ns_addr_usable(s):
     return True
 
 
+def _secondary_ns(tried):
+    """fix447 N-36①：二次回退公共 DNS 按传输族选（限制的是传输族非查询
+    类型）：强制 IPv6（_FORCE_FAMILY==6 或 _FORCE_STACK=="6"）、无 IPv4
+    出口（纯 IPv6 主机）、或已问解析器全为 IPv6 时用 IPv6 公共 DNS，
+    否则 1.1.1.1；候选已问过返 None（判重，不重复问同一解析器）。"""
+    _tried = [str(x) for x in (tried or ())]
+    # GPT 复审：已问全 IPv6 仅当含全局 IPv6 解析器才走 IPv6 回退——
+    # 只有 ::1/链路本地说明本地解析器在、公网 IPv6 出口未证，
+    # 有 IPv4 出口时回退 1.1.1.1 不丢可用路径。
+    def _global_v6(x):
+        try:
+            _ip = ipaddress.ip_address(x.split("%", 1)[0])
+        except ValueError:
+            return False
+        return isinstance(_ip, ipaddress.IPv6Address) and _ip.is_global
+    _force6 = globals().get("_FORCE_FAMILY") == 6 \
+        or globals().get("_FORCE_STACK") == "6" \
+        or (_tried and all(":" in x for x in _tried)
+            and any(_global_v6(x) for x in _tried))
+    if not _force6:
+        try:
+            _force6 = not _has_ipv4_egress()
+        except Exception:
+            _force6 = False  # 出口探测异常按有 IPv4 回退，不抛错
+    if _force6:
+        _cand = "2606:4700:4700::1111"
+    else:
+        _cand = "1.1.1.1"
+    return None if _cand in _tried else _cand
+
+
 def _get_system_nameservers():
     """跨平台读取系统默认 DNS 服务器列表（IPv4/IPv6，支持 Linux / macOS / Windows）。
     H-07：IPv6 系统 DNS 亦返回；无系统 DNS 时，IPv6 模式或无 IPv4 出口
@@ -2966,7 +2997,8 @@ def _get_system_nameservers():
     # 单栈异族全局），再决定回退；全被滤掉时走下方公共 DNS 回退。
     ns = [x for x in ns if _ns_addr_usable(x)]
     if not ns:
-        if _FORCE_FAMILY == 6 or not _has_ipv4_egress():
+        if _FORCE_FAMILY == 6 or _FORCE_STACK == "6" \
+                or not _has_ipv4_egress():
             return ["2606:4700:4700::1111", "2001:4860:4860::8888"]
         return ["1.1.1.1", "8.8.8.8"]
     return ns
@@ -3673,7 +3705,7 @@ class PTRCheck(Provider):
         _ptr_ns = None
         # B4-P5：PTR 查询阶段亦加单调总截止（与正向阶段同款写法）——
         # 系统 NS 多且均超时时不再逐个问满；单次查询超时按剩余时间封顶；
-        # 截止过期后 1.1.1.1 回退亦跳过，整阶段至多约 8 秒。
+        # 截止过期后二次回退亦跳过，整阶段至多约 8 秒。
         _ptr_deadline = time.monotonic() + _PTR_PTR_BUDGET
         for _ns in sys_ns_list:
             if time.monotonic() >= _ptr_deadline:
@@ -3683,11 +3715,12 @@ class PTRCheck(Provider):
             if ptrs is not None:
                 _ptr_ns = _ns
                 break
-        if ptrs is None and "1.1.1.1" not in sys_ns_list and time.monotonic() < _ptr_deadline:
-            ptrs = _dns_query_udp(rev_ip, qtype=12, server="1.1.1.1",
+        _sec_ns = _secondary_ns(sys_ns_list) if ptrs is None else None
+        if ptrs is None and _sec_ns is not None and time.monotonic() < _ptr_deadline:
+            ptrs = _dns_query_udp(rev_ip, qtype=12, server=_sec_ns,
                                   timeout=min(2.5, max(0.1, _ptr_deadline - time.monotonic())))
             if ptrs is not None:
-                _ptr_ns = "1.1.1.1"
+                _ptr_ns = _sec_ns
         if ptrs is None:
             return {"ok": False, "err": "PTR query timeout"}
         if not ptrs:
@@ -3715,8 +3748,14 @@ class PTRCheck(Provider):
                 break
             fwd_ips = None
             for _ns in _fwd_ns_order:
+                # fix447 N-36②：内层逐 NS 亦检截止，单次超时截到剩余预算
+                # （不再以 0.1s 下限在截止后逐个问剩余 NS）。
+                _remain = _fwd_deadline - time.monotonic()
+                if _remain <= 0:
+                    _fwd_expired = True
+                    break
                 _r = _dns_query_udp(h, qtype=_fwd_qtype, server=_ns,
-                                    timeout=min(2.5, max(0.1, _fwd_deadline - time.monotonic())))
+                                    timeout=min(2.5, _remain))
                 if _r is None:
                     continue
                 fwd_ips = _r
@@ -3727,15 +3766,22 @@ class PTRCheck(Provider):
                 if _ns == _ptr_ns:
                     break
             # fix440b r2a-A06：系统 NS 返回 [] 是数据（无记录），不是失败——
-            # 只有全部系统 NS 均失败（None）时才回退 1.1.1.1；[] 不得把主机
+            # 只有全部系统 NS 均失败（None）时才二次回退；[] 不得把主机
             # 名发往公共 DNS（内网主机名外泄），也不得被公共答案覆盖。
-            # fix440g G-038：兜底须检查 1.1.1.1 是否已在 _fwd_ns_order 中
+            # fix440g G-038：兜底须检查回退候选是否已在 _fwd_ns_order 中
             # 问过（答出 PTR 的公共解析器已在首位），不得对同一主机正查两次。
-            if fwd_ips is None and "1.1.1.1" not in _fwd_ns_order:
-                _r = _dns_query_udp(h, qtype=_fwd_qtype, server="1.1.1.1",
-                                    timeout=min(2.5, max(0.1, _fwd_deadline - time.monotonic())))
-                if _r is not None:
-                    fwd_ips = _r
+            _sec_ns = _secondary_ns(_fwd_ns_order) \
+                if fwd_ips is None else None
+            if fwd_ips is None and _sec_ns is not None:
+                # fix447 N-36②：回退前检截止，超时截到剩余预算。
+                _remain = _fwd_deadline - time.monotonic()
+                if _remain <= 0:
+                    _fwd_expired = True
+                else:
+                    _r = _dns_query_udp(h, qtype=_fwd_qtype, server=_sec_ns,
+                                        timeout=min(2.5, _remain))
+                    if _r is not None:
+                        fwd_ips = _r
                 # 全部失败时 fwd_ips 仍为 None（后续 any_failed 分支处理）；[] 是数据，
                 # 无更好结果时保留，不被 None 覆盖
             if fwd_ips is None:
@@ -6735,9 +6781,12 @@ class CountryIs(Provider):
             if not isinstance(d, dict):
                 return {"ok": False, "err": "unexpected response"}
             # fix440b F3/r3-11：国家码只认去空白后非空的字符串。
-            if not _valid_country(d.get("country")):
+            # fix447 N-40①：先过 _clean_str 清洗控制字符再把关，
+            # 与其它源口径一致（纯控制字符清洗后为空即拒绝）。
+            _cc = _clean_str(d.get("country"))
+            if not _valid_country(_cc):
                 return {"ok": False, "err": "empty response"}
-            return {"ok": True, "country_code": d.get("country").strip(), "ts": now_iso()}
+            return {"ok": True, "country_code": _cc, "ts": now_iso()}
         except Exception as e:
             return {"ok": False, "err": str(e)[:80]}
 
@@ -12250,25 +12299,32 @@ def test_chatgpt(local_ip=None):
             if re.search(r"\bblocked\b|\bunsupported_country\b", _msg):
                 _api_code_blocked = True
 
-    def _falsy_span(_body, _key):
-        _mm = re.search(r'"' + _key + r'"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,\}]+)',
-                        _body)
-        if not _mm:
-            return None
-        if _mm.group(1).strip('"').lower() in ("false", "0", "null", ""):
-            return _mm.span()
-        return None
+    def _falsy_spans(_body, _key):
+        # fix447 N-37：收集全部假值跨度（双键同修，含 0/"false"），
+        # 只屏蔽首个会让第二个假值键被误读为肯定证据。
+        _spans = []
+        for _mm in re.finditer(
+                r'"' + _key + r'"\s*:\s*("(?:[^"\\]|\\.)*"|[^\s,\}]+)',
+                _body):
+            if _mm.group(1).strip('"').lower() in ("false", "0", "null", ""):
+                _spans.append(_mm.span())
+        return _spans
 
-    def _yes_outside(_pat, _span):
+    def _yes_outside(_pat, _spans):
+        # 肯定证据须与所有假值跨度不相交。跨度与匹配均按序，
+        # 双指针线性扫描（GPT 复审：逐匹配全跨度比较是平方级）。
+        _i = 0
         for _m in re.finditer(_pat, _api_low):
-            if _span is None or _m.end() <= _span[0] or _m.start() >= _span[1]:
+            while _i < len(_spans) and _spans[_i][1] <= _m.start():
+                _i += 1
+            if _i >= len(_spans) or _m.end() <= _spans[_i][0]:
                 return True
         return False
-    _blocked_neg_span = _falsy_span(_api_low, "blocked")
-    _unsup_neg_span = _falsy_span(_api_low, "unsupported_country")
-    _blocked_yes = _yes_outside(r"\bblocked\b", _blocked_neg_span)
+    _blocked_neg_spans = _falsy_spans(_api_low, "blocked")
+    _unsup_neg_spans = _falsy_spans(_api_low, "unsupported_country")
+    _blocked_yes = _yes_outside(r"\bblocked\b", _blocked_neg_spans)
     _unsup_yes = _yes_outside(r"\bunsupported_country(?:_[a-z]+)*\b",
-                              _unsup_neg_span)
+                              _unsup_neg_spans)
     if api_code == 403 and (_api_code_blocked or _unsup_yes or _blocked_yes):
         return T("blocked"), f"[{loc}]" if loc else "", None
     # fix440 D-07：403 正文既无 unsupported_country 也无 blocked
@@ -12607,14 +12663,19 @@ _MX_PORT25_BUDGET = 12.0
 def check_mx_port25(domain, timeout=4, family=socket.AF_UNSPEC):
     """纯 Python 查询域名 MX 记录并测试 25 端口连通性 (无需 nslookup)。"""
     try:
-        # H-03：系统 NS 按序遍历 [:3]，全失败再回退硬编码 1.1.1.1。
+        # H-03：系统 NS 按序遍历 [:3]，全失败再二次回退（fix447
+        # N-36①：按传输族选回退并判重，不再硬编码 1.1.1.1）。
         mxs = None
-        for _cand in _get_system_nameservers()[:3]:
+        _ns_list = _get_system_nameservers()[:3]
+        for _cand in _ns_list:
             mxs = _dns_query_udp(domain, qtype=15, server=_cand, timeout=2.5)
             if mxs is not None:
                 break
         if mxs is None:
-            mxs = _dns_query_udp(domain, qtype=15, server="1.1.1.1", timeout=2.5)
+            _sec_ns = _secondary_ns(_ns_list)
+            if _sec_ns is not None:
+                mxs = _dns_query_udp(domain, qtype=15, server=_sec_ns,
+                                     timeout=2.5)
         if mxs is None:
             # F27：两次 MX 查询均失败时无法确定 MX，返 None 保持“未知”，
             # 不猜测收件主机；预置 MX 亦不作为失败回退（不得把“预置主机
@@ -14567,7 +14628,7 @@ def disk_io_test(size_mb=64):
         return None
     finally:
         live_fd = None
-        live_ino = None
+        live_id = None
         if f is not None:
             try:
                 live_fd = f.fileno()
@@ -14577,14 +14638,23 @@ def disk_io_test(size_mb=64):
             live_fd = fd
         if live_fd is not None:
             try:
-                # 关前先记 inode（关后 fd 无法再 fstat，守卫不能丢）
-                live_ino = os.fstat(live_fd).st_ino
+                # 关前先记 (st_dev, st_ino)（关后 fd 无法再 fstat，
+                # 守卫不能丢；fix447 N-40③：只比 inode 有异设备同
+                # inode 盲区，二元组一并比）。
+                _lst0 = os.fstat(live_fd)
+                live_id = (_lst0.st_dev, _lst0.st_ino)
             except Exception:
-                live_ino = None
+                live_id = None
         if live_fd is not None:
             try:
-                # unlink 前核 inode 一致：名下文件被换则不删他人文件
-                if os.path.lexists(tmp_path) and os.stat(tmp_path).st_ino == os.fstat(live_fd).st_ino:
+                # unlink 前核 (st_dev, st_ino) 一致：名下文件被换
+                # （含换成符号链接）则不删他人文件；lstat 不跟随链接。
+                # GPT 复审：单次 lstat 探针定身份（lexists+lstat 双探
+                # 扩大替换窗口）；路径已消失 lstat 抛错落 except。
+                _lst1 = os.lstat(tmp_path)
+                _fst1 = os.fstat(live_fd)
+                if (_lst1.st_dev, _lst1.st_ino) == \
+                        (_fst1.st_dev, _fst1.st_ino):
                     os.unlink(tmp_path)
             except Exception:
                 pass
@@ -14603,10 +14673,12 @@ def disk_io_test(size_mb=64):
                 os.close(fd)
             except Exception:
                 pass
-        # Windows 补删：首次 unlink 若因句柄被拒，关后按已记 inode 重删
-        if live_ino is not None and os.path.lexists(tmp_path):
+        # Windows 补删：首次 unlink 若因句柄被拒，关后按已记
+        # (st_dev, st_ino) 重删（lstat 不跟随符号链接）。
+        if live_id is not None:
             try:
-                if os.stat(tmp_path).st_ino == live_ino:
+                _lst2 = os.lstat(tmp_path)
+                if (_lst2.st_dev, _lst2.st_ino) == live_id:
                     os.unlink(tmp_path)
             except Exception:
                 pass
@@ -14696,14 +14768,18 @@ def check_dnsbl(ip, max_lists=29, json_mode=False):
     def _check(lst):
         qname = f"{rev}.{lst}"
         try:
-            # H-03：系统 NS 按序遍历 [:3]，全失败再回退硬编码 1.1.1.1。
+            # H-03：系统 NS 按序遍历 [:3]，全失败再二次回退（fix447
+            # N-36①：按传输族选回退并判重）。
             ans = None
             for _cand in sys_ns_list:
                 ans = _dns_query_udp(qname, qtype=1, server=_cand, timeout=2.5)
                 if ans is not None:
                     break
             if ans is None:
-                ans = _dns_query_udp(qname, qtype=1, server="1.1.1.1", timeout=2.5)
+                _sec_ns = _secondary_ns(sys_ns_list)
+                if _sec_ns is not None:
+                    ans = _dns_query_udp(qname, qtype=1, server=_sec_ns,
+                                         timeout=2.5)
             if ans is None:
                 return lst, None
             if not ans:
@@ -14715,7 +14791,11 @@ def check_dnsbl(ip, max_lists=29, json_mode=False):
                 # F33: .10/.11 仅在 zen.spamhaus.org 上为 PBL。
                 if lst == "zen.spamhaus.org" and a_ip in ("127.0.0.10", "127.0.0.11"):
                     is_pbl = True
-                elif re.match(r"^127\.0\.0\.\d+$", a_ip):
+                elif re.match(r"^127\.0\.0\.(\d+)$", a_ip) and \
+                        2 <= int(a_ip.rsplit(".", 1)[1]) <= 254:
+                    # fix447 N-36③：.0/.1/.255 无任一现行区文档定义为
+                    # 命中码（.1 常见于通配/劫持解析器应答），归 unknown
+                    # 不计命中不计 clean；.2-.254 命中不变。
                     is_bl = True
             if is_bl or is_pbl:
                 return lst, (is_bl, is_pbl)
@@ -18334,6 +18414,16 @@ def shortcut_paths(scope, home=None, sysroot=None):
         bin_dir = os.path.join(h, ".local", "bin")
     else:
         prefix = sysroot or os.environ.get("ACHECK_SYSROOT") or "/usr/local"
+        # fix447 N-38④：sysroot/ACHECK_SYSROOT 非绝对路径一律拒绝
+        # （相对路径随 cwd 漂移，sudo -E 亦然）；不做 euid0 忽略。
+        if not os.path.isabs(prefix):
+            raise ShortcutError(_L(
+                "系统根目录不是绝对路径：%s" % prefix,
+                "System root is not an absolute path: %s" % prefix,
+                "システムルートは絶対パスではありません：%s" % prefix,
+                "Системный корень — не абсолютный путь: %s" % prefix,
+                "ریشهٔ سیستم مسیر مطلق نیست: %s" % prefix,
+                "系統根目錄不是絕對路徑：%s" % prefix))
         data_dir = os.path.join(prefix, "share", "acheck")
         bin_dir = os.path.join(prefix, "bin")
     return {
@@ -18727,9 +18817,13 @@ def _shortcut_load_state(paths):
     instance_id 须合字符集 [A-Za-z0-9_-]{1,64}, 否则按损坏处理。
     B-15-2: O_NONBLOCK + fstat 验普通文件后才读——FIFO/设备/目录一律
     按损坏处理, 绝不在 open() 处无限阻塞。"""
+    # fix447 N-38①：O_NOFOLLOW 拒符号链接状态文件（ELOOP 落下方
+    # OSError 分支按 corrupt），与模块其余打开点同口径。
+    _flags = os.O_RDONLY | os.O_NONBLOCK
+    if hasattr(os, "O_NOFOLLOW"):
+        _flags |= os.O_NOFOLLOW
     try:
-        fd = os.open(paths["state_path"],
-                     os.O_RDONLY | os.O_NONBLOCK)
+        fd = os.open(paths["state_path"], _flags)
     except FileNotFoundError:
         return None, False
     except PermissionError:
@@ -18754,9 +18848,13 @@ def _shortcut_load_state(paths):
             return None, True
         if not stat.S_ISREG(st.st_mode):
             return None, True
-        with os.fdopen(fd, "r", encoding="utf-8") as f:
+        # fix447 N-38①：限长读（256 KiB），超限拒绝不截断解析。
+        with os.fdopen(fd, "rb") as f:
             fd = None
-            state = json.load(f)
+            _raw = f.read(262145)
+        if len(_raw) > 262144:
+            return None, True
+        state = json.loads(_raw.decode("utf-8"))
     except Exception:
         return None, True
     finally:
@@ -22841,7 +22939,11 @@ def _tmp_geo_dir():
     为 0700 而非拒绝（旧版建出的 0755 目录仍可用，不破坏既有安装）。
     fix441 G-R7-10：独占 mkdir——创建成功即本人新建；遇 FileExistsError
     必须转入已有目录的完整校验，不得以 exist_ok 绕过；目录在检查与
-    创建之间消失又出现时重试。"""
+    创建之间消失又出现时重试。
+    fix447 N-38②：dir_fd 化——O_DIRECTORY|O_NOFOLLOW 打开同一 fd，
+    fstat 验属主后 fchmod（消除 islink→stat→chmod 的符号链接 TOCTOU），
+    返回前复核路径 inode 与 fd 一致；无 O_NOFOLLOW/O_DIRECTORY 的平台
+    回退现行路径校验。"""
     try:
         _uid = os.getuid()
     except AttributeError:
@@ -22850,24 +22952,78 @@ def _tmp_geo_dir():
                                (os.environ.get("USERNAME")
                                 or os.environ.get("USER") or "user"))
     _d = os.path.join(tempfile.gettempdir(), _name)
+    _dirfd = hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY")
     for _ in range(3):
         try:
             os.mkdir(_d, 0o700)
         except FileExistsError:
             pass
-        else:
-            # 新建成功：umask 可能已放宽模式，就地收紧为 0700。
-            _st = os.stat(_d)
-            if _st.st_mode & 0o077:
+        if _dirfd:
+            try:
+                _fd = os.open(_d, os.O_RDONLY | os.O_DIRECTORY
+                              | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue  # 检查与创建之间消失了：重试独占创建
+            except PermissionError:
+                # GPT 复审：本人目录无属主读位（如 0o311）时 O_RDONLY
+                # 先 EACCES，旧版 stat+chmod 能修复。lstat 验目录/属主/
+                # 非链接后按路径收紧 0700，再以 dir_fd 复验打开；
+                # inode 复核在下方统一做，换链仍被拒。
+                try:
+                    _lst0 = os.lstat(_d)
+                except OSError:
+                    raise ValueError(
+                        "untrusted tmp geo dir (unstable): %s" % _d)
+                if not stat.S_ISDIR(_lst0.st_mode) or \
+                        (_uid is not None and _lst0.st_uid != _uid):
+                    raise ValueError(
+                        "untrusted tmp geo dir (owner/not-dir): %s" % _d)
                 try:
                     os.chmod(_d, 0o700)
+                    _fd = os.open(_d, os.O_RDONLY | os.O_DIRECTORY
+                                  | os.O_NOFOLLOW)
                 except OSError:
-                    raise ValueError("untrusted tmp geo dir (mode): %s" % _d)
-            return _d
+                    raise ValueError(
+                        "untrusted tmp geo dir (mode): %s" % _d)
+                if (os.fstat(_fd).st_dev, os.fstat(_fd).st_ino) != \
+                        (_lst0.st_dev, _lst0.st_ino):
+                    os.close(_fd)
+                    raise ValueError(
+                        "untrusted tmp geo dir (swapped): %s" % _d)
+            except OSError:
+                raise ValueError(
+                    "untrusted tmp geo dir (symlink/not-dir): %s" % _d)
+            try:
+                _st = os.fstat(_fd)
+                if not stat.S_ISDIR(_st.st_mode):
+                    raise ValueError(
+                        "untrusted tmp geo dir (not a dir): %s" % _d)
+                if _uid is not None and _st.st_uid != _uid:
+                    raise ValueError(
+                        "untrusted tmp geo dir (owner): %s" % _d)
+                if _st.st_mode & 0o077:
+                    try:
+                        os.fchmod(_fd, 0o700)
+                    except (OSError, AttributeError, NotImplementedError):
+                        raise ValueError(
+                            "untrusted tmp geo dir (mode): %s" % _d)
+                # 路径复核：打开后被换名/换链则 inode 不一致，拒绝。
+                try:
+                    _lst = os.lstat(_d)
+                except OSError:
+                    raise ValueError(
+                        "untrusted tmp geo dir (unstable): %s" % _d)
+                if (_lst.st_dev, _lst.st_ino) != (_st.st_dev, _st.st_ino):
+                    raise ValueError(
+                        "untrusted tmp geo dir (swapped): %s" % _d)
+                return _d
+            finally:
+                os.close(_fd)
+        # 无 dir_fd 平台回退：现行路径校验（islink/stat/chmod）。
         if os.path.islink(_d):
             raise ValueError("untrusted tmp geo dir (symlink): %s" % _d)
         if not os.path.exists(_d):
-            continue  # 检查与创建之间消失了：重试独占创建
+            continue
         _st = os.stat(_d)
         if not os.path.isdir(_d):
             raise ValueError("untrusted tmp geo dir (not a dir): %s" % _d)
@@ -23071,22 +23227,45 @@ def _file_fingerprint(path):
         return None
 
 
+def _geo_lock_open(lock_path):
+    """打开 geo 发布锁文件（fix447 N-38③）：O_NOFOLLOW 拒符号链接
+    （ELOOP 抛 OSError，调用方跳过该候选），fstat 验普通文件；仅对
+    本人属主的文件 fchmod 0660，异属主文件不动其权限（0o660 保留，
+    可信共享组口径不变）。"""
+    _flags = os.O_RDWR | os.O_CREAT
+    if hasattr(os, "O_NOFOLLOW"):
+        _flags |= os.O_NOFOLLOW
+    _fd = os.open(os.fspath(lock_path), _flags, 0o660)
+    try:
+        _st = os.fstat(_fd)
+        if not stat.S_ISREG(_st.st_mode):
+            raise OSError("geo lock is not a regular file: %s" % lock_path)
+        try:
+            _uid = os.getuid()
+        except AttributeError:
+            _uid = None
+        if _uid is None or _st.st_uid == _uid:
+            try:
+                os.fchmod(_fd, 0o660)
+            except (OSError, AttributeError, NotImplementedError):
+                pass
+        return _fd
+    except BaseException:
+        # GPT 复审：KeyboardInterrupt 等亦须关 fd 不泄漏。
+        os.close(_fd)
+        raise
+
+
 def _geo_lock_usable(lock_path):
     """锁文件是否可打开（fix441 G-R7-12 选址探针）：O_RDWR|O_CREAT
     打开即视为可用，失败（权限等）即不可用。探针会创建尚不存在的锁
     文件——发布本来就会创建它；绝不删除、重建锁文件。"""
     try:
-        _fd = os.open(os.fspath(lock_path), os.O_RDWR | os.O_CREAT, 0o660)
+        _fd = _geo_lock_open(lock_path)
     except OSError:
         return False
-    try:
-        try:
-            os.fchmod(_fd, 0o660)
-        except (OSError, AttributeError, NotImplementedError):
-            pass
-        return True
-    finally:
-        os.close(_fd)
+    os.close(_fd)
+    return True
 
 
 def _geo_publish_lock(lock_path, timeout=10.0):
@@ -23104,12 +23283,8 @@ def _geo_publish_lock(lock_path, timeout=10.0):
     if fcntl is not None:
         @contextlib.contextmanager
         def _flock():
-            _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
+            _fd = _geo_lock_open(lock_path)
             try:
-                try:
-                    os.fchmod(_fd, 0o660)
-                except (OSError, AttributeError, NotImplementedError):
-                    pass
                 _dl = time.monotonic() + timeout
                 while True:
                     try:
@@ -23137,12 +23312,8 @@ def _geo_publish_lock(lock_path, timeout=10.0):
     if msvcrt is not None:
         @contextlib.contextmanager
         def _msvcrt_lock():
-            _fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
+            _fd = _geo_lock_open(lock_path)
             try:
-                try:
-                    os.fchmod(_fd, 0o660)
-                except (OSError, AttributeError, NotImplementedError):
-                    pass
                 os.lseek(_fd, 0, os.SEEK_SET)
                 _dl = time.monotonic() + timeout
                 while True:
