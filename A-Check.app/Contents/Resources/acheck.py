@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-IP 信誉检测 v4.15.1 — 全量修复与并发优化公开版 (零 API Key 依赖)
+IP 信誉检测 v4.15.2 — 全量修复与并发优化公开版 (零 API Key 依赖)
 
 被动模式: 仅凭 IP 地址做公开情报查询，不发起任何指向该 IP 的主动连接。
   适用: 评估尚未启用的候选 IP (如 AWS EIP)。
@@ -74,7 +74,7 @@ import atexit
 
 # stdio 编码初始化统一在 _init_console() 内进行 (仅主程序运行时), import 本文件不产生副作用。
 
-VERSION = "4.15.1"
+VERSION = "4.15.2"
 
 
 def _init_console():
@@ -7000,7 +7000,7 @@ def _build_unified_profile(s, ip=None):
 
 SCORING_RULES = {
     "zh": """
-评分规则 (v4.15.1 免 Key 公开版):
+评分规则 (v4.15.2 免 Key 公开版):
   [威胁行为 0-100] 实际恶意行为证据
     StopForumSpam 垃圾举报命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻击记录 (5 + count//5, 上限25)
@@ -7031,7 +7031,7 @@ SCORING_RULES = {
     主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测
 """,
     "zh-TW": """
-評分規則 (v4.15.1 免 Key 公開版):
+評分規則 (v4.15.2 免 Key 公開版):
   [威脅行為 0-100] 實際惡意行為證據
     StopForumSpam 垃圾舉報命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻擊記錄 (5 + count//5, 上限25)
@@ -7062,7 +7062,7 @@ SCORING_RULES = {
     主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測
 """,
     "en": """
-Scoring rules (v4.15.1 Keyless Public Edition):
+Scoring rules (v4.15.2 Keyless Public Edition):
   [Threat 0-100] Evidence of malicious behavior
     StopForumSpam abuse hits (+3 each, max 25)
     SANS ISC honeypot attacks (5 + count//5, max 25)
@@ -7097,7 +7097,7 @@ Scoring rules (v4.15.1 Keyless Public Edition):
     Active mode is dual-stack: IPv6 egress consistency check, per-stack streaming & speed
 """,
     "ja": """
-スコアリングルール (v4.15.1 キー不要公開版):
+スコアリングルール (v4.15.2 キー不要公開版):
   [脅威行為 0-100] 悪意ある活動の証拠
     StopForumSpam スパム報告 (+3/件, 最大25)
     SANS ISC ハニーポット攻撃記録 (5 + count//5, 最大25)
@@ -7128,7 +7128,7 @@ Scoring rules (v4.15.1 Keyless Public Edition):
     アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測
 """,
     "ru": """
-Правила оценки (v4.15.1 Публичная версия без ключей):
+Правила оценки (v4.15.2 Публичная версия без ключей):
   [Угрозы 0-100] Доказательства вредоносной активности
     StopForumSpam жалобы (+3 за каждую, макс. 25)
     SANS ISC атаки (5 + count//5, макс. 25)
@@ -7159,7 +7159,7 @@ Scoring rules (v4.15.1 Keyless Public Edition):
     Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам
 """,
     "fa": """
-قوانین امتیازدهی (نسخه عمومی بدون کلید v4.15.1):
+قوانین امتیازدهی (نسخه عمومی بدون کلید v4.15.2):
   [رفتار تهدید 0-100] شواهد فعالیت مخرب
     StopForumSpam گزارش اسپم (+3 هر مورد، حداکثر 25)
     SANS ISC حملات ثبت‌شده (5 + count//5، حداکثر 25)
@@ -7368,7 +7368,7 @@ def _calibrate_v6_dims(t_pts, r_pts):
 
 
 def _combined_score(t_pts, f_pts, r_pts, p_pts, malicious_listed):
-    """综合分 (v4.15.1 清零 A 腿 A/B/C 比选胜者 C: GPT 候选 + 名单地板;
+    """综合分 (v4.15.2 清零 A 腿 A/B/C 比选胜者 C: GPT 候选 + 名单地板;
     评分集与分数见 finalcheck/v4150/leg-A.md)。四维权重不重调:
     威胁≤15 时封顶 49 (单欺诈源不得独推中档); 命中恶意名单且
     (威胁≥50 或 威胁≥25 且欺诈≥85) 或欺诈≥90 且声誉≥25 且平台≥30
@@ -14095,7 +14095,7 @@ def _cgroup_shows_container():
 
 
 def _winreg_str(subkey, name):
-    """读 HKLM\\<subkey> 的字符串值（v4.15.1 W-O1/O-6）；winreg 延迟导入
+    """读 HKLM\\<subkey> 的字符串值（v4.15.2 W-O1/O-6）；winreg 延迟导入
     （非 Windows 平台 import 本模块不得触碰 winreg），任一失败/非字符串/
     空值一律返 ""，由调用方回退原有探测链。值经 _clean_str 剥控制字符。"""
     try:
@@ -18073,8 +18073,8 @@ def check_update():
         cause = "unknown"
     if not isinstance(tag, str):
         tag = ""
-    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.15.1" 剥成
-    # "4.15.1" 当作新版本；留一个 "v" 后 _parse_version 失败，走
+    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.15.2" 剥成
+    # "4.15.2" 当作新版本；留一个 "v" 后 _parse_version 失败，走
     # cause 'response'（响应侧错误）。
     latest = tag[1:] if tag.startswith("v") else tag
     if latest and _parse_version(latest) is None:
@@ -18579,7 +18579,7 @@ def _shortcut_parse_launcher(text, instance_id):
                 "pyc_sha": "", "pyc_path": "", "old_format": True}
     if len(parts) == 8 and parts[0] == "exec" and parts[2] == "-c" \
             and parts[7] == "$@":
-        # v4.15.1 pre-F bootstrap format (no -I, import-by-name):
+        # v4.15.2 pre-F bootstrap format (no -I, import-by-name):
         # parse only so install migrates/overwrites it as a fork.
         return {"interp": parts[1], "script": parts[4],
                 "src_sha": parts[5], "pyc_sha": parts[6],
