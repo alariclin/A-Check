@@ -873,7 +873,7 @@ jobs:
               build = int(live["os_version"].split(".")[2])
               want = "11" if build >= 22000 else "10"
               assert token == want, f"os token {token!r} not in caption {live['caption']!r} and != build mapping {want!r} (build {build})"
-          # v4.15.0 W-O1: cpu is the registry ProcessorNameString
+          # v4.15.1 W-O1: cpu is the registry ProcessorNameString
           # marketing name (HKLM\\HARDWARE\\DESCRIPTION\\System\\
           # CentralProcessor\\0), falling back to platform.processor()
           # (PROCESSOR_IDENTIFIER) only when the registry value is
@@ -897,7 +897,7 @@ jobs:
           assert info["disk"] == f"{live['disk_size'] // 1024**3}GB", (info["disk"], live["disk_size"])
           assert info["arch"] == live["arch"], (info["arch"], live["arch"])
           # virt label: same keyword rules as the code (F29 / CONF-13a).
-          # v4.15.0 O-6: code reads BIOS registry SystemProductName /
+          # v4.15.1 O-6: code reads BIOS registry SystemProductName /
           # SystemManufacturer first, PowerShell CIM only as fallback,
           # so ground truth is registry-first, CIM values as fallback.
           vm_label = "虚拟机"; phys_label = "物理机"
