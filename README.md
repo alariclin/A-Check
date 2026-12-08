@@ -176,7 +176,7 @@ Factors and scores are multi-source aggregates, with one deliberate exception: a
 
 ## Privacy
 
-A-Check has no account, telemetry, or analytics. To build a report it sends the looked-up IP address to the third-party data sources listed above (geolocation, reputation, and threat-list APIs); in self-check mode that is your own egress IP, which is also visible to the streaming, DNS, and speed-test endpoints it probes. The offline geo database is downloaded from DB-IP / RIR mirrors. Nothing else leaves your machine — if that disclosure matters for an IP, do not look it up.
+A-Check has no account, telemetry, or analytics. To build a report it sends the looked-up IP address to the third-party data sources listed above (geolocation, reputation, and threat-list APIs); in self-check mode that is your own egress IP, which is also visible to the streaming, DNS, and speed-test endpoints it probes. Coordinates from those sources are reverse-geocoded via Nominatim (OpenStreetMap), place names may be looked up on Wikidata, the offline geo database is downloaded from DB-IP / RIR mirrors, and the update check queries the GitHub Releases API. That is the complete list of outbound traffic — if that disclosure matters for an IP, do not look it up.
 
 ## Notes
 
