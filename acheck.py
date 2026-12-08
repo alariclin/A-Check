@@ -19,11 +19,11 @@ IP 信誉检测 v4.15.1 — 全量修复与并发优化公开版 (零 API Key �
 
 用法:
     python3 acheck.py                        # 交互菜单 (默认中文，可切换 6 种语言)
-    python3 acheck.py 54.212.224.104         # 被动模式
+    python3 acheck.py 203.0.113.87         # 被动模式
     python3 acheck.py --active               # 主动模式 (检测当前出口)
-    python3 acheck.py --json 54.212.224.104  # 被动模式 JSON 输出
+    python3 acheck.py --json 203.0.113.87  # 被动模式 JSON 输出
     python3 acheck.py --active --json        # 主动模式 JSON 输出 (运维批量巡检)
-    python3 acheck.py --en 54.212.224.104    # 英文输出 (亦支持 --zh-tw / --ja / --ru / --fa)
+    python3 acheck.py --en 203.0.113.87    # 英文输出 (亦支持 --zh-tw / --ja / --ru / --fa)
     python3 acheck.py --explain              # 输出评分规则说明 (支持 6 种语言)
 """
 import array
@@ -3277,7 +3277,7 @@ def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames
 
 
 # ============================================================
-# Provider 插件架构 (全部 17 个免 Key 公开情报源)
+# Provider 插件架构 (全部 33 个免 Key 公开情报源, 32 个启用)
 # ============================================================
 class Provider:
     """数据源基类。子类实现 check(ip) -> dict。"""
