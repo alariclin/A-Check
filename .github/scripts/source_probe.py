@@ -102,8 +102,22 @@ def probe_one(provider, ips):
     return min((outcome, second), key=lambda o: order[o])
 
 
-def update_state(state, outcomes):
-    """Pure state transition; returns (new_state, alerting_keys)."""
+def update_state(state, outcomes, day=None):
+    """Pure state transition; returns (new_state, alerting_keys).
+
+    With day given, state is {"days": {...}, "last_date": "YYYY-MM-DD"}
+    (legacy flat {key: days} is accepted) and a same-day rerun does not
+    recount: consecutive *days*, not consecutive runs, are what alert.
+    Without day, the flat legacy shape is kept (self-test/fixtures)."""
+    if day is not None:
+        days_in = state.get("days", {}) if isinstance(state, dict) else {}
+        if not days_in and state and "last_date" not in state:
+            days_in = {k: v for k, v in state.items()
+                       if isinstance(v, int)}
+        if isinstance(state, dict) and state.get("last_date") == day.isoformat():
+            return {"days": dict(days_in), "last_date": day.isoformat()}, []
+        new_days, alerts = update_state(days_in, outcomes)
+        return {"days": new_days, "last_date": day.isoformat()}, alerts
     new = dict(state)
     alerts = []
     for key, outcome in outcomes.items():
@@ -174,6 +188,11 @@ def self_test():
     f = Fake([{"ok": False, "err": "HTTP 429"}])
     assert probe_one(f, ["1.1.1.1", "8.8.8.8"]) == "rate_limited" \
         and len(f.seen) == 1
+    st, _ = update_state({}, {"a": "structural_down"},
+                         day=datetime.date(2026, 12, 11))
+    st, al = update_state(st, {"a": "structural_down"},
+                          day=datetime.date(2026, 12, 11))
+    assert st["days"]["a"] == 1 and not al, st
     print("self-test OK: 4-state classify + rotation/recheck + "
           "low-quota 2x/week + structural 3-day alert")
     return 0
@@ -187,8 +206,13 @@ def main():
     args = ap.parse_args()
     if args.self_test:
         return self_test()
-    day = (datetime.date.fromisoformat(args.date) if args.date
-           else datetime.datetime.now(datetime.timezone.utc).date())
+    if args.date:
+        try:
+            day = datetime.date.fromisoformat(args.date)
+        except ValueError:
+            ap.error("invalid --date %r (want YYYY-MM-DD)" % args.date)
+    else:
+        day = datetime.datetime.now(datetime.timezone.utc).date()
     ips = daily_ips(day)
     providers = [p for p in load_providers() if due_today(p.key, day)]
     print("probing %d sources on %s with %s (recheck %s)"
@@ -204,7 +228,7 @@ def main():
             state = json.loads(state_path.read_text(encoding="utf-8"))
         except Exception:
             state = {}
-    state, alerts = update_state(state, outcomes)
+    state, alerts = update_state(state, outcomes, day=day)
     state_path.write_text(json.dumps(state, indent=1, sort_keys=True),
                           encoding="utf-8")
     counts = {k: list(outcomes.values()).count(k) for k in

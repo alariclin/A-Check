@@ -17,6 +17,41 @@ import pathlib
 import sys
 
 
+# acheck.py emits localized verdict labels (STR verdict_* in six
+# languages), not the clean/low/medium/high/insufficient codes used in
+# samples.jsonl; map them (and common type synonyms) before comparing.
+VERDICT_MAP = {
+    "● 未发现明确风险信号": "clean", "● 轻微风险": "low",
+    "● 中等风险": "medium", "● 高风险": "high", "● 证据不足": "insufficient",
+    "● No clear risk signals": "clean", "● Minor risk": "low",
+    "● Moderate risk": "medium", "● High risk": "high",
+    "● Insufficient evidence": "insufficient",
+    "● 未發現明確風險信號": "clean", "● 輕微風險": "low",
+    "● 中等風險": "medium", "● 高風險": "high", "● 證據不足": "insufficient",
+    "● 明確なリスクシグナルなし": "clean", "● 軽微なリスク": "low",
+    "● 中程度のリスク": "medium", "● 高リスク": "high",
+    "● 証拠不十分": "insufficient",
+    "● Явных признаков риска нет": "clean", "● Незначительный риск": "low",
+    "● Средний риск": "medium", "● Высокий риск": "high",
+    "● Недостаточно данных": "insufficient",
+    "● سیگنال خطر مشخصی یافت نشد": "clean", "● ریسک جزئی": "low",
+    "● ریسک متوسط": "medium", "● ریسک بالا": "high",
+    "● شواهد ناکافی": "insufficient",
+}
+TYPE_MAP = {"hosting": "datacenter", "dc": "datacenter",
+            "data_center": "datacenter", "isp": "residential",
+            "cellular": "mobile"}
+
+
+def norm_verdict(v):
+    return VERDICT_MAP.get(v, v)
+
+
+def norm_type(t):
+    t = str(t).strip().lower() if t is not None else None
+    return TYPE_MAP.get(t, t)
+
+
 def load_jsonl(path):
     rows = []
     for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
@@ -58,13 +93,13 @@ def main():
             missing += 1
             continue
         if s.get("expected_verdict") is None:
-            ok = r.get("type") == s.get("expected_type")
+            ok = norm_type(r.get("type")) == norm_type(s.get("expected_type"))
         else:
-            ok = r.get("verdict") == s.get("expected_verdict")
+            ok = norm_verdict(r.get("verdict")) == s.get("expected_verdict")
         per_kind[s["kind"]][0] += 1 if ok else 0
         per_kind[s["kind"]][1] += 1
         if not ok:
-            confusion[(s.get("expected_verdict"), r.get("verdict"))] += 1
+            confusion[(str(s.get("expected_verdict")), str(norm_verdict(r.get("verdict"))))] += 1
     total_ok = sum(v[0] for v in per_kind.values())
     total = sum(v[1] for v in per_kind.values())
     for kind in sorted(per_kind):
@@ -81,7 +116,7 @@ def main():
         if r is None or s.get("expected_verdict") is None:
             continue
         want_pos = s["expected_verdict"] in flagged
-        got_pos = r.get("verdict") in flagged
+        got_pos = norm_verdict(r.get("verdict")) in flagged
         tp += want_pos and got_pos; fp += got_pos and not want_pos
         fn += want_pos and not got_pos; tn += not want_pos and not got_pos
     false_positive_rate = fp / (fp + tn) if (fp + tn) else 0.0

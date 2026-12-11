@@ -2427,7 +2427,7 @@ def _urlopen_deadline(req, timeout):
     def _run():
         try:
             _box["resp"] = _get_opener_safe().open(
-                req, timeout=max(0.1, _dl - time.monotonic()))
+                req, timeout=max(0.0, _dl - time.monotonic()))
         except Exception as _e:
             _box["err"] = _e
         finally:
@@ -2481,7 +2481,7 @@ def _http_fetch_uncached(url, h, timeout, retries, cap=None):
                 try:
                     data = _read_limited(
                         r, cap=cap if cap is not None else 1048576,
-                        timeout=max(0.1, _dl - time.monotonic())).decode(
+                        timeout=max(0.0, _dl - time.monotonic())).decode(
                         "utf-8", errors="replace")
                 except Exception:
                     # 异常 unwind 也会走 with 退出关响应：先 shutdown 唤醒 stuck 读者
@@ -2494,7 +2494,7 @@ def _http_fetch_uncached(url, h, timeout, retries, cap=None):
                 try:
                     data = _read_limited(
                         e, cap=cap if cap is not None else 1048576,
-                        timeout=max(0.1, _dl - time.monotonic())).decode(
+                        timeout=max(0.0, _dl - time.monotonic())).decode(
                         "utf-8", errors="replace")
                 except Exception:
                     data = ""
@@ -3762,14 +3762,14 @@ class PTRCheck(Provider):
             if time.monotonic() >= _ptr_deadline:
                 break
             ptrs = _dns_query_udp(rev_ip, qtype=12, server=_ns,
-                                  timeout=min(2.5, max(0.1, _ptr_deadline - time.monotonic())))
+                                  timeout=min(2.5, max(0.0, _ptr_deadline - time.monotonic())))
             if ptrs is not None:
                 _ptr_ns = _ns
                 break
         _sec_ns = _secondary_ns(sys_ns_list) if ptrs is None else None
         if ptrs is None and _sec_ns is not None and time.monotonic() < _ptr_deadline:
             ptrs = _dns_query_udp(rev_ip, qtype=12, server=_sec_ns,
-                                  timeout=min(2.5, max(0.1, _ptr_deadline - time.monotonic())))
+                                  timeout=min(2.5, max(0.0, _ptr_deadline - time.monotonic())))
             if ptrs is not None:
                 _ptr_ns = _sec_ns
         if ptrs is None:
@@ -11055,7 +11055,7 @@ def _pinned_connect(conn, family):
     # 剩余预算留给 TLS 握手/_tunnel：wrap_socket 沿用 socket 超时，
     # 故此处把超时改设为剩余时间（_HSC.connect 与本函数共享同一 deadline）。
     try:
-        conn.sock.settimeout(max(0.1, _dl - time.monotonic()))
+        conn.sock.settimeout(max(0.0, _dl - time.monotonic()))
     except Exception:
         pass
     if conn._tunnel_host:
@@ -11219,7 +11219,7 @@ def _active_get(url, timeout=10, headers=None, follow_redirects=True):
         # 失败路径会先 close 再抛，正文丢失、挑战页误判 blocked；故捕获后当
         # 响应返回，由调用方限期读体后统一关闭。
         try:
-            return opener.open(req, timeout=max(0.1, _dl - time.monotonic()))
+            return opener.open(req, timeout=max(0.0, _dl - time.monotonic()))
         except urllib.error.HTTPError as e:
             return e
 
@@ -12785,7 +12785,7 @@ def check_mx_port25(domain, timeout=4, family=socket.AF_UNSPEC):
             _mx_remain = _mx_deadline - time.monotonic()
             if _mx_remain <= 0:
                 return None
-            _try_timeout = min(timeout, max(0.1, _mx_remain))
+            _try_timeout = min(timeout, max(0.0, _mx_remain))
             try:
                 _connect_host(mx.rstrip("."), 25,
                               _try_timeout,
@@ -16456,7 +16456,7 @@ def _ip_asn_org(ip, timeout=8):
 
         def _do_open():
             return _get_opener_follow().open(
-                req, timeout=max(0.1, _dl - time.monotonic()))
+                req, timeout=max(0.0, _dl - time.monotonic()))
 
         r = _open_bounded(_do_open, _dl)
         if r is None:
@@ -16465,7 +16465,7 @@ def _ip_asn_org(ip, timeout=8):
             try:
                 d = json.loads(_read_limited(
                     r, cap=4096,
-                    timeout=max(0.1, _dl - time.monotonic())).decode(
+                    timeout=max(0.0, _dl - time.monotonic())).decode(
                     "utf-8", errors="replace"))
             except Exception:
                 _resp_shutdown(r)
@@ -22808,7 +22808,7 @@ def _fetch_worker(url, deadline, box):
                     try:
                         _raw = getattr(getattr(r, "fp", None), "raw", None)
                         _raw._sock.settimeout(
-                            max(0.1, deadline - time.monotonic()))
+                            max(0.0, deadline - time.monotonic()))
                     except Exception:
                         pass
                     chunk = r.read(_want)
