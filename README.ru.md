@@ -87,13 +87,14 @@ A-Check — однофайловый Python-скрипт (`acheck.py`, толь�
 | 13 | Управление ярлыками команд | Установка / проверка / переименование / удаление ярлыков `acheck` / `ac` (`--shortcut`, `--names` / `--old-name` / `--new-name`) |
 
 Фактические тесты стриминга охватывают 18 платформ: ИИ (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub), видео (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+), соцсети и прочее (Facebook / Instagram / Reddit / X / WhatsApp / Line), нативный доступ сообщается только когда платформа принимает выходной IP напрямую; когда разблокировку через DNS нельзя отличить от легитимного multi-PoP GeoDNS, результат сообщается как неизвестный, а не как разблокировка через DNS.
+
 - Debian 10 не поддерживается Python-сборкой (в нём Python 3.7, ниже минимума 3.8+, официального нового пакета нет); на Debian 10 используйте статическую Rust musl сборку.
 
 ## Быстрый старт
 
 Скачайте пакет для вашей системы из [Releases](https://github.com/alariclin/A-Check/releases), распакуйте и запустите:
 
-- **macOS**: двойной щелчок по `run.command` (или `bash run.command`); либо скачайте пакет mac-app, распакуйте и дважды щёлкните `A-Check.app` Приложение не подписано; альтернативно снимите атрибут карантина в Terminal: `xattr -dr com.apple.quarantine A-Check.app` и затем откройте его.
+- **macOS**: двойной щелчок по `run.command` (или `bash run.command`); либо скачайте пакет mac-app, распакуйте и дважды щёлкните `A-Check.app`. Приложение не подписано; альтернативно снимите атрибут карантина в Terminal: `xattr -dr com.apple.quarantine A-Check.app` и затем откройте его.
 - **Windows**: двойной щелчок по `run.bat`
 - **Linux / VPS**: `bash run.sh`
 

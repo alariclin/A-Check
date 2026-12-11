@@ -87,13 +87,14 @@ A-Check 是一个单文件 Python 脚本（`acheck.py`，仅标准库、零外�
 | 13 | 管理命令入口 | 安装 / 查看 / 改名 / 移除 `acheck` / `ac` 命令入口（`--shortcut`，`--names` / `--old-name` / `--new-name`） |
 
 流媒体实测覆盖 18 个平台：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、视频（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、社交及其他（Facebook / Instagram / Reddit / X / WhatsApp / Line），仅当平台直接认可出口 IP 时才报原生解锁；DNS 解锁与合法多 PoP GeoDNS 无法区分时报未知，绝不下 DNS 解锁结论。
+
 - Debian 10 不受 Python 版支持（自带 Python 3.7，低于 3.8+ 下限且无官方新版包）；Debian 10 上请改用 Rust musl 静态版。
 
 ## 快速开始
 
 从 [Releases](https://github.com/alariclin/A-Check/releases) 下载对应系统的压缩包，解压后运行启动器：
 
-- **macOS**：双击 `run.command`（或终端 `bash run.command`）；也可下载 mac-app 包，解压后双击 `A-Check.app`该 App 未签名；也可在终端移除隔离属性： `xattr -dr com.apple.quarantine A-Check.app` 后再打开。
+- **macOS**：双击 `run.command`（或终端 `bash run.command`）；也可下载 mac-app 包，解压后双击 `A-Check.app`。该 App 未签名；也可在终端移除隔离属性： `xattr -dr com.apple.quarantine A-Check.app` 后再打开。
 - **Windows**：双击 `run.bat`
 - **Linux / VPS**：`bash run.sh`
 

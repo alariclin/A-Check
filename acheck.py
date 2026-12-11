@@ -13037,7 +13037,8 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                                     registry.discard(r)
                             return
                 finally:
-                    _resp_shutdown(r)  # 唤醒 _read_timed 遗留读线程，否则随后 close() 等它
+                    _resp_shutdown(r)  # 唤醒遗留读线程，否则随后 close() 等它
+                    _reader.close()  # Neon2 H1: 空闲读线程须显式退出，防每响应泄漏一线程
             if registry is not None and _resp is not None:
                 with lock:
                     registry.discard(_resp)
@@ -16142,8 +16143,12 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
         settled = [0]
     fails = 0
     conn = None
+    _reader = None
 
     def _cleanup(_conn, _resp):
+        # Neon2 H1: 先关读线程（shutdown 唤醒阻塞读后 close 让空闲线程退出）
+        if _reader is not None:
+            _reader.close()
         # §0-II-b 双登记双清理：resp 侧先 shutdown 唤醒遗留读线程再 close；
         # conn.close() 在 sock 已空时为空操作，无害；建连阶段被强杀时 conn 侧仍能关。
         if _resp is not None:
@@ -16164,6 +16169,7 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
 
     while time.monotonic() < stop and fails < 3:
         resp = None
+        _reader = None
         try:
             _rem = stop - time.monotonic()
             if _rem <= 0:

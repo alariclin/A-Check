@@ -22,9 +22,10 @@ accuracy instead of eyeballing single IPs.
   - `status`: `labelled` or `placeholder` （待填充）. Placeholder rows
     carry a documentation-range IP and an intended `kind` only; they
     are skipped by the evaluator until a real, verified IP replaces
-    them. **Current state: all 100 rows are placeholders** — filling
-    them needs verified real IPs per bucket, which is follow-up work,
-    not something to fabricate.
+    them. **Current state: 5 rows labelled** (bt-026..030, public anycast DNS
+    IPs, type-only labels with operator-published sources, 2026-12-11);
+    the other 95 remain placeholders — filling them needs verified real
+    IPs per bucket, which is follow-up work, not something to fabricate.
 
 - `evaluate.py` — offline evaluator skeleton. It reads `samples.jsonl`
   plus a results file (`--results results.jsonl`, one
@@ -39,5 +40,8 @@ accuracy instead of eyeballing single IPs.
    re-verify stale labels before trusting them — IPs change hands).
 2. Produce results for the labelled set with the build under test.
 3. `python3 backtest/evaluate.py --results results.jsonl`
-4. A scoring change ships only if accuracy does not regress vs the
+4. Gate: `evaluate.py` exits 3 when false-positive rate > `--max-fpr`
+   (default 0.10), recall < `--min-recall` (default 0.80), accuracy <
+   `--min-accuracy`, or labelled results are missing. A scoring change
+   ships only if the gate passes and accuracy does not regress vs the
    previous recorded run.
