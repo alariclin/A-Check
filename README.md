@@ -64,6 +64,8 @@ A passive report is printed in numbered sections:
 - **[5] DNS recommendations** — nearby resolvers chosen by the IP's location (passive mode)
 - **[6] Data completeness & confidence** — how many sources actually answered and whether the core sources are present, so the report makes it visible when data is thin
 
+The list above is the IPv4 passive report ([1]–[6]; IP type attributes are an unnumbered subsection of [1], and [4] is inference only — measured streaming belongs to self-check). An IPv6 passive report is shorter: [1] basics, [2] risk factors, [3] per-source reputation signals, [4] fraud & dimension scores, [5] data completeness — no streaming inference and no DNS recommendations.
+
 Self-check mode numbers its sections too. IPv4 runs **[1]–[7]**: measured streaming [4], a full DNS test (26 UDP / 15 DoH / 12 DoT resolvers, latency-ranked with a fastest pick) plus recommendations [5], the speed test [6] and port 25 & DNSBL checks [7]. When an IPv6 egress exists, a dual-stack verdict [8] and a complete IPv6 stack follow as **[9]–[16]** — the IPv6 report with per-source reputation signals, an IPv6 DNS test (UDP / DoH / DoT, fastest pick included), IPv6 streaming and IPv6 speed — and the two egresses are compared for leak risk. Completeness closes the report: IPv4 [17], IPv6 [18].
 
 ## The 13 menu features
@@ -84,13 +86,14 @@ Self-check mode numbers its sections too. IPv4 runs **[1]–[7]**: measured stre
 | 12 | Network speed test (regions) | Download table for 28 regional nodes (multi-connection peak) |
 | 13 | Manage command shortcuts | Install / check / rename / remove the `acheck` / `ac` command shortcuts (`--shortcut`, `--names` / `--old-name` / `--new-name`) |
 
-Measured streaming coverage spans 18 platforms: AI (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub), video (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+), social & more (Facebook / Instagram / Reddit / X / WhatsApp / Line), distinguishing native unlocks from Smart DNS unlocks.
+Measured streaming coverage spans 18 platforms: AI (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub), video (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+), social & more (Facebook / Instagram / Reddit / X / WhatsApp / Line), reporting a native unlock only when the platform accepts the egress IP directly; when DNS unlocking cannot be distinguished from legitimate multi-PoP GeoDNS the result is reported as unknown, never as a DNS unlock.
+- Debian 10 is not supported by the Python build (it ships Python 3.7, below the 3.8+ floor, with no official newer package); on Debian 10 use the Rust musl static build instead.
 
 ## Quick start
 
 Download the package for your system from [Releases](https://github.com/alariclin/A-Check/releases), unzip, and run the launcher:
 
-- **macOS**: double-click `run.command` (or `bash run.command`); alternatively download the mac-app package, unzip and double-click `A-Check.app`
+- **macOS**: double-click `run.command` (or `bash run.command`); alternatively download the mac-app package, unzip and double-click `A-Check.app` The app is unsigned; alternatively remove the quarantine attribute in Terminal: `xattr -dr com.apple.quarantine A-Check.app` and then open it.
 - **Windows**: double-click `run.bat`
 - **Linux / VPS**: `bash run.sh`
 
@@ -176,7 +179,7 @@ Factors and scores are multi-source aggregates, with one deliberate exception: a
 
 ## Privacy
 
-A-Check has no account, telemetry, or analytics. To build a report it sends the looked-up IP address to the third-party data sources listed above (geolocation, reputation, and threat-list APIs); in self-check mode that is your own egress IP, which is also visible to the streaming, DNS, and speed-test endpoints it probes. Coordinates from those sources are reverse-geocoded via Nominatim (OpenStreetMap), place names may be looked up on Wikidata, the offline geo database is downloaded from DB-IP / RIR mirrors, and the update check queries the GitHub Releases API. That is the complete list of outbound traffic — if that disclosure matters for an IP, do not look it up.
+A-Check has no account, telemetry, or analytics. Opening the interactive menu already probes your own egress before you pick a feature: the banner queries egress-IP echo services (api4.ipify.org / api6.ipify.org, 4.ipw.cn / 6.ipw.cn, ipv4.icanhazip.com / ipv6.icanhazip.com, checkip.amazonaws.com, ipinfo.io) and then ipwho.is for the egress location, and the offline geo database may be refreshed in the background from DB-IP / RIR mirrors (disable with `--no-geo-update`). To build a report it sends the looked-up IP address to the third-party data sources listed above (geolocation, reputation, and threat-list APIs); in self-check mode that is your own egress IP, which is also visible to the streaming, DNS, and speed-test endpoints it probes. Passive lookup sends no packets to the target IP, but your own egress IP is still visible as the source address to every API it queries. Coordinates from those sources are reverse-geocoded via Nominatim (OpenStreetMap) and place names may be looked up on Wikidata. Feature-specific traffic: the DNS egress check resolves whoami.akamai.net through your system resolver, proxy diagnostics connect through the proxy to clients3.google.com:80, and self-check queries DNSBL zones (the reversed egress IP under each blacklist zone, via DNS) and opens TCP connections to mail providers' MX servers on port 25. The update check only reads the GitHub Releases API and compares version numbers — it downloads and installs nothing. That is the complete list of outbound traffic — if that disclosure matters for an IP, do not look it up.
 
 ## Notes
 

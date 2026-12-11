@@ -64,6 +64,8 @@ A-Check 是一个单文件 Python 脚本（`acheck.py`，仅标准库、零外�
 - **[5] DNS 服务器推荐** — 按 IP 归属地推荐就近 DNS（被动模式）
 - **[6] 数据完整度与置信度** — 本次实际拿到多少源的数据、核心源是否齐全，据此给出置信度，数据不足时会在报告中如实标注
 
+上列为 IPv4 被动报告（[1]–[6]；IP 类型属性是 [1] 的无编号子节，[4] 在被动模式只有推测，流媒体实测属于本机自检）。IPv6 被动报告更短：[1] 基础信息、[2] 风险因子、[3] 逐源信誉信号、[4] 欺诈与维度评分、[5] 数据完整度——无流媒体推测、无 DNS 推荐。
+
 自检模式同样按编号输出：IPv4 为 **[1]–[7]**（流媒体实测 [4]、完整 DNS 测试（26 个 UDP / 15 个 DoH / 12 个 DoT，带延迟排名与最快推荐）与推荐 [5]、测速 [6]、25 端口与 DNSBL 检测 [7]）；检测到 IPv6 出口时，其后是双栈判定 [8] 与完整的 IPv6 章节 **[9]–[16]**（含逐源信誉信号的 IPv6 报告、IPv6 DNS 测试（UDP / DoH / DoT，带最快推荐）、IPv6 流媒体与 IPv6 测速），并对比双出口给出泄漏判定；完整度收尾：IPv4 [17]、IPv6 [18]。
 
 ## 主菜单 13 项功能
@@ -84,13 +86,14 @@ A-Check 是一个单文件 Python 脚本（`acheck.py`，仅标准库、零外�
 | 12 | 网络测速（多地区） | 28 个地区节点下载测速表（多连接峰值口径） |
 | 13 | 管理命令入口 | 安装 / 查看 / 改名 / 移除 `acheck` / `ac` 命令入口（`--shortcut`，`--names` / `--old-name` / `--new-name`） |
 
-流媒体实测覆盖 18 个平台：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、视频（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、社交及其他（Facebook / Instagram / Reddit / X / WhatsApp / Line），区分原生解锁与 DNS 解锁（Smart DNS）。
+流媒体实测覆盖 18 个平台：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、视频（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、社交及其他（Facebook / Instagram / Reddit / X / WhatsApp / Line），仅当平台直接认可出口 IP 时才报原生解锁；DNS 解锁与合法多 PoP GeoDNS 无法区分时报未知，绝不下 DNS 解锁结论。
+- Debian 10 不受 Python 版支持（自带 Python 3.7，低于 3.8+ 下限且无官方新版包）；Debian 10 上请改用 Rust musl 静态版。
 
 ## 快速开始
 
 从 [Releases](https://github.com/alariclin/A-Check/releases) 下载对应系统的压缩包，解压后运行启动器：
 
-- **macOS**：双击 `run.command`（或终端 `bash run.command`）；也可下载 mac-app 包，解压后双击 `A-Check.app`
+- **macOS**：双击 `run.command`（或终端 `bash run.command`）；也可下载 mac-app 包，解压后双击 `A-Check.app`该 App 未签名；也可在终端移除隔离属性： `xattr -dr com.apple.quarantine A-Check.app` 后再打开。
 - **Windows**：双击 `run.bat`
 - **Linux / VPS**：`bash run.sh`
 
@@ -176,7 +179,7 @@ python3 acheck.py [IP] [选项]
 
 ## 隐私
 
-A-Check 无账号、无遥测、无分析统计。生成报告时，它会把被查询的 IP 地址发送给上列第三方数据源（地理定位、信誉与威胁名单 API）；自检模式下发送的是你自己的出口 IP，该 IP 同样会被它探测的流媒体、DNS 与测速端点看到。这些来源给出的坐标会经 Nominatim（OpenStreetMap）逆地理编码，地名可能向 Wikidata 查询，离线地理数据库从 DB-IP / RIR 镜像下载，检查更新会查询 GitHub Releases API。以上就是全部外发流量——若某个 IP 不宜如此披露，就不要查询它。
+A-Check 无账号、无遥测、无分析统计。打开交互菜单、在选功能之前，横幅就会探测你自己的出口：先查出口 IP 回显服务（api4.ipify.org / api6.ipify.org、4.ipw.cn / 6.ipw.cn、ipv4.icanhazip.com / ipv6.icanhazip.com、checkip.amazonaws.com、ipinfo.io），再向 ipwho.is 查出口归属地；离线地理数据库还可能在后台从 DB-IP / RIR 镜像刷新（可用 `--no-geo-update` 禁用）。生成报告时，它会把被查询的 IP 地址发送给上列第三方数据源（地理定位、信誉与威胁名单 API）；自检模式下发送的是你自己的出口 IP，该 IP 同样会被它探测的流媒体、DNS 与测速端点看到。被动查询不向目标 IP 发任何包，但你自己的出口 IP 仍会作为源地址被它查询的每个 API 看到。这些来源给出的坐标会经 Nominatim（OpenStreetMap）逆地理编码，地名可能向 Wikidata 查询。分功能的外发：DNS 出口一致性检查经系统解析器解析 whoami.akamai.net，代理诊断经代理连接 clients3.google.com:80，本机自检会查 DNSBL 黑名单区（把反转的出口 IP 拼到各黑名单区下经 DNS 查询）并向各邮局 MX 服务器的 25 端口发起 TCP 连接。检查更新只读 GitHub Releases API 比对版本号，不下载、不安装任何东西。以上就是全部外发流量——若某个 IP 不宜如此披露，就不要查询它。
 
 ## 注意事项
 
