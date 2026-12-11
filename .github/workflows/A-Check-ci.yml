@@ -19,6 +19,10 @@ name: A-Check CI
 #            ＋不写盘）、系统信息白盒（GlobalMemoryStatusEx 等与 PowerShell
 #            独立读数对表）、DNS ipconfig 分支白盒、run.bat 加深、CONIN$ 探针。
 #            交互菜单本身在无控制台的 runner 上不可测（探针只记录结论）。
+#   2026-12-11 扩容：os-smoke 加 windows-11-arm 腿（同口径全套 Windows
+#            步骤）；Windows 腿加注册表 vs CIM 等价性对照（acheck.py 读的
+#            3 个 winreg 字段与 PowerShell CIM 同机读数逐项比对）；macOS
+#            腿加 Rosetta x86_64 冒烟（Rosetta 未装时打印 SKIP 不算失败）。
 # 不覆盖：170 份回归夹具（在 ~/workspace/.astra_review/fix-tools/，不在仓库内，
 # 故 CI 跑不到；如要进 CI，须先把夹具审过后提交进仓库，另立项决定）。
 # 也不覆盖：联网行为（被动/主动检测、流媒体探针），由悉尼实机腿覆盖。
@@ -136,6 +140,8 @@ jobs:
         include:
           - os: windows-latest
             py: python
+          - os: windows-11-arm
+            py: python
           - os: macos-latest
             py: python3
     steps:
@@ -168,6 +174,57 @@ jobs:
       - name: Harness local mode (macOS shipped bash)
         if: runner.os == 'macOS'
         run: ACHECK_LOCAL_ONLY=1 bash acheck-all-systems-test.sh ./acheck.py
+      - name: Rosetta x86_64 smoke (macOS)
+        # acheck.py has a Rosetta arch-annotation path (platform.machine()
+        # == x86_64 + sysctl.proc_translated == 1) that no arm64-native
+        # run can reach. Exercise it under arch -x86_64. If Rosetta is
+        # not installed on the runner image, print SKIP (visible in the
+        # log) and pass; if Rosetta IS available, any failure is red.
+        if: runner.os == 'macOS'
+        env:
+          ACHECK_NO_GEO_UPDATE: "1"
+        run: |
+          echo "runner arch: $(uname -m)"
+          if [ "$(uname -m)" != "arm64" ]; then
+            echo "SKIP: runner is not arm64, Rosetta smoke not applicable"
+            exit 0
+          fi
+          if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "SKIP: Rosetta not available on this runner (arch -x86_64 /usr/bin/true failed; oah runtime absent or not installed)"
+            ls -l /Library/Apple/usr/libexec/oah/libRosettaRuntime 2>/dev/null || echo "libRosettaRuntime: absent"
+            exit 0
+          fi
+          echo "Rosetta: available (arch -x86_64 /usr/bin/true ok)"
+          # Prefer the setup-python interpreter; if it has no x86_64
+          # slice (arm64-only build), fall back to the system universal
+          # /usr/bin/python3 -- the point is acheck.py under a real
+          # x86_64-translated interpreter, verified via machine().
+          PY=""
+          for cand in python3 /usr/bin/python3; do
+            m="$(arch -x86_64 "$cand" -c 'import platform; print(platform.machine())' 2>/dev/null || true)"
+            echo "candidate $cand under arch -x86_64: machine=${m:-<failed>}"
+            if [ "$m" = "x86_64" ]; then PY="$cand"; break; fi
+          done
+          if [ -z "$PY" ]; then
+            echo "ERROR: Rosetta is available but no python3 runs as x86_64 under it" >&2
+            exit 1
+          fi
+          echo "Rosetta python: $PY ($(arch -x86_64 "$PY" --version 2>&1))"
+          arch -x86_64 "$PY" acheck.py --help </dev/null > "$RUNNER_TEMP/rosetta-help.txt"
+          grep -q "IP 信誉检测" "$RUNNER_TEMP/rosetta-help.txt" || { echo "ERROR: Rosetta --help lacks title"; cat "$RUNNER_TEMP/rosetta-help.txt"; exit 1; }
+          echo "OK: Rosetta --help"
+          arch -x86_64 "$PY" acheck.py --explain </dev/null > "$RUNNER_TEMP/rosetta-explain.txt"
+          test -s "$RUNNER_TEMP/rosetta-explain.txt" || { echo "ERROR: Rosetta --explain empty"; exit 1; }
+          echo "OK: Rosetta --explain"
+          arch -x86_64 "$PY" - <<'PY'
+          import os, sys
+          sys.path.insert(0, os.getcwd())
+          import acheck
+          info = acheck.get_system_info()
+          print("Rosetta system info:", info)
+          assert info["arch"] == "x86_64 (Rosetta)", info
+          print("OK: arch annotated as x86_64 (Rosetta)")
+          PY
 
       # ---- macOS deep tests (no local Mac available; GitHub runner is the
       # real macOS). See ~/workspace/finalcheck/macos-test/DESIGN.md. ----
@@ -919,6 +976,78 @@ jobs:
               want_virt = phys_label
           assert info["virt"] == want_virt, f"virt {info['virt']!r} want {want_virt!r} (model={live['model']!r} mfr={live['manufacturer']!r})"
           print("OK: get_system_info matches live Windows values")
+          PY
+
+      - name: Registry vs CIM equivalence (Windows)
+        # acheck.py reads exactly 3 winreg fields (grep winreg):
+        #   CentralProcessor\0 ProcessorNameString  (CPU marketing name)
+        #   BIOS SystemProductName / SystemManufacturer (virt probe)
+        # Their CIM counterparts on the same machine (acheck.py comments
+        # state the BIOS pair is SMBIOS-same-source as Win32_ComputerSystem
+        # Model/Manufacturer; ProcessorNameString is the string
+        # Win32_Processor.Name surfaces). The white-box step above uses
+        # the registry as ground truth but never asserts registry == CIM;
+        # this step does, so a silent divergence (registry-first reading
+        # a different value than the CIM chain it replaced) goes red.
+        # Normalization is deliberately narrow: NUL -> space, collapse
+        # whitespace runs, casefold. Punctuation/words are NOT folded, and
+        # an empty value on either side is a mismatch, not a pass.
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, platform, subprocess, sys, winreg
+          for _s in (sys.stdout, sys.stderr):
+              try:
+                  _s.reconfigure(encoding="utf-8", errors="replace")
+              except Exception:
+                  pass
+          print("python machine:", platform.machine(), "| python:", sys.version.split()[0])
+          def reg_str(subkey, name):
+              try:
+                  with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey) as k:
+                      v, _t = winreg.QueryValueEx(k, name)
+                  return v if isinstance(v, str) else ""
+              except OSError as e:
+                  print(f"registry read failed {subkey} {name}: {e}")
+                  return ""
+          def norm(s):
+              if not isinstance(s, str):
+                  return ""
+              return " ".join(s.replace("\x00", " ").split()).casefold()
+          ps = (
+              "$cpu = @(Get-CimInstance Win32_Processor | Sort-Object DeviceID)[0]; "
+              "$cs = Get-CimInstance Win32_ComputerSystem; "
+              "[pscustomobject]@{cpu=$cpu.Name; model=$cs.Model; "
+              "manufacturer=$cs.Manufacturer} | ConvertTo-Json -Compress"
+          )
+          p = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                             capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=60)
+          assert p.returncode == 0, f"powershell CIM rc={p.returncode} err={p.stderr!r}"
+          cim = json.loads(p.stdout.strip())
+          pairs = [
+              ("cpu ProcessorNameString vs Win32_Processor.Name",
+               reg_str(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+                       "ProcessorNameString"), cim.get("cpu")),
+              ("model SystemProductName vs Win32_ComputerSystem.Model",
+               reg_str(r"HARDWARE\DESCRIPTION\System\BIOS",
+                       "SystemProductName"), cim.get("model")),
+              ("manufacturer SystemManufacturer vs Win32_ComputerSystem.Manufacturer",
+               reg_str(r"HARDWARE\DESCRIPTION\System\BIOS",
+                       "SystemManufacturer"), cim.get("manufacturer")),
+          ]
+          bad = []
+          for label, reg, cim_v in pairs:
+              ok = bool(norm(reg)) and bool(norm(cim_v)) and norm(reg) == norm(cim_v)
+              print(f"{'OK' if ok else 'MISMATCH'}: {label}\n"
+                    f"  registry={reg!r}\n  cim     ={cim_v!r}")
+              if not ok:
+                  bad.append(label)
+          if bad:
+              print(f"ERROR: registry vs CIM mismatch: {bad}", file=sys.stderr)
+              sys.exit(1)
+          print("OK: all 3 registry fields match CIM on this machine")
           PY
 
       - name: DNS win32 ipconfig branch (Windows)
