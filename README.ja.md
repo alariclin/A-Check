@@ -64,6 +64,8 @@ A-Check は単一ファイルの Python スクリプト（`acheck.py`、標準�
 - **[5] DNS サーバー推奨** — IP の所在地に応じた近傍 DNS（パッシブモード）
 - **[6] データの網羅性と信頼度** — 実際に回答したソース数とコアソースの有無から信頼度を算出。「データ不足なのに断定」を避けるための指標
 
+上記は IPv4 パッシブレポート（[1]–[6]。IP タイプ属性は [1] の番号なし小節で、[4] はパッシブでは推定のみ、ストリーミング実測はセルフチェック側）です。IPv6 パッシブレポートは短く、[1] 基本情報、[2] リスク因子、[3] ソース別レピュテーション信号、[4] 詐欺・項目別スコア、[5] データ完全性のみで、ストリーミング推定も DNS 推奨もありません。
+
 セルフチェックも番号付きです。IPv4 は **[1]–[7]**（ストリーミング実測 [4]、DNS のフルテスト（UDP 26 / DoH 15 / DoT 12、遅延ランキングと最速表示付き）と推奨 [5]、速度テスト [6]、25 番ポートと DNSBL [7]）。IPv6 出口がある場合はデュアルスタック判定 [8] と IPv6 の完全なスタック **[9]–[16]**（ソース別レピュテーション信号付き IPv6 レポート、IPv6 DNS テスト（UDP / DoH / DoT、最速表示付き）、IPv6 ストリーミング、IPv6 速度）が続き、両出口のリーク判定も行います。完全性は IPv4 が [17]、IPv6 が [18] で締めくくります。
 
 ## メインメニュー 13 機能
@@ -84,13 +86,14 @@ A-Check は単一ファイルの Python スクリプト（`acheck.py`、標準�
 | 12 | ネットワーク速度（地域別） | 28 地域ノードのダウンロード表（複数接続ピーク方式） |
 | 13 | コマンドショートカットの管理 | `acheck` / `ac` コマンド入口のインストール / 状態確認 / 改名 / 削除（`--shortcut`、`--names` / `--old-name` / `--new-name`） |
 
-ストリーミング実測は 18 プラットフォームに対応：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、動画（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、SNS その他（Facebook / Instagram / Reddit / X / WhatsApp / Line）。直接アクセスでの解除と Smart DNS での解除を区別します。
+ストリーミング実測は 18 プラットフォームに対応：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、動画（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、SNS その他（Facebook / Instagram / Reddit / X / WhatsApp / Line）。プラットフォームが出口 IP を直接認めた場合のみネイティブ解除と報告し、DNS 解除と正規のマルチ PoP GeoDNS を区別できない場合は不明と報告します（DNS 解除とは結論しません）。
+- Debian 10 は Python 版ではサポートされません（同梱 Python 3.7 が 3.8+ の下限未満で、公式の新しいパッケージもありません）。Debian 10 では Rust musl 静的ビルドを使ってください。
 
 ## クイックスタート
 
 [Releases](https://github.com/alariclin/A-Check/releases) からお使いのシステム向けパッケージをダウンロードし、解凍してランチャーを実行：
 
-- **macOS**：`run.command` をダブルクリック（または `bash run.command`）。mac-app パッケージをダウンロードし、解凍して `A-Check.app` をダブルクリックしても起動できます
+- **macOS**：`run.command` をダブルクリック（または `bash run.command`）。mac-app パッケージをダウンロードし、解凍して `A-Check.app` をダブルクリックしても起動できますアプリは未署名です。代わりにターミナルで隔離属性を除去する方法もあります： `xattr -dr com.apple.quarantine A-Check.app` を実行してから開いてください。
 - **Windows**：`run.bat` をダブルクリック
 - **Linux / VPS**：`bash run.sh`
 
@@ -176,7 +179,7 @@ python3 acheck.py [IP] [オプション]
 
 ## プライバシー
 
-A-Check にはアカウントもテレメトリも解析もありません。レポート生成のため、照会対象の IP アドレスを上記の第三者データソース（位置情報・評判・脅威リストの API）へ送信します。セルフチェックでは自分の出口 IP が対象となり、探査するストリーミング・DNS・速度テストの各エンドポイントからも見えます。それらのソースが返す座標は Nominatim（OpenStreetMap）で逆ジオコーディングされ、地名は Wikidata で照会される場合があります。オフライン位置情報データベースは DB-IP / RIR ミラーからダウンロードされ、更新チェックでは GitHub Releases API を照会します。外部への送信は以上がすべてです——開示が問題になる IP は照会しないでください。
+A-Check にはアカウントもテレメトリも解析もありません。対話メニューを開くと、機能を選ぶ前にバナーが自分の出口を調べます：出口 IP エコーサービス（api4.ipify.org / api6.ipify.org、4.ipw.cn / 6.ipw.cn、ipv4.icanhazip.com / ipv6.icanhazip.com、checkip.amazonaws.com、ipinfo.io）を照会し、次に ipwho.is で出口の所在地を調べ、オフライン位置情報データベースが DB-IP / RIR ミラーからバックグラウンドで更新される場合があります（`--no-geo-update` で無効化）。レポート生成のため、照会対象の IP アドレスを上記の第三者データソース（位置情報・評判・脅威リストの API）へ送信します。セルフチェックでは自分の出口 IP が対象となり、探査するストリーミング・DNS・速度テストの各エンドポイントからも見えます。パッシブ照会は対象 IP へパケットを送りませんが、自分の出口 IP は送信元アドレスとして照会先の各 API から見えます。それらのソースが返す座標は Nominatim（OpenStreetMap）で逆ジオコーディングされ、地名は Wikidata で照会される場合があります。機能別の通信：DNS 出口チェックはシステムリゾルバで whoami.akamai.net を解決し、プロキシ診断はプロキシ経由で clients3.google.com:80 へ接続し、セルフチェックは DNSBL ゾーン（反転した出口 IP を各ブラックリストゾーンの下に置いた DNS 照会）を調べ、メール事業者の MX サーバーの 25 番ポートへ TCP 接続します。更新チェックは GitHub Releases API を読み取りバージョン番号を比較するだけで、何もダウンロードもインストールもしません。外部への送信は以上がすべてです——開示が問題になる IP は照会しないでください。
 
 ## 注意事項
 

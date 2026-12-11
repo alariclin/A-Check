@@ -1,0 +1,43 @@
+name: Source liveness probe
+
+# Daily probe of the 32 data sources (Neon strategy, 2026-12-11).
+# HTTP 429 is classified rate_limited, not down; the job only fails
+# (alerts) when a source is down >= 3 consecutive days. Consecutive-day
+# state is carried between runs via the Actions cache.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.13"
+      - name: Restore probe state
+        uses: actions/cache/restore@v4
+        with:
+          path: .source-probe-state.json
+          key: source-probe-state-${{ github.run_id }}
+          restore-keys: |
+            source-probe-state-
+      - name: Probe self-test (classification + 3-day rule)
+        run: python3 .github/scripts/source_probe.py --self-test
+      - name: Probe 32 sources
+        run: python3 .github/scripts/source_probe.py --state .source-probe-state.json
+      - name: Save probe state
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .source-probe-state.json
+          key: source-probe-state-${{ github.run_id }}

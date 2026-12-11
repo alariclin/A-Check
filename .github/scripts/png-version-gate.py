@@ -209,7 +209,18 @@ def main():
                           "HEAD").stdout.split()
             if len(parents) > 2:
                 tip = parents[2]
-            return check_range(mb, version_at(mb), head_ver,
+            # Neon M4: judge the PR branch by its own tip VERSION, not
+            # the synthetic merge commit's. When main bumped VERSION
+            # (with PNGs) after the branch point, the merge commit
+            # carries main's new VERSION while the branch never
+            # bumped; version_at(HEAD) then demanded 12 PNG changes
+            # from a branch that changed no version (false red).
+            tip_ver = version_at(tip)
+            if tip_ver is None:
+                print("ERROR: VERSION not found in acheck.py at PR tip")
+                print("VERDICT: ERROR")
+                return 2
+            return check_range(mb, version_at(mb), tip_ver,
                                "merge-base(BASE_SHA,HEAD)", tip=tip)
         if ref == "main":
             return main_cumulative(head_ver, f"{event} on main")

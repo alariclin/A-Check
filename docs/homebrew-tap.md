@@ -1,0 +1,35 @@
+# Homebrew tap plan / Homebrew tap 方案
+
+Decided 2026-12-11. **Status: plan only — the tap repository has not
+been created.** Creating `alariclin/homebrew-tap` is a new-repository
+action and needs a separate user go-ahead; this document plus the
+prepared formula in `Formula/a-check.rb` are the ready-to-publish
+artifacts.
+
+## Plan
+
+1. Create the tap repository `alariclin/homebrew-tap` (awaiting user
+   approval to create the repo).
+2. Copy `Formula/a-check.rb` from this repo into the tap, fill in the
+   release tarball `sha256` for the version being published, and push.
+3. Users then install with:
+
+   ```
+   brew tap alariclin/tap
+   brew install a-check
+   ```
+
+4. On each release: bump `url`/`version`/`sha256` in the tap formula
+   (the version-consistency gate in this repo flags the in-repo copy
+   when it goes stale, as a reminder).
+
+## Notes
+
+- The formula installs the single-file `acheck.py` plus a small
+  `a-check` launcher shim; it depends on Homebrew's `python@3.13`
+  (any Python 3.8+ works — the pin is only to guarantee a runtime).
+- This is a CLI formula, not a cask: it does not install the unsigned
+  `A-Check.app`. The .app remains a direct download; see the README
+  for the Gatekeeper/quarantine (`xattr`) instructions.
+- No code signing is involved on either path; the formula's integrity
+  check is the tarball `sha256` recorded in the tap.

@@ -89,9 +89,14 @@ on run argv
     else
         set envPart to envPart & " LANG=" & quoted form of langVal
     end if
+    set innerCmd to "cd " & quoted form of appDir & " && " & langPrefix & envPart & " " & quoted form of pyBin & " acheck.py"
     tell application "Terminal"
         activate
-        do script "cd " & quoted form of appDir & " && " & langPrefix & envPart & " " & quoted form of pyBin & " acheck.py"
+        -- Neon M2: Terminal runs the user's login shell, which may be
+        -- tcsh/fish; the POSIX case in langPrefix is a syntax error
+        -- there. Wrap the whole command in /bin/sh -c so the inner
+        -- POSIX syntax always runs under sh, whatever the login shell.
+        do script "/bin/sh -c " & quoted form of innerCmd
     end tell
 end run
 APPLESCRIPT

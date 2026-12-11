@@ -1968,6 +1968,57 @@ def _read_timed(resp, n, remain):
     return box["chunk"]
 
 
+class _TimedChunkReader:
+    """单响应复用读线程 (Neon 补漏: 测速线程风暴)。
+
+    _read_timed 每块新建守护线程; 测速 32KiB/块时 1Gbps 约 4000 线程/秒/流。
+    本类每响应只起一个守护线程循环服务 read(n, remain) 请求, 语义与
+    _read_timed 一致: 超时返 None (读线程仍阻塞在 read 里, 调用方须
+    _resp_shutdown 唤醒, 且超时后不得再发新请求——测速 worker 本就 break),
+    读错误照常抛出。close() 仅在空闲时让线程退出; 阻塞中靠 shutdown。"""
+
+    def __init__(self, resp):
+        self._resp = resp
+        self._req = None          # (n, box, done_event)
+        self._wake = threading.Event()
+        self._closed = False
+        self._t = threading.Thread(target=self._loop, daemon=True)
+        self._t.start()
+
+    def _loop(self):
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            if self._closed:
+                return
+            req, self._req = self._req, None
+            if req is None:
+                continue
+            n, box, done = req
+            try:
+                box["chunk"] = self._resp.read(n)
+            except Exception as e:
+                box["err"] = e
+            done.set()
+
+    def read(self, n, remain):
+        if remain <= 0 or self._closed:
+            return None
+        box = {}
+        done = threading.Event()
+        self._req = (n, box, done)
+        self._wake.set()
+        if not done.wait(remain):
+            return None
+        if "err" in box:
+            raise box["err"]
+        return box["chunk"]
+
+    def close(self):
+        self._closed = True
+        self._wake.set()
+
+
 def _resp_socket(r):
     """取响应底层 socket：urllib addinfourl → HTTPResponse → BufferedReader →
     SocketIO → socket（BufferedReader 层走 .raw 而非 .fp），层级取不到返 None。
@@ -5984,18 +6035,30 @@ class IPApiIs(Provider):
             _org = company
             if not _org and " " in asn_raw:
                 _org = asn_raw.split(" ", 1)[-1].strip()
+            # Neon 补漏: region/city/坐标/时区亦读嵌套 location
+            # (latitude/longitude 或 lat/lon), 扁平字段回退; company/org
+            # 经 _clean_str 清洗控制字符 (此前原样透传)。
+            def _loc_or_flat(*keys):
+                for _src in (loc, d):
+                    for _k in keys:
+                        _v = _src.get(_k)
+                        if _v is not None and _v != "":
+                            return _v
+                return None
             return {
                 "ok": True,
-                "isp": company,
-                "org": _org,
+                "isp": _clean_str(company),
+                "org": _clean_str(_org),
                 "asn": _parse_asn(asn_raw.split()[0]) if asn_raw else None,
                 "country": _clean_str(_country),
                 "country_code": _clean_str(_country_code),
-                "region": _clean_str(d.get("region")),
-                "city": _clean_str(d.get("city")),
-                "latitude": _clean_coord(d.get("lat"), -90, 90),
-                "longitude": _clean_coord(d.get("lon"), -180, 180),
-                "timezone": _clean_str(d.get("timezone")),
+                "region": _clean_str(_loc_or_flat("region", "state")),
+                "city": _clean_str(_loc_or_flat("city")),
+                "latitude": _clean_coord(
+                    _loc_or_flat("latitude", "lat"), -90, 90),
+                "longitude": _clean_coord(
+                    _loc_or_flat("longitude", "lon", "lng"), -180, 180),
+                "timezone": _clean_str(_loc_or_flat("timezone", "tz")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -7322,7 +7385,7 @@ def score_fraud(s):
     if r_score is not None and r_score > 0:
         # R4-H-04：type 经 check() 已清洗为字符串，手造 sources 仍以 str() 兜底，
         # 防 list/dict type 在 .upper() 抛错。
-        if pc.get("tor") or (str(pc.get("type") or "").upper() == "TOR"):
+        if _strict_bool(pc.get("tor")) is True or (str(pc.get("type") or "").upper() == "TOR"):
             eff = r_score
             ev.append(f"proxycheck risk {r_score}/100 (Tor)")
         else:
@@ -8098,7 +8161,7 @@ def _fetch_coordgeo(latitude, longitude, deadline=None):
         _u = ("https://nominatim.openstreetmap.org/reverse?lat=%s&lon=%s"
               "&format=json&zoom=3&accept-language=%s" % (latitude, longitude, _nominatim_lang()))
         _rq = urllib.request.Request(
-            _u, headers={"User-Agent": "A-Check (IP lookup tool)"})
+            _u, headers={"User-Agent": UA_TOOL})
         # E-430 F18: urlopen(timeout=4) 的 getaddrinfo 本身无超时;
         # 打开走 _urlopen_deadline 共享绝对截止, 读体取剩余预算。
         # G-G1：deadline 由提交点传入（提交起 4 秒）；过期未启动即返 None。
@@ -8113,7 +8176,7 @@ def _fetch_coordgeo(latitude, longitude, deadline=None):
         if _rp is not None:
             try:
                 _addr = (json.loads(_read_limited(
-                    _rp, timeout=max(0.1, _dl - time.monotonic())).decode(
+                    _rp, timeout=max(0.0, _dl - time.monotonic())).decode(
                     "utf-8", "replace")).get("address") or {})
             finally:
                 _resp_shutdown(_rp)
@@ -9462,6 +9525,10 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
                          (T("dim_platform"), "platform")):
             _srows.append((_dn, _dim(_dk), ""))
         _combined = _opt_score(scs.get("combined"))
+        # Neon M1: 证据不足时综合/纯净度印 —，全源失败的 0 分不得
+        # 显示成 0% 低风险 + 100% 极度纯净。
+        if res.get("verdict") == T("verdict_insufficient"):
+            _combined = None
         if _combined is not None:
             _purity = 100 - _combined
             if _purity >= 85:
@@ -9924,6 +9991,9 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
                            (T("dim_platform"), "platform")):
             _srows6.append((_dn6, _dim6(_dk6), ""))
         _comb6 = _opt_score(_scs6.get("combined"))
+        # Neon M1 (v6): 同 print_report，证据不足时综合/纯净度印 —。
+        if res.get("verdict") == T("verdict_insufficient"):
+            _comb6 = None
         _pcol6 = C.green
         if _comb6 is not None:
             _pur6 = 100 - _comb6
@@ -11000,9 +11070,28 @@ def _pinned_connect(conn, family):
             raise
 
 
+_PINNED_OPENERS = {}  # Neon Low: 4 槽缓存 (family6 x follow)，省重复
+# SSLContext 构建；opener/handler 无每请求状态，与 _get_opener_* 同口径共享。
+
+
 def _pinned_opener(family, follow_redirects=True):
     """构建把连接钉死在单一地址族的 opener (SNI/Host 保持原域名)。
-    显式禁代理：直连测量不受环境代理变量改道。"""
+    显式禁代理：直连测量不受环境代理变量改道。结果按
+    (family==6, follow_redirects) 四槽缓存。"""
+    _key = (family == 6, bool(follow_redirects))
+    _cached = _PINNED_OPENERS.get(_key)
+    if _cached is not None:
+        return _cached
+    with _OPENER_LOCK:
+        _cached = _PINNED_OPENERS.get(_key)
+        if _cached is not None:
+            return _cached
+        _built = _build_pinned_opener(family, follow_redirects)
+        _PINNED_OPENERS[_key] = _built
+        return _built
+
+
+def _build_pinned_opener(family, follow_redirects=True):
     fam = socket.AF_INET6 if family == 6 else socket.AF_INET
 
     class _HC(http.client.HTTPConnection):
@@ -12882,6 +12971,7 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
             _eof_fail = False
             with _r as r:
                 _resp = r
+                _reader = _TimedChunkReader(r)
                 try:
                     if registry is not None:
                         with lock:
@@ -12900,8 +12990,8 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                             _take = min(32768, room)
                             counter[0] += _take
                         try:
-                            chunk = _read_timed(r, _take,
-                                                max(0.0, stop - time.monotonic()))
+                            chunk = _reader.read(_take,
+                                                 max(0.0, stop - time.monotonic()))
                         except Exception:
                             with lock:
                                 counter[0] -= _take
@@ -15021,7 +15111,7 @@ def _run_active6(json_mode, egress6):
     if not json_mode:
         _section(T("sec_mail"))
         _print_mail_results(p25_6, mx6_results, mx_domains6)
-        _dnsbl_lbl6 = _L("IP地址黑名单数据库", "DNSBL", "DNSBL（IPブラックリスト）", "DNSBL (чёрные списки IP)", "DNSBL (فهرست سیاه IP)", zhtw="IP 位址黑名單資料庫")
+        _dnsbl_lbl6 = _L("DNSBL（IP地址黑名单数据库）", "DNSBL", "DNSBL（IPブラックリスト）", "DNSBL (чёрные списки IP)", "DNSBL (فهرست سیاه IP)", zhtw="DNSBL（IP 位址黑名單資料庫）")
         print(
             f"  {_dnsbl_lbl6} (IPv6): {_c(C.dim, _L('有效', 'Valid', '有効', 'Действительных:', 'معتبر'))} {_c(C.cyan, str(dnsbl6_total))}  "
             f"{_c(C.dim, _L('正常', 'Clean', 'クリーン', 'Чистых:', 'پاک'))} {_c(C.green, str(dnsbl6_clean))}  "
@@ -15207,7 +15297,7 @@ def run_active(json_mode=False, stack=None):
         _section(T("sec_mail"))
         _print_mail_results(p25, mx_results, mx_domains, cloud_note=True)
 
-        _dnsbl_lbl = _L("IP地址黑名单数据库", "DNSBL", "DNSBL（IPブラックリスト）", "DNSBL (чёрные списки IP)", "DNSBL (فهرست سیاه IP)", zhtw="IP 位址黑名單資料庫")
+        _dnsbl_lbl = _L("DNSBL（IP地址黑名单数据库）", "DNSBL", "DNSBL（IPブラックリスト）", "DNSBL (чёрные списки IP)", "DNSBL (فهرست سیاه IP)", zhtw="DNSBL（IP 位址黑名單資料庫）")
         _eff = _c(C.cyan, str(total))
         _ok = _c(C.green, str(clean))
         _bl = _c(C.red if marked > 0 else C.green, str(marked))
@@ -16112,6 +16202,7 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
                 raise RuntimeError(f"HTTP {resp.status}")
             _saw = False  # N-24.1：本连接是否读到过数据
             _eof_fail = False
+            _reader = _TimedChunkReader(resp)
             while time.monotonic() < stop:
                 # CONF-11.4: 锁内预留额度再读，读完归还未用部分并按实读累计。
                 with lock:
@@ -16125,8 +16216,8 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
                     _cleanup(conn, resp)
                     return
                 try:
-                    chunk = _read_timed(resp, _take,
-                                        max(0.0, stop - time.monotonic()))
+                    chunk = _reader.read(_take,
+                                         max(0.0, stop - time.monotonic()))
                 except Exception:
                     with lock:
                         counter[0] -= _take
@@ -23823,7 +23914,7 @@ def _main_impl():
     # 生效。先用仅含六个语言选项的预解析器读语言 (parse_known_args 不因
     # 未知选项退出; 多个语言选项时最后一个生效, 与 store_const 语义一致)。
     try:
-        _pre = argparse.ArgumentParser(add_help=False)
+        _pre = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
         _pre.add_argument("--zh", action="store_const", const="zh", dest="lang")
         _pre.add_argument("--zh-tw", action="store_const", const="zh-TW", dest="lang")
         _pre.add_argument("--en", action="store_const", const="en", dest="lang")
@@ -23857,6 +23948,15 @@ def _main_impl():
         else:
             print("[Error] " + T("ipv4_ipv6_conflict"), file=sys.stderr)
         sys.exit(2)
+    if ns.geo_update and ns.no_geo_update:
+        # Neon 补漏: 两旗同现此前静默以 --geo-update 为准, 须明示冲突。
+        print(_L("警告：--geo-update 与 --no-geo-update 冲突，仅执行 --geo-update（强制刷新）",
+                 "Warning: --geo-update conflicts with --no-geo-update; only --geo-update (forced refresh) will run",
+                 "警告：--geo-update と --no-geo-update が競合しています。--geo-update（強制更新）のみ実行します",
+                 "Предупреждение: --geo-update конфликтует с --no-geo-update; выполнится только --geo-update (принудительное обновление)",
+                 "هشدار: --geo-update با --no-geo-update در تعارض است؛ فقط --geo-update (به‌روزرسانی اجباری) اجرا می‌شود",
+                 zhtw="警告：--geo-update 與 --no-geo-update 衝突，僅執行 --geo-update（強制刷新）"),
+              file=sys.stderr)
     if ns.no_speed and ns.with_speed:
         if ns.json:
             print(json.dumps({"error": "--no-speed and --with-speed conflict"}, ensure_ascii=False))
@@ -24093,6 +24193,15 @@ def _main_impl():
         else:
             res = run_passive(ip)
             print_report(res, dns_rec=True)
+        return
+
+    # Neon 补漏: --geo-update 单独使用时同步刷新后直接退出, 不进交互
+    # 菜单 (此前非 TTY 下以 no_tty 退出、刷新根本没跑)。
+    _geo_standalone = (ns.geo_update and not ns.active and not ns.speed
+                       and ns.proxy is None and ns.batch is None
+                       and ns.ip is None and not ns.json)
+    if _geo_standalone:
+        _start_geo()
         return
 
     # 交互菜单 (兼容 curl | python3 - 管道运行)

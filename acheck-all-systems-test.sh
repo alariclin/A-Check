@@ -13,10 +13,12 @@
 # python3 缺失时尝试按发行版包管理器安装; 装不上则 SKIP (非 FAIL), 如实上报。
 # 本地/容器内层均用 mktemp -d 独占临时目录放副本与缓存, 退出清理; 复制失败为 FAIL, 不记 SKIP。
 # 退出码: FAIL==0 时为 0 (SKIP 不拦门, 但须在回报中说明); 否则为 1。
-# 旧 Debian (buster/bullseye) 的 apt 源已迁 archive.debian.org, 自动改源 + 忽略过期校验。
+# 旧 Debian (bullseye) 的 apt 源已迁 archive.debian.org, 自动改源 + 忽略过期校验。
 # Python 3.8+ 前置条件 (F55): 内层先验版本门, 低于 3.8 记 SKIP (Python 版本低于支持下限);
-# Rocky/Alma 8 改装 AppStream 的 python3.11 跑门禁; Debian 10 无官方 3.8+ 包, 记 SKIP。
-# 接受门禁口径: 13 PASS + 1 SKIP (Debian 10), 不为凑 14/14 伪造结果。
+# Rocky/Alma 8 改装 AppStream 的 python3.11 跑门禁。
+# Debian 10 已正式放弃 (2026-12-11 拍板): Python 3.7 低于下限且无官方 3.8+ 包,
+# 从矩阵移除 (不再记 SKIP), 该系统改用 Rust musl 静态版。
+# 接受门禁口径: 13 系统全 PASS, 0 SKIP, 0 FAIL。
 
 set -u
 ACHEK="${1:-./acheck.py}"
@@ -36,7 +38,6 @@ SYSTEMS=(
     "debian:trixie-slim|Debian 13|apt|0"
     "debian:bookworm-slim|Debian 12|apt|0"
     "debian:bullseye-slim|Debian 11|apt|1"
-    "debian:buster-slim|Debian 10|apt|1"
     "ubuntu:24.04|Ubuntu 24.04|apt|0"
     "ubuntu:22.04|Ubuntu 22.04|apt|0"
     "ubuntu:20.04|Ubuntu 20.04|apt|0"
