@@ -114,10 +114,15 @@ fn build_client(
         .use_preconfigured_tls((*shared_client_config()).clone())
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none());
-    match family {
-        Family::V4 => b = b.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
-        Family::V6 => b = b.local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
-        Family::Any => {}
+    // Family pinning via local_address only on the direct path: with a
+    // proxy, the proxy connection itself may be the other family (e.g.
+    // IPv4 proxy for an IPv6 target) and pinning breaks it.
+    if proxy_url.is_none() {
+        match family {
+            Family::V4 => b = b.local_address(IpAddr::V4(Ipv4Addr::UNSPECIFIED)),
+            Family::V6 => b = b.local_address(IpAddr::V6(Ipv6Addr::UNSPECIFIED)),
+            Family::Any => {}
+        }
     }
     // Always disable reqwest's own environment-proxy reading: the
     // proxy (if any) is the exact URL we validated, bound explicitly.
@@ -137,11 +142,17 @@ fn build_client(
 
 pub struct ReqwestTransport {
     clients: Mutex<HashMap<(u8, Option<String>), reqwest::blocking::Client>>,
+    /// Test-only SSRF-guard relaxation for loopback mock servers.
+    /// Never compiled into release builds.
+    #[cfg(test)]
+    allow_loopback_for_test: bool,
 }
 impl ReqwestTransport {
     pub fn new() -> Self {
         Self {
             clients: Mutex::new(HashMap::new()),
+            #[cfg(test)]
+            allow_loopback_for_test: false,
         }
     }
     fn client(
@@ -190,19 +201,52 @@ fn env_proxy_url_with(
     url: &reqwest::Url,
     get: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, String> {
+    // Priority measured against Python urllib (baseline ProxyHandler)
+    // and curl 8.5 (2026-12-11), GPT-arbitrated: lowercase wins over
+    // uppercase; a present-but-empty scheme key suppresses its
+    // uppercase twin and falls through to all_proxy; uppercase
+    // HTTP_PROXY is ignored only in CGI context (REQUEST_METHOD set,
+    // Python rule — curl ignores it always, but silently going direct
+    // when a user set only HTTP_PROXY would leak past their proxy);
+    // schemeless host:port means http proxy. all_proxy fallback is
+    // curl behavior (Python ProxyHandler does not fall back).
+    let cgi = get("REQUEST_METHOD").is_some();
     let keys: &[&str] = if url.scheme() == "https" {
-        &["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        &["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"]
+    } else if cgi {
+        &["http_proxy", "all_proxy", "ALL_PROXY"]
     } else {
-        &["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+        &["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]
     };
-    let raw = keys
-        .iter()
-        .filter_map(|k| get(k))
-        .map(|v| v.trim().to_string())
-        .find(|v| !v.is_empty());
+    let mut raw: Option<String> = None;
+    let mut suppress_twin = false;
+    for k in keys {
+        if suppress_twin && !k.to_ascii_lowercase().starts_with("all") {
+            continue;
+        }
+        if let Some(v) = get(k) {
+            let v = v.trim().to_string();
+            if v.is_empty() {
+                // Empty suppresses the same-scheme uppercase twin;
+                // all_proxy may still apply (measured).
+                suppress_twin = true;
+                continue;
+            }
+            raw = Some(v);
+            break;
+        }
+    }
     let Some(raw) = raw else { return Ok(None) };
-    let parsed =
-        reqwest::Url::parse(&raw).map_err(|_| "invalid environment proxy URL".to_string())?;
+    // Schemeless (curl/Python both accept host:port): assume http.
+    let normalized = if raw.contains("://") {
+        raw.clone()
+    } else if let Some(rest) = raw.strip_prefix("//") {
+        format!("http://{rest}")
+    } else {
+        format!("http://{raw}")
+    };
+    let parsed = reqwest::Url::parse(&normalized)
+        .map_err(|_| "invalid environment proxy URL".to_string())?;
     // socks5 (local target resolution) is refused: the resolved
     // addresses would bypass the validating resolver. socks5h lets
     // the trusted proxy resolve, like http CONNECT.
@@ -212,9 +256,12 @@ fn env_proxy_url_with(
     {
         return Err("invalid environment proxy URL".into());
     }
-    let no_proxy = get("NO_PROXY")
-        .or_else(|| get("no_proxy"))
-        .unwrap_or_default();
+    // NO_PROXY: lowercase presence (even empty) wins; no fallback to
+    // the uppercase twin (Python getproxies + curl measured).
+    let no_proxy = match get("no_proxy") {
+        Some(v) => v,
+        None => get("NO_PROXY").unwrap_or_default(),
+    };
     let host = url
         .host_str()
         .unwrap_or("")
@@ -229,22 +276,46 @@ fn env_proxy_url_with(
         if e == "*" {
             return Ok(None);
         }
-        let (eh, ep) = match e.rsplit_once(':') {
-            Some((h, p))
-                if p.bytes().all(|b| b.is_ascii_digit())
-                    && !h.is_empty()
-                    && h.matches(':').count() == 0 =>
-            {
-                (h, p.parse::<u16>().ok())
+        // Split optional :port. Bracketed IPv6 may carry a port
+        // ([::1]:8080); bare IPv6 (::1) has no port. An out-of-range
+        // port makes the entry not match (Python proxy_bypass + curl
+        // measured) — never widen it to all ports.
+        let (eh_raw, ep): (&str, Option<u16>) = if let Some(rest) = e.strip_prefix('[') {
+            match rest.split_once(']') {
+                Some((h, "")) => (h, None),
+                Some((h, tail)) => match tail.strip_prefix(':') {
+                    Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => {
+                        match p.parse::<u16>() {
+                            Ok(pn) => (h, Some(pn)),
+                            Err(_) => continue,
+                        }
+                    }
+                    _ => continue,
+                },
+                None => continue,
             }
-            _ => (e.as_str(), None),
+        } else {
+            match e.rsplit_once(':') {
+                Some((h, p))
+                    if !p.is_empty()
+                        && p.bytes().all(|b| b.is_ascii_digit())
+                        && !h.is_empty()
+                        && !h.contains(':') =>
+                {
+                    match p.parse::<u16>() {
+                        Ok(pn) => (h, Some(pn)),
+                        Err(_) => continue,
+                    }
+                }
+                _ => (e.as_str(), None),
+            }
         };
         if let Some(ep) = ep {
             if ep != port {
                 continue;
             }
         }
-        let eh = eh.trim_start_matches('.');
+        let eh = eh_raw.trim_start_matches('.');
         if host == eh || host.ends_with(&format!(".{eh}")) {
             return Ok(None);
         }
@@ -270,7 +341,7 @@ fn env_proxy_url_with(
             }
         }
     }
-    Ok(Some(raw))
+    Ok(Some(normalized))
 }
 
 /// Validate one hop target before sending: scheme http/https and
@@ -278,7 +349,7 @@ fn env_proxy_url_with(
 /// validating resolver at connect time on the direct path (the exact
 /// addresses connected to); on the proxy path the proxy resolves and
 /// no local second resolution is done (no TOCTOU / DNS leak).
-fn validate_hop(url: &reqwest::Url) -> Result<(), String> {
+fn validate_hop(url: &reqwest::Url, allow_loopback: bool) -> Result<(), String> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err(format!("refusing scheme {}", url.scheme()));
     }
@@ -288,7 +359,7 @@ fn validate_hop(url: &reqwest::Url) -> Result<(), String> {
         .trim_end_matches(']')
         .parse::<IpAddr>()
     {
-        if !is_public_unicast(ip) {
+        if !is_public_unicast(ip) && !(allow_loopback && ip.is_loopback()) {
             return Err(format!("refusing non-public address {ip}"));
         }
     }
@@ -320,7 +391,11 @@ impl ReqwestTransport {
         }
         let max_hops = if req.follow_redirects { 5 } else { 0 };
         for hop in 0..=max_hops {
-            validate_hop(&url)?;
+            #[cfg(test)]
+            let allow_loopback = self.allow_loopback_for_test;
+            #[cfg(not(test))]
+            let allow_loopback = false;
+            validate_hop(&url, allow_loopback)?;
             let proxy_url = if req.env_proxy_allowed {
                 env_proxy_url(&url)?
             } else {
@@ -461,7 +536,7 @@ impl ReqwestTransport {
                     } else {
                         got
                     };
-                    if wire < cl && got < cap {
+                    if wire < cl && (!req.sample_cap || got < cap) {
                         complete = false;
                     }
                 }
@@ -508,18 +583,26 @@ impl<R: Read> Read for CountingReader<R> {
 /// (RFC 1951). Sniff the 2-byte zlib header (CM=8, FCHECK %31==0),
 /// matching the baseline; anything else is raw.
 fn deflate_reader<R: Read + 'static>(inner: R) -> Box<dyn Read> {
-    use std::io::BufRead as _;
-    let mut br = std::io::BufReader::new(inner);
-    let zlib = match br.fill_buf() {
-        Ok(b) if b.len() >= 2 => {
-            (b[0] & 0x0F) == 8 && (b[0] as u32 * 256 + b[1] as u32).is_multiple_of(31)
+    // Read the 2-byte sniff prefix with a loop: a fragmented stream may
+    // deliver 1 byte first, and fill_buf would mis-sniff zlib as raw.
+    let mut inner = inner;
+    let mut prefix = [0u8; 2];
+    let mut got = 0usize;
+    while got < 2 {
+        match inner.read(&mut prefix[got..]) {
+            Ok(0) => break,
+            Ok(n) => got += n,
+            Err(_) => break,
         }
-        _ => false,
-    };
+    }
+    let zlib = got == 2
+        && (prefix[0] & 0x0F) == 8
+        && (prefix[0] as u32 * 256 + prefix[1] as u32).is_multiple_of(31);
+    let chained = std::io::Cursor::new(prefix[..got].to_vec()).chain(inner);
     if zlib {
-        Box::new(flate2::read::ZlibDecoder::new(br))
+        Box::new(flate2::read::ZlibDecoder::new(chained))
     } else {
-        Box::new(flate2::read::DeflateDecoder::new(br))
+        Box::new(flate2::read::DeflateDecoder::new(chained))
     }
 }
 
@@ -979,8 +1062,324 @@ mod tests {
     }
     #[test]
     fn validate_hop_literal() {
-        assert!(validate_hop(&url("http://127.0.0.1/")).is_err());
-        assert!(validate_hop(&url("http://8.8.8.8/")).is_ok());
-        assert!(validate_hop(&url("ftp://8.8.8.8/")).is_err());
+        assert!(validate_hop(&url("http://127.0.0.1/"), false).is_err());
+        assert!(validate_hop(&url("http://8.8.8.8/"), false).is_ok());
+        assert!(validate_hop(&url("ftp://8.8.8.8/"), false).is_err());
+    }
+
+    // ---- Neon4 A4/A8 end-to-end loopback fixtures ----
+    fn serve_once(resp: Vec<u8>) -> (u16, std::sync::mpsc::Receiver<String>) {
+        serve_seq(vec![resp])
+    }
+    fn serve_seq(resps: Vec<Vec<u8>>) -> (u16, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for resp in resps {
+                let Ok((mut sock, _)) = listener.accept() else {
+                    return;
+                };
+                use std::io::{Read as _, Write as _};
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                sock.set_read_timeout(Some(Duration::from_secs(5))).ok();
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match sock.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let _ = tx.send(String::from_utf8_lossy(&head).into_owned());
+                // Split write: first byte alone (deflate sniff fragmentation),
+                // then the rest; harmless for other cases.
+                if !resp.is_empty() {
+                    let _ = sock.write_all(&resp[..1]);
+                    let _ = sock.flush();
+                    std::thread::sleep(Duration::from_millis(30));
+                    let _ = sock.write_all(&resp[1..]);
+                }
+                let _ = sock.flush();
+                let _ = sock.shutdown(std::net::Shutdown::Both);
+            }
+        });
+        (port, rx)
+    }
+    fn loopback_transport() -> ReqwestTransport {
+        let mut tr = ReqwestTransport::new();
+        tr.allow_loopback_for_test = true;
+        tr
+    }
+    fn loopback_req(port: u16, path: &str) -> HttpRequest {
+        let mut req = HttpRequest::get(format!("http://127.0.0.1:{port}{path}"));
+        req.env_proxy_allowed = false;
+        req.attempts = 1;
+        req.timeout = Duration::from_secs(5);
+        req
+    }
+    fn http_resp(status: &str, headers: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+        let mut out = format!("HTTP/1.1 {status}\r\nConnection: close\r\n").into_bytes();
+        for (k, v) in headers {
+            out.extend(format!("{k}: {v}\r\n").as_bytes());
+        }
+        out.extend(b"\r\n");
+        out.extend(body);
+        out
+    }
+    #[test]
+    fn neon4_e2e_truncated_chunked_identity_encoding_reject() {
+        use std::io::Write as _;
+        // Truncated Content-Length: declared 10, sent 3, close.
+        let (port, _) = serve_once(http_resp("200 OK", &[("Content-Length", "10")], b"abc"));
+        let o = loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .unwrap();
+        assert!(!o.complete, "truncated CL must be incomplete");
+        // Chunked complete.
+        let (port, _) = serve_once(http_resp(
+            "200 OK",
+            &[("Transfer-Encoding", "chunked")],
+            b"5\r\nhello\r\n0\r\n\r\n",
+        ));
+        let o = loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .unwrap();
+        assert_eq!(o.body, b"hello");
+        assert!(o.complete);
+        // identity encoding is a no-op.
+        let (port, _) = serve_once(http_resp(
+            "200 OK",
+            &[("Content-Encoding", "identity"), ("Content-Length", "2")],
+            b"ok",
+        ));
+        let o = loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .unwrap();
+        assert_eq!(o.body, b"ok");
+        assert!(o.complete);
+        // Stacked / unknown Content-Encoding: body cleared, incomplete.
+        for ce in ["gzip, gzip", "br", "gzip, identity, deflate"] {
+            let (port, _) = serve_once(http_resp(
+                "200 OK",
+                &[("Content-Encoding", ce), ("Content-Length", "2")],
+                b"ok",
+            ));
+            let o = loopback_transport()
+                .fetch(&loopback_req(port, "/"), Sink::Collect)
+                .unwrap();
+            assert!(o.body.is_empty() && !o.complete, "{ce} must be rejected");
+        }
+        // gzip multi-member end to end.
+        let gz = |data: &[u8]| {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(data).unwrap();
+            e.finish().unwrap()
+        };
+        let mut multi = gz(b"hello ");
+        multi.extend(gz(b"world"));
+        let cl = multi.len().to_string();
+        let (port, _) = serve_once(http_resp(
+            "200 OK",
+            &[("Content-Encoding", "gzip"), ("Content-Length", &cl)],
+            &multi,
+        ));
+        let o = loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .unwrap();
+        assert_eq!(o.body, b"hello world");
+        assert!(o.complete);
+        // Count sink: non-2xx never counted.
+        let (port, _) = serve_once(http_resp(
+            "404 Not Found",
+            &[("Content-Length", "5")],
+            b"hello",
+        ));
+        assert_eq!(
+            loopback_transport().download_count(&loopback_req(port, "/")),
+            (0, false)
+        );
+        let (port, _) = serve_once(http_resp("200 OK", &[("Content-Length", "5")], b"hello"));
+        assert_eq!(
+            loopback_transport().download_count(&loopback_req(port, "/")),
+            (5, true)
+        );
+    }
+    #[test]
+    fn neon4_e2e_deflate_fragmented_and_hard_cap_wire_shortfall() {
+        use std::io::Write as _;
+        // zlib deflate delivered with the 2-byte header split across writes
+        // (serve_seq sends 1 byte, sleeps, then rest; header is in body).
+        let zlib = {
+            let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(b"zlib-body").unwrap();
+            e.finish().unwrap()
+        };
+        let cl = zlib.len().to_string();
+        let (port, _) = serve_once(http_resp(
+            "200 OK",
+            &[("Content-Encoding", "deflate"), ("Content-Length", &cl)],
+            &zlib,
+        ));
+        let o = loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .unwrap();
+        assert_eq!(o.body, b"zlib-body");
+        assert!(o.complete);
+        // Unit: reader that yields 1 byte at a time (sniff must loop).
+        struct Drip(std::io::Cursor<Vec<u8>>);
+        impl Read for Drip {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = buf.len().min(1);
+                self.0.read(&mut buf[..n])
+            }
+        }
+        let mut r = deflate_reader(Drip(std::io::Cursor::new(zlib.clone())));
+        let mut out = String::new();
+        r.read_to_string(&mut out).unwrap();
+        assert_eq!(out, "zlib-body");
+        // Hard cap exactly reached but wire shorter than CL: incomplete.
+        // Sample cap same wire: complete sample.
+        let gz = {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(b"12345").unwrap();
+            e.finish().unwrap()
+        };
+        for (sample, want_complete) in [(false, false), (true, true)] {
+            let cl = (gz.len() + 100).to_string();
+            let (port, _) = serve_once(http_resp(
+                "200 OK",
+                &[("Content-Encoding", "gzip"), ("Content-Length", &cl)],
+                &gz,
+            ));
+            let mut req = loopback_req(port, "/");
+            req.cap_bytes = 5;
+            req.sample_cap = sample;
+            let o = loopback_transport().fetch(&req, Sink::Collect).unwrap();
+            assert_eq!(o.body, b"12345");
+            assert_eq!(o.complete, want_complete, "sample={sample}");
+        }
+    }
+    #[test]
+    fn neon4_e2e_cross_origin_redirect_strips_auth_cookie() {
+        let (port_b, rx_b) = serve_once(http_resp("200 OK", &[("Content-Length", "2")], b"ok"));
+        let loc = format!("http://127.0.0.1:{port_b}/landing");
+        let (port_a, _rx_a) = serve_once(http_resp(
+            "302 Found",
+            &[("Location", &loc), ("Content-Length", "0")],
+            b"",
+        ));
+        let mut req = loopback_req(port_a, "/start");
+        req.headers
+            .push(("Authorization".into(), "Bearer secret".into()));
+        req.headers.push(("Cookie".into(), "sid=1".into()));
+        req.headers.push(("X-Keep".into(), "yes".into()));
+        let o = loopback_transport().fetch(&req, Sink::Collect).unwrap();
+        assert_eq!(o.body, b"ok");
+        let head_b = rx_b
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(
+            !head_b.contains("authorization"),
+            "auth leaked cross-origin: {head_b}"
+        );
+        assert!(
+            !head_b.contains("cookie"),
+            "cookie leaked cross-origin: {head_b}"
+        );
+        assert!(
+            head_b.contains("x-keep"),
+            "non-sensitive header dropped: {head_b}"
+        );
+    }
+    #[test]
+    fn neon4_env_proxy_priority_schemeless_no_proxy_ipv6() {
+        // Python urllib + curl measured: lowercase wins; empty lowercase
+        // suppresses uppercase (falls through to all_proxy); uppercase
+        // HTTP_PROXY ignored for http (curl CGI rule, security), honored
+        // for https; schemeless host:port is an http proxy.
+        let both = |k: &str| match k {
+            "http_proxy" => Some("127.0.0.1:18082".into()),
+            "HTTP_PROXY" => Some("http://127.0.0.1:18081".into()),
+            _ => None,
+        };
+        assert_eq!(
+            env_proxy_url_with(&url("http://example.com/"), &both)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:18082")
+        );
+        let upper_only = |k: &str| match k {
+            "HTTP_PROXY" => Some("http://127.0.0.1:18081".into()),
+            "HTTPS_PROXY" => Some("http://127.0.0.1:18084".into()),
+            _ => None,
+        };
+        assert_eq!(
+            env_proxy_url_with(&url("http://example.com/"), &upper_only)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:18081"),
+            "HTTP_PROXY honored outside CGI (Python baseline)"
+        );
+        let cgi = |k: &str| match k {
+            "REQUEST_METHOD" => Some("GET".into()),
+            _ => upper_only(k),
+        };
+        assert_eq!(
+            env_proxy_url_with(&url("http://example.com/"), &cgi).unwrap(),
+            None,
+            "HTTP_PROXY ignored in CGI context"
+        );
+        assert_eq!(
+            env_proxy_url_with(&url("https://example.com/"), &upper_only)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:18084")
+        );
+        let empty_lower = |k: &str| match k {
+            "https_proxy" => Some("".into()),
+            "HTTPS_PROXY" => Some("http://127.0.0.1:18084".into()),
+            "all_proxy" => Some("http://127.0.0.1:18085".into()),
+            _ => None,
+        };
+        assert_eq!(
+            env_proxy_url_with(&url("https://example.com/"), &empty_lower)
+                .unwrap()
+                .as_deref(),
+            Some("http://127.0.0.1:18085")
+        );
+        // NO_PROXY: lowercase presence (even empty) wins, no uppercase fallback.
+        let np_empty = |k: &str| match k {
+            "http_proxy" => Some("http://127.0.0.1:18080".into()),
+            "no_proxy" => Some("".into()),
+            "NO_PROXY" => Some("example.com".into()),
+            _ => None,
+        };
+        assert!(env_proxy_url_with(&url("http://example.com/"), &np_empty)
+            .unwrap()
+            .is_some());
+        // NO_PROXY IPv6 bracket / bare / bracket+port / CIDR forms bypass.
+        for np in ["[::1]", "::1", "[::1]:80", "::1/128"] {
+            let f = |k: &str| match k {
+                "http_proxy" => Some("http://127.0.0.1:18080".into()),
+                "no_proxy" => Some(np.to_string()),
+                _ => None,
+            };
+            assert_eq!(
+                env_proxy_url_with(&url("http://[::1]/"), &f).unwrap(),
+                None,
+                "no_proxy={np} must bypass"
+            );
+        }
+        // Out-of-range port entry: Python/curl do not bypass (entry ignored),
+        // never silently widen to all ports.
+        let bad_port = |k: &str| match k {
+            "http_proxy" => Some("http://127.0.0.1:18080".into()),
+            "no_proxy" => Some("example.com:99999".into()),
+            _ => None,
+        };
+        assert!(env_proxy_url_with(&url("http://example.com/"), &bad_port)
+            .unwrap()
+            .is_some());
     }
 }

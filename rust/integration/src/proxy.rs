@@ -81,9 +81,9 @@ pub(crate) fn tls_via_socks(
         if std::time::Instant::now() >= deadline {
             break;
         }
-        let _ = stream.sock.set_read_timeout(Some(
+        let _ = stream.sock.set_read_timeout(Some(nonzero_timeout(
             deadline.saturating_duration_since(std::time::Instant::now()),
-        ));
+        )));
         match stream.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
@@ -394,9 +394,9 @@ pub(crate) fn proxy_dl_once(
             break;
         }
         let want = (allowance as usize).min(buf.len());
-        let _ = stream.sock.set_read_timeout(Some(
+        let _ = stream.sock.set_read_timeout(Some(nonzero_timeout(
             stop.saturating_duration_since(std::time::Instant::now()),
-        ));
+        )));
         match stream.read(&mut buf[..want]) {
             Ok(0) => {
                 budget.fetch_add(allowance, Ordering::SeqCst);
@@ -429,7 +429,7 @@ pub(crate) fn proxy_dl_once(
                             return (0, true);
                         }
                         let low = head_text.to_ascii_lowercase();
-                        if low.contains("transfer-encoding:") && low.contains("chunked") {
+                        if is_chunked_head(&head_text) {
                             counter = Some(ChunkCounter::new());
                         } else {
                             for line in low.lines() {
@@ -465,6 +465,23 @@ pub(crate) fn proxy_dl_once(
         }
     }
     (body_bytes, true)
+}
+/// Chunked iff a Transfer-Encoding header's last token is chunked.
+pub(crate) fn is_chunked_head(head: &str) -> bool {
+    // Exact header-name match; last TE token must be chunked (same
+    // rule as parse_http_body). Substring matches would let an
+    // X-Note: chunked header flip body accounting.
+    head.lines().skip(1).any(|line| {
+        let Some((k, v)) = line.split_once(':') else {
+            return false;
+        };
+        k.trim().eq_ignore_ascii_case("transfer-encoding")
+            && v.rsplit(',')
+                .map(|t| t.trim())
+                .find(|t| !t.is_empty())
+                .map(|t| t.eq_ignore_ascii_case("chunked"))
+                .unwrap_or(false)
+    })
 }
 fn feed_body(data: &[u8], counter: &mut Option<ChunkCounter>, cl_left: &mut Option<u64>) -> u64 {
     if let Some(c) = counter {
@@ -931,5 +948,28 @@ mod tests {
         assert_eq!(auth_pair(Some("u"), Some("")), (Some("u"), None));
         assert_eq!(auth_pair(None, None), (None, None));
         assert_eq!(auth_pair(Some(" u "), Some("p")), (Some("u"), Some("p")));
+    }
+
+    #[test]
+    fn neon4_chunked_exact_header_match() {
+        assert!(is_chunked_head(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked"
+        ));
+        assert!(is_chunked_head(
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: gzip, Chunked"
+        ));
+        // "chunked" elsewhere / other TE values must not count.
+        assert!(!is_chunked_head(
+            "HTTP/1.1 200 OK\r\nX-Note: chunked\r\nContent-Length: 5"
+        ));
+        assert!(!is_chunked_head(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nX-Note: chunked"
+        ));
+        assert!(!is_chunked_head(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, gzip"
+        ));
+        assert!(!is_chunked_head(
+            "HTTP/1.1 200 OK\r\nX-Transfer-Encoding: chunked"
+        ));
     }
 }

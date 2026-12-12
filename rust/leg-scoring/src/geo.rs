@@ -357,9 +357,10 @@ pub fn parse_rir(text: &str) -> (CcRanges, CcRanges, CcRanges) {
             "ipv4" => {
                 if let (Ok(s), Ok(cnt)) = (ipv4int(p[3]), rir_uint(p[4])) {
                     if cnt >= 1 {
-                        let e = s as u128 + cnt - 1;
-                        if e <= 0xFFFF_FFFF {
-                            v4.push((s as u128, e, cc));
+                        if let Some(e) = (s as u128).checked_add(cnt - 1) {
+                            if e <= 0xFFFF_FFFF {
+                                v4.push((s as u128, e, cc));
+                            }
                         }
                     }
                 }
@@ -374,7 +375,11 @@ pub fn parse_rir(text: &str) -> (CcRanges, CcRanges, CcRanges) {
                     } else if pre <= 128 {
                         let step: u128 = 1u128 << (128 - pre as u32);
                         if s % step == 0 {
-                            v6.push((s, s + step - 1, cc));
+                            // s + (step - 1), checked: s + step
+                            // overflows at the top aligned range.
+                            if let Some(e) = s.checked_add(step - 1) {
+                                v6.push((s, e, cc));
+                            }
                         }
                     }
                 }
@@ -382,9 +387,10 @@ pub fn parse_rir(text: &str) -> (CcRanges, CcRanges, CcRanges) {
             "asn" => {
                 if let (Ok(s), Ok(cnt)) = (rir_uint(p[3]), rir_uint(p[4])) {
                     if cnt >= 1 {
-                        let e = s + cnt - 1;
-                        if e <= 0xFFFF_FFFF {
-                            asn.push((s, e, cc));
+                        if let Some(e) = s.checked_add(cnt - 1) {
+                            if e <= 0xFFFF_FFFF {
+                                asn.push((s, e, cc));
+                            }
                         }
                     }
                 }
@@ -523,14 +529,18 @@ pub fn unpack_section(
     v6: bool,
     cc_payload: bool,
 ) -> Result<(Section, usize), GeoError> {
-    if off + 4 > buf.len() {
+    if off.checked_add(4).map(|e| e > buf.len()).unwrap_or(true) {
         return err("section header truncated");
     }
     let n = u32::from_be_bytes(buf[off..off + 4].try_into().unwrap()) as usize;
     let mut off = off + 4;
     let width = if v6 { 16 } else { 4 };
     let pwidth = if cc_payload { 2 } else { 4 };
-    let need = n * width * 2 + n * pwidth;
+    // checked_mul: on 32-bit targets n * (width*2+pwidth) overflows
+    // usize for a hostile count and would wrap past the length check.
+    let Some(need) = n.checked_mul(width * 2 + pwidth) else {
+        return err("section truncated: count overflow");
+    };
     if need > buf.len() - off {
         return err(format!(
             "section truncated: need {} bytes, have {}",
@@ -865,5 +875,30 @@ impl GeoLookup for GeoDb {
             .get("source")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
+    }
+}
+
+#[cfg(test)]
+mod neon4_tests {
+    use super::*;
+    #[test]
+    fn parse_rir_ipv6_top_range_no_overflow() {
+        // s aligned at top of space: s + step - 1 must not overflow.
+        let text = "ripencc|DE|ipv6|ffff:ffff:ffff:ffff:ffff:ffff:ffff:ff00|120|1|allocated\n\
+                    ripencc|DE|ipv6|8000::|1|1|allocated\n\
+                    ripencc|DE|asn|4294967295|18446744073709551616|1|allocated\n";
+        let (_v4, v6, asn) = parse_rir(text);
+        assert!(v6.iter().any(|(_, e, _)| *e == u128::MAX), "{v6:?}");
+        assert!(
+            asn.is_empty(),
+            "overflowing asn range must be dropped: {asn:?}"
+        );
+    }
+    #[test]
+    fn unpack_section_huge_count_rejected() {
+        let mut buf = u32::MAX.to_be_bytes().to_vec();
+        buf.extend([0u8; 64]);
+        assert!(unpack_section(&buf, 0, true, true).is_err());
+        assert!(unpack_section(&buf, 0, false, false).is_err());
     }
 }
