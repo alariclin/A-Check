@@ -44,6 +44,13 @@ accuracy instead of eyeballing single IPs.
    (default 0.10), recall < `--min-recall` (default 0.80), accuracy <
    `--min-accuracy` (default 0.80), any of those metrics is NA (zero
    denominator — NA never silently passes), or labelled results are
-   missing. Type-only rows report confusion as `type:x -> type:y`. A scoring change
+   missing. Type-only rows report confusion as `type:x -> type:y`.
+   A purely type-only labelled set (like the current 5 rows) can never
+   produce FPR/recall, so for that run shape pass the explicit
+   `--type-only` flag: it waives only the NA breaches (accuracy and
+   missing results still gate) and is rejected if any labelled row
+   carries an `expected_verdict`. Without the flag the gate stays
+   strict. Gate fixtures: `python3 backtest/evaluate.py --self-test`.
+   A scoring change
    ships only if the gate passes and accuracy does not regress vs the
    previous recorded run.
