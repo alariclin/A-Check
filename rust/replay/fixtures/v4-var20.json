@@ -1,0 +1,448 @@
+{
+ "case": "v4-var20",
+ "ip": "8.8.8.8",
+ "routes": [
+  {
+   "match": "scamalytics.com",
+   "body": "<html><body>Fraud Score: 12</body></html>"
+  },
+  {
+   "match": "stopforumspam",
+   "body": {
+    "success": 1,
+    "ip": {
+     "appears": 0,
+     "frequency": 0,
+     "confidence": 0.0,
+     "lastseen": ""
+    }
+   }
+  },
+  {
+   "match": "urlscan.io",
+   "body": {
+    "total": 0,
+    "results": []
+   }
+  },
+  {
+   "match": "prefix-overview",
+   "body": {
+    "data": {
+     "asns": [
+      {
+       "asn": 15169
+      }
+     ],
+     "announced": true
+    }
+   }
+  },
+  {
+   "match": "routing-history",
+   "body": {
+    "data": {
+     "by_origin": [
+      {
+       "prefixes": [
+        {
+         "timelines": [
+          {
+           "starttime": "2010-01-01T00:00:00",
+           "full_peers_seeing": 42
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "match": "ipwho.is",
+   "body": {
+    "success": true,
+    "ip": "8.8.8.8",
+    "country": "United States",
+    "country_code": "US",
+    "region": "California",
+    "city": "Mountain View",
+    "latitude": 37.386,
+    "longitude": -122.0838,
+    "timezone": {
+     "id": "America/Los_Angeles"
+    },
+    "connection": {
+     "asn": 15169,
+     "isp": "Google LLC",
+     "org": "Google LLC"
+    },
+    "security": {
+     "proxy": false,
+     "hosting": true,
+     "vpn": false,
+     "tor": false
+    }
+   }
+  },
+  {
+   "match": "ipinfo.io",
+   "body": {
+    "ip": "8.8.8.8",
+    "org": "AS15169 Google LLC",
+    "country": "US",
+    "region": "California",
+    "city": "Mountain View"
+   }
+  },
+  {
+   "match": "isc.sans.edu",
+   "body": {
+    "ip": {
+     "count": 3,
+     "maxdate": "2026-01-01"
+    }
+   }
+  },
+  {
+   "match": "greynoise",
+   "body": {
+    "ip": "8.8.8.8",
+    "noise": false,
+    "riot": true,
+    "classification": "benign"
+   }
+  },
+  {
+   "match": "proxycheck.io",
+   "body": {
+    "status": "ok",
+    "8.8.8.8": {
+     "detections": {
+      "proxy": false,
+      "vpn": false,
+      "tor": false,
+      "hosting": true,
+      "scraper": false,
+      "compromised": false,
+      "anonymous": false,
+      "risk": 10,
+      "confidence": 90
+     },
+     "network": {
+      "type": "Hosting",
+      "asn": "AS15169",
+      "provider": "Google LLC",
+      "range": "8.8.8.0/24"
+     },
+     "location": {
+      "city_name": "Mountain View",
+      "country_code": "US"
+     },
+     "detection_history": null,
+     "attack_history": null
+    }
+   }
+  },
+  {
+   "match": "api.db-ip.com",
+   "body": {
+    "countryName": "United States",
+    "countryCode": "US",
+    "stateProv": "California",
+    "city": "Mountain View"
+   }
+  },
+  {
+   "match": "freeipapi.com",
+   "body": {
+    "countryName": "United States",
+    "countryCode": "US",
+    "cityName": "Mountain View",
+    "asn": "AS15169",
+    "isProxy": false
+   }
+  },
+  {
+   "match": "internetdb.shodan.io",
+   "body": {
+    "ports": [
+     53,
+     443
+    ],
+    "vulns": [],
+    "tags": [],
+    "hostnames": [
+     "dns.google"
+    ],
+    "cpes": []
+   }
+  },
+  {
+   "match": "feodotracker",
+   "body": [
+    {
+     "ip_address": "1.2.3.4"
+    }
+   ]
+  },
+  {
+   "match": "emergingthreats",
+   "body": "# comment\n1.2.3.5\n"
+  },
+  {
+   "match": "torbulkexitlist",
+   "body": "1.2.3.6\n"
+  },
+  {
+   "match": "ipwhois.app",
+   "body": {
+    "success": true,
+    "isp": "Google LLC",
+    "org": "Google LLC",
+    "asn": "AS15169",
+    "country": "United States",
+    "country_code": "US",
+    "region": "California",
+    "city": "Mountain View",
+    "latitude": 37.386,
+    "longitude": -122.0838,
+    "timezone": "America/Los_Angeles"
+   }
+  },
+  {
+   "match": "api.ipapi.is",
+   "body": {
+    "location": {
+     "country": "United States",
+     "country_code": "US"
+    },
+    "region": "California",
+    "city": "Mountain View",
+    "lat": 37.386,
+    "lon": -122.0838,
+    "timezone": "America/Los_Angeles",
+    "asn": {
+     "asn": 15169,
+     "org": "Google LLC"
+    },
+    "company": {
+     "name": "Google LLC"
+    }
+   }
+  },
+  {
+   "match": "ip.guide",
+   "body": {
+    "network": {
+     "cidr": "8.8.8.0/24",
+     "autonomous_system": {
+      "asn": 15169,
+      "organization": "Google LLC",
+      "name": "GOOGLE"
+     }
+    },
+    "location": {
+     "country": "United States",
+     "city": "Mountain View",
+     "latitude": 37.386,
+     "longitude": -122.0838,
+     "timezone": "America/Los_Angeles"
+    }
+   }
+  },
+  {
+   "match": "geojs",
+   "body": {
+    "country": "United States",
+    "country_code": "US",
+    "region": "California",
+    "city": "Mountain View",
+    "latitude": "37.386",
+    "longitude": "-122.0838",
+    "timezone": "America/Los_Angeles",
+    "asn": 15169,
+    "organization_name": "Google LLC",
+    "organization": "AS15169 Google LLC"
+   }
+  },
+  {
+   "match": "spamhaus.org/drop/drop.txt",
+   "body": "; comment\n1.2.3.0/24 ; SBL123\n"
+  },
+  {
+   "match": "iplocate.io",
+   "body": {
+    "country": "United States",
+    "country_code": "US",
+    "subdivision": "California",
+    "city": "Mountain View",
+    "latitude": 37.386,
+    "longitude": -122.0838,
+    "time_zone": "America/Los_Angeles",
+    "asn": {
+     "asn": "AS15169",
+     "type": "hosting",
+     "name": "Google LLC",
+     "route": "8.8.8.0/24"
+    },
+    "privacy": {
+     "is_proxy": false,
+     "is_vpn": false,
+     "is_tor": false,
+     "is_hosting": true,
+     "is_abuser": false,
+     "is_icloud_relay": false
+    },
+    "hosting": {
+     "provider": "Google",
+     "network": "8.8.8.0/24"
+    },
+    "is_anycast": true,
+    "is_satellite": false
+   }
+  },
+  {
+   "match": "ipquery.io",
+   "body": {
+    "location": {
+     "country": "United States",
+     "country_code": "US",
+     "state": "California",
+     "city": "Mountain View",
+     "latitude": 37.386,
+     "longitude": -122.0838,
+     "timezone": "America/Los_Angeles"
+    },
+    "isp": {
+     "asn": "AS15169",
+     "isp": "Google LLC",
+     "org": "Google LLC"
+    },
+    "risk": {
+     "is_proxy": false,
+     "is_vpn": false,
+     "is_tor": false,
+     "is_datacenter": true,
+     "is_mobile": false,
+     "risk_score": 5
+    }
+   }
+  },
+  {
+   "match": "ipapi.co",
+   "body": {
+    "country_name": "United States",
+    "country_code": "US",
+    "region": "California",
+    "city": "Mountain View",
+    "latitude": 37.386,
+    "longitude": -122.0838,
+    "timezone": "America/Los_Angeles",
+    "asn": "AS15169",
+    "org": "Google LLC"
+   },
+   "status": 200
+  },
+  {
+   "match": "api.2ip.io",
+   "body": {
+    "country": "United States",
+    "code": "US",
+    "region": "California",
+    "city": "Mountain View",
+    "lat": 37.386,
+    "lon": -122.0838,
+    "timezone": "America/Los_Angeles",
+    "asn": {
+     "id": 15169,
+     "name": "Google LLC",
+     "hosting": true
+    }
+   },
+   "status": 200
+  },
+  {
+   "match": "otx.alienvault",
+   "body": {
+    "reputation": 0,
+    "pulse_info": {
+     "count": 0
+    },
+    "country_name": "United States",
+    "city": "Mountain View",
+    "asn": "AS15169",
+    "validation": [
+     {
+      "message": "provider=Google"
+     }
+    ]
+   },
+   "status": 200
+  },
+  {
+   "match": "blocklist.de",
+   "body": "attacks: 0<br>reports: 0"
+  },
+  {
+   "match": "rdap.arin.net",
+   "body": {
+    "name": "GOOGLE",
+    "country": "US",
+    "startAddress": "8.8.8.0",
+    "endAddress": "8.8.8.255",
+    "cidr0_cidrs": [
+     {
+      "v4prefix": "8.8.8.0",
+      "length": 24
+     }
+    ],
+    "entities": [
+     {
+      "roles": [
+       "registrant"
+      ],
+      "handle": "GOOGLE"
+     }
+    ]
+   }
+  },
+  {
+   "match": "ipsum.txt",
+   "body": "# ipsum\n1.2.3.7\t3\n"
+  },
+  {
+   "match": "lists_vpn",
+   "body": "1.2.3.0/24\n"
+  },
+  {
+   "match": "hackertarget.com/geoip",
+   "body": "Country: United States\nState: California\nCity: Mountain View\nLatitude: 37.386\nLongitude: -122.0838\n"
+  },
+  {
+   "match": "hackertarget.com/aslookup",
+   "body": "\"8.8.8.8\",\"AS15169\",\"8.8.8.0/24\",\"Google LLC\"\n"
+  },
+  {
+   "match": "country.is",
+   "body": {
+    "country": "US"
+   }
+  },
+  {
+   "match": "nominatim",
+   "body": {
+    "address": {
+     "country": "United States",
+     "country_code": "us"
+    }
+   }
+  }
+ ],
+ "ptr": {
+  "ok": true,
+  "ptr": "host.example.invalid",
+  "fcrdns": false
+ }
+}

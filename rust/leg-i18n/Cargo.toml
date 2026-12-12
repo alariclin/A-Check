@@ -1,0 +1,17 @@
+[package]
+name = "acheck-i18n"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A-Check v4.15.2 six-language i18n resources (STR/T, inline _L, help, explain), zstd-embedded"
+
+[dependencies]
+# preserve_order: JSON object key order matches extraction order
+serde_json = { version = "1", features = ["preserve_order"] }
+zstd = "0.13"
+
+[build-dependencies]
+zstd = "0.13"
+

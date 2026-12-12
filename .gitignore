@@ -1,1 +1,3 @@
 __pycache__/
+rust/target/
+rust/replay/results/

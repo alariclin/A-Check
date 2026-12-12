@@ -1,0 +1,1366 @@
+//! Streaming unlock probes aligned with baseline acheck.py v4.15.2 test_*:
+//! five states incl. Unknown; challenge/truncated/429/5xx/3xx residue and
+//! foreign final hosts are Unknown; lock phrases count only in visible
+//! text or title/h1 structure, not script/JSON mentions.
+use crate::transport::{Family, HttpRequest, Transport};
+use std::sync::Arc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unlock {
+    Unlocked,
+    Reachable,
+    Blocked,
+    Failed,
+    Unknown,
+}
+impl Unlock {
+    pub fn key(&self) -> &'static str {
+        match self {
+            Unlock::Unlocked => "unlocked",
+            Unlock::Reachable => "reachable",
+            Unlock::Blocked => "blocked",
+            Unlock::Failed => "failed",
+            Unlock::Unknown => "unknown",
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub struct Service {
+    pub key: &'static str,
+    pub name: &'static str,
+    pub url: &'static str,
+    pub url2: Option<&'static str>,
+    pub reachable_only: bool,
+    pub unlock_host: &'static str,
+}
+macro_rules! svc {
+    ($k:expr,$n:expr,$u:expr,$r:expr,$h:expr) => {
+        Service {
+            key: $k,
+            name: $n,
+            url: $u,
+            url2: None,
+            reachable_only: $r,
+            unlock_host: $h,
+        }
+    };
+}
+pub const SERVICES: &[Service] = &[
+    svc!(
+        "tiktok",
+        "TikTok",
+        "https://www.tiktok.com/",
+        false,
+        "www.tiktok.com"
+    ),
+    svc!(
+        "disney",
+        "Disney+",
+        "https://www.disneyplus.com/",
+        false,
+        "www.disneyplus.com"
+    ),
+    Service {
+        key: "netflix",
+        name: "Netflix",
+        url: "https://www.netflix.com/title/70143836",
+        url2: Some("https://www.netflix.com/title/80018499"),
+        reachable_only: false,
+        unlock_host: "www.netflix.com",
+    },
+    svc!(
+        "youtube",
+        "YouTube",
+        "https://www.youtube.com/premium",
+        false,
+        "www.youtube.com"
+    ),
+    svc!(
+        "primevideo",
+        "AmazonPV",
+        "https://www.primevideo.com/",
+        true,
+        ""
+    ),
+    svc!(
+        "reddit",
+        "Reddit",
+        "https://www.reddit.com/",
+        false,
+        "www.reddit.com"
+    ),
+    Service {
+        key: "chatgpt",
+        name: "ChatGPT",
+        url: "https://chatgpt.com/cdn-cgi/trace",
+        url2: Some("https://api.openai.com/v1/models"),
+        reachable_only: false,
+        unlock_host: "chatgpt.com",
+    },
+    svc!(
+        "gemini",
+        "Gemini",
+        "https://gemini.google.com/app",
+        false,
+        "gemini.google.com"
+    ),
+    svc!(
+        "claude",
+        "Claude",
+        "https://claude.ai/login",
+        false,
+        "claude.ai"
+    ),
+    svc!("grok", "Grok", "https://grok.com/", false, "grok.com"),
+    svc!(
+        "instagram",
+        "Instagram",
+        "https://www.instagram.com/",
+        false,
+        "www.instagram.com"
+    ),
+    svc!(
+        "facebook",
+        "Facebook",
+        "https://www.facebook.com/",
+        false,
+        "www.facebook.com"
+    ),
+    svc!("x", "X", "https://x.com/", false, "x.com"),
+    svc!("line", "Line", "https://www.line.me/", true, ""),
+    svc!(
+        "whatsapp",
+        "WhatsApp",
+        "https://www.whatsapp.com/",
+        false,
+        "www.whatsapp.com"
+    ),
+    svc!(
+        "github",
+        "GitHub",
+        "https://github.com/",
+        false,
+        "github.com"
+    ),
+    svc!(
+        "deepseek",
+        "DeepSeek",
+        "https://www.deepseek.com/",
+        true,
+        ""
+    ),
+    svc!("appletv", "AppleTV+", "https://tv.apple.com/", true, ""),
+];
+#[derive(Debug, Clone)]
+pub struct Probe {
+    pub status: Option<u16>,
+    pub final_url: String,
+    pub body: String,
+    pub complete: bool,
+    pub headers: Vec<(String, String)>,
+}
+impl Probe {
+    pub fn failed() -> Self {
+        Probe {
+            status: None,
+            final_url: String::new(),
+            body: String::new(),
+            complete: false,
+            headers: vec![],
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub struct StreamResult {
+    pub key: String,
+    pub name: String,
+    pub status: Unlock,
+    pub region: String,
+    pub unlock_type: Option<String>,
+}
+
+fn strip_hidden_html(body: &str) -> String {
+    let lower = body.to_ascii_lowercase();
+    let mut out = String::with_capacity(body.len());
+    let mut pos = 0usize;
+    loop {
+        let mut best: Option<(usize, &str)> = None;
+        for tok in ["<!--", "<script", "<style"] {
+            if let Some(i) = lower[pos..].find(tok) {
+                let at = pos + i;
+                if best.map(|(b, _)| at < b).unwrap_or(true) {
+                    best = Some((at, tok));
+                }
+            }
+        }
+        let Some((at, tok)) = best else {
+            out.push_str(&body[pos..]);
+            break;
+        };
+        out.push_str(&body[pos..at]);
+        if tok == "<!--" {
+            match lower[at + 4..].find("-->") {
+                Some(e) => pos = at + 4 + e + 3,
+                None => break,
+            }
+        } else {
+            let close = if tok == "<script" {
+                "</script"
+            } else {
+                "</style"
+            };
+            match lower[at..].find(close) {
+                Some(c) => {
+                    let after = at + c + close.len();
+                    match lower[after..].find('>') {
+                        Some(g) => pos = after + g + 1,
+                        None => break,
+                    }
+                }
+                None => break,
+            }
+        }
+        if pos >= body.len() {
+            break;
+        }
+    }
+    out
+}
+fn strip_tags_linear(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    loop {
+        match rest.find('<') {
+            None => {
+                out.push_str(rest);
+                break;
+            }
+            Some(lt) => {
+                out.push_str(&rest[..lt]);
+                match rest[lt..].find('>') {
+                    Some(gt) => {
+                        out.push(' ');
+                        rest = &rest[lt + gt + 1..];
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    out
+}
+fn unescape_basic(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
+    let mut rest = t;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp..];
+        let mut win = tail.len().min(12);
+        while win > 0 && !tail.is_char_boundary(win) {
+            win -= 1;
+        }
+        let Some(semi) = tail[..win].find(';') else {
+            out.push('&');
+            rest = &tail[1..];
+            continue;
+        };
+        let ent = &tail[1..semi];
+        let dec: Option<String> = match ent {
+            "nbsp" => Some(" ".into()),
+            "amp" => Some("&".into()),
+            "lt" => Some("<".into()),
+            "gt" => Some(">".into()),
+            "quot" => Some("\"".into()),
+            "apos" | "#39" => Some("'".into()),
+            _ => {
+                let num = if let Some(h) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X"))
+                {
+                    u32::from_str_radix(h, 16).ok()
+                } else if let Some(d) = ent.strip_prefix('#') {
+                    d.parse::<u32>().ok()
+                } else {
+                    None
+                };
+                num.and_then(char::from_u32).map(|c| c.to_string())
+            }
+        };
+        match dec {
+            Some(s) => {
+                out.push_str(&s);
+                rest = &tail[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+pub fn visible_text(body: &str) -> String {
+    unescape_basic(&strip_tags_linear(&strip_hidden_html(body)))
+        .replace('\u{a0}', " ")
+        .to_lowercase()
+}
+const STRONG: &[&str] = &[
+    "just a moment",
+    "cf-chl",
+    "cf_chl",
+    "challenge-platform",
+    "enable javascript and cookies to continue",
+];
+const WEAK: &[&str] = &["captcha", "turnstile"];
+pub fn headers_is_challenge(headers: &[(String, String)]) -> bool {
+    headers.iter().any(|(k, v)| {
+        k.eq_ignore_ascii_case("cf-mitigated")
+            && v.split(',')
+                .any(|t| t.trim().eq_ignore_ascii_case("challenge"))
+    })
+}
+pub fn body_is_challenge(body: &str) -> bool {
+    if body.is_empty() {
+        return false;
+    }
+    let mut bl = body.to_lowercase();
+    loop {
+        match bl.find("<!--") {
+            None => break,
+            Some(s) => match bl[s..].find("-->") {
+                Some(e) => bl.replace_range(s..s + e + 3, ""),
+                None => {
+                    bl.truncate(s);
+                    break;
+                }
+            },
+        }
+    }
+    if STRONG.iter().any(|m| bl.contains(m)) {
+        return true;
+    }
+    let weak: Vec<&str> = WEAK.iter().copied().filter(|m| bl.contains(m)).collect();
+    if weak.is_empty() {
+        return false;
+    }
+    if weak.len() >= 2 {
+        return true;
+    }
+    let mut vis = strip_hidden_html(&bl);
+    loop {
+        match vis.find("<template") {
+            None => break,
+            Some(s) => match vis[s..].find("</template") {
+                Some(e) => {
+                    let after = s + e;
+                    match vis[after..].find('>') {
+                        Some(g) => vis.replace_range(s..after + g + 1, " "),
+                        None => {
+                            vis.truncate(s);
+                            break;
+                        }
+                    }
+                }
+                None => {
+                    vis.truncate(s);
+                    break;
+                }
+            },
+        }
+    }
+    vis.contains(weak[0])
+}
+pub fn is_challenge(status: Option<u16>, body: &str, headers: &[(String, String)]) -> bool {
+    if headers_is_challenge(headers) {
+        return true;
+    }
+    matches!(status, Some(400) | Some(403) | Some(429) | Some(503)) && body_is_challenge(body)
+}
+fn fallthrough(status: Option<u16>) -> Option<Unlock> {
+    match status {
+        None => Some(Unlock::Failed),
+        Some(429) => Some(Unlock::Unknown),
+        Some(c) if (300..=399).contains(&c) || (500..=599).contains(&c) => Some(Unlock::Unknown),
+        _ => None,
+    }
+}
+fn find_tag_end(bl: &str, start: usize) -> Option<usize> {
+    let b = bl.as_bytes();
+    let mut q: Option<u8> = None;
+    let mut i = start;
+    while i < b.len() {
+        let ch = b[i];
+        match q {
+            None => {
+                if ch == b'\'' || ch == b'"' {
+                    q = Some(ch);
+                } else if ch == b'>' {
+                    return Some(i);
+                }
+            }
+            Some(qq) => {
+                if ch == qq {
+                    q = None;
+                }
+            }
+        }
+        i += 1;
+    }
+    bl[start..].find('>').map(|g| start + g)
+}
+const BREAK_TAGS: &[&str] = &[
+    "br",
+    "p",
+    "div",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "li",
+    "ul",
+    "ol",
+    "tr",
+    "td",
+    "th",
+    "table",
+    "hr",
+    "section",
+    "article",
+    "header",
+    "footer",
+    "blockquote",
+    "pre",
+    "dl",
+    "dt",
+    "dd",
+    "figure",
+    "figcaption",
+];
+fn strip_title_tags(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    loop {
+        match rest.find('<') {
+            None => {
+                out.push_str(rest);
+                break;
+            }
+            Some(lt) => {
+                out.push_str(&rest[..lt]);
+                match find_tag_end(rest, lt + 1) {
+                    Some(gt) => {
+                        let inner = rest[lt + 1..gt].trim().trim_start_matches('/');
+                        let name = inner
+                            .split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .trim_end_matches('/')
+                            .to_ascii_lowercase();
+                        if BREAK_TAGS.contains(&name.as_str()) {
+                            out.push(' ');
+                        }
+                        rest = &rest[gt + 1..];
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    out
+}
+fn title_texts(body: &str, tag: &str) -> Vec<String> {
+    let clean = strip_hidden_html(body);
+    let bl = clean.to_lowercase();
+    let open_tag = format!("<{tag}");
+    let close_tag = format!("</{tag}>");
+    let mut out = vec![];
+    let mut pos = 0usize;
+    while let Some(rel) = bl[pos..].find(&open_tag) {
+        let open = pos + rel;
+        let after = open + open_tag.len();
+        if bl[after..]
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_alphanumeric())
+            .unwrap_or(false)
+        {
+            pos = after;
+            continue;
+        }
+        let Some(gt) = find_tag_end(&bl, after) else {
+            break;
+        };
+        let Some(crel) = bl[gt + 1..].find(&close_tag) else {
+            break;
+        };
+        let close = gt + 1 + crel;
+        let text = strip_title_tags(&bl[gt + 1..close]);
+        out.push(text.split_whitespace().collect::<Vec<_>>().join(" "));
+        pos = close + close_tag.len();
+    }
+    out
+}
+pub fn title_or_h1_contains(body: &str, phrase: &str) -> bool {
+    if body.is_empty() {
+        return false;
+    }
+    title_texts(body, "title")
+        .iter()
+        .chain(title_texts(body, "h1").iter())
+        .any(|t| t.contains(phrase))
+}
+fn denied_error_page(body: &str) -> bool {
+    let b = strip_hidden_html(body);
+    if title_texts(&b, "title")
+        .iter()
+        .any(|t| t.starts_with("access denied"))
+    {
+        return true;
+    }
+    b.len() < 16384 && title_or_h1_contains(&b, "access denied")
+}
+fn url_path(url: &str) -> String {
+    let a = url.split("://").nth(1).unwrap_or(url);
+    let ps = a.find('/').unwrap_or(a.len());
+    let rest = &a[ps..];
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    rest[..end].to_string()
+}
+fn url_host(url: &str) -> String {
+    let a = url.split("://").nth(1).unwrap_or(url);
+    let auth = a.split(['/', '?', '#']).next().unwrap_or("");
+    let auth = auth.rsplit('@').next().unwrap_or(auth);
+    let host = if let Some(r) = auth.strip_prefix('[') {
+        r.split(']').next().unwrap_or("")
+    } else {
+        auth.split(':').next().unwrap_or("")
+    };
+    host.to_ascii_lowercase()
+}
+pub fn final_host_ok(final_url: &str, allowed: &[&str]) -> bool {
+    let mut host = url_host(final_url);
+    if host.is_empty() {
+        return false;
+    }
+    if host.ends_with('.') {
+        host.pop();
+    }
+    allowed
+        .iter()
+        .any(|a| host == *a || host.ends_with(&format!(".{a}")))
+}
+fn path_contains(url: &str, needle: &str) -> bool {
+    url_path(url).to_ascii_lowercase().contains(needle)
+}
+fn netflix_region_from_url(final_url: &str) -> String {
+    if !final_host_ok(final_url, &["netflix.com"]) {
+        return String::new();
+    }
+    let path = url_path(final_url);
+    let Some(seg) = path.split('/').find(|s| !s.is_empty()) else {
+        return String::new();
+    };
+    let seg = seg.to_ascii_lowercase();
+    let valid = |c: &str| {
+        c.len() == 2
+            && c.bytes().all(|b| b.is_ascii_alphabetic())
+            && acheck_leg_scoring::tables::GEO_CC_OK.contains(&c.to_ascii_uppercase().as_str())
+    };
+    if seg.contains('-') {
+        let p: Vec<&str> = seg.split('-').collect();
+        if p.len() == 3 {
+            if p[0].len() == 2
+                && p[0].bytes().all(|b| b.is_ascii_alphabetic())
+                && p[1].len() == 4
+                && p[1].bytes().all(|b| b.is_ascii_alphabetic())
+                && valid(p[2])
+            {
+                return p[2].to_ascii_uppercase();
+            }
+            return String::new();
+        }
+        if p.len() == 2 && p[0].len() == 2 && p[1].len() == 2 {
+            if valid(p[0]) && !valid(p[1]) {
+                return p[0].to_ascii_uppercase();
+            }
+            if valid(p[1]) {
+                return p[1].to_ascii_uppercase();
+            }
+        }
+        return String::new();
+    }
+    if valid(&seg) {
+        seg.to_ascii_uppercase()
+    } else {
+        String::new()
+    }
+}
+fn scoped_object_text(body: &str, scope: &str) -> String {
+    let needle = format!("\"{scope}\"");
+    let mut search = 0usize;
+    loop {
+        let Some(rel) = body[search..].find(&needle) else {
+            return String::new();
+        };
+        let at = search + rel + needle.len();
+        let rest = body[at..].trim_start();
+        if let Some(after) = rest.strip_prefix(':') {
+            let after = after.trim_start();
+            if after.starts_with('{') {
+                let start = body.len() - after.len();
+                let bytes = body.as_bytes();
+                let (mut depth, mut in_str, mut esc) = (0i32, None::<u8>, false);
+                let mut i = start;
+                while i < bytes.len() {
+                    let ch = bytes[i];
+                    if let Some(q) = in_str {
+                        if esc {
+                            esc = false;
+                        } else if ch == b'\\' {
+                            esc = true;
+                        } else if ch == q {
+                            in_str = None;
+                        }
+                    } else if ch == b'"' || ch == b'\'' {
+                        in_str = Some(ch);
+                    } else if ch == b'{' {
+                        depth += 1;
+                    } else if ch == b'}' {
+                        depth -= 1;
+                        if depth == 0 {
+                            return body[start..=i].to_string();
+                        }
+                    }
+                    i += 1;
+                }
+                return String::new();
+            }
+        }
+        search = at;
+    }
+}
+fn field_in(text: &str, field: &str) -> Option<String> {
+    let needle = format!("\"{field}\"");
+    let mut search = 0usize;
+    while let Some(rel) = text[search..].find(&needle) {
+        let at = search + rel + needle.len();
+        let rest = text[at..].trim_start();
+        if let Some(after) = rest.strip_prefix(':') {
+            let after = after.trim_start();
+            if let Some(v) = after.strip_prefix('"') {
+                if v.len() >= 3
+                    && v.as_bytes()[2] == b'"'
+                    && v[..2].bytes().all(|b| b.is_ascii_alphabetic())
+                {
+                    let cc = v[..2].to_ascii_uppercase();
+                    if acheck_leg_scoring::tables::GEO_CC_OK.contains(&cc.as_str()) {
+                        return Some(cc);
+                    }
+                }
+            }
+        }
+        search = at;
+    }
+    None
+}
+pub fn scoped_json_field(body: &str, fields: &[&str], extra: &[&str]) -> String {
+    if body.is_empty() {
+        return String::new();
+    }
+    for scope in ["viewer", "currentUser", "profile", "account", "user"]
+        .iter()
+        .chain(extra.iter())
+    {
+        let obj = scoped_object_text(body, scope);
+        if !obj.is_empty() {
+            for f in fields {
+                if let Some(v) = field_in(&obj, f) {
+                    return v;
+                }
+            }
+        }
+    }
+    for f in fields {
+        if let Some(v) = field_in(body, f) {
+            return v;
+        }
+    }
+    String::new()
+}
+
+// ---------- per-service classification (baseline test_*) ----------
+fn region_tag(code: &str) -> String {
+    if code.is_empty() {
+        String::new()
+    } else {
+        format!("[{code}]")
+    }
+}
+fn disney_url_blocked(final_url: &str) -> bool {
+    let path = url_path(final_url);
+    let segs: Vec<String> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(pct_decode_lower)
+        .collect();
+    if segs.last().map(|s| s.as_str()) != Some("unavailable") {
+        return false;
+    }
+    segs[..segs.len() - 1].iter().all(|s| {
+        let p: Vec<&str> = s.split('-').collect();
+        let lang = p[0].len() == 2 && p[0].bytes().all(|b| b.is_ascii_lowercase());
+        if !lang {
+            return false;
+        }
+        match p.len() {
+            1 => true,
+            2 => {
+                (p[1].len() == 4 && p[1].bytes().all(|b| b.is_ascii_lowercase()))
+                    || (p[1].len() == 2 && p[1].bytes().all(|b| b.is_ascii_lowercase()))
+                    || (p[1].len() == 3 && p[1].bytes().all(|b| b.is_ascii_digit()))
+            }
+            3 => {
+                p[1].len() == 4
+                    && p[1].bytes().all(|b| b.is_ascii_lowercase())
+                    && ((p[2].len() == 2 && p[2].bytes().all(|b| b.is_ascii_lowercase()))
+                        || (p[2].len() == 3 && p[2].bytes().all(|b| b.is_ascii_digit())))
+            }
+            _ => false,
+        }
+    })
+}
+fn pct_decode_lower(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_lowercase()
+}
+const DISNEY_PHRASES: &[&str] = &[
+    "not available in your region",
+    "not available in your country",
+    "in deiner region nicht verfügbar",
+    "in ihrer region nicht verfügbar",
+    "in deinem land nicht verfügbar",
+    "pas disponible dans votre région",
+    "pas disponible dans votre pays",
+    "n'est pas disponible dans votre région",
+    "no está disponible en tu región",
+    "no disponible en tu región",
+    "no está disponible en tu país",
+    "não está disponível na sua região",
+    "não disponível na sua região",
+    "non è disponibile nella tua regione",
+    "non disponibile nella tua regione",
+];
+fn disney_head_blocked(body: &str) -> bool {
+    let b = strip_hidden_html(body);
+    let hay: String = b.chars().take(8192).collect::<String>().to_lowercase();
+    if DISNEY_PHRASES.iter().any(|p| hay.contains(p)) {
+        return true;
+    }
+    DISNEY_PHRASES.iter().any(|p| title_or_h1_contains(&b, p))
+}
+fn netflix_unavailable(final_url: &str, body: &str) -> bool {
+    path_contains(final_url, "nsfw") || title_or_h1_contains(body, "not available")
+}
+fn chatgpt_loc(body: &str) -> Option<String> {
+    if !body.contains("loc=") {
+        return None;
+    }
+    let mut vals = vec![];
+    for ln in body.lines() {
+        let ln = ln.trim();
+        if let Some((k, v)) = ln.split_once('=') {
+            if k.trim() == "loc" {
+                vals.push(v.trim().to_string());
+            }
+        }
+    }
+    if vals.len() != 1 {
+        return None;
+    }
+    let v = &vals[0];
+    if v.len() == 2 && v.bytes().all(|b| b.is_ascii_uppercase()) {
+        Some(v.clone())
+    } else {
+        None
+    }
+}
+fn word_present(hay: &str, word: &str) -> Vec<(usize, usize)> {
+    let mut out = vec![];
+    let mut search = 0usize;
+    while let Some(rel) = hay[search..].find(word) {
+        let s = search + rel;
+        let e = s + word.len();
+        let before_ok = s == 0
+            || !hay.as_bytes()[s - 1].is_ascii_alphanumeric() && hay.as_bytes()[s - 1] != b'_';
+        let after_ok = e >= hay.len()
+            || !hay.as_bytes()[e].is_ascii_alphanumeric() && hay.as_bytes()[e] != b'_';
+        if before_ok && after_ok {
+            out.push((s, e));
+        }
+        search = s + 1;
+    }
+    out
+}
+fn falsy_spans(low: &str, key: &str) -> Vec<(usize, usize)> {
+    let needle = format!("\"{key}\"");
+    let mut out = vec![];
+    let mut search = 0usize;
+    while let Some(rel) = low[search..].find(&needle) {
+        let s = search + rel;
+        let at = s + needle.len();
+        let rest = low[at..].trim_start();
+        if let Some(after) = rest.strip_prefix(':') {
+            let after = after.trim_start();
+            let val_end = after
+                .find(|c: char| c.is_whitespace() || c == ',' || c == '}')
+                .unwrap_or(after.len());
+            let val = after[..val_end].trim_matches('"');
+            if ["false", "0", "null", ""].contains(&val) {
+                out.push((s, low.len() - after.len() + val_end));
+            }
+        }
+        search = at;
+    }
+    out
+}
+fn yes_outside(spans: &[(usize, usize)], matches: &[(usize, usize)]) -> bool {
+    matches
+        .iter()
+        .any(|&(s, e)| !spans.iter().any(|&(a, b)| s < b && a < e))
+}
+fn chatgpt_api_blocked_evidence(body: &str) -> bool {
+    // error.code exact set / error.message word evidence (JSON first)
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(err) = v.get("error").and_then(|e| e.as_object()) {
+            let code = err
+                .get("code")
+                .and_then(|c| c.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if code == "unsupported_country" || code == "unsupported_country_region_territory" {
+                return true;
+            }
+            let msg = err
+                .get("message")
+                .and_then(|m| m.as_str())
+                .unwrap_or("")
+                .to_lowercase();
+            if !word_present(&msg, "blocked").is_empty()
+                || !word_present(&msg, "unsupported_country").is_empty()
+            {
+                return true;
+            }
+        }
+    }
+    let low = body.to_lowercase();
+    let blocked_yes = yes_outside(
+        &falsy_spans(&low, "blocked"),
+        &word_present(&low, "blocked"),
+    );
+    // unsupported_country with optional _suffix segments, word-bounded
+    let mut unsup_matches = vec![];
+    for (s, _) in word_present(&low, "unsupported_country") {
+        let mut e = s + "unsupported_country".len();
+        loop {
+            if low[e..].starts_with('_') {
+                let seg: usize = low[e + 1..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_lowercase())
+                    .map(|c| c.len_utf8())
+                    .sum();
+                if seg > 0 {
+                    e += 1 + seg;
+                    continue;
+                }
+            }
+            break;
+        }
+        unsup_matches.push((s, e));
+    }
+    // word_present required boundary after base; suffix form has '_' there,
+    // so also scan raw occurrences for the suffix form.
+    if unsup_matches.is_empty() {
+        let mut search = 0usize;
+        while let Some(rel) = low[search..].find("unsupported_country_") {
+            let s = search + rel;
+            let before_ok = s == 0
+                || !low.as_bytes()[s - 1].is_ascii_alphanumeric() && low.as_bytes()[s - 1] != b'_';
+            if before_ok {
+                unsup_matches.push((s, s + 20));
+            }
+            search = s + 1;
+        }
+    }
+    let unsup_yes = yes_outside(&falsy_spans(&low, "unsupported_country"), &unsup_matches);
+    blocked_yes || unsup_yes
+}
+
+/// Whether a second probe is needed (Netflix title2 / ChatGPT api).
+pub fn needs_second(svc: &Service, p: &Probe) -> bool {
+    match svc.key {
+        "netflix" => {
+            if p.status.is_none() || is_challenge(p.status, &p.body, &p.headers) {
+                return false;
+            }
+            if p.status == Some(200) && body_is_challenge(&p.body) {
+                return false;
+            }
+            if p.status == Some(200) && !p.complete && !path_contains(&p.final_url, "nsfw") {
+                return false;
+            }
+            if p.status == Some(200) && !netflix_unavailable(&p.final_url, &p.body) {
+                return false;
+            }
+            if matches!(p.status,Some(c) if (300..=399).contains(&c))
+                && path_contains(&p.final_url, "nsfw")
+            {
+                return true;
+            }
+            fallthrough(p.status).is_none()
+        }
+        "chatgpt" => {
+            if is_challenge(p.status, &p.body, &p.headers) || p.status.is_none() {
+                return false;
+            }
+            if p.status != Some(200) || !p.complete {
+                return false;
+            }
+            match chatgpt_loc(&p.body) {
+                Some(loc) => {
+                    !["CN", "HK", "MO", "RU", "IR", "KP", "SY", "CU", "BY"].contains(&loc.as_str())
+                }
+                None => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+fn reddit_blocked(body: &str) -> bool {
+    // Word-boundary "blocked" in title/h1 after removing negated spans
+    // (not/never/n't blocked), so "unblocked" and "not blocked" do not
+    // count, while a separate real "blocked" still does.
+    for text in title_texts(body, "title")
+        .into_iter()
+        .chain(title_texts(body, "h1"))
+    {
+        let mut t = format!(" {} ", text.to_lowercase());
+        for neg in [" not blocked ", " never blocked ", "n't blocked "] {
+            while let Some(i) = t.find(neg) {
+                t.replace_range(i..i + neg.len(), " ");
+            }
+        }
+        if !word_present(&t, "blocked").is_empty() {
+            return true;
+        }
+    }
+    false
+}
+/// Classify one service. `orig_tag` is the localized Netflix Orig label.
+pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) -> (Unlock, String) {
+    use Unlock::*;
+    let code = p.status;
+    // ChatGPT checks challenge before None (baseline order).
+    if svc.key == "chatgpt" && is_challenge(code, &p.body, &p.headers) {
+        return (Unknown, String::new());
+    }
+    if code.is_none() {
+        return (Failed, String::new());
+    }
+    if is_challenge(code, &p.body, &p.headers) {
+        return (Unknown, String::new());
+    }
+    if code == Some(200) && body_is_challenge(&p.body) {
+        return (Unknown, String::new());
+    }
+    let body = &p.body;
+    let url = &p.final_url;
+    match svc.key {
+        "tiktok" => {
+            if code == Some(200) && !p.complete && !denied_error_page(body) {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) && !denied_error_page(body) {
+                return (
+                    Unlocked,
+                    region_tag(&scoped_json_field(body, &["region"], &[])),
+                );
+            }
+        }
+        "disney" => {
+            if (code == Some(200) || matches!(code,Some(c) if (300..=399).contains(&c)))
+                && disney_url_blocked(url)
+            {
+                return (Blocked, String::new());
+            }
+            if code == Some(200) && !p.complete {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) && disney_head_blocked(body) {
+                return (Blocked, String::new());
+            }
+            if code == Some(200) {
+                return (Unlocked, String::new());
+            }
+        }
+        "netflix" => {
+            if code == Some(200) && !p.complete && !path_contains(url, "nsfw") {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) && !netflix_unavailable(url, body) {
+                let c = scoped_json_field(body, &["country"], &[]);
+                let c = if c.is_empty() {
+                    netflix_region_from_url(url)
+                } else {
+                    c
+                };
+                return (Unlocked, region_tag(&c));
+            }
+            let go_second =
+                matches!(code,Some(c) if (300..=399).contains(&c)) && path_contains(url, "nsfw");
+            if !go_second {
+                if let Some(ft) = fallthrough(code) {
+                    return (ft, String::new());
+                }
+            }
+            let Some(q) = p2 else {
+                return (Unknown, String::new());
+            };
+            if q.status.is_none() {
+                return (Failed, String::new());
+            }
+            if is_challenge(q.status, &q.body, &q.headers) {
+                return (Unknown, String::new());
+            }
+            if q.status == Some(200) && body_is_challenge(&q.body) {
+                return (Unknown, String::new());
+            }
+            if q.status == Some(200) && !q.complete && !path_contains(&q.final_url, "nsfw") {
+                return (Unknown, String::new());
+            }
+            if q.status == Some(200) && !netflix_unavailable(&q.final_url, &q.body) {
+                let c = scoped_json_field(&q.body, &["country"], &[]);
+                let c = if c.is_empty() {
+                    netflix_region_from_url(&q.final_url)
+                } else {
+                    c
+                };
+                let region = if c.is_empty() {
+                    format!("[{orig_tag}]")
+                } else {
+                    format!("[{c}/{orig_tag}]")
+                };
+                return (Unlocked, region);
+            }
+            if matches!(q.status,Some(c) if (300..=399).contains(&c))
+                && path_contains(&q.final_url, "nsfw")
+            {
+                return (Blocked, String::new());
+            }
+            if let Some(ft) = fallthrough(q.status) {
+                return (ft, String::new());
+            }
+            return (Blocked, String::new());
+        }
+        "youtube" => {
+            if code == Some(200) {
+                if !p.complete {
+                    return (Unknown, String::new());
+                }
+                let vis = visible_text(body);
+                // Premium unavailability is NOT YouTube blocked.
+                if vis.contains("youtube is not available in your country")
+                    || vis.contains("youtube is not available in your region")
+                    || title_or_h1_contains(body, "youtube not available")
+                    || title_or_h1_contains(body, "youtube is not available")
+                    || title_or_h1_contains(body, "youtube is unavailable")
+                {
+                    return (Blocked, String::new());
+                }
+                let c = scoped_json_field(body, &["countryCode", "GL"], &["player"]);
+                return (Unlocked, region_tag(&c));
+            }
+        }
+        "primevideo" | "appletv" => {
+            if code == Some(200) && !p.complete {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) {
+                let vis = visible_text(body);
+                if vis.contains("not available in your region")
+                    || vis.contains("not available in your country")
+                {
+                    return (Blocked, String::new());
+                }
+                let allowed: &[&str] = if svc.key == "primevideo" {
+                    &[
+                        "primevideo.com",
+                        "amazon.com",
+                        "amazon.co.uk",
+                        "amazon.de",
+                        "amazon.co.jp",
+                        "amazon.ca",
+                        "amazon.com.au",
+                        "amazon.in",
+                        "amazon.fr",
+                        "amazon.it",
+                        "amazon.es",
+                        "amazon.com.br",
+                        "amazon.com.mx",
+                        "amazon.nl",
+                        "amazon.se",
+                        "amazon.pl",
+                        "amazon.sg",
+                        "amazon.ae",
+                        "amazon.sa",
+                        "amazon.eg",
+                        "amazon.tr",
+                        "amazon.co.za",
+                    ]
+                } else {
+                    &["apple.com"]
+                };
+                if !final_host_ok(url, allowed) {
+                    return (Unknown, String::new());
+                }
+                if svc.key == "primevideo" {
+                    let t = scoped_json_field(body, &["currentTerritory", "territory"], &["main"]);
+                    return (Reachable, region_tag(&t));
+                }
+                return (Reachable, String::new());
+            }
+        }
+        "reddit" => {
+            let blocked = reddit_blocked(body);
+            if code == Some(200) && !p.complete && !blocked {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) && !blocked {
+                if !final_host_ok(url, &["reddit.com", "redditmedia.com"]) {
+                    return (Unknown, String::new());
+                }
+                return (Unlocked, String::new());
+            }
+        }
+        "chatgpt" => {
+            if code != Some(200) || !p.complete {
+                return (Unknown, String::new());
+            }
+            let Some(loc) = chatgpt_loc(body) else {
+                return (Unknown, String::new());
+            };
+            if ["CN", "HK", "MO", "RU", "IR", "KP", "SY", "CU", "BY"].contains(&loc.as_str()) {
+                return (Blocked, format!("[{loc}]"));
+            }
+            let Some(q) = p2 else {
+                return (Unknown, String::new());
+            };
+            if is_challenge(q.status, &q.body, &q.headers) {
+                return (Unknown, String::new());
+            }
+            if matches!(q.status, Some(200) | Some(401)) && body_is_challenge(&q.body) {
+                return (Unknown, String::new());
+            }
+            if q.status.is_none() {
+                return (Failed, String::new());
+            }
+            if matches!(q.status, Some(200) | Some(401)) && !q.complete {
+                return (Unknown, String::new());
+            }
+            if matches!(q.status, Some(200) | Some(401)) {
+                return (Unlocked, format!("[{loc}]"));
+            }
+            if q.status == Some(403) && chatgpt_api_blocked_evidence(&q.body) {
+                return (Blocked, format!("[{loc}]"));
+            }
+            if q.status == Some(403) {
+                return (Unknown, String::new());
+            }
+            if let Some(ft) = fallthrough(q.status) {
+                return (ft, String::new());
+            }
+            return (Blocked, String::new());
+        }
+        "gemini" => {
+            if code == Some(200) && !p.complete && !path_contains(url, "faq") {
+                return (Unknown, String::new());
+            }
+            if code == Some(200)
+                && !path_contains(url, "faq")
+                && !visible_text(body).contains("isn't currently supported")
+            {
+                return (Unlocked, String::new());
+            }
+            if matches!(code,Some(c) if (300..=399).contains(&c)) && path_contains(url, "faq") {
+                return (Blocked, String::new());
+            }
+        }
+        "claude" => {
+            let unavail = title_or_h1_contains(body, "unavailable");
+            if code == Some(200)
+                && !p.complete
+                && !path_contains(url, "app-unavailable")
+                && !unavail
+            {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) && !path_contains(url, "app-unavailable") && !unavail {
+                return (Unlocked, String::new());
+            }
+            if matches!(code,Some(c) if (300..=399).contains(&c))
+                && path_contains(url, "app-unavailable")
+            {
+                return (Blocked, String::new());
+            }
+        }
+        "grok" => {
+            let denied = title_or_h1_contains(body, "access denied");
+            if code == Some(200) && !p.complete && !denied {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) && !denied {
+                if !final_host_ok(url, &["grok.com", "x.ai"]) {
+                    return (Unknown, String::new());
+                }
+                return (Unlocked, String::new());
+            }
+        }
+        "line" | "deepseek" => {
+            if code == Some(200) && !p.complete {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) {
+                let allowed: &[&str] = if svc.key == "line" {
+                    &["line.me", "linecorp.com"]
+                } else {
+                    &["deepseek.com"]
+                };
+                if !final_host_ok(url, allowed) {
+                    return (Unknown, String::new());
+                }
+                return (Reachable, String::new());
+            }
+        }
+        "instagram" | "facebook" | "x" | "whatsapp" | "github" => {
+            if code == Some(200) && !p.complete {
+                return (Unknown, String::new());
+            }
+            if svc.key == "x" && code == Some(302) {
+                return (Unknown, String::new());
+            }
+            if code == Some(200) {
+                let allowed: &[&str] = match svc.key {
+                    "instagram" => &["instagram.com"],
+                    "facebook" => &["facebook.com"],
+                    "x" => &["x.com", "twitter.com"],
+                    "whatsapp" => &["whatsapp.com"],
+                    _ => &["github.com"],
+                };
+                if !final_host_ok(url, allowed) {
+                    return (Unknown, String::new());
+                }
+                return (Unlocked, String::new());
+            }
+        }
+        _ => {}
+    }
+    if let Some(ft) = fallthrough(code) {
+        return (ft, String::new());
+    }
+    (Blocked, String::new())
+}
+
+pub fn probe_url<T: Transport>(
+    transport: &Arc<T>,
+    url: &str,
+    family: Family,
+    timeout_s: f64,
+) -> Probe {
+    let mut req = HttpRequest::direct(url, family);
+    req.timeout = std::time::Duration::from_secs_f64(timeout_s.max(0.1));
+    req.cap_bytes = 512 * 1024;
+    req.sample_cap = true;
+    req.headers.push(("Accept-Language".into(), "en-US".into()));
+    match transport.get(&req) {
+        Ok(r) => {
+            let body = r.text_charset();
+            Probe {
+                status: Some(r.status),
+                final_url: r.final_url,
+                body,
+                complete: r.complete,
+                headers: r.headers,
+            }
+        }
+        Err(_) => Probe::failed(),
+    }
+}
+
+/// Run all 18 services concurrently (one thread each), results in table order.
+/// `unlock_type` resolves DNS-based unlock type for unlocked services.
+pub fn run_table<T: Transport + 'static>(
+    transport: Arc<T>,
+    family: Family,
+    timeout_s: f64,
+    orig_tag: &str,
+    unlock_type: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+) -> Vec<StreamResult> {
+    let unlock_type = Arc::new(unlock_type);
+    let orig_tag = orig_tag.to_string();
+    // Total deadline: two sequential probes per service at timeout_s
+    // each, plus grace. Shared bounded pool (32) instead of 18 fresh
+    // threads per table; late results discarded at the deadline.
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_secs_f64(timeout_s.max(0.1) * 2.0 + 0.5);
+    let items: Vec<&'static Service> = SERVICES.iter().collect();
+    let out = crate::pool::map_deadline(items, Some(deadline), move |svc| {
+        let p = probe_url(&transport, svc.url, family, timeout_s);
+        let p2 = if needs_second(svc, &p) {
+            svc.url2
+                .map(|u| probe_url(&transport, u, family, timeout_s))
+        } else {
+            None
+        };
+        let (status, region) = classify(svc, &p, p2.as_ref(), &orig_tag);
+        let unlock_type = if status == Unlock::Unlocked && !svc.unlock_host.is_empty() {
+            unlock_type(svc.unlock_host)
+        } else {
+            None
+        };
+        StreamResult {
+            key: svc.key.into(),
+            name: svc.name.into(),
+            status,
+            region,
+            unlock_type,
+        }
+    });
+    out.into_iter()
+        .enumerate()
+        .map(|(i, o)| {
+            o.unwrap_or_else(|| StreamResult {
+                key: SERVICES[i].key.into(),
+                name: SERVICES[i].name.into(),
+                status: Unlock::Failed,
+                region: String::new(),
+                unlock_type: None,
+            })
+        })
+        .collect()
+}

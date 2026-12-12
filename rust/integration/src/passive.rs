@@ -1,0 +1,367 @@
+//! Split from main.rs (Neon review: 9 modules).
+use super::*;
+
+pub(crate) fn system_nameservers() -> Vec<IpAddr> {
+    system_nameservers_for(false)
+}
+
+#[cfg(not(windows))]
+fn parse_resolv_conf(path: &str) -> Vec<IpAddr> {
+    let mut out = Vec::new();
+    if let Ok(text) = std::fs::read_to_string(path) {
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("nameserver") {
+                if let Some(tok) = rest.split_whitespace().next() {
+                    if let Ok(ip) = tok.split('%').next().unwrap_or(tok).parse::<IpAddr>() {
+                        out.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn ns_usable(ip: IpAddr) -> bool {
+    // Drop site-local / unscoped link-local / unspecified / multicast.
+    match ip {
+        IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_multicast() && !v4.is_link_local(),
+        IpAddr::V6(v6) => {
+            !v6.is_unspecified()
+                && !v6.is_multicast()
+                && (v6.segments()[0] & 0xffc0) != 0xfe80
+                && (v6.segments()[0] & 0xffc0) != 0xfec0
+        }
+    }
+}
+
+pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
+    #[allow(unused_assignments)]
+    let mut ns: Vec<IpAddr> = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Ok(out) = std::process::Command::new("ipconfig").arg("/all").output() {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut in_dns = false;
+            for line in text.lines() {
+                if line.contains("DNS") {
+                    in_dns = true;
+                    if let Some((_, cand)) = line.split_once(':') {
+                        let cand = cand.trim().split('%').next().unwrap_or("");
+                        if let Ok(ip) = cand.parse::<IpAddr>() {
+                            ns.push(ip);
+                        }
+                    }
+                } else if in_dns {
+                    let cand = line.trim();
+                    if cand.is_empty() {
+                        in_dns = false;
+                        continue;
+                    }
+                    let tok = cand.split_whitespace().next().unwrap_or("");
+                    if let Ok(ip) = tok.split('%').next().unwrap_or(tok).parse::<IpAddr>() {
+                        ns.push(ip);
+                    } else if line.contains(':') {
+                        in_dns = false;
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        ns = parse_resolv_conf("/etc/resolv.conf");
+        // systemd-resolved stub: replace exact [127.0.0.53] with real upstreams.
+        if ns.len() == 1 && ns[0].to_string() == "127.0.0.53" {
+            for rp in [
+                "/run/systemd/resolve/resolv.conf",
+                "/run/systemd/resolve/stub-resolv.conf",
+            ] {
+                let up: Vec<IpAddr> = parse_resolv_conf(rp)
+                    .into_iter()
+                    .filter(|ip| !ip.is_loopback())
+                    .collect();
+                if !up.is_empty() {
+                    ns = up;
+                    break;
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if ns.is_empty() {
+            if let Ok(out) = std::process::Command::new("scutil").arg("--dns").output() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                for line in text.lines() {
+                    let line = line.trim();
+                    if line.starts_with("nameserver[") {
+                        if let Some((_, cand)) = line.split_once(':') {
+                            let cand = cand.trim().split('%').next().unwrap_or("");
+                            if let Ok(ip) = cand.parse::<IpAddr>() {
+                                ns.push(ip);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    ns.retain(|ip| ns_usable(*ip));
+    ns.dedup();
+    if ns.is_empty() {
+        if v6_mode {
+            return vec![
+                "2606:4700:4700::1111".parse().unwrap(),
+                "2001:4860:4860::8888".parse().unwrap(),
+            ];
+        }
+        return vec!["1.1.1.1".parse().unwrap(), "8.8.8.8".parse().unwrap()];
+    }
+    ns
+}
+
+pub(crate) fn ptr_result(ip: IpAddr) -> Value {
+    if let Some(doc) = replay_doc() {
+        if let Some(ptr) = doc.get("ptr") {
+            let mut v = ptr.clone();
+            if v.get("ok").and_then(|x| x.as_bool()) == Some(true) && v.get("ts").is_none() {
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("ts".into(), json!(providers::now_iso()));
+                }
+            }
+            return v;
+        }
+    }
+    let resolver = dns::UdpResolver {
+        servers: system_nameservers(),
+        timeout: Duration::from_millis(2500),
+    };
+    let mut v = dns::ptr_check(&resolver, ip);
+    // baseline err text on timeout
+    if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
+        if let Some(o) = v.as_object_mut() {
+            o.insert("err".into(), json!("PTR query timeout"));
+        }
+    } else if let Some(o) = v.as_object_mut() {
+        o.insert("ts".into(), json!(providers::now_iso()));
+    }
+    v
+}
+
+pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64) -> Option<Value> {
+    let lang_code = match app.lang {
+        Lang::Zh => "zh-CN",
+        Lang::ZhTw => "zh-TW",
+        Lang::Ja => "ja",
+        Lang::Ru => "ru",
+        Lang::Fa => "fa",
+        Lang::En => "en",
+    };
+    let url = format!(
+        "https://nominatim.openstreetmap.org/reverse?lat={}&lon={}&format=json&zoom=3&accept-language={}",
+        fmt_coord(lat), fmt_coord(lon), lang_code);
+    let mut req =
+        HttpRequest::get(url).header("User-Agent", &acheck_leg_network::transport::ua_tool());
+    req.timeout = Duration::from_secs(4);
+    req.attempts = 1;
+    let resp = app.client.get_raw(&req).ok()?;
+    if resp.status != 200 || !resp.complete {
+        return None;
+    }
+    let d: Value = serde_json::from_slice(&resp.body).ok()?;
+    let addr = d.get("address")?;
+    let country = addr.get("country").and_then(|v| v.as_str()).unwrap_or("");
+    if country.is_empty() {
+        return None;
+    }
+    let country = country
+        .replace(';', "；")
+        .split('；')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let cc = addr
+        .get("country_code")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_uppercase();
+    Some(json!({"ok": true, "country": country, "cc": cc}))
+}
+pub(crate) fn fmt_coord(x: f64) -> String {
+    // Python str(float)
+    if x == x.trunc() && x.abs() < 1e16 {
+        format!("{x:.1}")
+    } else {
+        format!("{x}")
+    }
+}
+
+/// Concurrent pool (baseline passive max_workers=14, collect timeout 30s).
+/// Late results after deadline are dropped; unstarted -> skipped set.
+pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
+    let defs = netprov::providers_for(ip);
+    let total = defs.len();
+    let (tx, rx) = mpsc::channel::<(String, Value)>();
+    // baseline skipped semantics: only never-started (cancel() succeeded)
+    // count as skipped; started-but-late = err "timeout", not skipped.
+    let started: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let queue = Arc::new(Mutex::new(defs.to_vec()));
+    let workers = 14usize.min(total.max(1));
+    let mut handles = Vec::new();
+    for _ in 0..workers {
+        let queue = queue.clone();
+        let tx = tx.clone();
+        let client = app.client.clone();
+        let lang = app.lang;
+        let started = started.clone();
+        let stop = stop.clone();
+        handles.push(std::thread::spawn(move || loop {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            let def = {
+                let mut q = queue.lock().unwrap();
+                if q.is_empty() {
+                    None
+                } else {
+                    Some(q.remove(0))
+                }
+            };
+            let def = match def {
+                Some(d) => d,
+                None => break,
+            };
+            started.lock().unwrap().insert(def.key.to_string());
+            let res = if def.kind == netprov::Kind::Ptr {
+                ptr_result(ip)
+            } else {
+                let ctx = providers::Ctx {
+                    client: &client,
+                    lang,
+                };
+                providers::check_one(&ctx, def, ip)
+            };
+            let _ = tx.send((def.key.to_string(), res));
+        }));
+    }
+    drop(tx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let mut sources_map: Map<String, Value> = Map::new();
+    let mut done = 0usize;
+    while done < total {
+        let remain = deadline.saturating_duration_since(std::time::Instant::now());
+        if remain.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(remain) {
+            Ok((k, v)) => {
+                sources_map.insert(k, v);
+                done += 1;
+                if !json_mode {
+                    eprint!("\r{} {}/{}", t(app.lang, "checking"), done, total);
+                    let _ = std::io::stderr().flush();
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    if !json_mode {
+        eprint!("\r{}\r", " ".repeat(40));
+    }
+    // Drain: stop unstarted work and reap workers in a reaper thread
+    // so timed-out providers cannot keep firing requests after return
+    // or leak threads across menu rounds.
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(rx);
+    std::thread::spawn(move || {
+        for h in handles {
+            let _ = h.join();
+        }
+    });
+    // Close-out (baseline _close_out_sources): sources_map already holds
+    // completion-order insertions; missing keys append in submission
+    // (registration) order. Never-started => skipped+cancelled set;
+    // started-but-late => err "timeout" (not in skipped list).
+    let started_set = started.lock().unwrap().clone();
+    let mut cancelled: BTreeSet<&str> = BTreeSet::new();
+    for d in &defs {
+        if !sources_map.contains_key(d.key) {
+            if started_set.contains(d.key) {
+                sources_map.insert(d.key.into(), json!({"ok": false, "err": "timeout"}));
+            } else {
+                cancelled.insert(d.key);
+                sources_map.insert(d.key.into(), json!({"ok": false, "err": "skipped"}));
+            }
+        }
+    }
+    let sources_val = Value::Object(sources_map);
+    let geo = geo_snapshot();
+    let prof = build_unified_profile(
+        &sources_val,
+        Some(&ip.to_string()),
+        geo.as_deref()
+            .map(|g| g as &dyn acheck_leg_scoring::profile::GeoLookup),
+    );
+    let prof_j = profile_json(&prof);
+    // coordgeo in parallel-ish (after profile, 4s cap inside fetch)
+    let coordgeo = match (prof.latitude, prof.longitude) {
+        (Some(lat), Some(lon)) => fetch_coordgeo(app, lat, lon),
+        _ => None,
+    };
+    let avail: Vec<ProviderRef> = defs
+        .iter()
+        .map(|d| ProviderRef {
+            key: d.key,
+            name: d.name,
+        })
+        .collect();
+    let report = if ip.is_ipv6() {
+        score_all_v6(&sources_val, &avail, &cancelled)
+    } else {
+        score_all_v4(&sources_val, &avail, &cancelled)
+    };
+    let mut sources_final = sources_val;
+    if let Some(cg) = coordgeo {
+        if let Some(o) = sources_final.as_object_mut() {
+            o.insert("coordgeo".into(), cg);
+        }
+    }
+    let score_pair = |pts: Value, ev: &Vec<String>| json!([pts, ev]);
+    let fraud_pts = match report.fraud.0 {
+        Score::Int(i) => json!(i),
+        Score::Float(f) => json!(f),
+    };
+    let comp = &report.completeness;
+    let mut out = Map::new();
+    out.insert("ip".into(), json!(ip.to_string()));
+    if ip.is_ipv6() {
+        out.insert("ipv6".into(), json!(true));
+    }
+    out.insert("profile".into(), prof_j);
+    out.insert("sources".into(), sources_final);
+    out.insert(
+        "scores".into(),
+        json!({
+            "threat": score_pair(json!(report.threat.0), &report.threat.1),
+            "fraud": score_pair(fraud_pts, &report.fraud.1),
+            "reputation": score_pair(json!(report.reputation.0), &report.reputation.1),
+            "platform": score_pair(json!(report.platform.0), &report.platform.1),
+            "combined": report.combined,
+        }),
+    );
+    out.insert(
+        "completeness".into(),
+        json!({
+            "pct": comp.pct, "ok": comp.ok, "total": comp.total,
+            "failed": comp.failed, "rate_limited": comp.rate_limited,
+            "skipped": comp.skipped, "confidence": comp.confidence,
+        }),
+    );
+    out.insert("verdict".into(), json!(t(app.lang, report.verdict.key())));
+    out.insert("ts".into(), json!(providers::now_iso()));
+    Value::Object(out)
+}
+
+// ---------- offline geo ----------

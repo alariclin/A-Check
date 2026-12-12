@@ -1,0 +1,777 @@
+//! Scoring ported from acheck.py L7195-L7716:
+//! `_sfs_*`, `score_threat/fraud/reputation/platform`, `_calibrate_v6_dims`,
+//! `_combined_score`, `_confidence`, `is_datacenter_heuristic`,
+//! `is_residential_isp`, `_verdict_label`, plus the run_passive/run_passive6
+//! aggregation tail (completeness/confidence/verdict, L8266-L8320 and
+//! L9650-L9695) as pure functions.
+//!
+//! Evidence strings are byte-identical to the Python originals.
+
+use crate::profile::build_unified_profile;
+use crate::tables::{DATACENTER_KEYWORDS, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
+use crate::value::{
+    coerce_score, field, py_round, py_str, safe_nonneg_int, source, src_ok, strict_bool, truthy,
+    Score,
+};
+use serde_json::Value;
+use std::collections::BTreeSet;
+
+pub type Src<'a> = Option<&'a serde_json::Map<String, Value>>;
+
+fn get<'a>(s: &'a Value, key: &str) -> Src<'a> {
+    source(s, key)
+}
+
+// ---------------------------------------------------------------- SFS helpers
+
+/// `_sfs_num` (L7205): bool folds to 0/1, else safe_nonneg_int.
+pub fn sfs_num(v: Option<&Value>) -> Option<i64> {
+    match v {
+        Some(Value::Bool(b)) => Some(*b as i64),
+        _ => safe_nonneg_int(v),
+    }
+}
+
+/// `_sfs_vote` (L7213): three-state. Missing vs present-but-invalid differ.
+pub fn sfs_vote(sf: Src) -> Option<bool> {
+    let mut votes: Vec<Option<bool>> = Vec::new();
+    if let Some(v) = field(sf, "appears") {
+        if !v.is_null() {
+            votes.push(sfs_num(Some(v)).map(|a| a >= 1));
+        }
+    }
+    if let Some(v) = field(sf, "frequency") {
+        if !v.is_null() {
+            votes.push(sfs_num(Some(v)).map(|f| f > 0));
+        }
+    }
+    if votes.contains(&Some(true)) {
+        return Some(true);
+    }
+    if votes.is_empty() || votes.iter().any(|v| v.is_none()) {
+        return None;
+    }
+    Some(false)
+}
+
+/// `_sfs_effective_count` (L7230).
+pub fn sfs_effective_count(sf: Src) -> i64 {
+    let f = sfs_num(field(sf, "frequency"));
+    if let Some(f) = f {
+        if f != 0 {
+            return f;
+        }
+    }
+    let freq_present_invalid = matches!(field(sf, "frequency"), Some(v) if !v.is_null())
+        && sfs_num(field(sf, "frequency")).is_none();
+    if freq_present_invalid {
+        return 0;
+    }
+    match sfs_num(field(sf, "appears")) {
+        Some(a) if a >= 1 => 1,
+        _ => 0,
+    }
+}
+
+/// `_shodan_vuln_count` (L7246): only a list counts.
+pub fn shodan_vuln_count(sh: Src) -> usize {
+    match field(sh, "vulns") {
+        Some(Value::Array(a)) => a.len(),
+        _ => 0,
+    }
+}
+
+/// `_sfs_hit` (L7252).
+pub fn sfs_hit(sf: Src) -> bool {
+    sfs_vote(sf) == Some(true)
+}
+
+// ---------------------------------------------------------------- dimensions
+
+/// `score_threat` (L7259). Returns (points 0..=100, evidence).
+pub fn score_threat(s: &Value) -> (i64, Vec<String>) {
+    let (mut pts, mut ev) = (0i64, Vec::new());
+    let f = get(s, "stopforumspam");
+    let eff_freq = if src_ok(f) { sfs_effective_count(f) } else { 0 };
+    if eff_freq != 0 {
+        let add = (eff_freq.max(0) * 3).min(25);
+        pts += add;
+        ev.push(format!("SFS {} hits +{}", eff_freq, add));
+    }
+    let si = get(s, "sansisc");
+    let cnt = if src_ok(si) {
+        safe_nonneg_int(field(si, "attack_count"))
+    } else {
+        None
+    };
+    if let Some(cnt) = cnt {
+        if cnt != 0 {
+            let add = (5 + cnt / 5).min(25);
+            pts += add;
+            ev.push(format!("SANS {} attacks +{}", cnt, add));
+        }
+    }
+    let sh = get(s, "shodan_idb");
+    if src_ok(sh) {
+        let n_vulns = shodan_vuln_count(sh);
+        if n_vulns > 0 {
+            let add = (n_vulns as i64 * 5).min(20);
+            pts += add;
+            ev.push(format!("Shodan {} vulns +{}", n_vulns, add));
+        }
+        let bad: BTreeSet<String> = match field(sh, "tags") {
+            Some(Value::Array(tags)) => tags
+                .iter()
+                .map(|t| py_str(t).to_lowercase())
+                .filter(|t| {
+                    matches!(
+                        t.as_str(),
+                        "compromised" | "malware" | "c2" | "botnet" | "scanner"
+                    )
+                })
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        if !bad.is_empty() {
+            pts += 15;
+            ev.push(format!(
+                "Shodan tags({}) +15",
+                bad.iter().cloned().collect::<Vec<_>>().join(",")
+            ));
+        }
+    }
+    let fe = get(s, "feodo");
+    if src_ok(fe) && truthy(field(fe, "listed")) {
+        pts += 30;
+        ev.push("Feodo C2 listed +30".to_string());
+    }
+    let et = get(s, "et_compromised");
+    if src_ok(et) && truthy(field(et, "listed")) {
+        pts += 25;
+        ev.push("EmergingThreats listed +25".to_string());
+    }
+    let sp = get(s, "spamhaus");
+    if src_ok(sp) && truthy(field(sp, "listed")) {
+        pts += 25;
+        ev.push("Spamhaus DROP listed +25".to_string());
+    }
+    let te = get(s, "tor_exit");
+    if src_ok(te) && truthy(field(te, "is_tor_exit")) {
+        pts += 15;
+        ev.push("Tor exit +15".to_string());
+    }
+    (pts.min(100), ev)
+}
+
+/// `score_fraud` (L7309): Scamalytics primary; proxycheck risk full for Tor,
+/// halved (floor((r+1)/2), float-ness preserved) otherwise; take higher.
+/// Evidence lists both sources whenever present, even if not the winner.
+pub fn score_fraud(s: &Value) -> (Score, Vec<String>) {
+    let (mut pts, mut ev) = (Score::Int(0), Vec::new());
+    let sc = get(s, "scamalytics");
+    let sc_score = if src_ok(sc) {
+        coerce_score(field(sc, "fraud_score"))
+    } else {
+        None
+    };
+    if let Some(sc_score) = sc_score {
+        pts = sc_score;
+        ev.push(format!("Scamalytics {}/100", pts.py_format()));
+    }
+    let pc = get(s, "proxycheck");
+    let r_score = if src_ok(pc) {
+        coerce_score(field(pc, "risk"))
+    } else {
+        None
+    };
+    if let Some(r_score) = r_score {
+        if r_score.as_f64() > 0.0 {
+            // Python: pc.get("tor") or str(pc.get("type") or "").upper()=="TOR"
+            let is_tor = strict_bool(field(pc, "tor")) == Some(true)
+                || field(pc, "type")
+                    .and_then(|v| v.as_str())
+                    .map(|x| x.trim().eq_ignore_ascii_case("TOR"))
+                    .unwrap_or(false);
+            let eff = if is_tor {
+                ev.push(format!("proxycheck risk {}/100 (Tor)", r_score.py_format()));
+                r_score
+            } else {
+                // (r + 1) // 2 : Python floor division, float stays float
+                let eff = match r_score {
+                    Score::Int(i) => Score::Int((i + 1) / 2),
+                    Score::Float(f) => Score::Float(((f + 1.0) / 2.0).floor()),
+                };
+                ev.push(format!(
+                    "proxycheck risk {}/100 (halved {})",
+                    r_score.py_format(),
+                    eff.py_format()
+                ));
+                eff
+            };
+            if eff.as_f64() > pts.as_f64() {
+                pts = eff;
+            }
+        }
+    }
+    (pts.min100(), ev)
+}
+
+/// `score_reputation` (L7336).
+pub fn score_reputation(s: &Value) -> (i64, Vec<String>) {
+    let (mut pts, mut ev) = (0i64, Vec::new());
+    let u = get(s, "urlscan");
+    let total = if src_ok(u) {
+        safe_nonneg_int(field(u, "total"))
+    } else {
+        None
+    };
+    if let Some(total) = total {
+        if total != 0 {
+            let add = (total * 5).min(15);
+            pts += add;
+            ev.push(format!("urlscan malicious {} +{}", total, add));
+        }
+    }
+    let r = get(s, "ripestat");
+    let age = if src_ok(r) {
+        coerce_score(field(r, "age_years"))
+    } else {
+        None
+    };
+    if let Some(age) = age {
+        let a = age.as_f64();
+        if (0.0..1.0).contains(&a) {
+            pts += 10;
+            ev.push(format!("BGP {}yr (<1yr) +10", age.py_format()));
+        }
+    }
+    let p = get(s, "ptr");
+    if src_ok(p) && !truthy(field(p, "ptr")) {
+        pts += 5;
+        ev.push("No PTR +5".to_string());
+    }
+    (pts.min(100), ev)
+}
+
+/// `_calibrate_v6_dims` (L7357): threat x5/3 (banker's round, cap 100),
+/// reputation x2 (cap 30); negatives floor at 0.
+pub fn calibrate_v6_dims(t_pts: i64, r_pts: i64) -> (i64, i64) {
+    let t = py_round(t_pts.max(0) as f64 * 5.0 / 3.0).min(100);
+    let r = (r_pts.max(0) * 2).min(30);
+    (t, r)
+}
+
+/// `_combined_score` (L7370). Inputs may be float (fraud); Python compares
+/// and weights them as numbers, result is `round(...)` int. Cap (threat<=15
+/// -> <=49) takes precedence over the malicious-list floor (>=50).
+pub fn combined_score(t: f64, f: f64, r: f64, p: f64, malicious_listed: bool) -> i64 {
+    let combined = py_round(t * 0.4 + f * 0.3 + r * 0.15 + p * 0.15);
+    if t <= 15.0 {
+        return combined.min(49);
+    }
+    if malicious_listed && (t >= 50.0 || (t >= 25.0 && f >= 85.0)) {
+        return combined.max(50);
+    }
+    if f >= 90.0 && r >= 25.0 && p >= 30.0 {
+        return combined.max(50);
+    }
+    combined
+}
+
+/// `_confidence` (L7388).
+pub fn confidence(
+    completeness: i64,
+    core_ok: i64,
+    core_total: i64,
+    threat_ok: i64,
+    threat_total: i64,
+) -> i64 {
+    let core_ratio = if core_total != 0 {
+        core_ok as f64 / core_total as f64
+    } else {
+        0.0
+    };
+    let conf = py_round(completeness as f64 * 0.7 + core_ratio * 30.0).min(100);
+    let q = if threat_total != 0 {
+        threat_ok as f64 / threat_total as f64
+    } else {
+        1.0
+    };
+    conf.min(py_round(60.0 + 40.0 * q))
+}
+
+pub const THREAT_KEYS_V4: &[&str] = &[
+    "stopforumspam",
+    "sansisc",
+    "shodan_idb",
+    "feodo",
+    "et_compromised",
+    "spamhaus",
+    "tor_exit",
+];
+pub const THREAT_KEYS_V6: &[&str] = &["shodan_idb", "spamhaus"];
+
+// ---------------------------------------------------------------- platform
+
+/// `_term_in` (L7452): ASCII terms match on non-alphanumeric boundaries
+/// (lookaround semantics, so `lg u+` can match at end/space); non-ASCII
+/// terms match as substrings. `text` must already be lowercased, terms in
+/// the tables are lowercase.
+pub fn term_in(term: &str, text: &str) -> bool {
+    if !term.is_ascii() {
+        return text.contains(term);
+    }
+    let tb = text.as_bytes();
+    let term_b = term.as_bytes();
+    if term_b.is_empty() || term_b.len() > tb.len() {
+        return false;
+    }
+    (0..=tb.len() - term_b.len()).any(|i| {
+        &tb[i..i + term_b.len()] == term_b
+            && (i == 0 || !tb[i - 1].is_ascii_alphanumeric())
+            && (i + term_b.len() == tb.len() || !tb[i + term_b.len()].is_ascii_alphanumeric())
+    })
+}
+
+/// `is_datacenter_heuristic` (L7474): strong DC words beat the residential
+/// whitelist; weak DC words yield to it. Returns (is_dc, matched_keyword).
+pub fn is_datacenter_heuristic(isp: &str, org: &str) -> (bool, &'static str) {
+    let text = format!("{} {}", isp, org).to_lowercase();
+    for pat in STRONG_DC_KEYWORDS {
+        if term_in(pat, &text) {
+            return (true, pat);
+        }
+    }
+    for w in RESIDENTIAL_ISPS {
+        if term_in(w, &text) {
+            return (false, "");
+        }
+    }
+    for pat in DATACENTER_KEYWORDS {
+        if term_in(pat, &text) {
+            return (true, pat);
+        }
+    }
+    (false, "")
+}
+
+/// `is_residential_isp` (L7491).
+pub fn is_residential_isp(isp: &str, org: &str) -> bool {
+    if is_datacenter_heuristic(isp, org).0 {
+        return false;
+    }
+    let text = format!("{} {}", isp, org).to_lowercase();
+    RESIDENTIAL_ISPS.iter().any(|w| term_in(w, &text))
+}
+
+fn consensus(vals: &[Option<bool>]) -> bool {
+    vals.iter().filter(|v| **v == Some(true)).count()
+        > vals.iter().filter(|v| **v == Some(false)).count()
+}
+
+fn vote(d: Src, key: &str) -> Option<bool> {
+    if !src_ok(d) {
+        return None;
+    }
+    strict_bool(field(d, key))
+}
+
+/// `score_platform` (L7502). DC keyword +30, else hosting consensus +30;
+/// proxy consensus +40; VPN consensus +40; Tor (list fact or consensus) +30.
+/// Abstentions: source not ok, field missing, or non-bool field.
+pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
+    let (mut pts, mut ev) = (0i64, Vec::new());
+    let prof = build_unified_profile(s, None, None);
+    let wi = get(s, "ipwhois");
+    let pc = get(s, "proxycheck");
+    let fp = get(s, "freeipapi");
+    let il = get(s, "iplocate");
+    let iq = get(s, "ipquery");
+    let ti = get(s, "twoip");
+    let xv = get(s, "x4bvpn");
+    let te = get(s, "tor_exit");
+
+    let (dc, pat) = is_datacenter_heuristic(&prof.isp, &prof.org);
+    let pc_type = if src_ok(pc) {
+        match field(pc, "type") {
+            Some(Value::String(t)) => t.trim().to_lowercase(),
+            _ => String::new(),
+        }
+    } else {
+        String::new()
+    };
+    if dc {
+        pts += 30;
+        ev.push(format!("DC keyword '{}' +30", pat));
+    } else {
+        let mut il_host = None;
+        if src_ok(il) {
+            il_host = strict_bool(field(il, "hosting"));
+            if il_host.is_none() {
+                let at = match field(il, "asn_type") {
+                    Some(Value::String(t)) => t.trim().to_lowercase(),
+                    _ => String::new(),
+                };
+                if at == "hosting" {
+                    il_host = Some(true);
+                } else if matches!(
+                    at.as_str(),
+                    "isp" | "business" | "residential" | "mobile" | "education" | "government"
+                ) {
+                    il_host = Some(false);
+                }
+            }
+        }
+        let mut pc_host = None;
+        if src_ok(pc) {
+            pc_host = strict_bool(field(pc, "hosting"));
+            if pc_host.is_none() && pc_type == "hosting" {
+                pc_host = Some(true);
+            }
+            if pc_host.is_none() {
+                let ut = match field(pc, "usage_type") {
+                    Some(Value::String(t)) => t.trim().to_lowercase(),
+                    _ => String::new(),
+                };
+                if ut.contains("hosting") {
+                    pc_host = Some(true);
+                } else if matches!(
+                    ut.as_str(),
+                    "residential" | "business" | "mobile" | "isp" | "education" | "government"
+                ) {
+                    pc_host = Some(false);
+                }
+            }
+        }
+        if consensus(&[
+            vote(wi, "hosting"),
+            pc_host,
+            il_host,
+            vote(iq, "datacenter"),
+            vote(ti, "hosting"),
+        ]) {
+            pts += 30;
+            ev.push("Hosting/DC trait +30".to_string());
+        }
+    }
+
+    // fp/il/iq proxy+vpn votes: explicit None field also abstains (same
+    // result as strict_bool(None)=None, kept for parity of intent).
+    let is_prx = consensus(&[
+        vote(pc, "proxy"),
+        vote(wi, "proxy"),
+        vote(fp, "proxy"),
+        vote(il, "proxy"),
+        vote(iq, "proxy"),
+    ]);
+    let is_vpn = consensus(&[
+        vote(pc, "vpn"),
+        vote(wi, "vpn"),
+        vote(il, "vpn"),
+        vote(iq, "vpn"),
+        vote(xv, "listed"),
+    ]);
+    if is_prx {
+        pts += 40;
+        ev.push("Proxy detected +40".to_string());
+    }
+    if is_vpn {
+        pts += 40;
+        ev.push("VPN detected +40".to_string());
+    }
+
+    let mut pc_tor = None;
+    if src_ok(pc) {
+        let tor_bool = strict_bool(field(pc, "tor"));
+        let type_is_tor =
+            truthy(field(pc, "type")) && py_str(field(pc, "type").unwrap()).to_uppercase() == "TOR";
+        if tor_bool == Some(true) || type_is_tor {
+            pc_tor = Some(true);
+        } else if tor_bool == Some(false) {
+            pc_tor = Some(false);
+        }
+    }
+    if (src_ok(te) && truthy(field(te, "is_tor_exit")))
+        || consensus(&[vote(wi, "tor"), pc_tor, vote(il, "tor"), vote(iq, "tor")])
+    {
+        pts += 30;
+        ev.push("Tor node +30".to_string());
+    }
+    (pts.min(100), ev)
+}
+
+// ---------------------------------------------------------------- verdict
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Insufficient,
+    Clean,
+    Low,
+    Medium,
+    High,
+}
+
+impl Verdict {
+    pub fn key(self) -> &'static str {
+        match self {
+            Verdict::Insufficient => "verdict_insufficient",
+            Verdict::Clean => "verdict_clean",
+            Verdict::Low => "verdict_low",
+            Verdict::Medium => "verdict_medium",
+            Verdict::High => "verdict_high",
+        }
+    }
+    /// Localized label for the 6 UI languages (STR table); unknown lang
+    /// falls back to zh like `T()`'s default language handling is the i18n
+    /// leg's job — here exact-match only, zh fallback.
+    pub fn label(self, lang: &str) -> &'static str {
+        match (lang, self) {
+            ("en", Verdict::Clean) => "● No clear risk signals",
+            ("en", Verdict::Low) => "● Minor risk",
+            ("en", Verdict::Medium) => "● Moderate risk",
+            ("en", Verdict::High) => "● High risk",
+            ("en", Verdict::Insufficient) => "● Insufficient evidence",
+            ("zh-TW", Verdict::Clean) => "● 未發現明確風險信號",
+            ("zh-TW", Verdict::Low) => "● 輕微風險",
+            ("zh-TW", Verdict::Medium) => "● 中等風險",
+            ("zh-TW", Verdict::High) => "● 高風險",
+            ("zh-TW", Verdict::Insufficient) => "● 證據不足",
+            ("ja", Verdict::Clean) => "● 明確なリスクシグナルなし",
+            ("ja", Verdict::Low) => "● 軽微なリスク",
+            ("ja", Verdict::Medium) => "● 中程度のリスク",
+            ("ja", Verdict::High) => "● 高リスク",
+            ("ja", Verdict::Insufficient) => "● 証拠不十分",
+            ("ru", Verdict::Clean) => "● Явных признаков риска нет",
+            ("ru", Verdict::Low) => "● Незначительный риск",
+            ("ru", Verdict::Medium) => "● Средний риск",
+            ("ru", Verdict::High) => "● Высокий риск",
+            ("ru", Verdict::Insufficient) => "● Недостаточно данных",
+            ("fa", Verdict::Clean) => "● سیگنال خطر مشخصی یافت نشد",
+            ("fa", Verdict::Low) => "● ریسک جزئی",
+            ("fa", Verdict::Medium) => "● ریسک متوسط",
+            ("fa", Verdict::High) => "● ریسک بالا",
+            ("fa", Verdict::Insufficient) => "● شواهد ناکافی",
+            (_, Verdict::Clean) => "● 未发现明确风险信号",
+            (_, Verdict::Low) => "● 轻微风险",
+            (_, Verdict::Medium) => "● 中等风险",
+            (_, Verdict::High) => "● 高风险",
+            (_, Verdict::Insufficient) => "● 证据不足",
+        }
+    }
+}
+
+/// `_verdict_label` (L7686), returning the enum instead of localized text.
+pub fn verdict_label(
+    combined: i64,
+    core_ok: i64,
+    completeness: i64,
+    malicious_listed: bool,
+) -> Verdict {
+    if core_ok == 0 || completeness < 50 {
+        return Verdict::Insufficient;
+    }
+    if combined < 25 && !malicious_listed {
+        return Verdict::Clean;
+    }
+    if combined < 50 {
+        return Verdict::Low;
+    }
+    if combined < 75 {
+        return Verdict::Medium;
+    }
+    Verdict::High
+}
+
+// ---------------------------------------------------------------- aggregation
+
+/// `_is_rate_limited_err` (L8133).
+pub fn is_rate_limited_err(err: Option<&Value>) -> bool {
+    matches!(err, Some(Value::String(s)) if s.starts_with("HTTP 429"))
+}
+
+/// One available provider: (key, display name).
+#[derive(Debug, Clone, Copy)]
+pub struct ProviderRef<'a> {
+    pub key: &'a str,
+    pub name: &'a str,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Completeness {
+    pub pct: i64,
+    pub ok: i64,
+    pub total: i64,
+    pub failed: Vec<String>,
+    pub rate_limited: Vec<String>,
+    pub skipped: Vec<String>,
+    pub confidence: i64,
+    pub core_ok: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScoreReport {
+    pub threat: (i64, Vec<String>),
+    pub fraud: (Score, Vec<String>),
+    pub reputation: (i64, Vec<String>),
+    pub platform: (i64, Vec<String>),
+    pub combined: i64,
+    pub malicious_listed: bool,
+    pub completeness: Completeness,
+    pub verdict: Verdict,
+}
+
+fn core_ok(s: &Value) -> i64 {
+    let checks = [
+        src_ok(get(s, "ipwhois")) || src_ok(get(s, "ipinfo")),
+        src_ok(get(s, "scamalytics")),
+        src_ok(get(s, "proxycheck")),
+        src_ok(get(s, "ripestat")),
+    ];
+    checks.iter().filter(|c| **c).count() as i64
+}
+
+fn completeness(
+    s: &Value,
+    avail: &[ProviderRef],
+    cancelled_keys: &BTreeSet<&str>,
+    suppress_greynoise: bool,
+    threat_keys: &[&str],
+) -> Completeness {
+    let is_na = |key: &str| truthy(field(get(s, key), "na"));
+    let denom: Vec<&ProviderRef> = avail
+        .iter()
+        .filter(|p| !(suppress_greynoise && p.key == "greynoise") && !is_na(p.key))
+        .collect();
+    let total = denom.len() as i64;
+    let ok_count = denom.iter().filter(|p| src_ok(get(s, p.key))).count() as i64;
+    let failed: Vec<String> = avail
+        .iter()
+        .filter(|p| !is_na(p.key) && !src_ok(get(s, p.key)))
+        .map(|p| p.name.to_string())
+        .collect();
+    let rate_limited: Vec<String> = avail
+        .iter()
+        .filter(|p| !src_ok(get(s, p.key)) && is_rate_limited_err(field(get(s, p.key), "err")))
+        .map(|p| p.name.to_string())
+        .collect();
+    let skipped: Vec<String> = avail
+        .iter()
+        .filter(|p| cancelled_keys.contains(p.key))
+        .map(|p| p.name.to_string())
+        .collect();
+    // int(ok/total*100): float division then truncation, as Python.
+    let pct = if total != 0 {
+        (ok_count as f64 / total as f64 * 100.0) as i64
+    } else {
+        0
+    };
+    let core = core_ok(s);
+    let avail_threat: Vec<&&str> = threat_keys
+        .iter()
+        .filter(|k| avail.iter().any(|p| p.key == **k))
+        .collect();
+    let threat_ok = avail_threat.iter().filter(|k| src_ok(get(s, k))).count() as i64;
+    Completeness {
+        pct,
+        ok: ok_count,
+        total,
+        failed,
+        rate_limited,
+        skipped,
+        confidence: confidence(pct, core, 4, threat_ok, avail_threat.len() as i64),
+        core_ok: core,
+    }
+}
+
+/// run_passive scoring tail (L8262-L8320) as a pure function.
+pub fn score_all_v4(
+    s: &Value,
+    avail: &[ProviderRef],
+    cancelled_keys: &BTreeSet<&str>,
+) -> ScoreReport {
+    let (t_pts, mut t_ev) = score_threat(s);
+    let fraud = score_fraud(s);
+    let reputation = score_reputation(s);
+    let platform = score_platform(s);
+    let malicious_listed = ["feodo", "et_compromised", "spamhaus"]
+        .iter()
+        .any(|k| src_ok(get(s, k)) && truthy(field(get(s, k), "listed")));
+    let combined = combined_score(
+        t_pts as f64,
+        fraud.0.as_f64(),
+        reputation.0 as f64,
+        platform.0 as f64,
+        malicious_listed,
+    );
+    let base = py_round(
+        t_pts as f64 * 0.4
+            + fraud.0.as_f64() * 0.3
+            + reputation.0 as f64 * 0.15
+            + platform.0 as f64 * 0.15,
+    );
+    if combined != base {
+        t_ev.push(format!("Combined floor/cap: {} -> {}", base, combined));
+    }
+    let comp = completeness(s, avail, cancelled_keys, true, THREAT_KEYS_V4);
+    let verdict = verdict_label(combined, comp.core_ok, comp.pct, malicious_listed);
+    ScoreReport {
+        threat: (t_pts, t_ev),
+        fraud,
+        reputation,
+        platform,
+        combined,
+        malicious_listed,
+        completeness: comp,
+        verdict,
+    }
+}
+
+/// run_passive6 scoring tail (L9662-L9695): v6 calibration evidence lines,
+/// malicious = spamhaus only, no greynoise suppression.
+pub fn score_all_v6(
+    s: &Value,
+    avail: &[ProviderRef],
+    cancelled_keys: &BTreeSet<&str>,
+) -> ScoreReport {
+    let (t_raw, mut t_ev) = score_threat(s);
+    let fraud = score_fraud(s);
+    let (r_raw, mut r_ev) = score_reputation(s);
+    let platform = score_platform(s);
+    if t_raw > 0 {
+        t_ev.push("IPv6 calibration: threat x5/3 (ceiling 60->100)".to_string());
+    }
+    if r_raw > 0 {
+        r_ev.push("IPv6 calibration: reputation x2 (ceiling 15->30)".to_string());
+    }
+    let (t_pts, r_pts) = calibrate_v6_dims(t_raw, r_raw);
+    let malicious_listed =
+        src_ok(get(s, "spamhaus")) && truthy(field(get(s, "spamhaus"), "listed"));
+    let combined = combined_score(
+        t_pts as f64,
+        fraud.0.as_f64(),
+        r_pts as f64,
+        platform.0 as f64,
+        malicious_listed,
+    );
+    let base = py_round(
+        t_pts as f64 * 0.4
+            + fraud.0.as_f64() * 0.3
+            + r_pts as f64 * 0.15
+            + platform.0 as f64 * 0.15,
+    );
+    if combined != base {
+        t_ev.push(format!("Combined floor/cap: {} -> {}", base, combined));
+    }
+    let comp = completeness(s, avail, cancelled_keys, false, THREAT_KEYS_V6);
+    let verdict = verdict_label(combined, comp.core_ok, comp.pct, malicious_listed);
+    ScoreReport {
+        threat: (t_pts, t_ev),
+        fraud,
+        reputation: (r_pts, r_ev),
+        platform,
+        combined,
+        malicious_listed,
+        completeness: comp,
+        verdict,
+    }
+}

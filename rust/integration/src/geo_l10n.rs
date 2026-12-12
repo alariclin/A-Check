@@ -1,0 +1,1000 @@
+//! Geo localization (integration supplement to leg-i18n): country/region/city/
+//! timezone tables extracted from baseline (geo_tables.rs, generated) +
+//! _loc_country_name/_loc_region/_loc_city/_loc_tz/_loc_hub_name semantics.
+//! Online Wikidata fallback (_resolve_geo_online/_wd_label) ported below:
+//! same endpoint/trigger/timeout/budget; replay patches it out on the
+//! Python side and the replay transport has no wikidata route, so the
+//! offline diff stays honest (fetch fails => static/original).
+use crate::geo_tables::*;
+use acheck_i18n::Lang;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+fn table_get(tab: L10nTable, lang: Lang, key: &str) -> Option<&'static str> {
+    tab.iter()
+        .find(|(l, _)| *l == lang.code())
+        .and_then(|(_, m)| m.iter().find(|(k, _)| *k == key).map(|(_, v)| *v))
+}
+/// any2en: localized/English name -> English key; ambiguous names dropped
+/// (except " City" suffix pairs keep shorter), baseline _any2en.
+fn any2en(tab: L10nTable) -> HashMap<String, String> {
+    let mut m: HashMap<String, String> = HashMap::new();
+    let mut owner: HashMap<String, Option<String>> = HashMap::new();
+    for (_, per) in tab {
+        for (en, name) in *per {
+            m.insert(en.to_string(), en.to_string());
+            match owner.get(*name) {
+                None => {
+                    owner.insert(name.to_string(), Some(en.to_string()));
+                    m.insert(name.to_string(), en.to_string());
+                }
+                Some(Some(prev)) if prev != en => {
+                    if *en == format!("{prev} City") || *prev == format!("{en} City") {
+                        let keep = if prev.len() <= en.len() {
+                            prev.clone()
+                        } else {
+                            en.to_string()
+                        };
+                        owner.insert(name.to_string(), Some(keep.clone()));
+                        m.insert(name.to_string(), keep);
+                    } else {
+                        owner.insert(name.to_string(), None);
+                        m.remove(*name);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    m
+}
+fn region_any2en() -> &'static HashMap<String, String> {
+    static M: OnceLock<HashMap<String, String>> = OnceLock::new();
+    M.get_or_init(|| any2en(REGION_L10N))
+}
+fn city_any2en() -> &'static HashMap<String, String> {
+    static M: OnceLock<HashMap<String, String>> = OnceLock::new();
+    M.get_or_init(|| {
+        let mut m = any2en(CITY_L10N);
+        m.entry("مکزیکوسیتی".into())
+            .or_insert_with(|| "Mexico City".into());
+        m.entry("اکلاهماسیتی".into())
+            .or_insert_with(|| "Oklahoma City".into());
+        m
+    })
+}
+/// _CC_LOCAL: localized country name (lower) -> ISO code, ambiguous dropped + aliases.
+fn cc_local() -> &'static HashMap<String, String> {
+    static M: OnceLock<HashMap<String, String>> = OnceLock::new();
+    M.get_or_init(|| {
+        let mut m: HashMap<String, String> = HashMap::new();
+        let mut owner: HashMap<String, Option<String>> = HashMap::new();
+        for (_, per) in COUNTRY_NAMES {
+            for (code, name) in *per {
+                let low = name.to_lowercase();
+                match owner.get(&low) {
+                    None => {
+                        owner.insert(low.clone(), Some(code.to_string()));
+                        m.insert(low, code.to_string());
+                    }
+                    Some(Some(prev)) if prev != code => {
+                        owner.insert(low.clone(), None);
+                        m.remove(&low);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (alias, code) in [
+            ("ایالات متحده", "US"),
+            ("ایالات متحده آمریکا", "US"),
+            ("格魯吉亞", "GE"),
+            ("グルジア", "GE"),
+        ] {
+            m.entry(alias.into()).or_insert_with(|| code.into());
+        }
+        m
+    })
+}
+fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() || *c == '\t')
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+/// _CC_EN is in scoring tables (name->code); reuse via tables module if exposed,
+/// else fall back to cc_local + 2-letter shortcut. Scoring leg tables.rs holds
+/// _CC_EN as CC_EN (checked at integration time).
+fn cc_en_lookup(low: &str) -> Option<String> {
+    acheck_leg_scoring::tables::CC_EN
+        .iter()
+        .find(|(k, _)| *k == low)
+        .map(|(_, v)| v.to_string())
+}
+const CITY_CTX_ALIASES: &[(&str, &str)] = &[
+    ("usa", "US"),
+    ("us", "US"),
+    ("u.s.", "US"),
+    ("u.s.a.", "US"),
+    ("america", "US"),
+    ("uk", "GB"),
+    ("united kingdom", "GB"),
+    ("great britain", "GB"),
+];
+
+pub fn country_code_of(text: &str) -> Option<String> {
+    let low = text.trim().to_lowercase();
+    cc_en_lookup(&low)
+        .or_else(|| {
+            CITY_CTX_ALIASES
+                .iter()
+                .find(|(k, _)| *k == low)
+                .map(|(_, v)| v.to_string())
+        })
+        .or_else(|| cc_local().get(&low).cloned())
+        .or_else(|| {
+            let t = text.trim();
+            if t.len() == 2 && t.is_ascii() && t.chars().all(|c| c.is_ascii_alphabetic()) {
+                Some(t.to_uppercase())
+            } else {
+                None
+            }
+        })
+}
+pub fn any2en_lookup(text: &str) -> Option<String> {
+    let t = text.trim();
+    region_any2en()
+        .get(t)
+        .cloned()
+        .or_else(|| city_any2en().get(t).cloned())
+}
+pub fn loc_country_name(lang: Lang, text: &str) -> String {
+    let text = clean(text);
+    if lang == Lang::En || text.is_empty() {
+        return text;
+    }
+    let t = text.trim();
+    if lang == Lang::ZhTw {
+        if let Some((_, zh)) = COUNTRY_NAMES.iter().find(|(l, _)| *l == "zh") {
+            if let Some((code, _)) = zh.iter().find(|(_, n)| *n == t) {
+                if let Some(v) = table_get(COUNTRY_NAMES, lang, code) {
+                    return v.to_string();
+                }
+            }
+        }
+    }
+    let low = t.to_lowercase();
+    let mut code = cc_en_lookup(&low)
+        .or_else(|| {
+            CITY_CTX_ALIASES
+                .iter()
+                .find(|(k, _)| *k == low)
+                .map(|(_, v)| v.to_string())
+        })
+        .or_else(|| cc_local().get(&low).cloned());
+    if code.is_none() && t.len() == 2 && t.is_ascii() && t.chars().all(|c| c.is_ascii_alphabetic())
+    {
+        code = Some(t.to_uppercase());
+    }
+    if code.as_deref() == Some("UK") {
+        code = Some("GB".into());
+    }
+    match code {
+        Some(c) => table_get(COUNTRY_NAMES, lang, &c)
+            .map(|s| s.to_string())
+            .unwrap_or(text),
+        None => text,
+    }
+}
+
+/// Region: static table via any2en; Georgia/GE context guard (baseline C-01).
+pub fn loc_region(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
+    let text = clean(text);
+    if lang == Lang::En || text.is_empty() {
+        return text;
+    }
+    if text.eq_ignore_ascii_case("Georgia") {
+        if let Some(ctx) = ctx_country {
+            // Country context (not US state): ctx as code "GE",
+            // English name, or localized name all resolve via
+            // country_code_of; only then use the country name
+            // instead of the US-state region translation.
+            if country_code_of(ctx).as_deref() == Some("GE") {
+                return loc_country_name(lang, "Georgia");
+            }
+        }
+    }
+    if let Some(v) = geo_extra_lookup(lang, "region", &text) {
+        return v;
+    }
+    let key = if text.eq_ignore_ascii_case("Georgia") {
+        "Georgia"
+    } else {
+        text.as_str()
+    };
+    match region_any2en().get(key) {
+        Some(en) => table_get(REGION_L10N, lang, en)
+            .map(|s| s.to_string())
+            .unwrap_or(text),
+        None => text,
+    }
+}
+/// City: static table via any2en; Alexandria/Berlin context guards simplified:
+/// if ctx country code is known and city is Alexandria(non-EG)/Berlin(non-DE)
+/// return original (baseline B-06a-3/G-009).
+pub fn loc_city(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
+    let text = clean(text);
+    if lang == Lang::En || text.is_empty() {
+        return text;
+    }
+    if let Some(ctx) = ctx_country {
+        let code = cc_en_lookup(&ctx.to_lowercase())
+            .or_else(|| cc_local().get(&ctx.to_lowercase()).cloned())
+            .unwrap_or_else(|| {
+                if ctx.len() == 2 {
+                    ctx.to_uppercase()
+                } else {
+                    String::new()
+                }
+            });
+        if (text == "Alexandria" && !code.is_empty() && code != "EG")
+            || (text == "Berlin" && !code.is_empty() && code != "DE")
+        {
+            return text;
+        }
+    }
+    if let Some(v) = geo_extra_lookup(lang, "city", &text) {
+        return v;
+    }
+    match city_any2en().get(&text) {
+        Some(en) => table_get(CITY_L10N, lang, en)
+            .map(|s| s.to_string())
+            .unwrap_or(text),
+        None => text,
+    }
+}
+pub fn loc_tz(lang: Lang, tz: &str) -> String {
+    let tz = clean(tz);
+    if lang == Lang::En || tz.is_empty() {
+        return tz;
+    }
+    if tz == "UTC" {
+        return UTC_NAMES
+            .iter()
+            .find(|(l, _)| *l == lang.code())
+            .map(|(_, v)| v.to_string())
+            .unwrap_or(tz);
+    }
+    let parts: Vec<&str> = tz.split('/').collect();
+    let cont = table_get(TZ_CONT, lang, parts[0]);
+    let city = table_get(TZ_CITY, lang, parts[parts.len() - 1]);
+    match (cont, city) {
+        (Some(c), Some(ci)) => format!("{c}/{ci}"),
+        _ => tz,
+    }
+}
+/// _loc_hub_name: "SG Singapore" -> code kept, city via CITY_L10N.
+pub fn loc_hub_name(lang: Lang, name: &str) -> String {
+    if lang == Lang::En || name.is_empty() {
+        return name.to_string();
+    }
+    match name.split_once(' ') {
+        Some((code, city)) => match table_get(CITY_L10N, lang, city) {
+            Some(loc) => format!("{code} {loc}"),
+            None => name.to_string(),
+        },
+        None => name.to_string(),
+    }
+}
+/// _localize_profile_copy (static part): country/region/city localized in place copy.
+pub fn localize_profile(lang: Lang, prof: &serde_json::Value) -> serde_json::Value {
+    let mut out = prof.clone();
+    let country = prof
+        .get("country")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let Some(o) = out.as_object_mut() {
+        if o.contains_key("country") {
+            o.insert("country".into(), loc_country_name(lang, &country).into());
+        }
+        if o.contains_key("region") {
+            let r = prof.get("region").and_then(|v| v.as_str()).unwrap_or("");
+            o.insert("region".into(), loc_region(lang, r, Some(&country)).into());
+        }
+        if o.contains_key("city") {
+            let c = prof.get("city").and_then(|v| v.as_str()).unwrap_or("");
+            o.insert("city".into(), loc_city(lang, c, Some(&country)).into());
+        }
+    }
+    out
+}
+
+// ---------- Wikidata online fallback (baseline _wd_label/_resolve_geo_online) ----------
+// Zero new egress: only https://www.wikidata.org/w/api.php wbsearchentities /
+// wbgetentities, timeout 5s, retries=1 (single attempt), use_cache=False,
+// per-lookup budget 20 calls, trigger: non-en lang, ASCII name len>=3, no
+// digits, static table miss; todo capped 6, parallel 4 (here sequential
+// per job list of <=2 from localize_profile; order preserved).
+use std::collections::{BTreeSet, HashMap as StdHashMap};
+use std::sync::Mutex;
+
+#[derive(Default)]
+struct GeoExtra {
+    lang: Option<Lang>,
+    city: StdHashMap<(String, String), String>,
+    region: StdHashMap<(String, String), String>,
+}
+fn geo_extra() -> &'static Mutex<GeoExtra> {
+    static M: OnceLock<Mutex<GeoExtra>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(GeoExtra::default()))
+}
+const WD_ADMIN: &[&str] = &[
+    "Q35657", "Q7275", "Q82794", "Q28575", "Q23058", "Q34876", "Q171308", "Q835714", "Q3348196",
+    "Q6465", "Q86622", "Q1798622", "Q50337",
+];
+const WD_ADMIN_ROOT: &[&str] = &["Q10864048"];
+const WD_PLACE: &[&str] = &[
+    "Q515",
+    "Q486972",
+    "Q3957",
+    "Q532",
+    "Q15284",
+    "Q1549591",
+    "Q200250",
+    "Q208511",
+    "Q174844",
+    "Q51929311",
+    "Q1093829",
+    "Q2264924",
+    "Q15063611",
+];
+const WD_ALIASES: &[(&str, &str)] = &[
+    ("us", "Q30"),
+    ("usa", "Q30"),
+    ("u.s.", "Q30"),
+    ("u.s.a.", "Q30"),
+    ("america", "Q30"),
+    ("uk", "Q145"),
+    ("great britain", "Q145"),
+    ("britain", "Q145"),
+    ("england", "Q21"),
+    ("scotland", "Q22"),
+    ("wales", "Q25"),
+    ("northern ireland", "Q26"),
+];
+fn wd_langs(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::Zh => &["zh-cn", "zh-hans", "zh"],
+        Lang::ZhTw => &["zh-tw", "zh-hant", "zh"],
+        Lang::Ja => &["ja"],
+        Lang::Ru => &["ru"],
+        Lang::Fa => &["fa"],
+        Lang::En => &[],
+    }
+}
+fn quote(s: &str) -> String {
+    // urllib.parse.quote default safe='/'
+    let mut out = String::new();
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'.' | b'-' | b'~' | b'/' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+fn wd_claim_ids(ent: &serde_json::Value, prop: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(stmts) = ent
+        .get("claims")
+        .and_then(|c| c.get(prop))
+        .and_then(|v| v.as_array())
+    else {
+        return out;
+    };
+    for st in stmts {
+        if st.get("rank").and_then(|v| v.as_str()) == Some("deprecated") {
+            continue;
+        }
+        if prop == "P31" && st.get("qualifiers").and_then(|q| q.get("P582")).is_some() {
+            continue;
+        }
+        if let Some(id) = st
+            .pointer("/mainsnak/datavalue/value/id")
+            .and_then(|v| v.as_str())
+        {
+            out.push(id.to_string());
+        }
+    }
+    out
+}
+fn wd_pick_label(ent: &serde_json::Value, langs: &[&str]) -> Option<String> {
+    let labels = ent.get("labels")?;
+    for lg in langs {
+        let Some(raw) = labels
+            .get(lg)
+            .and_then(|v| v.get("value"))
+            .and_then(|v| v.as_str())
+        else {
+            continue;
+        };
+        let mut v = raw.trim().to_string();
+        // strip trailing parenthetical annotation / known region/country name
+        if let Some(open) = v.rfind(['(', '（']) {
+            if v.ends_with(')') || v.ends_with('）') {
+                let inner = v[open..]
+                    .trim_matches(|c| c == '(' || c == '（' || c == ')' || c == '）')
+                    .trim()
+                    .to_lowercase();
+                let ann = [
+                    "city",
+                    "town",
+                    "village",
+                    "municipality",
+                    "settlement",
+                    "commune",
+                    "borough",
+                    "district",
+                    "county",
+                    "locality",
+                    "disambiguation",
+                    "消歧",
+                    "消歧义",
+                ];
+                if ann.contains(&inner.as_str())
+                    || region_any2en().keys().any(|k| k.to_lowercase() == inner)
+                    || cc_en_lookup(&inner).is_some()
+                    || cc_local().contains_key(&inner)
+                {
+                    v = v[..open].trim().to_string();
+                }
+            }
+        }
+        let v = clean(&v);
+        if !v.is_empty() {
+            return Some(v);
+        }
+    }
+    None
+}
+pub type WdFetch<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
+struct Wd<'a> {
+    fetch: WdFetch<'a>,
+    calls: usize,
+    damaged: Vec<String>,
+    deadline: Option<std::time::Instant>,
+}
+impl Wd<'_> {
+    fn get(&mut self, url: &str) -> Option<String> {
+        if self.calls >= 20
+            || self
+                .deadline
+                .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            return None;
+        }
+        self.calls += 1;
+        (self.fetch)(url)
+    }
+    fn search(&mut self, term: &str, name: &str) -> Option<Vec<String>> {
+        let url = format!("https://www.wikidata.org/w/api.php?action=wbsearchentities&search={}&language=en&format=json&limit=5&type=item", quote(term));
+        let raw = self.get(&url)?;
+        let data: serde_json::Value = match serde_json::from_str(&raw) {
+            Ok(v) => v,
+            Err(_) => {
+                self.damaged.push(term.to_string());
+                return Some(Vec::new());
+            }
+        };
+        let mut out = Vec::new();
+        if let Some(items) = data.get("search").and_then(|v| v.as_array()) {
+            for c in items {
+                let label = c.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                let alias_hit = c
+                    .get("aliases")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter().any(|al| {
+                            let v = al
+                                .as_str()
+                                .or_else(|| al.get("value").and_then(|x| x.as_str()));
+                            v.map(|v| v.to_lowercase() == name.to_lowercase())
+                                .unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+                if label.to_lowercase() == name.to_lowercase()
+                    || label.to_lowercase() == term.to_lowercase()
+                    || alias_hit
+                {
+                    if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
+                        out.push(id.to_string());
+                    }
+                }
+            }
+        }
+        Some(out)
+    }
+    fn resolve_qids(&mut self, term: &str) -> Vec<String> {
+        let low = term.trim().to_lowercase();
+        if low.is_empty() {
+            return Vec::new();
+        }
+        if let Some((_, q)) = WD_ALIASES.iter().find(|(k, _)| *k == low) {
+            return vec![q.to_string()];
+        }
+        let url = format!("https://www.wikidata.org/w/api.php?action=wbsearchentities&search={}&language=en&format=json&limit=5&type=item", quote(term.trim()));
+        let Some(raw) = self.get(&url) else {
+            return Vec::new();
+        };
+        let Ok(data) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if let Some(items) = data.get("search").and_then(|v| v.as_array()) {
+            for c in items {
+                let label = c.get("label").and_then(|v| v.as_str()).unwrap_or("");
+                let alias_hit = c
+                    .get("aliases")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter().any(|al| {
+                            let v = al
+                                .as_str()
+                                .or_else(|| al.get("value").and_then(|x| x.as_str()));
+                            v.map(|v| v.to_lowercase() == low).unwrap_or(false)
+                        })
+                    })
+                    .unwrap_or(false);
+                if label.to_lowercase() == low || alias_hit {
+                    if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
+                        out.push(id.to_string());
+                    }
+                }
+            }
+        }
+        out
+    }
+    fn entities(
+        &mut self,
+        ids: &[String],
+        props: &str,
+        langs: Option<&[&str]>,
+    ) -> StdHashMap<String, serde_json::Value> {
+        let mut url = format!(
+            "https://www.wikidata.org/w/api.php?action=wbgetentities&ids={}&props={}",
+            ids.join("|"),
+            props
+        );
+        if let Some(l) = langs {
+            url += &format!("&languages={}", l.join("|"));
+        }
+        url += "&format=json";
+        let Some(raw) = self.get(&url) else {
+            return StdHashMap::new();
+        };
+        let Ok(data) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            return StdHashMap::new();
+        };
+        match data.get("entities").and_then(|v| v.as_object()) {
+            Some(o) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            None => StdHashMap::new(),
+        }
+    }
+}
+fn wd_label_deadline(
+    lang: Lang,
+    name: &str,
+    kind: &str,
+    context: &str,
+    fetch: WdFetch,
+    deadline: Option<std::time::Instant>,
+) -> Option<String> {
+    let langs = wd_langs(lang);
+    if langs.is_empty() {
+        return None;
+    }
+    let mut wd = Wd {
+        fetch,
+        calls: 0,
+        damaged: Vec::new(),
+        deadline,
+    };
+    let mut fallback = false;
+    let mut fallback_damaged = false;
+    let mut cands = wd.search(if context.is_empty() { name } else { context }, name)?;
+    if cands.is_empty() && !context.is_empty() && context != name {
+        fallback_damaged = !wd.damaged.is_empty();
+        cands = wd.search(name, name)?;
+        fallback = true;
+    }
+    if cands.is_empty() {
+        return None;
+    }
+    let mut entities = wd.entities(&cands, "labels|claims", Some(langs));
+    let want: &[&str] = if kind == "region" { WD_ADMIN } else { WD_PLACE };
+    let roots: &[&str] = if kind == "region" { WD_ADMIN_ROOT } else { &[] };
+    // eval closure as fn-like block (borrow rules): inline twice via macro-ish loop
+    for round in 0..2 {
+        let cur = if round == 0 {
+            cands.clone()
+        } else {
+            if context.is_empty() || context == name || fallback {
+                break;
+            }
+            let c2 = wd.search(name, name).unwrap_or_default();
+            if c2.is_empty() {
+                break;
+            }
+            let upd = wd.entities(&c2, "labels|claims", Some(langs));
+            entities.extend(upd);
+            c2
+        };
+        // context_ok + type check
+        let mut p31_map: StdHashMap<String, Vec<String>> = StdHashMap::new();
+        for id in &cur {
+            let ent = entities.get(id).cloned().unwrap_or(serde_json::json!({}));
+            let p31s = wd_claim_ids(&ent, "P31");
+            p31_map.insert(id.clone(), p31s.clone());
+            if p31s
+                .iter()
+                .any(|p| want.contains(&p.as_str()) || roots.contains(&p.as_str()))
+                && wd_context_ok(&mut wd, &entities, id, name, context, fallback_damaged)
+            {
+                if let Some(v) = wd_pick_label(&ent, langs) {
+                    return Some(v);
+                }
+            }
+        }
+        // P279 one hop, batches of 50
+        let all_p31: BTreeSet<String> = p31_map.values().flatten().cloned().collect();
+        let all_p31: Vec<String> = all_p31.into_iter().collect();
+        let mut parents: StdHashMap<String, Vec<String>> = StdHashMap::new();
+        for chunk in all_p31.chunks(50) {
+            for (tid, tent) in wd.entities(chunk, "claims", None) {
+                parents.insert(tid, wd_claim_ids(&tent, "P279"));
+            }
+        }
+        for id in &cur {
+            let ps: Vec<String> = p31_map
+                .get(id)
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .flat_map(|p| parents.get(p).cloned().unwrap_or_default())
+                .collect();
+            if ps
+                .iter()
+                .any(|p| want.contains(&p.as_str()) || roots.contains(&p.as_str()))
+                && wd_context_ok(&mut wd, &entities, id, name, context, fallback_damaged)
+            {
+                let ent = entities.get(id).cloned().unwrap_or(serde_json::json!({}));
+                if let Some(v) = wd_pick_label(&ent, langs) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+fn wd_context_ok(
+    wd: &mut Wd,
+    entities: &StdHashMap<String, serde_json::Value>,
+    eid: &str,
+    name: &str,
+    context: &str,
+    fallback_damaged: bool,
+) -> bool {
+    if context.is_empty() || context.trim().to_lowercase() == name.to_lowercase() {
+        return true;
+    }
+    let ent = entities.get(eid).cloned().unwrap_or(serde_json::json!({}));
+    let countries: BTreeSet<String> = wd_claim_ids(&ent, "P17").into_iter().collect();
+    let mut placed: Vec<String> = wd_claim_ids(&ent, "P131");
+    if !placed.is_empty() {
+        let mut seen: BTreeSet<String> = placed.iter().cloned().collect();
+        let mut frontier = placed.clone();
+        for _ in 0..8 {
+            if frontier.is_empty() {
+                break;
+            }
+            let ents = wd.entities(&frontier, "claims", None);
+            let mut nxt = Vec::new();
+            for tent in ents.values() {
+                for q in wd_claim_ids(tent, "P131") {
+                    if seen.insert(q.clone()) {
+                        nxt.push(q);
+                    }
+                }
+            }
+            placed.extend(nxt.clone());
+            frontier = nxt;
+        }
+    }
+    let placed_set: BTreeSet<String> = placed.into_iter().collect();
+    if countries.is_empty() && placed_set.is_empty() {
+        return false;
+    }
+    let toks: Vec<&str> = context
+        .split(',')
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty() && t.to_lowercase() != name.to_lowercase())
+        .collect();
+    let mut qids: Vec<String> = Vec::new();
+    let mut unresolved = false;
+    let mut unresolved_specific = false;
+    for tok in toks {
+        let qs = wd.resolve_qids(tok);
+        if qs.is_empty() {
+            unresolved = true;
+            if !WD_ALIASES.iter().any(|(k, _)| *k == tok.to_lowercase()) {
+                unresolved_specific = true;
+            }
+        }
+        qids.extend(qs);
+    }
+    if qids.is_empty() {
+        return false;
+    }
+    if unresolved && wd.calls >= 20 {
+        return false;
+    }
+    if fallback_damaged && unresolved_specific {
+        return qids
+            .iter()
+            .filter(|q| !countries.contains(*q))
+            .any(|q| placed_set.contains(q));
+    }
+    if qids.iter().any(|q| placed_set.contains(q)) {
+        return true;
+    }
+    if qids.iter().any(|q| !countries.contains(q)) {
+        return false;
+    }
+    qids.iter().any(|q| countries.contains(q))
+}
+/// Baseline _resolve_geo_online(jobs): jobs (kind,name,context).
+pub fn resolve_geo_online(lang: Lang, jobs: &[(&str, &str, &str)], fetch: WdFetch) {
+    if lang == Lang::En || jobs.is_empty() {
+        return;
+    }
+    {
+        let mut g = geo_extra().lock().unwrap();
+        if g.lang != Some(lang) {
+            g.lang = Some(lang);
+            g.city.clear();
+            g.region.clear();
+        }
+    }
+    let mut todo: Vec<(String, String, String)> = Vec::new();
+    let mut seen = BTreeSet::new();
+    for (kind, name, ctx) in jobs {
+        let name = name.trim();
+        if name.len() < 3
+            || name.chars().any(|c| c.is_ascii_digit())
+            || name.to_lowercase() == "none"
+            || !name.is_ascii()
+        {
+            continue;
+        }
+        {
+            let g = geo_extra().lock().unwrap();
+            let map = if *kind == "city" { &g.city } else { &g.region };
+            if map.contains_key(&(name.to_string(), ctx.to_string())) {
+                continue;
+            }
+        }
+        let table_hit = if *kind == "city" {
+            city_any2en()
+                .get(name)
+                .and_then(|e| table_get(CITY_L10N, lang, e))
+                .is_some()
+        } else {
+            region_any2en()
+                .get(name)
+                .and_then(|e| table_get(REGION_L10N, lang, e))
+                .is_some()
+        };
+        if table_hit {
+            continue;
+        }
+        if !seen.insert((kind.to_string(), name.to_string(), ctx.to_string())) {
+            continue;
+        }
+        todo.push((kind.to_string(), name.to_string(), ctx.to_string()));
+    }
+    todo.truncate(6);
+    // Parallel budget (baseline parallel=4): at most 4 jobs at once,
+    // 20 calls per job (in Wd), and one total deadline for the batch
+    // so 6 slow jobs cannot serialize into minutes. Late results are
+    // dropped (static/original name kept), applied in todo order.
+    let deadline = std::time::Instant::now() + WD_TOTAL_BUDGET;
+    let results = wd_run_parallel(lang, &todo, fetch, deadline);
+    for ((kind, name, ctx), v) in todo.into_iter().zip(results) {
+        if let Some(v) = v {
+            let mut g = geo_extra().lock().unwrap();
+            if kind == "city" {
+                g.city.insert((name, ctx), v);
+            } else {
+                g.region.insert((name, ctx), v);
+            }
+        }
+    }
+}
+pub(crate) const WD_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(15);
+pub(crate) const WD_PARALLEL: usize = 4;
+fn wd_run_parallel(
+    lang: Lang,
+    todo: &[(String, String, String)],
+    fetch: WdFetch,
+    deadline: std::time::Instant,
+) -> Vec<Option<String>> {
+    let queue = std::sync::Arc::new(Mutex::new(
+        todo.iter()
+            .cloned()
+            .enumerate()
+            .collect::<std::collections::VecDeque<_>>(),
+    ));
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, Option<String>)>();
+    // Scoped workers; Wd::get refuses new calls past the deadline,
+    // so a worker overshoots by at most one in-flight fetch (5s cap
+    // in the real fetch leg).
+    std::thread::scope(|scope| {
+        for _ in 0..WD_PARALLEL.min(todo.len()) {
+            let (queue, tx) = (queue.clone(), tx.clone());
+            scope.spawn(move || loop {
+                let item = queue.lock().unwrap().pop_front();
+                let Some((i, (kind, name, ctx))) = item else {
+                    break;
+                };
+                let v = if std::time::Instant::now() >= deadline {
+                    None
+                } else {
+                    wd_label_deadline(lang, &name, &kind, &ctx, fetch, Some(deadline))
+                };
+                let _ = tx.send((i, v));
+            });
+        }
+        drop(tx);
+        let mut out: Vec<Option<String>> = (0..todo.len()).map(|_| None).collect();
+        let mut done = 0;
+        while done < todo.len() {
+            let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            match rx.recv_timeout(remain) {
+                Ok((i, v)) => {
+                    out[i] = v;
+                    done += 1;
+                }
+                Err(_) => break,
+            }
+        }
+        out
+    })
+}
+fn geo_extra_lookup(lang: Lang, kind: &str, name: &str) -> Option<String> {
+    let g = geo_extra().lock().unwrap();
+    if g.lang != Some(lang) {
+        return None;
+    }
+    let map = if kind == "city" { &g.city } else { &g.region };
+    let matches: BTreeSet<&String> = map
+        .iter()
+        .filter(|((n, _), _)| n == name)
+        .map(|(_, v)| v)
+        .collect();
+    if matches.len() == 1 {
+        matches.into_iter().next().cloned()
+    } else {
+        None
+    }
+}
+/// _localize_profile_copy: online jobs (city ctx "city, region-en, country";
+/// region ctx "region, country") then static/extra localization.
+pub fn localize_profile_online(
+    lang: Lang,
+    prof: &serde_json::Value,
+    fetch: WdFetch,
+) -> serde_json::Value {
+    let get = |k: &str| {
+        prof.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let (city, region, country) = (get("city"), get("region"), get("country"));
+    if !city.is_empty() || !region.is_empty() {
+        let region_en = region_any2en()
+            .get(region.trim())
+            .cloned()
+            .unwrap_or_else(|| region.clone());
+        let join = |parts: &[&str]| {
+            parts
+                .iter()
+                .map(|p| p.trim())
+                .filter(|p| !p.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let city_ctx = join(&[&city, &region_en, &country]);
+        let region_ctx = join(&[&region, &country]);
+        let mut jobs: Vec<(&str, &str, &str)> = Vec::new();
+        if !city.is_empty() {
+            jobs.push(("city", &city, &city_ctx));
+        }
+        if !region.is_empty() {
+            jobs.push(("region", &region, &region_ctx));
+        }
+        resolve_geo_online(lang, &jobs, fetch);
+    }
+    localize_profile(lang, prof)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn georgia_region_country_context() {
+        // US state context: region translation (佐治亚州)
+        assert_eq!(loc_region(Lang::Zh, "Georgia", Some("US")), "佐治亚州");
+        assert_eq!(loc_region(Lang::Zh, "Georgia", None), "佐治亚州");
+        // Country context in code / name / localized forms: 格鲁吉亚
+        assert_eq!(loc_region(Lang::Zh, "Georgia", Some("GE")), "格鲁吉亚");
+        assert_eq!(loc_region(Lang::Zh, "Georgia", Some("Georgia")), "格鲁吉亚");
+        assert_eq!(
+            loc_region(Lang::Zh, "Georgia", Some("格鲁吉亚")),
+            "格鲁吉亚"
+        );
+        // Case variants from providers must not flip country/state.
+        assert_eq!(loc_region(Lang::Zh, "georgia", Some("GE")), "格鲁吉亚");
+        assert_eq!(loc_region(Lang::Zh, "GEORGIA", Some("US")), "佐治亚州");
+        assert_eq!(loc_region(Lang::Zh, "Georgia", Some("ge")), "格鲁吉亚");
+        assert_eq!(loc_country_name(Lang::Zh, "georgia"), "格鲁吉亚");
+    }
+
+    #[test]
+    fn wikidata_parallel_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cur = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let fetch = |_url: &str| -> Option<String> {
+            let n = cur.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(n, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            cur.fetch_sub(1, Ordering::SeqCst);
+            Some(r#"{"search":[]}"#.into())
+        };
+        let todo: Vec<_> = (0..4)
+            .map(|i| ("city".into(), format!("Nowhere{i}"), String::new()))
+            .collect();
+        let t0 = std::time::Instant::now();
+        let out = wd_run_parallel(
+            Lang::Zh,
+            &todo,
+            &fetch,
+            t0 + std::time::Duration::from_secs(5),
+        );
+        assert_eq!(out.len(), 4);
+        assert!(peak.load(Ordering::SeqCst) >= 2, "not parallel");
+        assert!(peak.load(Ordering::SeqCst) <= WD_PARALLEL);
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(700),
+            "4x200ms serial would be 800ms: {:?}",
+            t0.elapsed()
+        );
+        // Expired budget: no fetch calls at all.
+        let calls = AtomicUsize::new(0);
+        let fetch2 = |_url: &str| -> Option<String> {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Some(r#"{"search":[]}"#.into())
+        };
+        let out = wd_run_parallel(Lang::Zh, &todo, &fetch2, std::time::Instant::now());
+        assert!(out.iter().all(|o| o.is_none()));
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+}

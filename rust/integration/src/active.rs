@@ -1,0 +1,1061 @@
+//! Split from main.rs (Neon review: 9 modules).
+use super::*;
+
+pub(crate) fn orig_tag(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Zh => "自制?",
+        Lang::En => "Orig?",
+        Lang::Ja => "オリ?",
+        Lang::Ru => "Ориг?",
+        Lang::Fa => "اصلی?",
+        Lang::ZhTw => "自製?",
+    }
+}
+
+pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
+    let client = app.client.clone();
+    // Unlock-type check runs inside each service thread right after
+    // classify (baseline pool behaviour), under one shared deadline.
+    let unlock_deadline = std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE;
+    let results = streaming::run_table(
+        Arc::new(TransportShim(client)),
+        family,
+        10.0,
+        orig_tag(app.lang),
+        move |host| {
+            if get_unlock_type_deadline(host, family, unlock_deadline) == Some(true) {
+                Some("native".to_string())
+            } else {
+                None
+            }
+        },
+    );
+    // method native iff unlocked AND DNS unlock-type check passes.
+    let cats: [(&str, &[&str]); 3] = [
+        (
+            "video",
+            &[
+                "TikTok", "Disney+", "Netflix", "YouTube", "AmazonPV", "AppleTV+",
+            ],
+        ),
+        (
+            "ai",
+            &["ChatGPT", "Gemini", "Claude", "Grok", "DeepSeek", "GitHub"],
+        ),
+        (
+            "social",
+            &["Reddit", "Instagram", "Facebook", "X", "Line", "WhatsApp"],
+        ),
+    ];
+    // Unlock-type checks for every unlocked service run in parallel
+    // under one total deadline (baseline runs them inside its parallel
+    // streaming pool). Serially they cost up to ~12.5s per service.
+    let native: BTreeSet<String> = results
+        .iter()
+        .filter(|r| r.unlock_type.as_deref() == Some("native"))
+        .map(|r| r.name.clone())
+        .collect();
+    let mut out = Map::new();
+    for (cat, names) in cats {
+        let mut m = Map::new();
+        for name in names {
+            if let Some(r) = results.iter().find(|r| r.name == *name) {
+                let method = if native.contains(&r.name) {
+                    "native"
+                } else {
+                    "unknown"
+                };
+                m.insert(
+                    r.name.clone(),
+                    json!({
+                        "status": t(app.lang, r.status.key()),
+                        "region": r.region.trim_matches(|c| c == '[' || c == ']'),
+                        "method": method
+                    }),
+                );
+            }
+        }
+        out.insert(cat.into(), Value::Object(m));
+    }
+    Value::Object(out)
+}
+
+/// Adapter so streaming::run_table can take Arc<dyn>-style transport.
+pub(crate) struct TransportShim(pub Arc<HttpClient<AnyTransport>>);
+impl acheck_leg_network::transport::Transport for TransportShim {
+    fn get(
+        &self,
+        req: &HttpRequest,
+    ) -> Result<acheck_leg_network::transport::HttpResponse, String> {
+        self.0.get_raw(req)
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn unlock_domain(name: &str) -> Option<&'static str> {
+    // baseline test_* get_unlock_type domain args (only on unlocked return;
+    // AmazonPV/AppleTV+/DeepSeek/Line never call it => method unknown).
+    Some(match name {
+        "TikTok" => "www.tiktok.com",
+        "Disney+" => "www.disneyplus.com",
+        "Netflix" => "www.netflix.com",
+        "YouTube" => "www.youtube.com",
+        "Reddit" => "www.reddit.com",
+        "ChatGPT" => "chatgpt.com",
+        "Gemini" => "gemini.google.com",
+        "Claude" => "claude.ai",
+        "Grok" => "grok.com",
+        "Instagram" => "www.instagram.com",
+        "Facebook" => "www.facebook.com",
+        "X" => "x.com",
+        "WhatsApp" => "www.whatsapp.com",
+        "GitHub" => "github.com",
+        _ => return None,
+    })
+}
+/// Total budget for all unlock-type checks in one streaming table:
+/// baseline worst case per service is 3 system-NS tries x 2.5s + the
+/// public pair in parallel x 2.5s = 10s; running services in parallel
+/// under this single deadline preserves that worst case for the table
+/// instead of multiplying it by the unlocked-service count.
+pub(crate) const UNLOCK_TOTAL_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Names of unlocked services whose DNS unlock-type check says native.
+/// One thread per service, results collected until the total deadline;
+/// late answers are dropped (method stays "unknown", the conservative
+/// baseline outcome) and their threads finish on their own bounded
+/// query timeouts.
+#[cfg(test)]
+pub(crate) fn unlock_native_set(
+    results: &[streaming::StreamResult],
+    family: Family,
+) -> BTreeSet<String> {
+    let jobs: Vec<(String, &'static str)> = results
+        .iter()
+        .filter(|r| r.status == streaming::Unlock::Unlocked)
+        .filter_map(|r| unlock_domain(&r.name).map(|d| (r.name.clone(), d)))
+        .collect();
+    let mut native = BTreeSet::new();
+    if jobs.is_empty() {
+        return native;
+    }
+    let deadline = std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE;
+    let (tx, rx) = mpsc::channel::<(String, bool)>();
+    for (name, dom) in &jobs {
+        let tx = tx.clone();
+        let name = name.clone();
+        let dom = *dom;
+        std::thread::spawn(move || {
+            let ok = get_unlock_type_deadline(dom, family, deadline) == Some(true);
+            let _ = tx.send((name, ok));
+        });
+    }
+    drop(tx);
+    for _ in 0..jobs.len() {
+        let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(remain) {
+            Ok((name, true)) => {
+                native.insert(name);
+            }
+            Ok((_, false)) => {}
+            Err(_) => break,
+        }
+    }
+    native
+}
+
+/// Baseline get_unlock_type: system NS (first 3 that respond) vs public pair
+/// (1.1.1.1/8.8.8.8, v6 pair when family==6); prefix overlap v4 /24, v6 /64
+/// (v4-mapped unwrapped) => Some(true), else None (never false).
+/// Each query timeout is capped by the time left to `deadline`.
+/// System nameservers ordered same-family first (IPv6 unlock checks
+/// must not spend their 3 tries on IPv4-only resolvers / v4 fallback).
+pub(crate) fn unlock_nameservers(v6: bool) -> Vec<IpAddr> {
+    unlock_ns_order(system_nameservers_for(v6), v6)
+}
+pub(crate) fn unlock_ns_order(mut ns: Vec<IpAddr>, v6: bool) -> Vec<IpAddr> {
+    ns.sort_by_key(|ip| ip.is_ipv6() != v6);
+    ns
+}
+pub(crate) fn get_unlock_type_deadline(
+    domain: &str,
+    family: Family,
+    deadline: std::time::Instant,
+) -> Option<bool> {
+    let v6 = family == Family::V6;
+    let qtype = if v6 { dns::QTYPE_AAAA } else { dns::QTYPE_A };
+    let public: [IpAddr; 2] = if v6 {
+        [
+            "2606:4700:4700::1111".parse().unwrap(),
+            "2001:4860:4860::8888".parse().unwrap(),
+        ]
+    } else {
+        ["1.1.1.1".parse().unwrap(), "8.8.8.8".parse().unwrap()]
+    };
+    let query = |server: IpAddr| -> Option<Vec<String>> {
+        let remain = deadline.checked_duration_since(std::time::Instant::now())?;
+        if remain.is_zero() {
+            return None;
+        }
+        let timeout = Duration::from_millis(2500).min(remain);
+        let r = dns::query_udp(server, domain, qtype, timeout)?;
+        Some(
+            r.answers
+                .iter()
+                .filter(|a| a.qtype == qtype)
+                .filter_map(|a| a.text.clone())
+                .collect(),
+        )
+    };
+    let mut sys_ns = None;
+    let mut sys_ips: Vec<String> = Vec::new();
+    for cand in unlock_nameservers(v6).into_iter().take(3) {
+        if let Some(ips) = query(cand) {
+            sys_ns = Some(cand);
+            sys_ips = ips;
+            break;
+        }
+    }
+    let sys_ns = sys_ns?;
+    if sys_ips.is_empty() {
+        return None;
+    }
+    // Public pair in parallel (baseline OPT-02), skipping the system NS
+    // itself (self-compare guard: only the other public resolver counts).
+    let targets: Vec<IpAddr> = public.into_iter().filter(|p| *p != sys_ns).collect();
+    let mut pub_ips: Vec<String> = Vec::new();
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = targets.iter().map(|p| scope.spawn(|| query(*p))).collect();
+        for h in handles {
+            if let Ok(Some(ips)) = h.join() {
+                pub_ips.extend(ips);
+            }
+        }
+    });
+    if pub_ips.is_empty() {
+        return None;
+    }
+    fn pfx(s: &str) -> String {
+        match s.parse::<IpAddr>() {
+            Ok(IpAddr::V4(a)) => {
+                let o = a.octets();
+                format!("{}.{}.{}.0", o[0], o[1], o[2])
+            }
+            Ok(IpAddr::V6(a)) => {
+                if let Some(v4) = a.to_ipv4_mapped() {
+                    let o = v4.octets();
+                    return format!("{}.{}.{}.0", o[0], o[1], o[2]);
+                }
+                let seg = a.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::", seg[0], seg[1], seg[2], seg[3])
+            }
+            Err(_) => s.to_string(),
+        }
+    }
+    let sys_p: BTreeSet<String> = sys_ips.iter().map(|i| pfx(i)).collect();
+    if pub_ips.iter().any(|i| sys_p.contains(&pfx(i))) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn dns_rows_json(rows: &[dns::DnsTestRow]) -> Value {
+    json!(rows
+        .iter()
+        .map(|r| json!({
+            "name": r.name, "ip": r.endpoint, "proto": r.proto, "ok": r.ok,
+            "rtt_ms": r.rtt_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+        }))
+        .collect::<Vec<_>>())
+}
+pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
+    let timeout = Duration::from_secs(3);
+    if family == 6 {
+        let plain: Vec<_> = dns::DNS_V6
+            .iter()
+            .map(|(n, ip, _)| {
+                let (n, ip) = (n.to_string(), ip.to_string());
+                std::thread::spawn(move || dns::test_plain_one(&n, &ip, timeout))
+            })
+            .collect();
+        let doh: Vec<_> = dns::DNS_DOH6
+            .iter()
+            .map(|(n, ip, host, path)| {
+                let (n, ip, url) = (
+                    format!("{n}-DoH"),
+                    ip.to_string(),
+                    format!("https://{host}{path}"),
+                );
+                let client = app.client.clone();
+                std::thread::spawn(move || {
+                    let mut row = dns::test_doh_one(&client, &n, &url, Family::V6, timeout);
+                    row.endpoint = ip;
+                    row
+                })
+            })
+            .collect();
+        let dot: Vec<_> = dns::DNS_V6
+            .iter()
+            .map(|(n, ip, host)| {
+                let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
+                std::thread::spawn(move || test_dot_one(&n, &host, &ip, timeout))
+            })
+            .collect();
+        let mut plain: Vec<_> = plain.into_iter().filter_map(|h| h.join().ok()).collect();
+        let mut doh: Vec<_> = doh.into_iter().filter_map(|h| h.join().ok()).collect();
+        let mut dot: Vec<_> = dot.into_iter().filter_map(|h| h.join().ok()).collect();
+        dns::sort_rows(&mut plain);
+        dns::sort_rows(&mut doh);
+        dns::sort_rows(&mut dot);
+        return json!({"plain6": dns_rows_json(&plain), "doh6": dns_rows_json(&doh), "dot6": dns_rows_json(&dot)});
+    }
+    // Plain: probe every IP, aggregate one best row per provider (26 rows).
+    let plain_handles: Vec<_> = dns::DNS_PLAIN
+        .iter()
+        .map(|(n, ips)| {
+            let n = n.to_string();
+            let ips: Vec<String> = ips.iter().map(|s| s.to_string()).collect();
+            std::thread::spawn(move || {
+                let rows: Vec<_> = ips
+                    .iter()
+                    .map(|ip| dns::test_plain_one(&n, ip, timeout))
+                    .collect();
+                let best = rows
+                    .iter()
+                    .filter(|r| r.ok)
+                    .min_by(|a, b| {
+                        a.rtt_ms
+                            .unwrap_or(f64::INFINITY)
+                            .partial_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
+                            .unwrap()
+                    })
+                    .cloned();
+                best.unwrap_or_else(|| rows.into_iter().next().unwrap())
+            })
+        })
+        .collect();
+    let doh: Vec<_> = dns::DNS_DOH
+        .iter()
+        .map(|(n, url)| {
+            let (n, url) = (n.to_string(), url.to_string());
+            let client = app.client.clone();
+            std::thread::spawn(move || dns::test_doh_one(&client, &n, &url, Family::V4, timeout))
+        })
+        .collect();
+    let dot: Vec<_> = dns::DNS_DOT
+        .iter()
+        .map(|(n, ip, host)| {
+            let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
+            std::thread::spawn(move || test_dot_one(&n, &host, &ip, timeout))
+        })
+        .collect();
+    let mut plain: Vec<_> = plain_handles
+        .into_iter()
+        .filter_map(|h| h.join().ok())
+        .collect();
+    let mut doh: Vec<_> = doh.into_iter().filter_map(|h| h.join().ok()).collect();
+    let mut dot: Vec<_> = dot.into_iter().filter_map(|h| h.join().ok()).collect();
+    dns::sort_rows(&mut plain);
+    dns::sort_rows(&mut doh);
+    dns::sort_rows(&mut dot);
+    json!({"plain": dns_rows_json(&plain), "doh": dns_rows_json(&doh), "dot": dns_rows_json(&dot)})
+}
+pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) -> dns::DnsTestRow {
+    let t0 = std::time::Instant::now();
+    let ok = (|| -> Option<bool> {
+        let addr: std::net::SocketAddr = format!(
+            "{}:853",
+            if ip.contains(':') {
+                format!("[{ip}]")
+            } else {
+                ip.to_string()
+            }
+        )
+        .parse()
+        .ok()?;
+        let sock = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
+        sock.set_read_timeout(Some(nonzero_timeout(timeout))).ok()?;
+        sock.set_write_timeout(Some(nonzero_timeout(timeout)))
+            .ok()?;
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string()).ok()?;
+        let conn =
+            rustls::ClientConnection::new(transport::shared_client_config(), server_name).ok()?;
+        let mut stream = rustls::StreamOwned::new(conn, sock);
+        let resp = dns::dot_exchange(&mut stream, "google.com", dns::QTYPE_A)?;
+        Some(resp.rcode == 0 && !resp.answers.is_empty())
+    })()
+    .unwrap_or(false);
+    dns::DnsTestRow {
+        name: name.into(),
+        endpoint: ip.into(),
+        proto: "DoT853",
+        ok,
+        rtt_ms: if ok {
+            Some(round1(t0.elapsed().as_secs_f64() * 1000.0))
+        } else {
+            None
+        },
+    }
+}
+
+pub(crate) fn mail_json(app: &App, ip: IpAddr, family: u8) -> Value {
+    let _ = app;
+    let servers = system_nameservers();
+    // DNSBL, port25 and the three MX checks all run concurrently.
+    std::thread::scope(|sc| {
+        let h_bl = sc.spawn(|| {
+            let resolver = dns::UdpResolver {
+                servers: servers.clone(),
+                timeout: Duration::from_millis(2500),
+            };
+            mail::check_dnsbl(&resolver, ip)
+        });
+        let h_p25 = sc.spawn(|| mail::check_mail_port25(family));
+        let mx_handles: Vec<_> = [
+            ("Gmail", "gmail.com"),
+            ("Outlook", "outlook.com"),
+            ("QQ", "qq.com"),
+        ]
+        .into_iter()
+        .map(|(label, domain)| {
+            let servers = servers.clone();
+            sc.spawn(move || {
+                let resolver = dns::UdpResolver {
+                    servers,
+                    timeout: Duration::from_millis(2500),
+                };
+                (
+                    label,
+                    mail::check_mx_port25(&resolver, domain, Duration::from_secs(4), family),
+                )
+            })
+        })
+        .collect();
+        let bl = h_bl.join().unwrap_or(mail::DnsblResult {
+            total: 0,
+            clean: 0,
+            marked: 0,
+            listed: vec![],
+            pbl: vec![],
+        });
+        let p25 = h_p25.join().unwrap_or(false);
+        let mut mx = Map::new();
+        for h in mx_handles {
+            if let Ok((label, v)) = h.join() {
+                mx.insert(label.into(), v.map(|b| json!(b)).unwrap_or(Value::Null));
+            }
+        }
+        json!({"outbound_port25": p25, "mx_port25": Value::Object(mx),
+               "dnsbl": {"valid": bl.total, "clean": bl.clean, "listed": bl.marked,
+                          "hit_lists": bl.listed, "policy_lists": bl.pbl}})
+    })
+}
+pub(crate) fn speed_allowed(app: &App, json_mode: bool) -> bool {
+    // Asked at most once per run (baseline _SPEED_DECISION cache).
+    if let Some(v) = *app.speed_decision.lock().unwrap() {
+        return v;
+    }
+    let v = if app.args.no_speed {
+        false
+    } else if app.args.with_speed {
+        true
+    } else if json_mode || !std::io::stdin().is_terminal() {
+        false
+    } else {
+        print!(
+            "\n  {}",
+            report::speed_ask_text(
+                app.lang,
+                speed::SPEED_REGIONS.len(),
+                speed::SPEED6_ENDPOINTS.len()
+            )
+        );
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        if std::io::stdin().lock().read_line(&mut line).is_err() {
+            false
+        } else {
+            matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+        }
+    };
+    *app.speed_decision.lock().unwrap() = Some(v);
+    v
+}
+
+pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
+    let client = app.client.clone();
+    let fam = if family == 6 {
+        Family::V6
+    } else if family == 4 {
+        Family::V4
+    } else {
+        Family::Any
+    };
+    // Concurrent latency pre-probe of all targets first (baseline),
+    // then sequential downloads in table order.
+    let preprobe: std::collections::HashMap<String, Option<f64>> = {
+        let targets: Vec<(String, String)> = if family == 6 {
+            speed::SPEED6_ENDPOINTS
+                .iter()
+                .map(|(n, h, _)| (n.to_string(), h.to_string()))
+                .collect()
+        } else {
+            speed::SPEED_REGIONS
+                .iter()
+                .map(|(n, h)| (n.to_string(), h.to_string()))
+                .collect()
+        };
+        let handles: Vec<_> = targets
+            .into_iter()
+            .map(|(name, host)| {
+                std::thread::spawn(move || {
+                    let lat =
+                        tcp_ping::tcp_ping_stats(&host, 443, 3, Duration::from_secs(2), family)
+                            .avg_ms;
+                    (name, lat)
+                })
+            })
+            .collect();
+        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+    };
+    let rows = speed::regional_run(family, |name, url, allot| {
+        let latency = preprobe.get(name).copied().flatten();
+        if allot == 0 || latency.is_none() {
+            return (latency, 0, 0.0);
+        }
+        // measure_download_direct: 5s window, 3 streams, loop re-GET,
+        // shared cap=allot; elapsed=min(actual,5).
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let settled = Arc::new(AtomicU64::new(0));
+        let budget = Arc::new(AtomicU64::new(allot));
+        let t0 = std::time::Instant::now();
+        let stop = t0 + Duration::from_secs(5);
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            let client = client.clone();
+            let url = url.to_string();
+            let settled = settled.clone();
+            let budget = budget.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut fails = 0;
+                while std::time::Instant::now() < stop && fails < 3 {
+                    if budget.load(Ordering::Relaxed) == 0 {
+                        break;
+                    }
+                    let mut req = HttpRequest::direct(url.clone(), fam)
+                        .header("User-Agent", &acheck_leg_network::transport::ua_tool());
+                    req.timeout = stop.saturating_duration_since(std::time::Instant::now());
+                    req.cap_bytes = allot as usize;
+                    let (bytes, ok2xx) =
+                        acheck_leg_network::transport::Transport::download_count_shared(
+                            &client.inner,
+                            &req,
+                            &budget,
+                        );
+                    if ok2xx && bytes > 0 {
+                        fails = 0;
+                        settled.fetch_add(bytes, Ordering::Relaxed);
+                    } else {
+                        fails += 1;
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        let bytes = settled.load(Ordering::Relaxed).min(allot);
+        (latency, bytes, t0.elapsed().as_secs_f64().min(5.0))
+    });
+    rows.iter()
+        .map(|r| {
+            json!({
+                "region": r.region, "host": r.host,
+                "latency_ms": r.latency_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+                "down_mbps": r.down_mbps.map(|x| json!(x)).unwrap_or(Value::Null),
+                "dl_bytes": r.bytes,
+            })
+        })
+        .collect()
+}
+
+// ---------- active ----------
+fn asn_of(res: &Value) -> String {
+    res.get("profile")
+        .and_then(|p| p.get("asn"))
+        .map(|v| match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            _ => String::new(),
+        })
+        .unwrap_or_default()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum StackChoice {
+    Auto,
+    V4,
+    V6,
+}
+fn ask_stack(app: &App) -> Option<StackChoice> {
+    // Baseline: auto + text + stdin TTY asks 1/2/3; Enter=auto,
+    // b/0 cancels, invalid re-asks, EOF cancels (never auto).
+    if app.args.json || app.args.ipv4_only || app.args.ipv6_only || !std::io::stdin().is_terminal()
+    {
+        return Some(if app.args.ipv6_only {
+            StackChoice::V6
+        } else if app.args.ipv4_only {
+            StackChoice::V4
+        } else {
+            StackChoice::Auto
+        });
+    }
+    loop {
+        println!("\n  {}", t(app.lang, "stack_title"));
+        println!("  [1] {}", t(app.lang, "stack_auto"));
+        println!("  [2] {}", t(app.lang, "stack_v4"));
+        println!("  [3] {}", t(app.lang, "stack_v6"));
+        let v = read_line_prompt(t(app.lang, "stack_prompt"))?;
+        match v.trim() {
+            "" | "1" => return Some(StackChoice::Auto),
+            "2" => return Some(StackChoice::V4),
+            "3" => return Some(StackChoice::V6),
+            "b" | "B" | "0" => return None,
+            _ => println!("{}", t(app.lang, "invalid_input")),
+        }
+    }
+}
+pub(crate) fn run_active(app: &App) -> Option<Value> {
+    let json_mode = app.args.json;
+    if !json_mode {
+        println!("\n{}", "=".repeat(60));
+        println!(
+            "  {} v{}  {}",
+            t(app.lang, "title"),
+            VERSION,
+            t(app.lang, "active_mode")
+        );
+        println!("{}", "=".repeat(60));
+        println!("  {}", t(app.lang, "detecting_egress"));
+    }
+    let stack = ask_stack(app)?;
+    if stack == StackChoice::V6 {
+        return run_active6(app, None);
+    }
+    let v4_only = stack == StackChoice::V4;
+    let (egress4, egress6) = std::thread::scope(|s| {
+        let h4 = s.spawn(|| egress::get_egress_ip(&app.client, None));
+        let h6 = if v4_only {
+            None
+        } else {
+            Some(s.spawn(|| egress::get_egress_ip6(&app.client, None)))
+        };
+        (
+            h4.join().unwrap_or(None),
+            h6.and_then(|h| h.join().ok()).flatten(),
+        )
+    });
+    let egress_ip = match egress4 {
+        Some(ip) => ip,
+        None => {
+            if let Some(ip6) = egress6 {
+                if !v4_only {
+                    return run_active6(app, Some(ip6));
+                }
+            }
+            if json_mode {
+                println!(
+                    "{}",
+                    py_dumps(&json!({"error": t(app.lang, "egress_fail")}))
+                );
+            } else {
+                eprintln!("{}", t(app.lang, "egress_fail"));
+            }
+            return None;
+        }
+    };
+    if !json_mode {
+        println!("  {}: {}", t(app.lang, "current_egress"), egress_ip);
+        if let Some(ip6) = egress6 {
+            println!("  {}: {}", t(app.lang, "current_egress6"), ip6);
+        }
+        println!("  {}\n", report::dim(t(app.lang, "egress_note")));
+    }
+    let res = run_passive(app, egress_ip, json_mode);
+    let si = system_info(app.lang);
+    let io_res = disk_io_test().unwrap_or(Value::Null);
+    // Progressive text output: passive report prints while streaming/
+    // DNS/mail run concurrently; sections print as they land, speed
+    // is asked after DNS (not after a long silent block).
+    let fetch = wd_fetch(app);
+    if !json_mode {
+        report::sec_begin();
+        report::print_passive_opts(
+            app.lang,
+            &res,
+            false,
+            &report::ReportOpts {
+                include_inference: false,
+                tail_completeness: false,
+                dns_rec: false,
+                sysinfo: Some((&si, &io_res)),
+                fetch: Some(&fetch),
+                ..Default::default()
+            },
+        );
+        report::sec_resume();
+    }
+    let (streaming_j, dns_j, mail_j, speed_j) = std::thread::scope(|s| {
+        let hs = s.spawn(|| streaming_json(app, Family::V4));
+        let hd = s.spawn(|| dns_test_json(app, 4));
+        let hm = s.spawn(|| mail_json(app, egress_ip, 4));
+        if !json_mode {
+            report::section(t(app.lang, "sec_stream"));
+        }
+        let streaming_j = hs.join().unwrap_or_else(|_| json!({}));
+        if !json_mode {
+            report::print_streaming(app.lang, &streaming_j);
+            report::section(t(app.lang, "sec_dns"));
+        }
+        let dns_j = hd.join().unwrap_or_else(|_| json!({}));
+        if !json_mode {
+            report::print_dns(app.lang, &dns_j);
+        }
+        let speed_j: Vec<Value> = if speed_allowed(app, json_mode) {
+            speed_rows(app, 4)
+        } else {
+            Vec::new()
+        };
+        if !json_mode {
+            report::print_speed_family(app.lang, &speed_j, 4);
+        }
+        let mail_j = hm.join().unwrap_or_else(|_| json!({}));
+        if !json_mode {
+            report::section(t(app.lang, "sec_mail"));
+            report::print_mail(app.lang, &mail_j);
+        }
+        (streaming_j, dns_j, mail_j, speed_j)
+    });
+    let mut active = Map::new();
+    active.insert("system".into(), si.clone());
+    active.insert("disk_io".into(), io_res.clone());
+    active.insert("streaming".into(), streaming_j.clone());
+    active.insert("dns".into(), dns_j.clone());
+    active.insert("mail".into(), mail_j.clone());
+    active.insert("speed".into(), json!(speed_j.clone()));
+    let mut v6_parts = None;
+    if let Some(ip6) = egress6 {
+        let res6 = run_passive(app, ip6, json_mode);
+        if !json_mode {
+            report::section(t(app.lang, "sec_ipv6"));
+            let (a4, a6) = (asn_of(&res), asn_of(&res6));
+            if !a4.is_empty() && !a6.is_empty() && a4 != a6 {
+                println!(
+                    "  {}",
+                    report::red(
+                        &t(app.lang, "v6_leak_warn")
+                            .replace("{a4}", &a4)
+                            .replace("{a6}", &a6)
+                    )
+                );
+            } else if !a4.is_empty() && !a6.is_empty() {
+                println!(
+                    "  {}",
+                    report::green(&t(app.lang, "v6_same_exit").replace("{a}", &a4))
+                );
+            }
+            report::print_passive_opts(
+                app.lang,
+                &res6,
+                true,
+                &report::ReportOpts {
+                    include_inference: false,
+                    tail_completeness: false,
+                    dns_rec: false,
+                    embedded: true,
+                    fetch: Some(&fetch),
+                    ..Default::default()
+                },
+            );
+            report::sec_resume();
+        }
+        let (streaming6, dns6, mail6, speed6) = std::thread::scope(|s| {
+            let hs = s.spawn(|| streaming_json(app, Family::V6));
+            let hd = s.spawn(|| dns_test_json(app, 6));
+            let hm = s.spawn(|| mail_json(app, ip6, 6));
+            if !json_mode {
+                report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
+            }
+            let dns6 = hd.join().unwrap_or_else(|_| json!({}));
+            if !json_mode {
+                report::print_dns(app.lang, &dns6);
+                report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
+            }
+            let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
+            if !json_mode {
+                report::print_streaming(app.lang, &streaming6);
+            }
+            let speed6: Vec<Value> = if speed_allowed(app, json_mode) {
+                speed_rows(app, 6)
+            } else {
+                Vec::new()
+            };
+            if !json_mode {
+                report::print_speed_family(app.lang, &speed6, 6);
+            }
+            let mail6 = hm.join().unwrap_or_else(|_| json!({}));
+            if !json_mode {
+                report::section(&format!("{} (IPv6)", t(app.lang, "sec_mail")));
+                report::print_mail_v(app.lang, &mail6, true);
+            }
+            (streaming6, dns6, mail6, speed6)
+        });
+        active.insert("egress_ipv6".into(), json!(ip6.to_string()));
+        active.insert("ipv6_report".into(), res6.clone());
+        active.insert("streaming_ipv6".into(), streaming6.clone());
+        active.insert("speed_ipv6".into(), json!(speed6.clone()));
+        active.insert("dns_ipv6".into(), dns6.clone());
+        active.insert(
+            "dnsbl_ipv6".into(),
+            mail6.get("dnsbl").cloned().unwrap_or(json!({})),
+        );
+        active.insert("mail_ipv6".into(), mail6.clone());
+        v6_parts = Some((res6, streaming6, dns6, mail6, speed6));
+    }
+    let mut res = res;
+    if let Some(o) = res.as_object_mut() {
+        o.insert("active".into(), Value::Object(active));
+    }
+    if json_mode {
+        let out = localize_report_profile(app, &res);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json_safe(&out)).unwrap()
+        );
+    } else {
+        report::print_completeness(app.lang, &res, false);
+        if let Some((res6, ..)) = &v6_parts {
+            report::print_completeness(app.lang, res6, true);
+        }
+        report::sec_end();
+    }
+    Some(res)
+}
+
+pub(crate) fn wd_fetch(app: &App) -> impl Fn(&str) -> Option<String> + Sync + '_ {
+    // baseline http_get(timeout=5, retries=1, use_cache=False), UA_BROWSER
+    move |url: &str| {
+        let mut req = HttpRequest::get(url.to_string());
+        req.timeout = Duration::from_secs(5);
+        req.attempts = 1;
+        req.use_cache = false;
+        match app.client.get(&req) {
+            Ok(r) if r.status == 200 => Some(r.text()),
+            _ => None,
+        }
+    }
+}
+pub(crate) fn localize_report_profile(app: &App, res: &Value) -> Value {
+    let lang = app.lang;
+    let mut out = res.clone();
+    if let Some(o) = out.as_object_mut() {
+        let prof = res.get("profile").cloned().unwrap_or(json!({}));
+        o.insert(
+            "profile".into(),
+            geo_l10n::localize_profile_online(lang, &prof, &wd_fetch(app)),
+        );
+        if let Some(active) = o.get_mut("active").and_then(|v| v.as_object_mut()) {
+            if let Some(rep6) = active.get("ipv6_report").cloned() {
+                let p6 = rep6.get("profile").cloned().unwrap_or(json!({}));
+                let mut rep6 = rep6;
+                if let Some(ro) = rep6.as_object_mut() {
+                    ro.insert(
+                        "profile".into(),
+                        geo_l10n::localize_profile_online(lang, &p6, &wd_fetch(app)),
+                    );
+                }
+                active.insert("ipv6_report".into(), rep6);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
+    let json_mode = app.args.json;
+    let egress6 = match known.or_else(|| egress::get_egress_ip6(&app.client, None)) {
+        Some(ip) => ip,
+        None => {
+            if json_mode {
+                println!(
+                    "{}",
+                    py_dumps(&json!({"error": t(app.lang, "egress6_fail")}))
+                );
+            } else {
+                eprintln!("{}", t(app.lang, "egress6_fail"));
+            }
+            return None;
+        }
+    };
+    if !json_mode {
+        println!("  {}: {}", t(app.lang, "current_egress6"), egress6);
+    }
+    let res = run_passive(app, egress6, json_mode);
+    let si = system_info(app.lang);
+    let io_res = disk_io_test().unwrap_or(Value::Null);
+    let fetch = wd_fetch(app);
+    if !json_mode {
+        report::sec_begin();
+        report::print_passive_opts(
+            app.lang,
+            &res,
+            true,
+            &report::ReportOpts {
+                include_inference: false,
+                tail_completeness: false,
+                dns_rec: false,
+                sysinfo: Some((&si, &io_res)),
+                fetch: Some(&fetch),
+                ..Default::default()
+            },
+        );
+        report::sec_resume();
+    }
+    let (streaming6, dns6, mail6, speed6) = std::thread::scope(|s| {
+        let hs = s.spawn(|| streaming_json(app, Family::V6));
+        let hd = s.spawn(|| dns_test_json(app, 6));
+        let hm = s.spawn(|| mail_json(app, egress6, 6));
+        let dns6 = hd.join().unwrap_or_else(|_| json!({}));
+        if !json_mode {
+            report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
+            report::print_dns(app.lang, &dns6);
+        }
+        let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
+        if !json_mode {
+            report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
+            report::print_streaming(app.lang, &streaming6);
+        }
+        let speed6: Vec<Value> = if speed_allowed(app, json_mode) {
+            speed_rows(app, 6)
+        } else {
+            Vec::new()
+        };
+        if !json_mode {
+            report::print_speed_family(app.lang, &speed6, 6);
+        }
+        let mail6 = hm.join().unwrap_or_else(|_| json!({}));
+        if !json_mode {
+            report::section(t(app.lang, "sec_mail"));
+            report::print_mail_v(app.lang, &mail6, true);
+        }
+        (streaming6, dns6, mail6, speed6)
+    });
+    let mut active = Map::new();
+    active.insert("egress_ipv6".into(), json!(egress6.to_string()));
+    active.insert("ipv6_report".into(), res.clone());
+    active.insert("streaming_ipv6".into(), streaming6.clone());
+    active.insert("speed_ipv6".into(), json!(speed6.clone()));
+    active.insert("dns_ipv6".into(), dns6.clone());
+    active.insert("system".into(), si.clone());
+    active.insert("disk_io".into(), io_res.clone());
+    active.insert("mail".into(), mail6.clone());
+    active.insert(
+        "dnsbl_ipv6".into(),
+        mail6.get("dnsbl").cloned().unwrap_or(json!({})),
+    );
+    let mut res = res;
+    if let Some(o) = res.as_object_mut() {
+        o.insert("active".into(), Value::Object(active));
+    }
+    if json_mode {
+        let out = localize_report_profile(app, &res);
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json_safe(&out)).unwrap()
+        );
+    } else {
+        report::print_completeness(app.lang, &res, true);
+        report::sec_end();
+    }
+    Some(res)
+}
+
+pub(crate) fn run_speed_only(app: &App) {
+    let family = if app.args.ipv4_only {
+        4
+    } else if app.args.ipv6_only {
+        6
+    } else {
+        0
+    };
+    let rows = speed_rows(app, family);
+    if app.args.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json_safe(&json!({"regions": rows}))).unwrap()
+        );
+    } else {
+        report::print_speed(app.lang, &rows);
+    }
+}
+
+// ---------- proxy diag ----------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(name: &str, status: streaming::Unlock) -> streaming::StreamResult {
+        streaming::StreamResult {
+            key: name.to_string(),
+            name: name.to_string(),
+            status,
+            region: String::new(),
+            unlock_type: None,
+        }
+    }
+
+    #[test]
+    fn unlock_native_set_skips_locked_and_domainless() {
+        // No DNS traffic: locked rows and unlocked rows without an
+        // unlock domain (AmazonPV) never spawn a check.
+        let rows = vec![
+            row("Netflix", streaming::Unlock::Blocked),
+            row("AmazonPV", streaming::Unlock::Unlocked),
+        ];
+        let t0 = std::time::Instant::now();
+        assert!(unlock_native_set(&rows, Family::V4).is_empty());
+        assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn unlock_nameservers_same_family_first() {
+        let ns: Vec<IpAddr> = [
+            "1.1.1.1",
+            "2606:4700:4700::1111",
+            "8.8.8.8",
+            "2001:4860:4860::8888",
+        ]
+        .iter()
+        .map(|s| s.parse().unwrap())
+        .collect();
+        let v6 = unlock_ns_order(ns.clone(), true);
+        assert!(v6[..2].iter().all(|ip| ip.is_ipv6()), "{v6:?}");
+        let v4 = unlock_ns_order(ns, false);
+        assert!(v4[..2].iter().all(|ip| ip.is_ipv4()), "{v4:?}");
+    }
+    #[test]
+    fn unlock_check_honours_expired_deadline() {
+        let past = std::time::Instant::now() - Duration::from_secs(1);
+        let t0 = std::time::Instant::now();
+        assert_eq!(
+            get_unlock_type_deadline("www.netflix.com", Family::V4, past),
+            None
+        );
+        assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+}

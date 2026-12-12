@@ -1,0 +1,38 @@
+[package]
+name = "acheck-rs"
+version = "4.15.2"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A-Check v4.15.2 Rust integration binary (Phase2, parallel to Python, not default)"
+
+[[bin]]
+name = "acheck-rs"
+path = "src/main.rs"
+
+[features]
+default = []
+# Offline replay mock transport (ACHECK_REPLAY_FILE). OFF by default;
+# release builds must NOT enable it (verified via strings/behaviour).
+replay = []
+
+[dependencies]
+acheck-i18n = { path = "../leg-i18n" }
+acheck-leg-network = { path = "../leg-network" }
+acheck-leg-scoring = { path = "../leg-scoring" }
+leg-update-pack = { path = "../leg-update-pack" }
+serde_json = { version = "1", features = ["preserve_order"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-manual-roots", "http2", "socks"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+webpki-roots = "1"
+mimalloc = { version = "0.1", default-features = false }
+flate2 = "1"
+getrandom = "0.2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+serde_json = "1"

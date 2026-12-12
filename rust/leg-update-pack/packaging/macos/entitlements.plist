@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hardened-runtime entitlements for notarization. Minimal:
+     - automation.apple-events: wrapper opens Terminal via osascript
+       (baseline .app behavior; NSAppleEventsUsageDescription in Info.plist)
+     - network.client: the tool's probes are outbound only
+     No JIT, no unsigned-executable-memory, no library-validation
+     disable: the universal binary is self-contained (rustls/ring). -->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>

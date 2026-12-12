@@ -1,0 +1,243 @@
+use leg_update_pack::update::*;
+use ring::rand::SystemRandom;
+use ring::signature::{Ed25519KeyPair, KeyPair};
+use std::path::PathBuf;
+
+fn tmpdir(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("legd-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+struct Signer {
+    kp: Ed25519KeyPair,
+    key: TrustedKey,
+}
+fn signer(key_id: &str) -> Signer {
+    let rng = SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let kp = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let mut pubkey = [0u8; 32];
+    pubkey.copy_from_slice(kp.public_key().as_ref());
+    Signer {
+        kp,
+        key: TrustedKey {
+            key_id: key_id.into(),
+            pubkey,
+        },
+    }
+}
+
+fn manifest(seq: u64, version: &str, issued: i64, expires: i64, key_id: &str) -> Vec<u8> {
+    serde_json::json!({
+        "format_version": 1, "seq": seq, "version": version,
+        "issued_at": issued, "expires_at": expires, "key_id": key_id,
+        "assets": [{"name": "acheck-macos-universal.zip",
+                    "sha256": sha256_hex(b"asset-bytes"), "size": 11,
+                    "url": "https://example.invalid/a.zip"}]
+    })
+    .to_string()
+    .into_bytes()
+}
+
+#[test]
+fn version_parse_baseline_edges() {
+    assert_eq!(parse_version("4.15.2"), Some(vec![4, 15, 2]));
+    assert_eq!(parse_version(" 4.15 "), Some(vec![4, 15]));
+    assert_eq!(parse_version("vv4.15.2"), None);
+    assert_eq!(parse_version("1.2.3.4.5"), None);
+    assert_eq!(parse_version("1..2"), None);
+    assert_eq!(parse_version("12345678901"), None); // >10 chars
+    assert_eq!(parse_version(""), None);
+    assert_eq!(parse_version("4.15.2-rc1"), None);
+}
+
+#[test]
+fn github_classify_baseline() {
+    let cur = "4.15.2";
+    assert_eq!(
+        classify_github_latest(br#"{"tag_name":"v4.16.0"}"#, cur),
+        UpdateStatus::Available {
+            latest: "4.16.0".into()
+        }
+    );
+    assert_eq!(
+        classify_github_latest(br#"{"tag_name":"v4.15.2"}"#, cur),
+        UpdateStatus::Latest
+    );
+    assert_eq!(
+        classify_github_latest(br#"{"tag_name":"4.15.1"}"#, cur),
+        UpdateStatus::Ahead {
+            latest: "4.15.1".into()
+        }
+    );
+    // vv stripped once -> invalid -> response
+    assert_eq!(
+        classify_github_latest(br#"{"tag_name":"vv4.16.0"}"#, cur),
+        UpdateStatus::Failed {
+            cause: Cause::Response
+        }
+    );
+    assert_eq!(
+        classify_github_latest(b"[]", cur),
+        UpdateStatus::Failed {
+            cause: Cause::Response
+        }
+    );
+    assert_eq!(
+        classify_github_latest(br#"{"tag_name":123}"#, cur),
+        UpdateStatus::Failed {
+            cause: Cause::Response
+        }
+    );
+    assert_eq!(Cause::Http(403).as_str(), "http_403");
+}
+
+#[test]
+fn signed_manifest_accept_then_rollback_rejected() {
+    let dir = tmpdir("rollback");
+    let state = dir.join("update-state.json");
+    let s = signer("release-2026");
+    let ring = vec![s.key.clone()];
+    let now = 1_800_000_000;
+
+    let m2 = manifest(2, "4.16.0", now - 60, now + 86400, "release-2026");
+    let sig2 = b64_encode(s.kp.sign(&m2).as_ref());
+    let accepted = accept_and_persist(&m2, &sig2, &ring, &[], now, "4.15.2", &state).unwrap();
+    assert_eq!(accepted.seq, 2);
+    assert!(verify_asset(&accepted.assets[0], b"asset-bytes"));
+    assert!(!verify_asset(&accepted.assets[0], b"asset-bytex"));
+    assert!(!verify_asset(&accepted.assets[0], b"short"));
+
+    // Older seq, valid signature, newer-looking version: rollback.
+    let m1 = manifest(1, "9.9.9", now - 60, now + 86400, "release-2026");
+    let sig1 = b64_encode(s.kp.sign(&m1).as_ref());
+    assert_eq!(
+        accept_and_persist(&m1, &sig1, &ring, &[], now, "4.15.2", &state),
+        Err(Reject::Rollback {
+            offered: 1,
+            accepted: 2
+        })
+    );
+    // Same seq, different bytes: seq reuse.
+    let m2b = manifest(2, "4.16.1", now - 60, now + 86400, "release-2026");
+    let sig2b = b64_encode(s.kp.sign(&m2b).as_ref());
+    assert_eq!(
+        accept_and_persist(&m2b, &sig2b, &ring, &[], now, "4.15.2", &state),
+        Err(Reject::SeqReuse { seq: 2 })
+    );
+    // Same seq, identical bytes: idempotent, but version not newer than
+    // an already-updated client.
+    assert_eq!(
+        accept_and_persist(&m2, &sig2, &ring, &[], now, "4.16.0", &state),
+        Err(Reject::NotNewer {
+            offered: "4.16.0".into()
+        })
+    );
+    // Newer seq advances.
+    let m3 = manifest(3, "4.17.0", now - 60, now + 86400, "release-2026");
+    let sig3 = b64_encode(s.kp.sign(&m3).as_ref());
+    assert!(accept_and_persist(&m3, &sig3, &ring, &[], now, "4.16.0", &state).is_ok());
+    assert_eq!(load_seq_state(&state).unwrap().unwrap().accepted_seq, 3);
+}
+
+#[test]
+fn expiry_future_revoked_unknown_badsig() {
+    let s = signer("k1");
+    let ring = vec![s.key.clone()];
+    let now = 1_800_000_000;
+    let sign = |m: &[u8]| b64_encode(s.kp.sign(m).as_ref());
+
+    let expired = manifest(5, "4.16.0", now - 90000, now - 1, "k1");
+    assert_eq!(
+        verify_manifest_signature(&expired, &sign(&expired), &ring, &[], now),
+        Err(Reject::Expired)
+    );
+    let future = manifest(5, "4.16.0", now + 3600, now + 90000, "k1");
+    assert_eq!(
+        verify_manifest_signature(&future, &sign(&future), &ring, &[], now),
+        Err(Reject::IssuedInFuture)
+    );
+    let ok = manifest(5, "4.16.0", now - 60, now + 86400, "k1");
+    let revoked = vec![pubkey_fingerprint(&s.key.pubkey)];
+    assert_eq!(
+        verify_manifest_signature(&ok, &sign(&ok), &ring, &revoked, now),
+        Err(Reject::RevokedKey)
+    );
+    let unknown = manifest(5, "4.16.0", now - 60, now + 86400, "other");
+    assert_eq!(
+        verify_manifest_signature(&unknown, &sign(&unknown), &ring, &[], now),
+        Err(Reject::UnknownKey)
+    );
+    // Tampered bytes after signing.
+    let tampered = String::from_utf8(ok.clone())
+        .unwrap()
+        .replace("4.16.0", "4.16.9")
+        .into_bytes();
+    assert_eq!(
+        verify_manifest_signature(&tampered, &sign(&ok), &ring, &[], now),
+        Err(Reject::BadSignature)
+    );
+    assert_eq!(
+        verify_manifest_signature(&ok, "not-base64!!", &ring, &[], now),
+        Err(Reject::BadSignature)
+    );
+    // http asset URL refused at parse time.
+    let http = String::from_utf8(ok.clone())
+        .unwrap()
+        .replace("https://", "http://");
+    assert!(matches!(
+        verify_manifest_signature(http.as_bytes(), &sign(http.as_bytes()), &ring, &[], now),
+        Err(Reject::BadField("assets[].url"))
+    ));
+}
+
+#[test]
+fn corrupt_seq_state_fail_closed() {
+    let dir = tmpdir("corrupt");
+    let state = dir.join("update-state.json");
+    std::fs::write(&state, b"{not json").unwrap();
+    assert_eq!(load_seq_state(&state), Err(Reject::StateCorrupt));
+    let s = signer("k1");
+    let now = 1_800_000_000;
+    let m = manifest(1, "4.16.0", now - 60, now + 86400, "k1");
+    let sig = b64_encode(s.kp.sign(&m).as_ref());
+    assert_eq!(
+        accept_and_persist(&m, &sig, &[s.key], &[], now, "4.15.2", &state),
+        Err(Reject::StateCorrupt)
+    );
+}
+
+#[test]
+fn b64_roundtrip() {
+    for data in [&b""[..], b"a", b"ab", b"abc", &[0xffu8; 64][..]] {
+        if data.is_empty() {
+            continue;
+        }
+        assert_eq!(b64_decode(&b64_encode(data)).unwrap(), data);
+    }
+    assert_eq!(b64_decode("===="), None);
+    assert_eq!(b64_decode("abc"), None);
+}
+
+#[test]
+fn neon3b_save_seq_state_no_unix_only_paths() {
+    // Windows has no /dev/urandom or /dev/null: save path must use a
+    // cross-platform RNG and must not placeholder-open a unix device.
+    for f in ["src/update.rs", "src/shortcut.rs"] {
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(f))
+            .unwrap();
+        assert!(!src.contains("/dev/urandom"), "{f} uses /dev/urandom");
+        assert!(!src.contains("/dev/null"), "{f} uses /dev/null");
+    }
+    let dir = tmpdir("seqwin");
+    let path = dir.join("state.json");
+    let st = SeqState {
+        accepted_seq: 7,
+        manifest_sha256_hex: "a".repeat(64),
+    };
+    save_seq_state(&path, &st).unwrap();
+    assert_eq!(load_seq_state(&path).unwrap(), Some(st));
+    let _ = std::fs::remove_dir_all(&dir);
+}

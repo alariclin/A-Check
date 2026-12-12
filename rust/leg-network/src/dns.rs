@@ -1,0 +1,725 @@
+//! DNS wire codec + plain UDP / DoH / DoT test tables and probes.
+//! Tables verbatim from baseline: plain 26 providers/50 IPs, DoH v4 15,
+//! DoT v4 12, v6 resolvers 13 (UDP+DoT), DoH v6 7. Query name google.com,
+//! A record, RD set — same as baseline _bq().
+use crate::transport::nonzero_timeout;
+use crate::transport::{Family, HttpClient, HttpRequest, Transport};
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
+use std::time::{Duration, Instant};
+
+/// Bounded getaddrinfo: worker thread + channel, fail-closed on timeout.
+/// The abandoned worker is bounded by the OS resolver; callers pass only
+/// their remaining deadline so a hung lookup cannot extend the operation.
+pub fn resolve_timed(host: &str, port: u16, timeout: Duration) -> Result<Vec<SocketAddr>, String> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    if timeout.is_zero() {
+        return Err("dns resolution timed out".into());
+    }
+    let host = host.to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|it| it.collect::<Vec<_>>())
+            .map_err(|e| e.to_string());
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(timeout)
+        .map_err(|_| "dns resolution timed out".to_string())?
+}
+
+pub const DNS_PLAIN: &[(&str, &[&str])] = &[
+    ("Cloudflare", &["1.1.1.1", "1.0.0.1"]),
+    ("Google", &["8.8.8.8", "8.8.4.4"]),
+    ("Quad9", &["9.9.9.9", "149.112.112.112"]),
+    ("OpenDNS", &["208.67.222.222", "208.67.220.220"]),
+    ("AliDNS", &["223.5.5.5", "223.6.6.6"]),
+    ("DNSPod", &["119.29.29.29", "182.254.116.116"]),
+    ("114DNS", &["114.114.114.114", "114.114.115.115"]),
+    ("Baidu", &["180.76.76.76"]),
+    ("Yandex", &["77.88.8.8", "77.88.8.1"]),
+    ("AdGuard", &["94.140.14.14", "94.140.15.15"]),
+    ("Comodo", &["8.26.56.26", "8.20.247.20"]),
+    ("Level3", &["4.2.2.1", "4.2.2.2"]),
+    ("Verisign", &["64.6.64.6", "64.6.65.6"]),
+    ("Shecan", &["178.22.122.100", "185.51.200.2"]),
+    ("CleanBrowsing", &["185.228.168.9", "185.228.169.9"]),
+    ("CZ.NIC", &["185.43.135.1", "217.31.204.1"]),
+    ("DNS.SB", &["185.222.222.222", "45.11.45.11"]),
+    ("Hurricane", &["74.82.42.42"]),
+    ("HiNet", &["168.95.1.1", "168.95.192.1"]),
+    ("SafeDNS", &["195.46.39.39", "195.46.39.40"]),
+    ("Cloudflare Sec", &["1.1.1.2", "1.0.0.2"]),
+    ("Cloudflare Fam", &["1.1.1.3", "1.0.0.3"]),
+    ("Quad9 ECS", &["9.9.9.11", "149.112.112.11"]),
+    ("NextDNS", &["45.90.28.0", "45.90.30.0"]),
+    ("ControlD", &["76.76.2.0", "76.76.10.0"]),
+    ("Mullvad", &["194.242.2.2", "194.242.2.3"]),
+];
+pub const DNS_DOH: &[(&str, &str)] = &[
+    ("Cloudflare-DoH", "https://cloudflare-dns.com/dns-query"),
+    ("Cloudflare-DoH-IP", "https://1.1.1.1/dns-query"),
+    ("Google-DoH", "https://dns.google/dns-query"),
+    ("AliDNS-DoH", "https://dns.alidns.com/dns-query"),
+    ("DNSPod-DoH", "https://doh.pub/dns-query"),
+    ("AdGuard-DoH", "https://dns.adguard-dns.com/dns-query"),
+    ("Wikimedia-DoH", "https://wikimedia-dns.org/dns-query"),
+    ("ControlD-DoH", "https://freedns.controld.com/p0"),
+    (
+        "CleanBrowsing-DoH",
+        "https://doh.cleanbrowsing.org/doh/family-filter/",
+    ),
+    ("LibreDNS-DoH", "https://doh.libredns.gr/dns-query"),
+    ("OpenDNS-DoH", "https://doh.opendns.com/dns-query"),
+    ("DNS.SB-DoH", "https://doh.dns.sb/dns-query"),
+    ("NextDNS-DoH", "https://dns.nextdns.io/dns-query"),
+    (
+        "Cloudflare Sec-DoH",
+        "https://security.cloudflare-dns.com/dns-query",
+    ),
+    (
+        "Cloudflare Fam-DoH",
+        "https://family.cloudflare-dns.com/dns-query",
+    ),
+];
+pub const DNS_DOT: &[(&str, &str, &str)] = &[
+    ("Cloudflare-DoT", "1.1.1.1", "cloudflare-dns.com"),
+    ("Google-DoT", "8.8.8.8", "dns.google"),
+    ("Quad9-DoT", "9.9.9.9", "dns.quad9.net"),
+    ("AliDNS-DoT", "223.5.5.5", "dns.alidns.com"),
+    ("AdGuard-DoT", "94.140.14.14", "dns.adguard-dns.com"),
+    ("Mullvad-DoT", "194.242.2.2", "dns.mullvad.net"),
+    ("NextDNS-DoT", "45.90.28.0", "dns.nextdns.io"),
+    ("Quad9 ECS-DoT", "9.9.9.11", "dns11.quad9.net"),
+    (
+        "Cloudflare Sec-DoT",
+        "1.1.1.2",
+        "security.cloudflare-dns.com",
+    ),
+    ("Cloudflare Fam-DoT", "1.1.1.3", "family.cloudflare-dns.com"),
+    (
+        "CleanBrowsing-DoT",
+        "185.228.168.9",
+        "doh.cleanbrowsing.org",
+    ),
+    ("CZ.NIC-DoT", "185.43.135.1", "odvr.nic.cz"),
+];
+pub const DNS_V6: &[(&str, &str, &str)] = &[
+    ("Cloudflare", "2606:4700:4700::1111", "cloudflare-dns.com"),
+    ("Google", "2001:4860:4860::8888", "dns.google"),
+    ("Quad9", "2620:fe::fe", "dns.quad9.net"),
+    ("AdGuard", "2a10:50c0::ad1:ff", "dns.adguard-dns.com"),
+    ("OpenDNS", "2620:0:ccc::2", "dns.opendns.com"),
+    ("AliDNS", "2400:3200::1", "dns.alidns.com"),
+    ("DNSPod", "2402:4e00::", "dot.pub"),
+    ("Mullvad", "2a07:e340::2", "dns.mullvad.net"),
+    ("NextDNS", "2a07:a8c1::", "dns.nextdns.io"),
+    ("CZ.NIC", "2001:148f:ffff::1", "odvr.nic.cz"),
+    ("ControlD", "2606:1a40::22", "dns.controld.com"),
+    ("DNS.SB", "2a09::", "doh.dns.sb"),
+    ("Quad9 ECS", "2620:fe::11", "dns11.quad9.net"),
+];
+pub const DNS_DOH6: &[(&str, &str, &str, &str)] = &[
+    (
+        "Cloudflare",
+        "2606:4700:4700::1111",
+        "cloudflare-dns.com",
+        "/dns-query",
+    ),
+    ("Google", "2001:4860:4860::8888", "dns.google", "/dns-query"),
+    (
+        "AdGuard",
+        "2a10:50c0::ad1:ff",
+        "dns.adguard-dns.com",
+        "/dns-query",
+    ),
+    ("NextDNS", "2a07:a8c1::", "dns.nextdns.io", "/dns-query"),
+    ("ControlD", "2606:1a40::22", "freedns.controld.com", "/p0"),
+    ("DNS.SB", "2a09::", "doh.dns.sb", "/dns-query"),
+    ("OpenDNS", "2620:0:ccc::2", "doh.opendns.com", "/dns-query"),
+];
+
+/// IDNA (punycode) encode a domain: non-ASCII labels become xn--…
+/// (baseline domain.encode("idna")); ASCII labels pass through.
+pub fn idna_encode(domain: &str) -> Result<String, String> {
+    let trailing = domain.ends_with('.');
+    let d = domain.trim_end_matches('.');
+    if d.is_empty() {
+        return Err("empty domain".into());
+    }
+    let mut out_labels = Vec::new();
+    for label in d.split(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}']) {
+        if label.is_empty() {
+            return Err("empty DNS label".into());
+        }
+        if label.is_ascii() {
+            if label.len() > 63 {
+                return Err("DNS label too long".into());
+            }
+            out_labels.push(label.to_string());
+        } else {
+            // Each codepoint emits >=1 punycode char, so >59 chars
+            // cannot fit a 63-byte label; reject before the encoder
+            // (also bounds its arithmetic).
+            if label.chars().count() > 59 {
+                return Err("DNS label too long".into());
+            }
+            let enc = format!(
+                "xn--{}",
+                punycode_encode(&label.to_lowercase()).ok_or("punycode overflow")?
+            );
+            if enc.len() > 63 {
+                return Err("DNS label too long".into());
+            }
+            out_labels.push(enc);
+        }
+    }
+    let mut out = out_labels.join(".");
+    if trailing {
+        out.push('.');
+    }
+    if out.len() > 253 {
+        return Err("DNS name too long".into());
+    }
+    Ok(out)
+}
+fn punycode_encode(input: &str) -> Option<String> {
+    // RFC 3492 punycode, base36 digits a-z0-9.
+    let chars: Vec<char> = input.chars().collect();
+    let mut out: String = chars.iter().filter(|c| c.is_ascii()).collect();
+    let basic = out.len();
+    if basic > 0 {
+        out.push('-');
+    }
+    let (mut n, mut delta, mut bias) = (128u32, 0u32, 72u32);
+    let mut handled = basic;
+    let adapt = |mut d: u32, numpoints: u32, first: bool| -> u32 {
+        d = if first { d / 700 } else { d / 2 };
+        d += d / numpoints;
+        let mut k = 0;
+        while d > 455 {
+            d /= 35;
+            k += 36;
+        }
+        k + (36 * d) / (d + 38)
+    };
+    let digit = |d: u32| -> char {
+        if d < 26 {
+            (b'a' + d as u8) as char
+        } else {
+            (b'0' + (d - 26) as u8) as char
+        }
+    };
+    while handled < chars.len() {
+        let m = chars
+            .iter()
+            .map(|c| *c as u32)
+            .filter(|c| *c >= n)
+            .min()
+            .unwrap();
+        delta = delta.checked_add((m - n).checked_mul(handled as u32 + 1)?)?;
+        n = m;
+        for c in &chars {
+            let cp = *c as u32;
+            if cp < n {
+                delta = delta.checked_add(1)?;
+            }
+            if cp == n {
+                let mut q = delta;
+                let mut k = 36u32;
+                loop {
+                    let t = if k <= bias {
+                        1
+                    } else if k >= bias + 26 {
+                        26
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    out.push(digit(t + (q - t) % (36 - t)));
+                    q = (q - t) / (36 - t);
+                    k += 36;
+                }
+                out.push(digit(q));
+                bias = adapt(delta, handled as u32 + 1, handled == basic);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n = n.checked_add(1)?;
+        if out.len() > 63 {
+            return None;
+        }
+    }
+    Some(out)
+}
+pub fn encode_name(domain: &str) -> Result<Vec<u8>, String> {
+    let d = domain.trim_end_matches('.');
+    if d.is_empty() {
+        return Ok(vec![0]);
+    }
+    let encoded = idna_encode(d)?;
+    let mut out = Vec::new();
+    for label in encoded.split('.') {
+        if label.is_empty() || label.len() > 63 {
+            return Err(format!("invalid DNS label: {label}"));
+        }
+        out.push(label.len() as u8);
+        out.extend_from_slice(label.as_bytes());
+    }
+    out.push(0);
+    if out.len() > 255 {
+        return Err("DNS name too long".into());
+    }
+    Ok(out)
+}
+pub fn decode_name(pkt: &[u8], mut off: usize) -> Option<(String, usize)> {
+    let mut labels: Vec<String> = Vec::new();
+    let mut jumped = false;
+    let mut next = 0usize;
+    let mut hops = 0usize;
+    let mut total_len = 1usize; // root terminator
+    let mut visited: Vec<usize> = Vec::new();
+    loop {
+        if off >= pkt.len() || visited.contains(&off) {
+            return None;
+        }
+        visited.push(off);
+        let len = *pkt.get(off)? as usize;
+        if len == 0 {
+            if !jumped {
+                next = off + 1;
+            }
+            break;
+        }
+        if len & 0xC0 == 0xC0 {
+            let ptr = ((len & 0x3F) << 8) | *pkt.get(off + 1)? as usize;
+            if ptr >= pkt.len() {
+                return None;
+            }
+            if !jumped {
+                next = off + 2;
+            }
+            jumped = true;
+            off = ptr;
+            hops += 1;
+            if hops > 16 {
+                return None;
+            }
+            continue;
+        }
+        if len & 0xC0 != 0 || len > 63 {
+            return None;
+        }
+        let start = off + 1;
+        let end = start.checked_add(len)?;
+        let raw = pkt.get(start..end)?;
+        // DNS labels in answers we surface must be printable ASCII-ish;
+        // reject NUL/control bytes rather than lossy-decoding bombs.
+        if raw.iter().any(|b| *b < 0x21 || *b == 0x7f) {
+            return None;
+        }
+        total_len = total_len.checked_add(len + 1)?;
+        if total_len > 255 || labels.len() >= 127 {
+            return None;
+        }
+        labels.push(String::from_utf8_lossy(raw).into_owned());
+        off = end;
+    }
+    Some((labels.join("."), next))
+}
+pub const QTYPE_CNAME: u16 = 5;
+pub const QTYPE_A: u16 = 1;
+pub const QTYPE_PTR: u16 = 12;
+pub const QTYPE_MX: u16 = 15;
+pub const QTYPE_AAAA: u16 = 28;
+pub fn build_query(id: u16, domain: &str, qtype: u16) -> Result<Vec<u8>, String> {
+    let mut pkt = Vec::new();
+    pkt.extend_from_slice(&id.to_be_bytes());
+    pkt.extend_from_slice(&0x0100u16.to_be_bytes()); // RD
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&[0; 6]);
+    pkt.extend_from_slice(&encode_name(domain)?);
+    pkt.extend_from_slice(&qtype.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    Ok(pkt)
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct DnsAnswer {
+    pub name: String,
+    pub qtype: u16,
+    pub ttl: u32,
+    pub data: Vec<u8>,
+    pub text: Option<String>,
+}
+#[derive(Clone, Debug)]
+pub struct DnsResponse {
+    pub id: u16,
+    pub rcode: u16,
+    pub truncated: bool,
+    pub answers: Vec<DnsAnswer>,
+}
+pub fn parse_response(pkt: &[u8]) -> Option<DnsResponse> {
+    if pkt.len() < 12 {
+        return None;
+    }
+    let u16at = |i: usize| u16::from_be_bytes([pkt[i], pkt[i + 1]]);
+    let flags = u16at(2);
+    if flags & 0x8000 == 0 {
+        return None;
+    } // QR must be set
+    let (qd, an) = (u16at(4) as usize, u16at(6) as usize);
+    if qd > 16 || an > 256 {
+        return None;
+    }
+    let mut off = 12;
+    for _ in 0..qd {
+        let (_, n) = decode_name(pkt, off)?;
+        off = n + 4;
+        if off > pkt.len() {
+            return None;
+        }
+    }
+    let mut answers = Vec::new();
+    for _ in 0..an {
+        let (name, n) = decode_name(pkt, off)?;
+        off = n;
+        if off + 10 > pkt.len() {
+            return None;
+        }
+        let qtype = u16at(off);
+        let ttl = u32::from_be_bytes([pkt[off + 4], pkt[off + 5], pkt[off + 6], pkt[off + 7]]);
+        let rdlen = u16at(off + 8) as usize;
+        off += 10;
+        let data = pkt.get(off..off + rdlen)?.to_vec();
+        let text = match qtype {
+            QTYPE_A if rdlen == 4 => {
+                Some(IpAddr::from([data[0], data[1], data[2], data[3]]).to_string())
+            }
+            QTYPE_AAAA if rdlen == 16 => {
+                let mut b = [0u8; 16];
+                b.copy_from_slice(&data);
+                Some(IpAddr::from(b).to_string())
+            }
+            QTYPE_PTR | QTYPE_CNAME => decode_name(pkt, off).map(|(s, _)| s),
+            QTYPE_MX if rdlen > 2 => decode_name(pkt, off + 2).map(|(s, _)| {
+                // Null MX root target decodes as "." (RFC 7505),
+                // not the empty string.
+                if s.is_empty() {
+                    ".".to_string()
+                } else {
+                    s
+                }
+            }),
+            _ => None,
+        };
+        answers.push(DnsAnswer {
+            name,
+            qtype,
+            ttl,
+            data,
+            text,
+        });
+        off += rdlen;
+    }
+    Some(DnsResponse {
+        id: u16at(0),
+        rcode: flags & 0xF,
+        truncated: flags & 0x0200 != 0,
+        answers,
+    })
+}
+/// Baseline _dns_test_ok core: id/QR/opcode/rcode/question match, not truncated,
+/// at least one answer.
+pub fn dns_test_ok(resp: &[u8], tid: u16, query: &[u8]) -> bool {
+    match validate_response(resp, tid, query) {
+        Some(r) => r.rcode == 0 && !r.answers.is_empty(),
+        None => false,
+    }
+}
+/// Cryptographically random transaction ID in 1..=65534 (baseline
+/// secrets.randbelow(65534)+1). Fail-closed: no weak fallback.
+fn rand_id() -> Option<u16> {
+    let mut b = [0u8; 2];
+    getrandom::getrandom(&mut b).ok()?;
+    Some((u16::from_be_bytes(b) % 65534) + 1)
+}
+
+/// Response must echo the question (name case-insensitive, qtype, qclass),
+/// carry QR=1, opcode=0, TC=0 and the query ID. Rcode/answers are the
+/// caller's call (NXDOMAIN is a valid answer for Resolver).
+pub fn validate_response(resp: &[u8], tid: u16, query: &[u8]) -> Option<DnsResponse> {
+    if resp.len() < 12 || query.len() < 12 {
+        return None;
+    }
+    let flags = u16::from_be_bytes([resp[2], resp[3]]);
+    if flags & 0x8000 == 0 || flags & 0x0200 != 0 || (flags >> 11) & 0xF != 0 {
+        return None;
+    }
+    // qdcount must be exactly 1 (baseline): 0 or >1 means the
+    // question echo below would parse answers as questions.
+    if u16::from_be_bytes([resp[4], resp[5]]) != 1 {
+        return None;
+    }
+    let r = parse_response(resp)?;
+    if r.id != tid || r.truncated {
+        return None;
+    }
+    let (qn, qn_end) = decode_name(query, 12)?;
+    let (rn, rn_end) = decode_name(resp, 12)?;
+    if !qn.eq_ignore_ascii_case(&rn) {
+        return None;
+    }
+    // qtype+qclass echo
+    if query.get(qn_end..qn_end + 4)? != resp.get(rn_end..rn_end + 4)? {
+        return None;
+    }
+    Some(r)
+}
+/// Plain UDP query to a literal-IP server (no local DNS for the server itself).
+pub fn query_udp(
+    server: IpAddr,
+    domain: &str,
+    qtype: u16,
+    timeout: Duration,
+) -> Option<DnsResponse> {
+    let id = rand_id()?;
+    let pkt = build_query(id, domain, qtype).ok()?;
+    let bind: &str = if server.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = UdpSocket::bind(bind).ok()?;
+    sock.set_read_timeout(Some(nonzero_timeout(timeout))).ok()?;
+    sock.connect((server, 53)).ok()?;
+    sock.send(&pkt).ok()?;
+    let deadline = Instant::now() + timeout;
+    let mut buf = [0u8; 4096];
+    loop {
+        let (n, _) = sock.recv_from(&mut buf).ok()?;
+        if let Some(r) = validate_response(&buf[..n], id, &pkt) {
+            return Some(r);
+        }
+        if Instant::now() >= deadline {
+            return None;
+        }
+    }
+}
+/// Resolver abstraction so PTR/DNSBL/MX are mockable offline.
+pub trait Resolver: Send + Sync {
+    /// None = query failed/unknown; Some(vec![]) = NXDOMAIN/no records.
+    fn query(&self, domain: &str, qtype: u16) -> Option<Vec<String>>;
+}
+pub struct UdpResolver {
+    pub servers: Vec<IpAddr>,
+    pub timeout: Duration,
+}
+impl Resolver for UdpResolver {
+    fn query(&self, domain: &str, qtype: u16) -> Option<Vec<String>> {
+        let mut current = domain.trim_end_matches('.').to_string();
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..=8 {
+            if seen.iter().any(|x| x.eq_ignore_ascii_case(&current)) {
+                return None;
+            }
+            seen.push(current.clone());
+            let mut got: Option<DnsResponse> = None;
+            for s in &self.servers {
+                if let Some(r) = query_udp(*s, &current, qtype, self.timeout) {
+                    if r.rcode == 3 {
+                        return Some(vec![]);
+                    }
+                    if r.rcode != 0 {
+                        continue;
+                    }
+                    got = Some(r);
+                    break;
+                }
+            }
+            let r = got?;
+            let direct: Vec<String> = r
+                .answers
+                .iter()
+                .filter(|a| a.qtype == qtype)
+                .filter_map(|a| a.text.clone())
+                .collect();
+            if !direct.is_empty() || qtype == QTYPE_CNAME {
+                return Some(direct);
+            }
+            // CNAME chase: a CNAME-only answer is not an empty result.
+            match r
+                .answers
+                .iter()
+                .find(|a| a.qtype == QTYPE_CNAME)
+                .and_then(|a| a.text.clone())
+            {
+                Some(target) if !target.trim_end_matches('.').is_empty() => {
+                    current = target.trim_end_matches('.').to_string();
+                }
+                _ => return Some(vec![]),
+            }
+        }
+        None
+    }
+}
+pub fn reverse_name(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            format!("{}.{}.{}.{}.in-addr.arpa", o[3], o[2], o[1], o[0])
+        }
+        IpAddr::V6(a) => {
+            let hex: String = a.octets().iter().map(|b| format!("{b:02x}")).collect();
+            let rev: Vec<String> = hex.chars().rev().map(|c| c.to_string()).collect();
+            format!("{}.ip6.arpa", rev.join("."))
+        }
+    }
+}
+/// PTR + FCrDNS: PTR lookup, then forward A/AAAA must contain the IP.
+pub fn ptr_check<R: Resolver>(resolver: &R, ip: IpAddr) -> serde_json::Value {
+    use serde_json::json;
+    match resolver.query(&reverse_name(ip), QTYPE_PTR) {
+        None => json!({"ok":false,"err":"PTR query failed"}),
+        Some(names) if names.is_empty() => json!({"ok":true,"ptr":null,"fcrdns":false}),
+        Some(names) => {
+            let qtype = if ip.is_ipv6() { QTYPE_AAAA } else { QTYPE_A };
+            let mut any_failed = false;
+            let mut first_host: Option<String> = None;
+            for name in &names {
+                let host = name.trim_end_matches('.');
+                if host.is_empty() {
+                    any_failed = true;
+                    continue;
+                }
+                if first_host.is_none() {
+                    first_host = Some(host.to_string());
+                }
+                match resolver.query(host, qtype) {
+                    // Hit returns immediately: a later PTR's forward
+                    // failure must not veto a confirmed FCrDNS match.
+                    Some(fwd) if fwd.iter().any(|s| s.parse::<IpAddr>().ok() == Some(ip)) => {
+                        return json!({"ok":true,"ptr":host,"fcrdns":true});
+                    }
+                    Some(_) => {}
+                    None => any_failed = true,
+                }
+            }
+            if any_failed {
+                return json!({"ok":false,"err":"FCrDNS forward query failed"});
+            }
+            json!({"ok":true,"ptr":first_host,"fcrdns":false})
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct DnsTestRow {
+    pub name: String,
+    pub endpoint: String,
+    pub proto: &'static str,
+    pub ok: bool,
+    pub rtt_ms: Option<f64>,
+}
+fn row(name: &str, ep: &str, proto: &'static str, ok: bool, t0: Instant) -> DnsTestRow {
+    DnsTestRow {
+        name: name.into(),
+        endpoint: ep.into(),
+        proto,
+        ok,
+        rtt_ms: if ok {
+            Some(((t0.elapsed().as_secs_f64() * 1000.0) * 10.0).round() / 10.0)
+        } else {
+            None
+        },
+    }
+}
+pub fn test_plain_one(name: &str, ip: &str, timeout: Duration) -> DnsTestRow {
+    let t0 = Instant::now();
+    let ok = ip
+        .parse::<IpAddr>()
+        .ok()
+        .and_then(|srv| query_udp(srv, "google.com", QTYPE_A, timeout))
+        .map(|r| r.rcode == 0 && !r.answers.is_empty())
+        .unwrap_or(false);
+    row(name, ip, "UDP53", ok, t0)
+}
+pub fn b64url_nopad(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
+        let n = ((b[0] as u32) << 16) | ((b[1] as u32) << 8) | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        if chunk.len() > 1 {
+            out.push(T[(n >> 6) as usize & 63] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(T[n as usize & 63] as char);
+        }
+    }
+    out
+}
+/// DoH GET ?dns= (baseline v4 path), family-pinned, env proxy disabled.
+pub fn test_doh_one<T: Transport>(
+    client: &HttpClient<T>,
+    name: &str,
+    url: &str,
+    family: Family,
+    timeout: Duration,
+) -> DnsTestRow {
+    let t0 = Instant::now();
+    let Some(id) = rand_id() else {
+        return row(name, url, "DoH", false, t0);
+    };
+    let pkt = build_query(id, "google.com", QTYPE_A).unwrap_or_default();
+    let mut req = HttpRequest::direct(format!("{url}?dns={}", b64url_nopad(&pkt)), family);
+    req.timeout = timeout + Duration::from_secs(2);
+    req = req.header("Accept", "application/dns-message");
+    let ok = client
+        .get_raw(&req)
+        .map(|r| r.status == 200 && r.complete && dns_test_ok(&r.body, id, &pkt))
+        .unwrap_or(false);
+    row(name, url, "DoH", ok, t0)
+}
+/// DoT framing over an already-TLS-wrapped stream (integration supplies rustls
+/// with SNI=host, strict verify; tests supply a loopback plain stream).
+pub fn dot_exchange<S: Read + Write>(
+    stream: &mut S,
+    domain: &str,
+    qtype: u16,
+) -> Option<DnsResponse> {
+    let id = rand_id()?;
+    let pkt = build_query(id, domain, qtype).ok()?;
+    stream.write_all(&(pkt.len() as u16).to_be_bytes()).ok()?;
+    stream.write_all(&pkt).ok()?;
+    let mut len = [0u8; 2];
+    stream.read_exact(&mut len).ok()?;
+    let n = u16::from_be_bytes(len) as usize;
+    if !(12..=16384).contains(&n) {
+        return None;
+    }
+    let mut buf = vec![0u8; n];
+    stream.read_exact(&mut buf).ok()?;
+    validate_response(&buf, id, &pkt)
+}
+pub fn sort_rows(rows: &mut [DnsTestRow]) {
+    rows.sort_by(|a, b| {
+        b.ok.cmp(&a.ok).then(
+            a.rtt_ms
+                .unwrap_or(f64::INFINITY)
+                .partial_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
+                .unwrap(),
+        )
+    });
+}

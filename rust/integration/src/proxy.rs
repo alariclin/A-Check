@@ -1,0 +1,935 @@
+//! Split from main.rs (Neon review: 9 modules).
+use super::*;
+use std::io::Read;
+
+/// Empty user/pass count as missing (never a real empty credential).
+pub(crate) fn auth_pair<'a>(
+    user: Option<&'a str>,
+    pass: Option<&'a str>,
+) -> (Option<&'a str>, Option<&'a str>) {
+    (
+        user.map(|u| u.trim()).filter(|u| !u.is_empty()),
+        pass.filter(|p| !p.is_empty()),
+    )
+}
+pub(crate) fn resolve_proxy_auth(app: &App) -> Result<(Option<String>, Option<String>), ()> {
+    let (user, pass) = auth_pair(
+        app.args.proxy_user.as_deref(),
+        app.args.proxy_pass.as_deref(),
+    );
+    match (user, pass) {
+        (Some(u), Some(p)) => Ok((Some(u.to_string()), Some(p.to_string()))),
+        (None, None) => Ok((None, None)),
+        (Some(u), None) if interactive_available() => {
+            let line = read_password_prompt(t(app.lang, "prompt_proxy_pass")).ok_or(())?;
+            if line.is_empty() {
+                return Err(());
+            }
+            Ok((Some(u.to_string()), Some(line)))
+        }
+        (None, Some(p)) if interactive_available() => {
+            let line = read_line_prompt(t(app.lang, "prompt_proxy_user")).ok_or(())?;
+            let line = line.trim();
+            if line.is_empty() {
+                return Err(());
+            }
+            Ok((Some(line.to_string()), Some(p.to_string())))
+        }
+        _ => Err(()),
+    }
+}
+
+pub(crate) fn tls_via_socks(
+    host: &str,
+    port: u16,
+    user: Option<&str>,
+    pass: Option<&str>,
+    target: &str,
+) -> (Option<String>, bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let conn = match socks::socks5_connect(
+        host,
+        port,
+        target,
+        443,
+        user,
+        pass,
+        Duration::from_secs(8),
+        true,
+    ) {
+        Ok(c) => c,
+        Err(e) => return (None, e.stage),
+    };
+    let remain = deadline.saturating_duration_since(std::time::Instant::now());
+    let _ = conn.stream.set_read_timeout(Some(nonzero_timeout(remain)));
+    let _ = conn.stream.set_write_timeout(Some(nonzero_timeout(remain)));
+    let Ok(server_name) = rustls::pki_types::ServerName::try_from(target.to_string()) else {
+        return (None, false);
+    };
+    let Ok(tls) = rustls::ClientConnection::new(transport::shared_client_config(), server_name)
+    else {
+        return (None, false);
+    };
+    let mut stream = rustls::StreamOwned::new(tls, conn.stream);
+    let req = format!("GET / HTTP/1.1\r\nHost: {target}\r\nUser-Agent: A-Check/{VERSION}\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return (None, false);
+    }
+    let mut body = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        let _ = stream.sock.set_read_timeout(Some(
+            deadline.saturating_duration_since(std::time::Instant::now()),
+        ));
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                body.extend_from_slice(&buf[..n]);
+                if body.len() > 65536 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    (parse_http_body(&body), false)
+}
+/// Validate an HTTP/1.x response (skipping 1xx), require 2xx, decode
+/// chunked transfer-encoding, and verify Content-Length when present.
+/// Returns the decoded body text; any malformed/truncated framing is
+/// None (fail-closed — a tunnel that returns garbage is not egress).
+pub(crate) fn parse_http_body(raw: &[u8]) -> Option<String> {
+    let mut rest = raw;
+    let mut interim = 0usize;
+    loop {
+        let pos = rest.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let head = std::str::from_utf8(&rest[..pos]).ok()?;
+        if rest[..pos]
+            .iter()
+            .enumerate()
+            .any(|(i, b)| *b == b'\n' && (i == 0 || rest[i - 1] != b'\r'))
+        {
+            return None;
+        }
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next()?;
+        let mut parts = status_line.splitn(3, ' ');
+        let ver = parts.next()?;
+        if !matches!(ver, "HTTP/1.0" | "HTTP/1.1") {
+            return None;
+        }
+        let code_s = parts.next()?;
+        if code_s.len() != 3 || !code_s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let code: u16 = code_s.parse().ok()?;
+        let mut chunked = false;
+        let mut has_te = false;
+        let mut content_length: Option<usize> = None;
+        let mut nlines = 0usize;
+        for line in lines {
+            nlines += 1;
+            if nlines > 64 || line.is_empty() || line.starts_with([' ', '\t']) {
+                return None;
+            }
+            let (k, v) = line.split_once(':')?;
+            if k.is_empty()
+                || !k
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+            {
+                return None;
+            }
+            let v = v.trim();
+            if k.eq_ignore_ascii_case("transfer-encoding") {
+                has_te = true;
+                let toks: Vec<String> = v
+                    .split(',')
+                    .map(|x| x.trim().to_ascii_lowercase())
+                    .collect();
+                if toks.last().map(|x| x.as_str()) == Some("chunked") {
+                    chunked = true;
+                }
+            } else if k.eq_ignore_ascii_case("content-length") {
+                for part in v.split(',') {
+                    let n: usize = part.trim().parse().ok()?;
+                    if content_length.is_some_and(|prev| prev != n) {
+                        return None;
+                    }
+                    content_length = Some(n);
+                }
+            }
+        }
+        let body = &rest[pos + 4..];
+        if (100..200).contains(&code) {
+            if code == 101 {
+                return None;
+            }
+            interim += 1;
+            if interim > 8 {
+                return None;
+            }
+            rest = body;
+            continue;
+        }
+        if !(200..300).contains(&code) {
+            return None;
+        }
+        if has_te && content_length.is_some() {
+            return None;
+        }
+        if chunked {
+            let mut out = Vec::new();
+            let mut cur = body;
+            loop {
+                let eol = cur.windows(2).position(|w| w == b"\r\n")?;
+                let size_str = std::str::from_utf8(&cur[..eol]).ok()?;
+                let size = usize::from_str_radix(size_str.split(';').next()?.trim(), 16).ok()?;
+                cur = &cur[eol + 2..];
+                if size == 0 {
+                    // trailer: field lines then empty line, must be complete
+                    loop {
+                        let eol = cur.windows(2).position(|w| w == b"\r\n")?;
+                        if eol == 0 {
+                            break;
+                        }
+                        let line = std::str::from_utf8(&cur[..eol]).ok()?;
+                        if !line.contains(':') {
+                            return None;
+                        }
+                        cur = &cur[eol + 2..];
+                    }
+                    break;
+                }
+                if size > 65536 || cur.len() < size + 2 || &cur[size..size + 2] != b"\r\n" {
+                    return None;
+                }
+                out.extend_from_slice(&cur[..size]);
+                cur = &cur[size + 2..];
+                if out.len() > 65536 {
+                    return None;
+                }
+            }
+            return Some(String::from_utf8_lossy(&out).trim().to_string());
+        }
+        if let Some(n) = content_length {
+            if body.len() < n {
+                return None;
+            }
+            return Some(String::from_utf8_lossy(&body[..n]).trim().to_string());
+        }
+        return Some(String::from_utf8_lossy(body).trim().to_string());
+    }
+}
+
+/// Incremental chunked-body counter: feed raw bytes, returns data
+/// bytes counted (chunk framing excluded), across arbitrary splits.
+pub(crate) struct ChunkCounter {
+    state: u8, // 0=size line, 1=data, 2=data CRLF, 3=trailer
+    line: Vec<u8>,
+    remaining: usize,
+    pub done: bool,
+    pub bad: bool,
+}
+impl ChunkCounter {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: 0,
+            line: Vec::new(),
+            remaining: 0,
+            done: false,
+            bad: false,
+        }
+    }
+    pub(crate) fn feed(&mut self, mut data: &[u8]) -> u64 {
+        let mut counted = 0u64;
+        while !data.is_empty() && !self.done && !self.bad {
+            match self.state {
+                0 | 3 => match data.iter().position(|b| *b == b'\n') {
+                    Some(i) => {
+                        self.line.extend_from_slice(&data[..=i]);
+                        data = &data[i + 1..];
+                        let line = std::mem::take(&mut self.line);
+                        if !line.ends_with(b"\r\n") {
+                            self.bad = true;
+                            break;
+                        }
+                        let text = String::from_utf8_lossy(&line[..line.len() - 2]).to_string();
+                        if self.state == 3 {
+                            if text.is_empty() {
+                                self.done = true;
+                            } else if !text.contains(':') {
+                                self.bad = true;
+                            }
+                        } else {
+                            match usize::from_str_radix(
+                                text.split(';').next().unwrap_or("").trim(),
+                                16,
+                            ) {
+                                Ok(0) => self.state = 3,
+                                Ok(n) => {
+                                    self.remaining = n;
+                                    self.state = 1;
+                                }
+                                Err(_) => self.bad = true,
+                            }
+                        }
+                    }
+                    None => {
+                        self.line.extend_from_slice(data);
+                        if self.line.len() > 8192 {
+                            self.bad = true;
+                        }
+                        data = &[];
+                    }
+                },
+                1 => {
+                    let take = self.remaining.min(data.len());
+                    counted += take as u64;
+                    self.remaining -= take;
+                    data = &data[take..];
+                    if self.remaining == 0 {
+                        self.state = 2;
+                        self.line.clear();
+                    }
+                }
+                _ => {
+                    // expect CRLF
+                    let need = 2 - self.line.len();
+                    let take = need.min(data.len());
+                    self.line.extend_from_slice(&data[..take]);
+                    data = &data[take..];
+                    if self.line.len() == 2 {
+                        if self.line != b"\r\n" {
+                            self.bad = true;
+                        }
+                        self.line.clear();
+                        self.state = 0;
+                    }
+                }
+            }
+        }
+        counted
+    }
+}
+/// One SOCKS5+TLS download stream. Returns (bytes, tunnel_ok):
+/// tunnel_ok=false only on SOCKS stage failure (proxy itself dead);
+/// target CONNECT/TLS/HTTP failures keep the tunnel verdict so other
+/// hubs still get tried. Body counting is chunked-aware and bounded
+/// by a budget shared across streams (reserve before read).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn proxy_dl_once(
+    host: &str,
+    port: u16,
+    user: Option<&str>,
+    pass: Option<&str>,
+    target: &str,
+    path: &str,
+    stop: std::time::Instant,
+    budget: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+) -> (u64, bool) {
+    use std::sync::atomic::Ordering;
+    let remain = stop.saturating_duration_since(std::time::Instant::now());
+    if remain.is_zero() || budget.load(Ordering::Relaxed) == 0 {
+        return (0, true);
+    }
+    let conn = match socks::socks5_connect(
+        host,
+        port,
+        target,
+        443,
+        user,
+        pass,
+        remain.min(Duration::from_secs(10)),
+        true,
+    ) {
+        Ok(c) => c,
+        Err(e) => return (0, !e.stage),
+    };
+    let _ = conn
+        .stream
+        .set_read_timeout(Some(nonzero_timeout(remain.min(Duration::from_secs(10)))));
+    let _ = conn
+        .stream
+        .set_write_timeout(Some(nonzero_timeout(remain.min(Duration::from_secs(10)))));
+    let Ok(server_name) = rustls::pki_types::ServerName::try_from(target.to_string()) else {
+        return (0, true);
+    };
+    let Ok(tls) = rustls::ClientConnection::new(transport::shared_client_config(), server_name)
+    else {
+        return (0, true);
+    };
+    let mut stream = rustls::StreamOwned::new(tls, conn.stream);
+    let req = format!("GET {path} HTTP/1.1\r\nHost: {target}\r\nUser-Agent: A-Check/{VERSION} (+https://github.com/alariclin/A-Check)\r\nConnection: close\r\n\r\n");
+    if stream.write_all(req.as_bytes()).is_err() {
+        return (0, true);
+    }
+    let mut head = Vec::new();
+    let mut buf = [0u8; 16384];
+    let mut body_bytes: u64 = 0;
+    let mut counter: Option<ChunkCounter> = None;
+    let mut cl_left: Option<u64> = None;
+    let mut in_body = false;
+    let mut interim = 0usize;
+    loop {
+        if std::time::Instant::now() >= stop {
+            break;
+        }
+        // reserve shared budget before reading
+        let mut allowance: u64;
+        loop {
+            let avail = budget.load(Ordering::SeqCst);
+            allowance = avail.min(32768);
+            if budget
+                .compare_exchange(avail, avail - allowance, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                break;
+            }
+        }
+        if allowance == 0 {
+            break;
+        }
+        let want = (allowance as usize).min(buf.len());
+        let _ = stream.sock.set_read_timeout(Some(
+            stop.saturating_duration_since(std::time::Instant::now()),
+        ));
+        match stream.read(&mut buf[..want]) {
+            Ok(0) => {
+                budget.fetch_add(allowance, Ordering::SeqCst);
+                break;
+            }
+            Ok(n) => {
+                let mut counted = 0u64;
+                if in_body {
+                    counted = feed_body(&buf[..n], &mut counter, &mut cl_left);
+                } else {
+                    head.extend_from_slice(&buf[..n]);
+                    while let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head_text = String::from_utf8_lossy(&head[..pos]).to_string();
+                        let code = head_text
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|c| c.parse::<u16>().ok())
+                            .unwrap_or(0);
+                        if (100..200).contains(&code) && code != 101 {
+                            interim += 1;
+                            if interim > 8 {
+                                budget.fetch_add(allowance, Ordering::SeqCst);
+                                return (0, true);
+                            }
+                            head.drain(..pos + 4);
+                            continue;
+                        }
+                        if !(200..300).contains(&code) {
+                            budget.fetch_add(allowance, Ordering::SeqCst);
+                            return (0, true);
+                        }
+                        let low = head_text.to_ascii_lowercase();
+                        if low.contains("transfer-encoding:") && low.contains("chunked") {
+                            counter = Some(ChunkCounter::new());
+                        } else {
+                            for line in low.lines() {
+                                if let Some(v) = line.strip_prefix("content-length:") {
+                                    cl_left = v.trim().parse::<u64>().ok();
+                                }
+                            }
+                        }
+                        in_body = true;
+                        let rest: Vec<u8> = head.drain(pos + 4..).collect();
+                        head.clear();
+                        counted = feed_body(&rest, &mut counter, &mut cl_left);
+                        break;
+                    }
+                    if !in_body && head.len() > 65536 {
+                        budget.fetch_add(allowance, Ordering::SeqCst);
+                        return (0, true);
+                    }
+                }
+                body_bytes += counted;
+                if counted < allowance {
+                    budget.fetch_add(allowance - counted, Ordering::SeqCst);
+                }
+                if counter.as_ref().map(|c| c.done || c.bad).unwrap_or(false) || cl_left == Some(0)
+                {
+                    break;
+                }
+            }
+            Err(_) => {
+                budget.fetch_add(allowance, Ordering::SeqCst);
+                break;
+            }
+        }
+    }
+    (body_bytes, true)
+}
+fn feed_body(data: &[u8], counter: &mut Option<ChunkCounter>, cl_left: &mut Option<u64>) -> u64 {
+    if let Some(c) = counter {
+        return c.feed(data);
+    }
+    match cl_left {
+        Some(left) => {
+            let n = (*left).min(data.len() as u64);
+            *left -= n;
+            n
+        }
+        None => data.len() as u64,
+    }
+}
+/// Baseline measure_download_proxy: 3 streams, duration window, loop
+/// re-GET on EOF, 3 consecutive failures exit, DL_CAP cap, settled<=1 or
+/// round2==0 => None. Returns (mbps, stage_dead).
+pub(crate) fn measure_download_proxy(
+    host: &str,
+    port: u16,
+    user: Option<&str>,
+    pass: Option<&str>,
+    target: &str,
+    path: &str,
+    duration: Duration,
+) -> (Option<f64>, bool) {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let settled = Arc::new(AtomicU64::new(0));
+    let budget = Arc::new(AtomicU64::new(speed::DL_CAP_BYTES));
+    let stage_fail = Arc::new(AtomicU64::new(0));
+    let tunnel_ok = Arc::new(AtomicBool::new(false));
+    let t0 = std::time::Instant::now();
+    let stop = t0 + duration;
+    let mut handles = Vec::new();
+    for _ in 0..3 {
+        let (host, target, path) = (host.to_string(), target.to_string(), path.to_string());
+        let (user, pass) = (user.map(|s| s.to_string()), pass.map(|s| s.to_string()));
+        let settled = settled.clone();
+        let budget = budget.clone();
+        let stage_fail = stage_fail.clone();
+        let tunnel_ok = tunnel_ok.clone();
+        handles.push(std::thread::spawn(move || {
+            let mut fails = 0;
+            while std::time::Instant::now() < stop && fails < 3 {
+                if budget.load(Ordering::Relaxed) == 0 {
+                    break;
+                }
+                let (n, tok) = proxy_dl_once(
+                    &host,
+                    port,
+                    user.as_deref(),
+                    pass.as_deref(),
+                    &target,
+                    &path,
+                    stop,
+                    &budget,
+                );
+                if !tok {
+                    stage_fail.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                tunnel_ok.store(true, Ordering::Relaxed);
+                if n == 0 {
+                    fails += 1;
+                    std::thread::sleep(Duration::from_millis(200));
+                } else {
+                    fails = 0;
+                    settled.fetch_add(n, Ordering::Relaxed);
+                }
+            }
+        }));
+    }
+    for h in handles {
+        let _ = h.join();
+    }
+    let bytes = settled.load(Ordering::Relaxed).min(speed::DL_CAP_BYTES);
+    let elapsed = t0
+        .elapsed()
+        .as_secs_f64()
+        .min(duration.as_secs_f64())
+        .max(1e-6);
+    let stage_dead = stage_fail.load(Ordering::Relaxed) > 0 && !tunnel_ok.load(Ordering::Relaxed);
+    if bytes <= 1 {
+        return (None, stage_dead);
+    }
+    let mbps = ((bytes as f64 * 8.0 / 1e6) / elapsed * 100.0).round() / 100.0;
+    (if mbps == 0.0 { None } else { Some(mbps) }, stage_dead)
+}
+/// Baseline proxy_speed_regions: 5 hubs sequential, stage-dead short-circuit
+/// fills remaining rows None; rows {region, down_mbps}; best = max non-null.
+pub(crate) fn proxy_speed_regions(
+    host: &str,
+    port: u16,
+    user: Option<&str>,
+    pass: Option<&str>,
+    family: u8,
+    on_row: &dyn Fn(&str, Option<f64>),
+) -> (Vec<Value>, Option<(String, f64)>) {
+    let mut rows = Vec::new();
+    let mut stage_dead = false;
+    for (name, hub_host, path) in speed::proxy_hubs(family) {
+        let mbps = if stage_dead {
+            None
+        } else {
+            let (m, dead) = measure_download_proxy(
+                host,
+                port,
+                user,
+                pass,
+                &hub_host,
+                &path,
+                Duration::from_secs(4),
+            );
+            if dead {
+                stage_dead = true;
+            }
+            m
+        };
+        on_row(&name, mbps);
+        rows.push(
+            json!({"region": name, "down_mbps": mbps.map(|x| json!(x)).unwrap_or(Value::Null)}),
+        );
+    }
+    let best = rows
+        .iter()
+        .filter_map(|r| {
+            Some((
+                r.get("region")?.as_str()?.to_string(),
+                r.get("down_mbps")?.as_f64()?,
+            ))
+        })
+        .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
+    (rows, best)
+}
+
+pub(crate) fn run_proxy_diag(
+    app: &App,
+    host: &str,
+    port: u16,
+    user: Option<&str>,
+    pass: Option<&str>,
+    json_mode: bool,
+) -> Value {
+    let lang = app.lang;
+    if user.map(|u| !u.is_empty()).unwrap_or(false) != pass.map(|p| !p.is_empty()).unwrap_or(false)
+    {
+        let out = json!({"proxy": format!("{host}:{port}"),
+            "socks5": {"ok": false, "error": t(lang, "proxy_auth_one_sided")},
+            "egress": Value::Null, "egress_ip": Value::Null,
+            "egress_reputation": Value::Null, "dns_leak": Value::Null,
+            "tcp_ping": Value::Null});
+        if json_mode {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&json_safe(&out)).unwrap()
+            );
+        } else {
+            println!("{}", report::red(t(lang, "proxy_auth_one_sided")));
+        }
+        return out;
+    }
+    // Speed gate decided at entry (baseline), before any probing.
+    let spd_ok = speed_allowed(app, json_mode);
+    if !json_mode {
+        println!(
+            "{}",
+            pct_format(t(lang, "diag_socks5_testing"), &[host, &port.to_string()])
+        );
+    }
+    let probe = socks::socks5_probe(host, port, user, pass, Duration::from_secs(8));
+    let socks_j = {
+        let mut o = Map::new();
+        o.insert("ok".into(), json!(probe.ok));
+        if let Some(x) = probe.latency_ms {
+            o.insert("latency_ms".into(), json!(x));
+        }
+        if let Some(x) = probe.handshake_ms {
+            o.insert("handshake_ms".into(), json!(x));
+        }
+        o.insert("total_ms".into(), json!(probe.total_ms));
+        o.insert("auth_unused".into(), json!(probe.auth_unused));
+        o.insert(
+            "error".into(),
+            probe
+                .error
+                .as_ref()
+                .map(|e| json!(e))
+                .unwrap_or(Value::Null),
+        );
+        Value::Object(o)
+    };
+    if !json_mode {
+        if probe.ok {
+            println!(
+                "{}",
+                report::green(&pct_format(
+                    t(lang, "diag_socks5_ok"),
+                    &[&format!("{:.1}", probe.latency_ms.unwrap_or(0.0))]
+                ))
+            );
+            if probe.auth_unused {
+                println!("  {}", t(lang, "diag_socks5_auth_unused"));
+            }
+        } else {
+            println!(
+                "{}",
+                report::red(&pct_format(
+                    t(lang, "diag_socks5_fail"),
+                    &[probe.error.as_deref().unwrap_or("")]
+                ))
+            );
+        }
+    }
+    // egress via proxy
+    let mut egress_ip: Option<IpAddr> = None;
+    {
+        // Egress is checked even when the probe failed (baseline).
+        if !json_mode {
+            println!("{}", t(lang, "diag_egress_testing"));
+        }
+        for target in socks::PROXY_EGRESS_HOSTS {
+            let (body, stage_dead) = tls_via_socks(host, port, user, pass, target);
+            if let Some(body) = body {
+                if let Some(ip) = socks::parse_proxy_egress(&body) {
+                    egress_ip = Some(ip);
+                    break;
+                }
+            }
+            if stage_dead {
+                break;
+            }
+        }
+        if !json_mode {
+            match egress_ip {
+                Some(ip) => println!(
+                    "{}",
+                    pct_format(t(lang, "diag_egress_ok"), &[&ip.to_string()])
+                ),
+                None => println!(
+                    "{}",
+                    report::red(&pct_format(t(lang, "diag_egress_fail"), &["-"]))
+                ),
+            }
+        }
+    }
+    // reputation of egress (passive scores condensed)
+    let mut reputation = Value::Null;
+    let mut egress_profile: Option<Value> = None;
+    if let Some(ip) = egress_ip.filter(|ip| egress::is_public_unicast(*ip)) {
+        if !json_mode {
+            println!("{}", t(lang, "diag_reputation_testing"));
+        }
+        let res = run_passive(app, ip, true);
+        egress_profile = res.get("profile").cloned();
+        let threat = res.pointer("/scores/threat/0").cloned().unwrap_or(json!(0));
+        let fraud = res.pointer("/scores/fraud/0").cloned().unwrap_or(json!(0));
+        let combined = res
+            .pointer("/scores/combined")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        let _ = combined;
+        reputation = json!({"risk_level": res.get("verdict").cloned().unwrap_or(Value::Null),
+            "threat_score": threat, "fraud_score": fraud});
+        if !json_mode {
+            let fetch = wd_fetch(app);
+            report::print_passive_opts(
+                lang,
+                &res,
+                ip.is_ipv6(),
+                &report::ReportOpts {
+                    footnote_proxy_diag: true,
+                    dns_rec: false,
+                    fetch: Some(&fetch),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    // DNS leak: system resolver egress vs proxy egress ASN/country (condensed:
+    // resolver IPs via whoami-style PTR-free check — compare resolver country
+    // by passive profile of resolver IP when public).
+    let dns_leak = dns_leak_json(app, egress_ip, egress_profile.as_ref());
+    if !json_mode {
+        println!("{}", t(lang, "diag_dns_testing"));
+        match dns_leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
+            Some(true) => println!("{}", report::yellow(t(lang, "diag_dns_leaked"))),
+            Some(false) => println!("{}", report::green(t(lang, "diag_dns_clean"))),
+            None => println!("{}", t(lang, "diag_dns_unknown")),
+        }
+        println!("  {}", report::dim(t(lang, "diag_dns_scope")));
+    }
+    let tcp = tcp_ping::tcp_ping_stats(host, port, 10, Duration::from_secs(2), 0);
+    let tcp_j = tcp_ping_json(&tcp);
+    if !json_mode {
+        println!(
+            "{}",
+            pct_format(t(lang, "diag_tcp_testing"), &[host, &port.to_string()])
+        );
+        if tcp.ok {
+            println!(
+                "  {}",
+                pct_format(
+                    t(lang, "diag_tcp_ok"),
+                    &[
+                        &format!("{:.1}", tcp.avg_ms.unwrap_or(0.0)),
+                        &format!("{:.1}", tcp.jitter_ms.unwrap_or(0.0)),
+                        &format!("{:.1}", tcp.loss_pct.unwrap_or(0.0))
+                    ]
+                )
+            );
+        } else {
+            println!("  {}", report::red(t(lang, "diag_tcp_fail")));
+        }
+    }
+    let mut out = Map::new();
+    out.insert("proxy".into(), json!(format!("{host}:{port}")));
+    out.insert("socks5".into(), socks_j);
+    out.insert(
+        "egress".into(),
+        egress_ip
+            .map(|ip| json!({"ip": ip.to_string()}))
+            .unwrap_or(Value::Null),
+    );
+    out.insert(
+        "egress_ip".into(),
+        egress_ip
+            .map(|ip| json!(ip.to_string()))
+            .unwrap_or(Value::Null),
+    );
+    out.insert("egress_reputation".into(), reputation);
+    out.insert("dns_leak".into(), dns_leak);
+    out.insert("tcp_ping".into(), tcp_j);
+    // throughput: baseline speed gate first (json/non-tty default off,
+    // --with-speed on); rows/best via proxy_speed_regions (family 6 iff
+    // egress v6 else 0). throughput key always present.
+    if !json_mode {
+        println!(
+            "  {}",
+            if spd_ok {
+                t(lang, "diag_speed_testing")
+            } else {
+                t(lang, "speed_skipped")
+            }
+        );
+    }
+    let (trows, tbest) = if spd_ok {
+        let family = if egress_ip.map(|i| i.is_ipv6()).unwrap_or(false) {
+            6
+        } else {
+            0
+        };
+        proxy_speed_regions(host, port, user, pass, family, &|name, mbps| {
+            if !json_mode {
+                let dl = mbps
+                    .map(|m| format!("{m:.1} Mbps"))
+                    .unwrap_or_else(|| "-".into());
+                println!("    {} {}", geo_l10n::loc_hub_name(lang, name), dl);
+            }
+        })
+    } else {
+        (Vec::new(), None)
+    };
+    if spd_ok && !json_mode {
+        match &tbest {
+            Some((region, mbps)) => println!(
+                "  {}",
+                report::green(&pct_format(
+                    t(lang, "diag_speed_ok"),
+                    &[&geo_l10n::loc_hub_name(lang, region), &format!("{mbps:.1}")]
+                ))
+            ),
+            None => println!("  {}", report::dim(t(lang, "diag_speed_fail"))),
+        }
+    }
+    out.insert(
+        "throughput".into(),
+        json!({"regions": trows,
+            "best_mbps": tbest.as_ref().map(|b| json!(b.1)).unwrap_or(Value::Null),
+            "best_region": tbest.as_ref().map(|b| json!(b.0)).unwrap_or(Value::Null)}),
+    );
+    let out = Value::Object(out);
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json_safe(&out)).unwrap()
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn chunk_counter_split_feeds() {
+        let mut c = ChunkCounter::new();
+        let mut total = 0u64;
+        for part in [
+            &b"5;ext=1\r"[..],
+            b"\nhel",
+            b"lo\r",
+            b"\n0\r\nX-T: 1\r\n\r\n",
+        ] {
+            total += c.feed(part);
+        }
+        assert_eq!(total, 5);
+        assert!(c.done && !c.bad);
+        let mut bad = ChunkCounter::new();
+        bad.feed(b"zz\r\n");
+        assert!(bad.bad);
+    }
+    #[test]
+    fn parse_body_strict() {
+        assert_eq!(
+            parse_http_body(
+                b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+            )
+            .as_deref(),
+            Some("ok")
+        );
+        assert!(parse_http_body(
+            b"HTTP/1.1 101 Switching\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+        )
+        .is_none());
+        assert!(parse_http_body(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nok"
+        )
+        .is_none());
+        assert!(parse_http_body(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n0\r\n\r\n"
+        )
+        .is_none());
+        assert_eq!(
+            parse_http_body(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"
+            )
+            .as_deref(),
+            Some("ok")
+        );
+    }
+    #[test]
+    fn chunked_truncated_and_overflow_rejected() {
+        let h = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        for body in [
+            &b"5\r\nhel"[..],                          // truncated data
+            b"5\r\nhello\r",                           // truncated CRLF
+            b"5\r\nhello\r\n0\r\n",                    // missing final empty line
+            b"5\r\nhello\r\n0\r\nX-T: 1\r\n",          // trailer not terminated
+            b"ffffffffffffffff\r\nhello\r\n0\r\n\r\n", // size overflow
+            b"5\r\nhelloXX0\r\n\r\n",                  // bad data CRLF
+        ] {
+            let mut raw = h.to_vec();
+            raw.extend_from_slice(body);
+            assert_eq!(parse_http_body(&raw), None, "{body:?}");
+        }
+        // ChunkCounter truncated stream: not done, not counted complete
+        let mut c = ChunkCounter::new();
+        assert_eq!(c.feed(b"5\r\nhel"), 3);
+        assert!(!c.done && !c.bad);
+    }
+    #[test]
+    fn empty_auth_is_missing() {
+        assert_eq!(auth_pair(Some(""), Some("x")), (None, Some("x")));
+        assert_eq!(auth_pair(Some("u"), Some("")), (Some("u"), None));
+        assert_eq!(auth_pair(None, None), (None, None));
+        assert_eq!(auth_pair(Some(" u "), Some("p")), (Some("u"), Some("p")));
+    }
+}
