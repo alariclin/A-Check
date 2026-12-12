@@ -10440,6 +10440,11 @@ def _https_get_pinned6(host, path, timeout=6, deadline=None):
         except Exception:
             continue
         finally:
+            # cleanup 顺序 (Neon4 L-02)：先关 ss 再关 sk。wrap 成功后
+            # 底层 fd 归 ss 所有，关 ss 即释放；随后关 sk 为无害的
+            # 重复 close。wrap 失败时 ss 为 None（fd 未移交），靠关
+            # sk 回收裸连接。故 ss 在前、sk 兜底，顺序不可省，
+            # 两者都关才不漏 fd。
             for sock_obj in (ss, sk):
                 if sock_obj is not None:
                     try:
@@ -11016,6 +11021,21 @@ def _getaddrinfo_timed(host, port, family=0, type=socket.SOCK_STREAM, timeout=5,
             _getaddrinfo_sem.release()
 
 
+def _settimeout_deadline(sock, deadline):
+    """Neon4 L-02: set sock timeout to the time left until deadline.
+
+    Remaining <= 0 raises TimeoutError instead of settimeout(0.0):
+    a zero timeout puts the socket in non-blocking mode, so the next
+    recv/connect raises BlockingIOError (EAGAIN/EINPROGRESS), which
+    callers misread as a generic failure rather than deadline expiry
+    (socketpair settimeout(0.0)+recv -> BlockingIOError, measured)."""
+    remain = deadline - time.monotonic()
+    if remain <= 0:
+        raise TimeoutError("deadline exceeded")
+    sock.settimeout(remain)
+    return remain
+
+
 def _pinned_connect(conn, family):
     # 透传连接超时（None 与 socket 默认哨兵均守默认 5 秒：
     # _getaddrinfo_timed 的 join 算术与 settimeout 均不接受非数值超时；
@@ -11055,9 +11075,16 @@ def _pinned_connect(conn, family):
     # 剩余预算留给 TLS 握手/_tunnel：wrap_socket 沿用 socket 超时，
     # 故此处把超时改设为剩余时间（_HSC.connect 与本函数共享同一 deadline）。
     try:
-        conn.sock.settimeout(max(0.0, _dl - time.monotonic()))
-    except Exception:
-        pass
+        _settimeout_deadline(conn.sock, _dl)
+    except TimeoutError:
+        # cleanup 顺序：先关已建连 socket 再清引用后上抛，
+        # 不把过期连接留给 _tunnel/wrap_socket 继续用。
+        try:
+            conn.sock.close()
+        except Exception:
+            pass
+        conn.sock = None
+        raise
     if conn._tunnel_host:
         try:
             conn._tunnel()
@@ -13556,11 +13583,13 @@ def test_dns_servers(timeout=3):
             # v4150 N-19：建连/握手/发送/读体共享单一截止，各阶段
             # 只分剩余预算（旧版每阶段重置完整 timeout、最坏 4 倍）。
             dl = t0 + timeout
-            sk = socket.create_connection(
-                (ip, 853), timeout=max(0.0, dl - time.monotonic()))
-            sk.settimeout(max(0.0, dl - time.monotonic()))
+            _rem = dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("deadline exceeded")
+            sk = socket.create_connection((ip, 853), timeout=_rem)
+            _settimeout_deadline(sk, dl)
             ss = ctx.wrap_socket(sk, server_hostname=sni)
-            ss.settimeout(max(0.0, dl - time.monotonic()))
+            _settimeout_deadline(ss, dl)
             ss.sendall(fr)
             len_bytes = _recv_exact(ss, 2, dl)
             if len_bytes is None:
@@ -13575,6 +13604,11 @@ def test_dns_servers(timeout=3):
         except Exception:
             pass
         finally:
+            # cleanup 顺序 (Neon4 L-02)：先关 ss 再关 sk。wrap 成功后
+            # 底层 fd 归 ss 所有，关 ss 即释放；随后关 sk 为无害的
+            # 重复 close。wrap 失败时 ss 为 None（fd 未移交），靠关
+            # sk 回收裸连接。故 ss 在前、sk 兜底，顺序不可省，
+            # 两者都关才不漏 fd。
             for sock_obj in (ss, sk):
                 if sock_obj is not None:
                     try:
@@ -13714,11 +13748,13 @@ def test_dns_servers6(timeout=3):
             t0 = time.monotonic()
             # v4150 N-19：共享单一截止（同 _tt）。
             dl = t0 + timeout
-            sk = socket.create_connection(
-                (ip, 853), timeout=max(0.0, dl - time.monotonic()))
-            sk.settimeout(max(0.0, dl - time.monotonic()))
+            _rem = dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("deadline exceeded")
+            sk = socket.create_connection((ip, 853), timeout=_rem)
+            _settimeout_deadline(sk, dl)
             ss = ctx.wrap_socket(sk, server_hostname=sni)
-            ss.settimeout(max(0.0, dl - time.monotonic()))
+            _settimeout_deadline(ss, dl)
             ss.sendall(fr)
             len_bytes = _recv_exact(ss, 2, dl)
             if len_bytes is None:
@@ -13734,6 +13770,11 @@ def test_dns_servers6(timeout=3):
         except Exception:
             pass
         finally:
+            # cleanup 顺序 (Neon4 L-02)：先关 ss 再关 sk。wrap 成功后
+            # 底层 fd 归 ss 所有，关 ss 即释放；随后关 sk 为无害的
+            # 重复 close。wrap 失败时 ss 为 None（fd 未移交），靠关
+            # sk 回收裸连接。故 ss 在前、sk 兜底，顺序不可省，
+            # 两者都关才不漏 fd。
             for sock_obj in (ss, sk):
                 if sock_obj is not None:
                     try:
@@ -13753,11 +13794,13 @@ def test_dns_servers6(timeout=3):
             # v4150 N-19：建连/握手/发送/读体共享单一截止
             # max(timeout,5)，各阶段只分剩余（旧版最坏约 4 倍）。
             _dl6 = t0 + max(timeout, 5)
-            sk = socket.create_connection(
-                (ip, 443), timeout=max(0.0, _dl6 - time.monotonic()))
-            sk.settimeout(max(0.0, _dl6 - time.monotonic()))
+            _rem = _dl6 - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("deadline exceeded")
+            sk = socket.create_connection((ip, 443), timeout=_rem)
+            _settimeout_deadline(sk, _dl6)
             ss = ctx.wrap_socket(sk, server_hostname=host)
-            ss.settimeout(max(0.0, _dl6 - time.monotonic()))
+            _settimeout_deadline(ss, _dl6)
             req = (
                 f"POST {path} HTTP/1.1\r\nHost: {host}\r\n"
                 "Accept: application/dns-message\r\n"
@@ -13868,6 +13911,11 @@ def test_dns_servers6(timeout=3):
         except Exception:
             pass
         finally:
+            # cleanup 顺序 (Neon4 L-02)：先关 ss 再关 sk。wrap 成功后
+            # 底层 fd 归 ss 所有，关 ss 即释放；随后关 sk 为无害的
+            # 重复 close。wrap 失败时 ss 为 None（fd 未移交），靠关
+            # sk 回收裸连接。故 ss 在前、sk 兜底，顺序不可省，
+            # 两者都关才不漏 fd。
             for sock_obj in (ss, sk):
                 if sock_obj is not None:
                     try:
@@ -15928,7 +15976,7 @@ def _proxy_egress_ip_once(ph, pp, username, password, timeout, host):
         s.settimeout(_rem_all)
         tls = ctx.wrap_socket(s, server_hostname=host)
         try:
-            tls.settimeout(max(0.0, _dl_all - time.monotonic()))
+            _settimeout_deadline(tls, _dl_all)
             tls.sendall(b"GET / HTTP/1.1\r\nHost: " + host.encode() + b"\r\n"
                         b"Connection: close\r\n\r\n")
             raw = b""
@@ -22805,12 +22853,12 @@ def _fetch_worker(url, deadline, box):
                 elif callable(read1):
                     chunk = read1(_want)
                 else:
-                    try:
-                        _raw = getattr(getattr(r, "fp", None), "raw", None)
-                        _raw._sock.settimeout(
-                            max(0.0, deadline - time.monotonic()))
-                    except Exception:
-                        pass
+                    _raw = getattr(getattr(r, "fp", None), "raw", None)
+                    _sock = getattr(_raw, "_sock", None)
+                    if _sock is not None:
+                        # Neon4 L-02: 剩余<=0 抛 TimeoutError 上抛，
+                        # 不再 settimeout(0.0) 非阻塞化、也不吞掉。
+                        _settimeout_deadline(_sock, deadline)
                     chunk = r.read(_want)
                 if not chunk:
                     break

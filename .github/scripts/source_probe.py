@@ -58,7 +58,10 @@ def classify(result):
     err = result.get("err") if isinstance(result, dict) else None
     if not isinstance(err, str) or not err:
         return "structural_down"
-    m = re.match(r"HTTP (\d{3})\b", err)
+    # Neon4 M-09: search, not match — providers prefix errors
+    # ("exception: HTTP 429 ..."), and a start-anchored match
+    # misread those as structural_down.
+    m = re.search(r"\bHTTP (?:Error )?(\d{3})\b", err)
     if m:
         code = int(m.group(1))
         if code == 429:
@@ -151,6 +154,9 @@ def self_test():
         ({"ok": False, "err": "timeout"}, "waf_or_transient"),
         ({"ok": False, "err": "HTTP 404: gone"}, "structural_down"),
         ({"ok": False, "err": "missing ip field"}, "structural_down"),
+        ({"ok": False, "err": "exception: HTTP 429 slow"}, "rate_limited"),
+        ({"ok": False, "err": "provider: HTTP 503 down"}, "waf_or_transient"),
+        ({"ok": False, "err": "exception: HTTP Error 429: Too Many"}, "rate_limited"),
         (None, "structural_down"),
     ]
     for result, want in cases:
