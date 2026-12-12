@@ -12,6 +12,14 @@ denominator: no flagged positives, no negatives, or no scored
 rows — NA never silently passes), or results are missing for
 labelled samples. Rows with expected_verdict=null are
 type-only labels and are compared on type, excluded from FPR/recall.
+
+Neon4 A6: a purely type-only labelled set can never produce FPR/recall
+(both NA), so the strict gate above is unpassable for it by
+construction. --type-only is the explicit opt-in for that run shape:
+it waives only the NA breaches, accuracy and missing results still
+gate, and it is rejected (exit 3) if any labelled row carries an
+expected_verdict, so it cannot be used to waive NA in a verdict run.
+Default (no flag) is unchanged and strict.
 """
 import argparse
 import collections
@@ -72,7 +80,15 @@ def main():
     ap.add_argument("--max-fpr", type=float, default=0.10)
     ap.add_argument("--min-recall", type=float, default=0.80)
     ap.add_argument("--min-accuracy", type=float, default=0.80)
+    ap.add_argument("--type-only", action="store_true",
+                    help="explicit type-only run: waive NA FPR/recall "
+                         "breaches only (accuracy/missing still gate); "
+                         "rejected if any labelled row has a verdict")
+    ap.add_argument("--self-test", action="store_true",
+                    help="run gate fixtures and exit")
     args = ap.parse_args()
+    if args.self_test:
+        return self_test()
 
     samples = load_jsonl(args.samples)
     labelled = [s for s in samples if s.get("status") == "labelled"]
@@ -144,12 +160,22 @@ def main():
     breaches = []
     if missing:
         breaches.append("missing results: %d" % missing)
+    if args.type_only and any(s.get("expected_verdict") is not None
+                              for s in labelled):
+        breaches.append("--type-only given but labelled rows carry "
+                        "expected_verdict; NA waiver not applicable")
+    if args.type_only and any(not norm_type(s.get("expected_type"))
+                              for s in labelled):
+        breaches.append("--type-only given but labelled rows lack a "
+                        "usable expected_type")
     if false_positive_rate is None:
-        breaches.append("FPR NA (no negative samples)")
+        if not args.type_only:
+            breaches.append("FPR NA (no negative samples)")
     elif false_positive_rate > args.max_fpr:
         breaches.append("FPR %.3f > %.3f" % (false_positive_rate, args.max_fpr))
     if recall is None:
-        breaches.append("recall NA (no flagged samples)")
+        if not args.type_only:
+            breaches.append("recall NA (no flagged samples)")
     elif recall < args.min_recall:
         breaches.append("recall %.3f < %.3f" % (recall, args.min_recall))
     if accuracy is None:
@@ -159,7 +185,73 @@ def main():
     if breaches:
         print("GATE FAIL: " + "; ".join(breaches))
         return 3
-    print("GATE PASS")
+    if args.type_only:
+        print("GATE PASS (type-only: NA FPR/recall waived by explicit "
+              "--type-only; accuracy/missing gated)")
+    else:
+        print("GATE PASS")
+    return 0
+
+
+def self_test():
+    """Gate fixtures (Neon4 A6): strict default, explicit waiver."""
+    import subprocess
+    import tempfile
+
+    def run(samples, results, extra=()):
+        with tempfile.TemporaryDirectory() as d:
+            sp = pathlib.Path(d, "samples.jsonl")
+            rp = pathlib.Path(d, "results.jsonl")
+            sp.write_text("\n".join(json.dumps(x) for x in samples),
+                          encoding="utf-8")
+            rp.write_text("\n".join(json.dumps(x) for x in results),
+                          encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(pathlib.Path(__file__).resolve()),
+                 "--samples", str(sp), "--results", str(rp)] + list(extra),
+                capture_output=True, text=True)
+            return proc.returncode, proc.stdout + proc.stderr
+
+    type_row = {"id": "t1", "kind": "datacenter",
+                "expected_verdict": None, "expected_type": "datacenter",
+                "status": "labelled"}
+    type_ok = {"id": "t1", "verdict": "clean", "type": "datacenter"}
+    # 1. Strict default: perfect type-only still breaches on NA.
+    rc, out = run([type_row], [type_ok])
+    assert rc == 3 and "FPR NA" in out and "recall NA" in out, (rc, out)
+    # 2. Explicit --type-only: same run passes.
+    rc, out = run([type_row], [type_ok], ["--type-only"])
+    assert rc == 0 and "GATE PASS (type-only" in out, (rc, out)
+    # 3. --type-only does not waive accuracy.
+    rc, out = run([type_row], [dict(type_ok, type="residential")],
+                  ["--type-only"])
+    assert rc == 3 and "accuracy" in out, (rc, out)
+    # 4. --type-only does not waive missing results.
+    rc, out = run([type_row], [], ["--type-only"])
+    assert rc == 3 and "missing results" in out, (rc, out)
+    # 5. --type-only rejected when a labelled row carries a verdict,
+    #    so it cannot waive NA in a verdict run (here FPR is NA).
+    verdict_row = {"id": "v1", "kind": "malicious",
+                   "expected_verdict": "high",
+                   "expected_type": "datacenter", "status": "labelled"}
+    rc, out = run([verdict_row],
+                  [{"id": "v1", "verdict": "high", "type": "datacenter"}],
+                  ["--type-only"])
+    assert rc == 3 and "--type-only given but" in out, (rc, out)
+    # 5b. --type-only rejected when a row lacks a usable expected_type.
+    rc, out = run([dict(type_row, expected_type=None)], [type_ok],
+                  ["--type-only"])
+    assert rc == 3 and "expected_type" in out, (rc, out)
+    # 6. Strict verdict run with both classes present still passes.
+    neg_row = {"id": "v2", "kind": "residential",
+               "expected_verdict": "clean",
+               "expected_type": "residential", "status": "labelled"}
+    rc, out = run([verdict_row, neg_row],
+                  [{"id": "v1", "verdict": "high", "type": "datacenter"},
+                   {"id": "v2", "verdict": "clean", "type": "residential"}])
+    assert rc == 0 and "GATE PASS" in out, (rc, out)
+    print("self-test OK: strict NA gate + explicit --type-only waiver "
+          "(accuracy/missing/verdict-row misuse still breach)")
     return 0
 
 

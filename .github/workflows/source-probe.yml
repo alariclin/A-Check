@@ -18,6 +18,12 @@ permissions:
   contents: read
   issues: write
 
+# Serialize runs: overlapping schedule/dispatch runs would race the
+# dedup lookup-then-create and the cached consecutive-day state.
+concurrency:
+  group: source-probe
+  cancel-in-progress: false
+
 jobs:
   probe:
     runs-on: ubuntu-latest
@@ -50,6 +56,10 @@ jobs:
           exit 0
       - name: Open or update deduplicated alert Issue
         if: steps.probe.outputs.rc == '2'
+        # Explicit shell: bash gives -eo pipefail; the implicit
+        # bash -e would hide a gh api failure in the dedup pipeline
+        # and fall through to creating a duplicate Issue.
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           ALERT_KEYS: ${{ steps.probe.outputs.alert_keys }}
@@ -58,12 +68,23 @@ jobs:
           for key in "${keys[@]}"; do
             [ -n "$key" ] || continue
             title="[source-probe] $key structural_down >= 3 days"
-            # Neon4 M-09: no fuzzy --search (brackets/words in the title
-            # can miss or over-match); list open issues and match the
-            # title exactly via --json/--jq.
-            existing=$(gh issue list --state open --limit 100 \
-              --json number,title --jq \
-              ".[] | select(.title == \"$title\") | .number" | head -1)
+            # Neon4 A2: exact-title dedup over ALL open issues.
+            # gh issue list --limit 100 silently missed an existing
+            # alert past the first 100 open issues (duplicate Issue),
+            # and interpolating $title into the jq program breaks on
+            # quotes/backslashes in the title. gh api --paginate walks
+            # every page (concatenated JSON arrays, which jq streams)
+            # and --arg passes the title as data, not program text.
+            # The issues endpoint also returns PRs; drop those.
+            # sed -n '1p' (not head -1) drains the stream: head can
+            # SIGPIPE jq/gh mid-pagination and, under pipefail, fail
+            # the step after a match was already found.
+            existing=$(gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/issues?state=open&per_page=100" \
+              | jq -r --arg title "$title" \
+                '.[] | select(has("pull_request") | not)
+                     | select(.title == $title) | .number' \
+              | sed -n '1p')
             body="Source \`$key\` classified structural_down for >= 3 consecutive probe days. Latest run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             if [ -n "$existing" ]; then
               gh issue comment "$existing" --body "$body"

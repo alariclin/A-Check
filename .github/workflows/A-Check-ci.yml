@@ -114,6 +114,10 @@ jobs:
               raise SystemExit("ERROR: run.bat " + "; ".join(msgs))
           print(f"OK: run.bat {data.count(b'\r\n')} lines, all CRLF")
           PY
+      - name: Backtest gate fixtures (strict NA + --type-only waiver)
+        run: |
+          python3 backtest/evaluate.py --self-test
+          python3 .github/scripts/source_probe.py --self-test
       - name: Test scripts pass bash -n
         run: |
           bash -n acheck-all-systems-test.sh
