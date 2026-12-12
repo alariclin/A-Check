@@ -2563,7 +2563,7 @@ pub fn cmd_shortcut(args: &CmdArgs) -> (String, String, i32) {
                 2,
             );
         }
-        return (String::new(), format!("{msg}\n"), 2);
+        (String::new(), format!("{msg}\n"), 2)
     }
     #[cfg(unix)]
     {
