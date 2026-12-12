@@ -37,7 +37,7 @@ fn embedded_resource_matches_asset_and_is_compressed() {
     assert_eq!(resource()["source"]["version"].as_str(), Some("4.15.2"));
     assert_eq!(
         resource()["source"]["sha256"].as_str(),
-        Some("dfe2fd8f4828e3980981511c719bb6a662fbf583f3518ebe30ae39b8b87ab91f")
+        Some("0f24bd22f93cf9ca0d6b2f1a6965690602cc64605018205605cf30d1d1d89bc6")
     );
 }
 
