@@ -2419,6 +2419,8 @@ def _urlopen_deadline(req, timeout):
     与 _open_bounded 不同：错误对象（含 HTTPError）不提前关闭，归调用方
     读体后再关，错误体内容得以保留。迟到响应与迟到错误响应 (HTTPError)
     由打开线程自行关闭，不泄漏。"""
+    if timeout <= 0:
+        return None, None, True
     _dl = time.monotonic() + timeout
     _box = {}
     _lock = threading.Lock()
@@ -2426,8 +2428,10 @@ def _urlopen_deadline(req, timeout):
 
     def _run():
         try:
-            _box["resp"] = _get_opener_safe().open(
-                req, timeout=max(0.0, _dl - time.monotonic()))
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("open deadline exceeded")
+            _box["resp"] = _get_opener_safe().open(req, timeout=_rem)
         except Exception as _e:
             _box["err"] = _e
         finally:
@@ -2685,7 +2689,9 @@ def parse_any_ip(s):
         if _mapped is not None:
             ip = _mapped  # ::ffff:a.b.c.d 按内嵌 IPv4 处理, 走 v4 校验与数据源
         elif (ip.is_global and not ip.is_multicast
-              and not ip.is_reserved and not getattr(ip, "is_site_local", False)):
+              and not ip.is_reserved and not getattr(ip, "is_site_local", False)
+              and ip not in ipaddress.ip_network("3fff::/20")
+              and ip not in ipaddress.ip_network("2001:20::/28")):
             return ip, 6
         else:
             return None, "private_ip"
@@ -10527,6 +10533,8 @@ def get_egress_ip6(budget=None):
                 # is_global 且 not is_reserved，须显式排除 is_multicast）。
                 if (isinstance(_p, ipaddress.IPv6Address) and _p.is_global
                         and not _p.is_reserved and not _p.is_multicast
+                        and _p not in ipaddress.ip_network("3fff::/20")
+                        and _p not in ipaddress.ip_network("2001:20::/28")
                         and getattr(_p, "scope_id", None) is None):
                     return str(_p)
         except Exception:
@@ -10561,7 +10569,7 @@ def _is_public_unicast(ip):
         # IPv4 翻译前缀为 ::ffff:0:0:0/96（旧 ::ffff:0:0/96 是 mapped
         # 段、已被 ipv4_mapped 分支先行处理，显式条目为死规则）。
         for _net in ("64:ff9b:1::/48", "2002::/16", "2001::/32",
-                     "::ffff:0:0:0/96", "3fff::/20"):
+                     "::ffff:0:0:0/96", "3fff::/20", "2001:20::/28"):
             if ip in ipaddress.ip_network(_net):
                 return False
         return ip.is_global and not ip.is_reserved
@@ -10988,6 +10996,8 @@ def _getaddrinfo_timed(host, port, family=0, type=socket.SOCK_STREAM, timeout=5,
     r5b-9/O1：缺省不登记横幅 worker——非横幅路径（流媒体探针、代理
     诊断、DNS 检测、测速）的 DNS 线程不得进横幅等待集，否则横幅
     join 会等与横幅无关的线程；横幅 opener 仍经 _open_bounded 登记。"""
+    if timeout <= 0:
+        raise OSError(f"DNS resolution timed out: {host}")
     _t0 = time.monotonic()
     if not _getaddrinfo_sem.acquire(timeout=timeout):
         raise OSError(f"DNS resolution concurrency limit reached: {host}")
@@ -11246,7 +11256,10 @@ def _active_get(url, timeout=10, headers=None, follow_redirects=True):
         # 失败路径会先 close 再抛，正文丢失、挑战页误判 blocked；故捕获后当
         # 响应返回，由调用方限期读体后统一关闭。
         try:
-            return opener.open(req, timeout=max(0.0, _dl - time.monotonic()))
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("open deadline exceeded")
+            return opener.open(req, timeout=_rem)
         except urllib.error.HTTPError as e:
             return e
 
@@ -16503,8 +16516,10 @@ def _ip_asn_org(ip, timeout=8):
         _dl = _t0 + timeout
 
         def _do_open():
-            return _get_opener_follow().open(
-                req, timeout=max(0.0, _dl - time.monotonic()))
+            _rem = _dl - time.monotonic()
+            if _rem <= 0:
+                raise TimeoutError("open deadline exceeded")
+            return _get_opener_follow().open(req, timeout=_rem)
 
         r = _open_bounded(_do_open, _dl)
         if r is None:
@@ -17654,6 +17669,8 @@ def _banner_net_info():
             _ip6 = ipaddress.IPv6Address(_cand)
             if (_ip6.is_global and not _ip6.is_multicast
                     and not _ip6.is_reserved
+                    and _ip6 not in ipaddress.ip_network("3fff::/20")
+                    and _ip6 not in ipaddress.ip_network("2001:20::/28")
                     and getattr(_ip6, "scope_id", None) is None):
                 _v6addr = str(_ip6)
                 break
@@ -17671,7 +17688,10 @@ def _banner_net_info():
             s6.settimeout(min(1.5, _rem()))
             s6.connect(("2606:4700:4700::1111", 53))
             _local6 = s6.getsockname()[0]
-            if ipaddress.IPv6Address(_local6).is_global and not ipaddress.IPv6Address(_local6).is_reserved:
+            _l6 = ipaddress.IPv6Address(_local6)
+            if _l6.is_global and not _l6.is_reserved and not _l6.is_multicast \
+                    and _l6 not in ipaddress.ip_network("3fff::/20") \
+                    and _l6 not in ipaddress.ip_network("2001:20::/28"):
                 _v6addr = _local6
         except Exception:
             pass
@@ -18364,7 +18384,7 @@ SHORTCUT_STATE_VERSION = 1
 SHORTCUT_STATE_FILE = "shortcut-state.json"
 SHORTCUT_MANAGED_SCRIPT = "acheck.py"
 SHORTCUT_DEFAULT_NAMES = ("acheck", "ac")
-SHORTCUT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+SHORTCUT_NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}\Z")
 SHORTCUT_KNOWN_SYSTEM_DIRS = ("/usr/bin", "/bin", "/usr/sbin", "/sbin",
                               "/usr/local/bin", "/usr/local/sbin")
 SHORTCUT_SHELL_WORDS = frozenset((
@@ -18399,7 +18419,7 @@ SHORTCUT_AC_RISK = (
     "在 Windows PowerShell 中，ac 還是 Add-Content 的內建別名。",
 )
 # 实例 ID 字符集: 只许字母/数字/_/- (1-64 字符), 绝不许换行或 shell 元字符
-SHORTCUT_INSTANCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+SHORTCUT_INSTANCE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}\Z")
 
 
 class ShortcutError(Exception):
@@ -18609,7 +18629,7 @@ g={'__name__':'__main__','__file__':script,'__package__':None,
    '__cached__':pyc,'__loader__':None,'__spec__':None}
 exec(code,g)
 """
-_SHORTCUT_SHA_RE = re.compile(r"^[0-9a-f]{64}$")
+_SHORTCUT_SHA_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def shortcut_launcher_content(interpreter, script_path, instance_id,

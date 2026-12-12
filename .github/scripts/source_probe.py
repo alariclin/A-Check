@@ -33,6 +33,7 @@ import argparse
 import datetime
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import sys
@@ -187,11 +188,25 @@ def update_state(state, outcomes, day=None):
     Without day, the flat legacy shape is kept (self-test/fixtures)."""
     if day is not None:
         days_in = state.get("days", {}) if isinstance(state, dict) else {}
+        if not isinstance(days_in, dict):
+            days_in = {}
         if not days_in and state and "last_date" not in state:
             days_in = {k: v for k, v in state.items()
                        if isinstance(v, int)}
+        # Corrupt counts (str/bool/negative) must not crash the probe
+        # or inflate/deflate the alert counter; main() refuses to
+        # overwrite an unparsable state file at all (see below).
+        days_in = {k: v for k, v in days_in.items()
+                   if isinstance(v, int) and not isinstance(v, bool)
+                   and v >= 0}
         if isinstance(state, dict) and state.get("last_date") == day.isoformat():
-            return {"days": dict(days_in), "last_date": day.isoformat()}, []
+            # Same-day rerun does not recount, but a source already at
+            # the alert threshold and still structural_down today
+            # re-alerts: the first run's Issue step may have failed.
+            alerts = [k for k, o in outcomes.items()
+                      if o == "structural_down"
+                      and days_in.get(k, 0) >= ALERT_AFTER_DAYS]
+            return {"days": dict(days_in), "last_date": day.isoformat()}, alerts
         new_days, alerts = update_state(days_in, outcomes)
         return {"days": new_days, "last_date": day.isoformat()}, alerts
     new = dict(state)
@@ -342,6 +357,20 @@ def self_test():
     st, al = update_state(st, {"a": "structural_down"},
                           day=datetime.date(2026, 12, 11))
     assert st["days"]["a"] == 1 and not al, st
+    # Corrupt state shapes degrade, never crash; same-day rerun at
+    # the threshold re-alerts without recounting.
+    st, al = update_state({"days": {"a": "2"}, "last_date": "2026-12-10"},
+                          {"a": "structural_down"},
+                          day=datetime.date(2026, 12, 11))
+    assert st["days"]["a"] == 1, st
+    st, al = update_state({"days": [1], "last_date": "2026-12-10"},
+                          {"a": "structural_down"},
+                          day=datetime.date(2026, 12, 11))
+    assert st["days"]["a"] == 1, st
+    st, al = update_state({"days": {"a": 3}, "last_date": "2026-12-11"},
+                          {"a": "structural_down"},
+                          day=datetime.date(2026, 12, 11))
+    assert st["days"]["a"] == 3 and al == ["a"], (st, al)
     print("self-test OK: 4-state classify + rotation/recheck + "
           "low-quota 2x/week + structural 3-day alert")
     return 0
@@ -375,11 +404,26 @@ def main():
     if state_path.exists():
         try:
             state = json.loads(state_path.read_text(encoding="utf-8"))
-        except Exception:
-            state = {}
+            if not isinstance(state, dict):
+                raise ValueError("state is not a JSON object")
+        except Exception as exc:
+            # Never silently reset the consecutive-day counters (that
+            # would suppress a structural_down alert) and never
+            # overwrite the corrupt file: fail loud, keep evidence.
+            print("ERROR: state file %s is corrupt (%s); refusing to "
+                  "reset counters or overwrite it" % (state_path, exc))
+            return 1
     state, alerts = update_state(state, outcomes, day=day)
-    state_path.write_text(json.dumps(state, indent=1, sort_keys=True),
-                          encoding="utf-8")
+    try:
+        _tmp = state_path.with_name(state_path.name + ".tmp")
+        with open(_tmp, "w", encoding="utf-8") as _f:
+            _f.write(json.dumps(state, indent=1, sort_keys=True))
+            _f.flush()
+            os.fsync(_f.fileno())
+        os.replace(_tmp, state_path)
+    except OSError as exc:
+        print("ERROR: cannot write state file %s: %s" % (state_path, exc))
+        return 1
     counts = {k: list(outcomes.values()).count(k) for k in
               ("ok", "rate_limited", "waf_or_transient", "structural_down")}
     print("summary: %s; state=%s" % (counts, state))
