@@ -21037,6 +21037,51 @@ def _shortcut_change_impl(old_name, new_name=None, scope="user",
     return result
 
 
+def _shortcut_rust_or_mixed_markers(paths, state):
+    """Neon5 B8: 检测 Rust/混合态 shortcut 痕迹，返回标记列表。
+
+    Python remove 对纯 Rust 安装本就删不动启动器（entry_intact
+    只认 Python 格式），但混合态（部分迁移：一个入口已迁 Rust、
+    一个仍是 legacy）会删掉 Python 半边、报 rc=1 留半套；缺失态
+    （状态文件已失但 acheck-bin/启动器还在，或入口文件已失而
+    状态仍登记 Rust）更会报 rc=0 成功并删状态，留 acheck-bin
+    孤儿，Rust remove 此后无状态可收尾。三者都不是 fail-safe。
+    标记：状态含 legacy_managed_sha256、状态 managed_script
+    不是 acheck.py、data_dir 下有 acheck-bin；状态缺失时另查
+    受管理副本与默认名启动器上的 acheck-managed 标记。"""
+    markers = []
+    if isinstance(state, dict):
+        if state.get("legacy_managed_sha256"):
+            markers.append("legacy_managed_sha256")
+        _ms = state.get("managed_script")
+        if isinstance(_ms, str) and _ms and \
+                os.path.basename(_ms) != SHORTCUT_MANAGED_SCRIPT:
+            markers.append("managed_script=%s" % os.path.basename(_ms))
+    if os.path.lexists(os.path.join(paths["data_dir"], "acheck-bin")):
+        markers.append("acheck-bin")
+    if state is None:
+        if os.path.lexists(paths["managed_script"]):
+            markers.append(SHORTCUT_MANAGED_SCRIPT)
+        for _nm in SHORTCUT_DEFAULT_NAMES:
+            _p = os.path.join(paths["bin_dir"], _nm)
+            try:
+                _fd = os.open(_p, os.O_RDONLY | os.O_NOFOLLOW
+                              | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                if not stat.S_ISREG(os.fstat(_fd).st_mode):
+                    continue
+                _data = _shortcut_read_launcher_capped(_fd)
+            except OSError:
+                _data = None
+            finally:
+                os.close(_fd)
+            if _data and b"# acheck-managed:" in _data:
+                markers.append("launcher:%s" % _nm)
+    return markers
+
+
 def shortcut_remove(scope="user", interactive=False, input_fn=None,
                     home=None, sysroot=None):
     """移除（fix446 N-8①：与 install 同锁串行化全程）。"""
@@ -21105,6 +21150,39 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
                "پروندهٔ وضعیت خراب است: %s (چیزی حذف نمی‌شود)"
                % paths["state_path"],
                "狀態檔案已損壞：%s（拒絕刪除任何內容）" % paths["state_path"]))
+        return result
+    # Neon5 B8: Rust/混合/缺失态 fail-safe 预检——删任何东西之前
+    # 先判定；命中即整单拒绝（不删 Python 半边、不删状态、不报
+    # 成功），状态与文件原样保留给 Rust remove 收尾。纯 Python
+    # 安装无上述标记，路径不变。
+    _markers = _shortcut_rust_or_mixed_markers(paths, state)
+    if _markers:
+        result["kept"] = sorted(state.get("entries", {})) \
+            if isinstance(state, dict) else []
+        result["errors"].append(_L(
+            "检测到 Rust 版/混合态命令入口（%s）：Python 版移除已"
+            "拒绝，未删除任何内容。请先运行 Rust 版 --shortcut "
+            "remove 收尾（或人工核对后处理）。" % ", ".join(_markers),
+            "Rust/mixed shortcut state detected (%s): Python remove "
+            "refused, nothing was deleted. Run the Rust build's "
+            "--shortcut remove first (or inspect manually)."
+            % ", ".join(_markers),
+            "Rust 版/混合状態の入口を検出（%s）：Python 版の削除は"
+            "拒否され、何も削除されていません。先に Rust 版の "
+            "--shortcut remove を実行してください（または手動で"
+            "確認してください）。" % ", ".join(_markers),
+            "Обнаружено состояние ярлыков Rust/смешанное (%s): "
+            "удаление Python отклонено, ничего не удалено. Сначала "
+            "выполните --shortcut remove в Rust-версии (или "
+            "проверьте вручную)." % ", ".join(_markers),
+            "وضعیت میانبر Rust/ترکیبی شناسایی شد (%s): حذف نسخهٔ "
+            "Python رد شد و چیزی حذف نشد. ابتدا --shortcut remove "
+            "نسخهٔ Rust را اجرا کنید (یا دستی بررسی کنید)."
+            % ", ".join(_markers),
+            "偵測到 Rust 版/混合態命令入口（%s）：Python 版移除已"
+            "拒絕，未刪除任何內容。請先執行 Rust 版 --shortcut "
+            "remove 收尾（或人工核對後處理）。" % ", ".join(_markers)))
+        result["rc"] = 1
         return result
     if state is None:
         # v4150 C7：从未安装时 remove 不得留置管理目录与锁文件——

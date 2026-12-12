@@ -43,14 +43,48 @@ LOW_QUOTA_KEYS = {"greynoise", "ipapiis", "iplocate"}
 LOW_QUOTA_WEEKDAYS = {0, 3}  # Mon, Thu (UTC)
 
 _WAF_HTTP = {401, 403, 408, 425}
-_TRANSIENT_HINTS = (
-    "timeout", "timed out", "connection", "temporarily", "dns",
-    "name resolution", "eof occurred", "reset by peer", "unreachable",
-    "cf challenge", "challenge or layout", "too many requests",
-    "list download failed", "partial forward query failure",
-    "forward query timeout", "ptr query timeout",
-    "deadline exceeded",  # acheck http_get open/read deadline
-)
+# Neon5 A2: transient hints are anchored phrases with word
+# boundaries, not bare substrings. The old unanchored tuple let a
+# structural error suppress its own alert whenever a hint appeared
+# anywhere in it ("missing dns field", "invalid connection_type
+# field", "schema changed: timeout_ms field renamed" all read as
+# waf_or_transient). Patterns below match the real err shapes
+# acheck.py emits: str(exception) from http_get ("<urlopen error
+# [Errno 111] Connection refused>", "[SSL: ...] EOF occurred ...",
+# "The read operation timed out", "Temporary failure in name
+# resolution") and its exact fixed strings (deadline/query/list).
+# Structural heads (below) win over every hint, so a hint quoted
+# inside a structural message cannot flip the verdict either.
+_TRANSIENT_RES = tuple(re.compile(p) for p in (
+    r"\bdeadline exceeded\b",          # open/response read deadline
+    r"\b(?:ptr|forward) query timeout\b",
+    r"\bpartial forward query failure\b",
+    r"\blist download failed\b",
+    r"\bcf challenge\b|\bchallenge or layout\b",
+    r"\btoo many requests\b",
+    r"\btimed out\b|\btimeout\b",
+    r"\bconnection (?:refused|reset|aborted|closed|timed out|"
+    r"error|failed)\b|\bclosed connection\b|\breset by peer\b",
+    r"\btemporary failure in name resolution\b"
+    r"|\bname or service not known\b|\bnodename nor servname\b"
+    r"|\bdns (?:resolution|query|lookup|server) "
+    r"(?:failed|failure|timeout|timed out|error)\b",
+    r"\beof occurred\b",
+    r"\bnetwork is unreachable\b|\bhost is unreachable\b"
+    r"|\bno route to host\b",
+    r"\btemporarily unavailable\b|\bservice unavailable\b",
+    r"<urlopen error\b",
+))
+# Err heads that are schema/parse breakage by construction (the
+# fixed strings providers return on a 200 with a changed body).
+# Checked before transient hints; the one deliberate exception is
+# the CF-challenge parse failure, matched exactly first.
+_STRUCTURAL_HEAD = re.compile(
+    r"^(?:missing|invalid|malformed|unexpected|empty|schema|"
+    r"json decode|ip mismatch|query unsuccessful|"
+    r"no usable|disabled:|unusable response|"
+    r"score parse failed|parse failed)\b")
+_CF_CHALLENGE = "score parse failed (cf challenge or layout changed)"
 
 
 # Neon4 A2: only a status at the head of the error (after a known
@@ -61,9 +95,17 @@ _TRANSIENT_HINTS = (
 # silently suppressing the structural_down alert. Known prefixes:
 # probe_one's "exception:", a "provider <key>:" wrapper, and
 # acheck.py's "rdap lookup failed:" (the only in-tree raw wrapper).
+# Neon5 A2: wrappers stack ("exception: rdap lookup failed: HTTP
+# 503" is what probe_one makes of an RDAP provider exception), so
+# the prefix group repeats (*, not ?); matching is case-insensitive
+# ("http 503", "Exception: Http Error 429") and leading whitespace
+# is allowed. The status itself must still be at the head after
+# the wrappers -- quoted codes deeper in the text stay structural.
+_WRAPPER = (r"(?:exception:\s*|provider(?:\s+[\w.-]+)?:\s*"
+            r"|rdap lookup failed:\s*)")
 _HTTP_HEAD = re.compile(
-    r"^(?:exception:\s*|provider(?:\s+[\w.-]+)?:\s*"
-    r"|rdap lookup failed:\s*)?HTTP (?:Error )?(\d{3})\b")
+    r"^\s*" + _WRAPPER + r"*HTTP (?:Error )?(\d{3})\b", re.IGNORECASE)
+_WRAPPER_HEAD = re.compile(r"^\s*" + _WRAPPER + r"*", re.IGNORECASE)
 
 
 def _classify_code(code):
@@ -78,19 +120,30 @@ def classify(result):
     if isinstance(result, dict) and result.get("ok"):
         return "ok"
     # Structured status wins over any code quoted in the error text.
+    # Neon5 A2: a 2xx with ok=False is not a verdict by itself --
+    # the provider got a success status and still failed (CF
+    # challenge body, deadline, schema break). Short-circuiting it
+    # to structural_down skipped the transient hints entirely, so
+    # 2xx falls through to err-text classification. (Today no
+    # provider fills http_status and probe_one never synthesizes
+    # one; this branch is defensive for providers that start to.)
     if isinstance(result, dict):
         code = result.get("http_status")
         if isinstance(code, int) and not isinstance(code, bool) \
-                and 100 <= code <= 599:
+                and 100 <= code <= 599 and not 200 <= code <= 299:
             return _classify_code(code)
     err = result.get("err") if isinstance(result, dict) else None
     if not isinstance(err, str) or not err:
         return "structural_down"
     m = _HTTP_HEAD.match(err)
-    if m:
+    if m and not 200 <= int(m.group(1)) <= 299:
         return _classify_code(int(m.group(1)))
-    low = err.lower()
-    if any(h in low for h in _TRANSIENT_HINTS):
+    low = _WRAPPER_HEAD.sub("", err, count=1).strip().lower()
+    if low.startswith(_CF_CHALLENGE):
+        return "waf_or_transient"
+    if _STRUCTURAL_HEAD.match(low):
+        return "structural_down"
+    if any(r.search(low) for r in _TRANSIENT_RES):
         return "waf_or_transient"
     return "structural_down"
 
@@ -195,6 +248,58 @@ def self_test():
          "structural_down"),
         ({"ok": False, "http_status": 429, "err": "missing ip field"},
          "rate_limited"),
+        # Neon5 A2: 2xx + ok=False falls through to err text.
+        ({"ok": False, "http_status": 200,
+          "err": "score parse failed (CF challenge or layout changed)"},
+         "waf_or_transient"),
+        ({"ok": False, "http_status": 200,
+          "err": "open deadline exceeded"}, "waf_or_transient"),
+        ({"ok": False, "http_status": 200, "err": "missing ip field"},
+         "structural_down"),
+        ({"ok": False, "err": "HTTP 200: CF challenge page"},
+         "waf_or_transient"),
+        # Neon5 A2: stacked wrappers, case, leading whitespace.
+        ({"ok": False,
+          "err": "exception: rdap lookup failed: HTTP 503: x"},
+         "waf_or_transient"),
+        ({"ok": False, "err": "provider geojs: exception: HTTP 429 slow"},
+         "rate_limited"),
+        ({"ok": False, "err": "exception: exception: HTTP 503 down"},
+         "waf_or_transient"),
+        ({"ok": False, "err": "  HTTP 503 down"}, "waf_or_transient"),
+        ({"ok": False, "err": "\texception: HTTP 503 down"},
+         "waf_or_transient"),
+        ({"ok": False, "err": "http 503 down"}, "waf_or_transient"),
+        ({"ok": False, "err": "Exception: Http Error 429: Too Many"},
+         "rate_limited"),
+        ({"ok": False, "err": "RDAP LOOKUP FAILED: HTTP 503: x"},
+         "waf_or_transient"),
+        # Neon5 A2: hints quoted inside structural errors must not
+        # suppress the alert; real transient shapes still match.
+        ({"ok": False, "err": "missing dns field"}, "structural_down"),
+        ({"ok": False, "err": "invalid connection_type field"},
+         "structural_down"),
+        ({"ok": False,
+          "err": "missing ip field (upstream hint: connection reset "
+                 "by peer)"}, "structural_down"),
+        ({"ok": False, "err": "schema changed: timeout_ms field renamed"},
+         "structural_down"),
+        ({"ok": False, "err": "malformed dns_records field"},
+         "structural_down"),
+        ({"ok": False,
+          "err": "<urlopen error [Errno 111] Connection refused>"},
+         "waf_or_transient"),
+        ({"ok": False,
+          "err": "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in "
+                 "violation of protocol (_ssl.c:1000)"},
+         "waf_or_transient"),
+        ({"ok": False, "err": "The read operation timed out"},
+         "waf_or_transient"),
+        ({"ok": False,
+          "err": "[Errno -3] Temporary failure in name resolution"},
+         "waf_or_transient"),
+        ({"ok": False, "err": "response read deadline exceeded"},
+         "waf_or_transient"),
         (None, "structural_down"),
     ]
     for result, want in cases:

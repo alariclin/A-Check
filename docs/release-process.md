@@ -104,8 +104,10 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
 - CVE 48h：advisory 命中（deny job / 每周 schedule）后 48 小时内
   出修复 PR（升级受影响 crate 或记录不可达证明）；超时未修
   须向用户报告并暂停发版。
-- `cargo deny check advisories licenses bans` 常驻 CI；OpenSSL/
-  native-tls 已 ban（TLS 只走 rustls+ring）。
+- `cargo deny check advisories licenses bans sources` 常驻 CI
+  （Neon5 B4 补 sources：未知 registry/git 一律 deny，依赖只许
+  crates.io）；OpenSSL/native-tls 已 ban（TLS 只走 rustls+ring）。
+  cargo-deny 版本在 CI 固定（Neon5 B2，升版须单独决定并实测）。
 
 ### report.rs 拆分时机
 
@@ -119,6 +121,10 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
 - 现有 55 fixture 冻结：不改既有 fixture 的 routes/期望来迁就
   Rust 输出；Python 行为变更时先改 acheck.py，再以增量新
   fixture（varNN 续号）覆盖新行为，旧 fixture 只增不改。
+  Neon5 B6 起由 CI 强制：rust-ci `drift` job 跑
+  `.github/scripts/fixture-freeze-gate.py`，既有 fixture 的
+  修改/删除/重命名在 CI 阻断，varNN 续号追加放行（跳号、
+  新命名/新家族须同批显式扩展门脚本）。
 - golden36（6 场景 × 6 语）与 cli40 同理冻结+增量；删除用例须
   说明对应 Python 行为已删除。
 
@@ -145,3 +151,57 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
   不收集遥测（判据 7）。期间 Python 版保持可下载、shortcut
   状态双向兼容；出现回滚级缺陷立即切回 Python 并重置灰度
   计时。灰度期满无回滚才进入双轨维护期计时。
+
+### shortcut remove 的 fail-safe 边界与灰度回滚手册（Neon5 B8）
+
+此前本文「删 acheck.py 五证据」第 3 项写「Rust 建→Python
+fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
+修正如下（旧表述作废）：
+
+- 纯 Rust 安装：Python remove 删不动 Rust 启动器、保留状态
+  并报失败——这一态本就是 fail-safe。
+- 混合态（部分迁移，一个入口 Rust、一个 legacy）：旧 Python
+  remove 会删掉 Python 半边入口、留半套状态报 rc=1，
+  **不是 fail-safe**。
+- 缺失态（状态文件已失但 acheck-bin/启动器还在，或入口文件
+  已失而状态仍登记 Rust）：旧 Python remove 报 rc=0 成功、
+  删状态，留 acheck-bin 孤儿，Rust remove 此后无状态可
+  收尾，**不是 fail-safe**。
+- Neon5 已修补 Python remove（双副本同步）：删除前预检
+  Rust/混合标记（状态含 `legacy_managed_sha256`、
+  `managed_script` 非 acheck.py、data 目录有 `acheck-bin`；
+  状态缺失时另查受管理副本与默认名启动器的
+  `acheck-managed` 标记），命中即整单拒绝、什么都不删、
+  rc=1 并提示先跑 Rust 版 `--shortcut remove`。纯 Python
+  安装与从未安装的 remove 行为不变（夹具实测）。
+- 灰度回滚手册（顺序不可换）：①先跑 Rust 版
+  `--shortcut remove` 收尾全部入口与 acheck-bin；②确认
+  状态文件与启动器已清；③再切回 Python 版按需重装入口。
+  不要在混合/缺失态下先跑 Python remove——新版会拒绝并
+  提示，旧版（Neon5 之前）会删半边或留孤儿。
+
+### 小众平台处置决议（Neon5 B8）
+
+- Termux（Android）：**不正式支持**。Python 版可在 Termux
+  自备 Python 3.8+ 时尝试运行（无 CI、无真机矩阵、不承诺
+  shortcut/系统信息等平台相关功能）；Rust 版无 Android
+  目标构建。用户反馈问题按 best-effort 处理，不进发版门。
+- FreeBSD：**不正式支持**。Python 版大概率可跑（纯标准库），
+  但无 CI/矩阵验证；Rust 版无 FreeBSD 目标构建。不进
+  发版门，文档不宣称支持。
+- 老 glibc（低于构建机 glibc 的 Linux）：Rust 发布构建走
+  musl 静态（见判据 3），不依赖系统 glibc，老系统用 musl
+  版；Python 版只受 Python 3.8+ 约束（Debian 10 口径见上）。
+  不另发 glibc 动态版、不为老 glibc 降构建基线。
+- 以上三项若未来要转正式支持，须单独决定并补 CI/真机
+  矩阵后才改本文，不凭「能跑」宣称支持。
+
+### passive 文本字节差口径（Neon5 A3）
+
+双版 passive 文本同机对照出现 3170B（Rust）vs 5168B
+（Python）差 1998B，**不是章节缺失或截断**：passive
+--json 双版同为 308 keys、verdict 一致，文本 golden 36
+逐字一致。差源是 Python 进度条不查 isatty、非 tty（管道/
+重定向）也打印 `\\r` 进度行，Rust 非 tty 不打印；golden
+对照本就剥离进度行。字节数对照时须先剥离 `\\r` 进度行
+再比，或用 --json 口径；裸字节差不作等价性证据。
