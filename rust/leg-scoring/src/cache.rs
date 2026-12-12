@@ -146,14 +146,14 @@ impl PerKeyLocks {
     }
 
     pub fn lock_for(&self, key: &str) -> Arc<Mutex<()>> {
-        let mut map = self.locks.lock().unwrap();
+        let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(key.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))
             .clone()
     }
 
     pub fn registered(&self) -> usize {
-        self.locks.lock().unwrap().len()
+        self.locks.lock().unwrap_or_else(|e| e.into_inner()).len()
     }
 }
 
@@ -271,5 +271,21 @@ impl ThreatNetIndexes {
         self.map
             .entry(name.to_string())
             .or_insert_with(|| build_net_index(nets))
+    }
+}
+
+#[cfg(test)]
+mod self_audit_tests {
+    use super::*;
+    #[test]
+    fn per_key_locks_survive_registry_poison() {
+        let locks = PerKeyLocks::new();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _g = locks.locks.lock().unwrap();
+            panic!("poison registry");
+        }));
+        // Must recover, not panic forever after one poisoned holder.
+        let _l = locks.lock_for("k");
+        assert_eq!(locks.registered(), 1);
     }
 }

@@ -36,13 +36,13 @@ import sys
 import tempfile
 
 FIXDIR = "rust/replay/fixtures"
-VAR_RE = re.compile(r"^(v\d+)-var(\d+)\.json$")
+VAR_RE = re.compile(r"^(v\d+)-var(\d+)\.json\Z")
 ZERO_SHA = "0" * 40
 
 
 def git(*args, cwd=None):
     return subprocess.run(["git"] + list(args), capture_output=True,
-                          text=True, cwd=cwd)
+                          text=True, cwd=cwd, timeout=120)
 
 
 def usable(sha, cwd=None):
@@ -54,7 +54,8 @@ def fixtures_at(ref, cwd=None):
     r = git("ls-tree", "-r", "--name-only", ref, "--", FIXDIR, cwd=cwd)
     if r.returncode != 0:
         return None
-    return {pathlib.PurePosixPath(p).name for p in r.stdout.split()}
+    return {pathlib.PurePosixPath(p).name for p in r.stdout.split()
+            if str(pathlib.PurePosixPath(p).parent) == FIXDIR}
 
 
 def check(base, tip="HEAD", cwd=None):
@@ -82,7 +83,12 @@ def check(base, tip="HEAD", cwd=None):
         parts = line.split("\t")
         status, paths = parts[0], parts[1:]
         if status.startswith("A"):
-            added.append(pathlib.PurePosixPath(paths[0]).name)
+            if str(pathlib.PurePosixPath(paths[0]).parent) != FIXDIR:
+                violations.append(
+                    f"A {paths[0]} (fixture must live directly in "
+                    f"{FIXDIR}, not a subdirectory)")
+            else:
+                added.append(pathlib.PurePosixPath(paths[0]).name)
         elif status[0] in "MDRCT":
             violations.append(
                 f"{status} {' -> '.join(paths)} (existing fixture "

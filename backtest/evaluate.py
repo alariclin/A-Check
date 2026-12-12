@@ -23,6 +23,7 @@ Default (no flag) is unchanged and strict.
 """
 import argparse
 import collections
+import math
 import json
 import pathlib
 import sys
@@ -65,10 +66,15 @@ def norm_type(t):
 
 def load_jsonl(path):
     rows = []
-    for line in pathlib.Path(path).read_text(encoding="utf-8").splitlines():
+    for lineno, line in enumerate(
+            pathlib.Path(path).read_text(encoding="utf-8").splitlines(), 1):
         line = line.strip()
         if line:
-            rows.append(json.loads(line))
+            row = json.loads(line)
+            if not isinstance(row, dict):
+                raise ValueError("%s:%d: row is not a JSON object"
+                                 % (path, lineno))
+            rows.append(row)
     return rows
 
 
@@ -87,11 +93,29 @@ def main():
     ap.add_argument("--self-test", action="store_true",
                     help="run gate fixtures and exit")
     args = ap.parse_args()
+    for _name in ("max_fpr", "min_recall", "min_accuracy"):
+        _v = getattr(args, _name)
+        if not math.isfinite(_v) or not 0.0 <= _v <= 1.0:
+            ap.error("--%s must be a finite number in [0, 1], got %r"
+                     % (_name.replace("_", "-"), _v))
     if args.self_test:
         return self_test()
 
-    samples = load_jsonl(args.samples)
+    try:
+        samples = load_jsonl(args.samples)
+    except (OSError, ValueError) as exc:
+        print("GATE FAIL: cannot load samples: %s" % exc)
+        return 3
     labelled = [s for s in samples if s.get("status") == "labelled"]
+    _ids = [s.get("id") for s in labelled]
+    if any(not isinstance(i, (str, int)) or isinstance(i, bool)
+           for i in _ids) or any(not isinstance(s.get("kind"), str)
+                                  for s in labelled):
+        print("GATE FAIL: labelled rows need an id and a string kind")
+        return 3
+    if len(set(_ids)) != len(_ids):
+        print("GATE FAIL: duplicate labelled sample ids")
+        return 3
     placeholders = len(samples) - len(labelled)
     print("samples: %d total, %d labelled, %d placeholder （待填充）"
           % (len(samples), len(labelled), placeholders))
@@ -106,8 +130,23 @@ def main():
     if not args.results:
         print("labelled samples present but no --results given; "
               "produce results with the build under test first")
-        return 0
-    results = {r["id"]: r for r in load_jsonl(args.results)}
+        # An explicit --type-only gate run must not pass unevaluated.
+        return 3 if args.type_only else 0
+    try:
+        _result_rows = load_jsonl(args.results)
+    except (OSError, ValueError) as exc:
+        print("GATE FAIL: cannot load results: %s" % exc)
+        return 3
+    _rids = [r.get("id") for r in _result_rows]
+    if any(not isinstance(i, (str, int)) or isinstance(i, bool)
+           for i in _rids):
+        print("GATE FAIL: results rows need an id")
+        return 3
+    if len(set(_rids)) != len(_rids):
+        print("GATE FAIL: duplicate result ids (later rows would "
+              "silently overwrite earlier ones)")
+        return 3
+    results = {r["id"]: r for r in _result_rows}
     per_kind = collections.defaultdict(lambda: [0, 0])
     confusion = collections.Counter()
     missing = 0
@@ -215,7 +254,8 @@ def self_test():
                               encoding="utf-8")
                 cmd += ["--results", str(rp)]
             proc = subprocess.run(cmd + list(extra),
-                                  capture_output=True, text=True)
+                                  capture_output=True, text=True,
+                                  timeout=60)
             return proc.returncode, proc.stdout + proc.stderr
 
     type_row = {"id": "t1", "kind": "datacenter",

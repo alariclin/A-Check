@@ -11,10 +11,17 @@ fn parse_resolv_conf(path: &str) -> Vec<IpAddr> {
     if let Ok(text) = std::fs::read_to_string(path) {
         for line in text.lines() {
             let line = line.trim();
+            // Keyword must be a whole word ("nameserverx" is not it);
+            // dedup non-consecutive repeats too (dedup() only merges
+            // adjacent), else unlock checks retry the same NS 3x.
             if let Some(rest) = line.strip_prefix("nameserver") {
-                if let Some(tok) = rest.split_whitespace().next() {
-                    if let Ok(ip) = tok.split('%').next().unwrap_or(tok).parse::<IpAddr>() {
-                        out.push(ip);
+                if rest.starts_with([' ', '\t']) {
+                    if let Some(tok) = rest.split_whitespace().next() {
+                        if let Ok(ip) = tok.split('%').next().unwrap_or(tok).parse::<IpAddr>() {
+                            if !out.contains(&ip) {
+                                out.push(ip);
+                            }
+                        }
                     }
                 }
             }
@@ -107,7 +114,10 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
         }
     }
     ns.retain(|ip| ns_usable(*ip));
-    ns.dedup();
+    {
+        let mut seen = std::collections::HashSet::new();
+        ns.retain(|ip| seen.insert(*ip));
+    }
     if ns.is_empty() {
         if v6_mode {
             return vec![
@@ -233,7 +243,16 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                 Some(d) => d,
                 None => break,
             };
-            started.lock().unwrap().insert(def.key.to_string());
+            {
+                // Atomic vs the close-out clone: either this insert
+                // lands before it (started-but-late = timeout) or stop
+                // is already set and the job never starts (skipped).
+                let mut st = started.lock().unwrap();
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                st.insert(def.key.to_string());
+            }
             let res = if def.kind == netprov::Kind::Ptr {
                 ptr_result(ip)
             } else {
@@ -365,3 +384,18 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
 }
 
 // ---------- offline geo ----------
+
+#[cfg(all(test, not(windows)))]
+mod self_audit_tests {
+    use super::*;
+    #[test]
+    fn resolv_conf_dedup_and_strict_keyword() {
+        let dir = std::env::temp_dir().join(format!("acheck-resolv-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("resolv.conf");
+        std::fs::write(&f, "nameserver 1.1.1.1\nnameserver 8.8.8.8\nnameserver 1.1.1.1\nnameserverx 9.9.9.9\n# nameserver 9.9.9.9\n").unwrap();
+        let ns = parse_resolv_conf(f.to_str().unwrap());
+        assert_eq!(ns.len(), 2, "{ns:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

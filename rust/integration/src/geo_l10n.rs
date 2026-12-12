@@ -772,7 +772,7 @@ pub fn resolve_geo_online(lang: Lang, jobs: &[(&str, &str, &str)], fetch: WdFetc
         return;
     }
     {
-        let mut g = geo_extra().lock().unwrap();
+        let mut g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
         if g.lang != Some(lang) {
             g.lang = Some(lang);
             g.city.clear();
@@ -791,7 +791,7 @@ pub fn resolve_geo_online(lang: Lang, jobs: &[(&str, &str, &str)], fetch: WdFetc
             continue;
         }
         {
-            let g = geo_extra().lock().unwrap();
+            let g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
             let map = if *kind == "city" { &g.city } else { &g.region };
             if map.contains_key(&(name.to_string(), ctx.to_string())) {
                 continue;
@@ -825,7 +825,7 @@ pub fn resolve_geo_online(lang: Lang, jobs: &[(&str, &str, &str)], fetch: WdFetc
     let results = wd_run_parallel(lang, &todo, fetch, deadline);
     for ((kind, name, ctx), v) in todo.into_iter().zip(results) {
         if let Some(v) = v {
-            let mut g = geo_extra().lock().unwrap();
+            let mut g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
             if kind == "city" {
                 g.city.insert((name, ctx), v);
             } else {
@@ -856,7 +856,7 @@ fn wd_run_parallel(
         for _ in 0..WD_PARALLEL.min(todo.len()) {
             let (queue, tx) = (queue.clone(), tx.clone());
             scope.spawn(move || loop {
-                let item = queue.lock().unwrap().pop_front();
+                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 let Some((i, (kind, name, ctx))) = item else {
                     break;
                 };
@@ -887,7 +887,7 @@ fn wd_run_parallel(
     })
 }
 fn geo_extra_lookup(lang: Lang, kind: &str, name: &str) -> Option<String> {
-    let g = geo_extra().lock().unwrap();
+    let g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
     if g.lang != Some(lang) {
         return None;
     }
@@ -1025,5 +1025,15 @@ mod tests {
         // City-name case variants still guarded.
         assert_eq!(loc_city(Lang::Zh, "ALEXANDRIA", Some("US")), "ALEXANDRIA");
         assert_eq!(loc_city(Lang::Zh, "berlin", Some("FR")), "berlin");
+    }
+
+    #[test]
+    fn self_audit_geo_extra_survives_poison() {
+        let _ = std::panic::catch_unwind(|| {
+            let _g = geo_extra().lock().unwrap();
+            panic!("poison geo_extra");
+        });
+        // Lookup must recover instead of panicking on every later call.
+        let _ = geo_extra_lookup(Lang::Zh, "city", "Nowhereville");
     }
 }

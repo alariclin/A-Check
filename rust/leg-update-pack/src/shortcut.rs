@@ -794,7 +794,7 @@ mod imp {
         }
         let own: HashSet<PathBuf> = own_entry_paths.iter().map(|p| canon_entry(p)).collect();
         let target = bin_dir.join(name);
-        if fs::symlink_metadata(&target).is_ok() {
+        if let Ok(target_md) = fs::symlink_metadata(&target) {
             if own.contains(&canon_entry(&target)) {
                 findings.push(Finding {
                     kind: FindingKind::TargetOwn,
@@ -803,10 +803,9 @@ mod imp {
                     first: false,
                 });
             } else {
-                let md = fs::symlink_metadata(&target).unwrap();
-                let what = if md.file_type().is_symlink() {
+                let what = if target_md.file_type().is_symlink() {
                     ExistingKind::Symlink
-                } else if md.is_dir() {
+                } else if target_md.is_dir() {
                     ExistingKind::Directory
                 } else {
                     ExistingKind::File
@@ -957,7 +956,11 @@ mod imp {
             return Ok((None, true));
         }
         let mut raw = Vec::new();
-        if f.read_to_end(&mut raw).is_err() || raw.len() > STATE_MAX {
+        if std::io::Read::take(&mut f, STATE_MAX as u64 + 1)
+            .read_to_end(&mut raw)
+            .is_err()
+            || raw.len() > STATE_MAX
+        {
             return Ok((None, true));
         }
         let v: Value = match serde_json::from_slice(&raw) {
@@ -1327,14 +1330,32 @@ mod imp {
     fn verify_launcher(path: &Path) -> bool {
         // Retry spawn errors only (ETXTBSY race when the managed copy
         // was just replaced); a launcher that runs and fails is final.
+        // Bounded at 20s (baseline _shortcut_verify_launcher timeout):
+        // a hanging --help must not hold the state lock forever.
         for attempt in 0..5 {
-            match std::process::Command::new(path)
+            let child = std::process::Command::new(path)
                 .arg("--help")
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .status()
-            {
-                Ok(s) => return s.success(),
+                .spawn();
+            match child {
+                Ok(mut child) => {
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    loop {
+                        match child.try_wait() {
+                            Ok(Some(s)) => return s.success(),
+                            Ok(None) => {
+                                if std::time::Instant::now() >= deadline {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    return false;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(20));
+                            }
+                            Err(_) => return false,
+                        }
+                    }
+                }
                 Err(_) if attempt < 4 => std::thread::sleep(std::time::Duration::from_millis(20)),
                 Err(_) => return false,
             }
@@ -1790,9 +1811,23 @@ mod imp {
                     .map(|h| Some(h.as_str()) == recorded)
                     .unwrap_or(false)
                 {
-                    let _ = fs::remove_file(&legacy);
-                    let _ = fs::remove_file(paths.data_dir.join("__pycache__/acheck.pyc"));
-                    let _ = fs::remove_dir(paths.data_dir.join("__pycache__"));
+                    // A failed retire must not orphan the legacy
+                    // script under a state that no longer hashes it:
+                    // restore the record and report failure.
+                    let removed = fs::remove_file(&legacy).is_ok() || !legacy.exists();
+                    if removed {
+                        let _ = fs::remove_file(paths.data_dir.join("__pycache__/acheck.pyc"));
+                        let _ = fs::remove_dir(paths.data_dir.join("__pycache__"));
+                    } else {
+                        if let Some(h) = recorded {
+                            new_state["legacy_managed_sha256"] = json!(h);
+                            let _ = save_state(paths, &new_state);
+                        }
+                        result.errors.push(ShortcutMessage::ManagedHashMismatch {
+                            path: legacy.display().to_string(),
+                        });
+                        result.failed.push("legacy".into());
+                    }
                 }
             }
         }
@@ -2087,9 +2122,24 @@ mod imp {
         if !f.metadata().ok()?.is_file() {
             return None;
         }
-        let mut buf = Vec::new();
-        f.read_to_end(&mut buf).ok()?;
-        Some(sha256_hex(&buf))
+        // Streamed: a replaced/huge managed copy must not be buffered
+        // whole just to hash it.
+        let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut chunk = [0u8; 65536];
+        loop {
+            match f.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => ctx.update(&chunk[..n]),
+                Err(_) => return None,
+            }
+        }
+        Some(
+            ctx.finish()
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2443,15 +2493,64 @@ mod imp {
                 result.rc = 1;
                 return result;
             }
+            // Removal failures are not success: if a tracked copy
+            // cannot be removed, keep state (entries empty) so it
+            // stays tracked and report rc=1 instead of orphaning it
+            // under a deleted state file.
+            let mut remove_failed = false;
+            let mut try_remove = |p: &Path, result: &mut OpResult| {
+                if let Err(e) = fs::remove_file(p) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        remove_failed = true;
+                        result.errors.push(ShortcutMessage::io(&e));
+                    }
+                }
+            };
             if managed_ok {
-                let _ = fs::remove_file(&paths.managed);
+                try_remove(&paths.managed.clone(), &mut result);
             }
-            // Legacy managed script/pyc from Python installs.
+            // Legacy managed script/pyc from Python installs. The pyc
+            // is retired when the script verifies, or when the script
+            // is already gone but the pyc itself hash-matches its
+            // recorded hash (else it orphans under deleted state).
             let legacy = paths.data_dir.join("acheck.py");
+            let pyc = paths.data_dir.join("__pycache__/acheck.pyc");
+            let pyc_recorded = state
+                .raw
+                .get("legacy_managed_pyc_sha256")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+                .or_else(|| {
+                    state
+                        .raw
+                        .get("managed_pyc_sha256")
+                        .and_then(Value::as_str)
+                        .filter(|v| !v.is_empty())
+                });
+            let pyc_ok = sha256_file_nofollow(&pyc)
+                .map(|h| Some(h.as_str()) == pyc_recorded)
+                .unwrap_or(false);
             if legacy_ok {
-                let _ = fs::remove_file(&legacy);
-                let _ = fs::remove_file(paths.data_dir.join("__pycache__/acheck.pyc"));
+                try_remove(&legacy.clone(), &mut result);
+            }
+            if legacy_ok || pyc_ok {
+                try_remove(&pyc.clone(), &mut result);
                 let _ = fs::remove_dir(paths.data_dir.join("__pycache__"));
+            }
+            if remove_failed {
+                let mut raw = state.raw.clone();
+                raw["entries"] = json!({});
+                if let Err(e) = save_state(&paths, &raw) {
+                    result
+                        .errors
+                        .push(ShortcutMessage::CannotSaveStateAfterRemove {
+                            err: Box::new(e.message),
+                        });
+                }
+                result.kept.push("managed".into());
+                result.ok = false;
+                result.rc = 1;
+                return result;
             }
             let mut state_remove_failed = false;
             if let Err(e) = fs::remove_file(&paths.state_path) {

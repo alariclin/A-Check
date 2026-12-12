@@ -271,3 +271,85 @@ fn neon4_b64_rejects_interior_padding() {
         assert!(b64_decode(bad).is_none(), "{bad:?} must be rejected");
     }
 }
+
+#[test]
+fn self_audit_b64_rejects_noncanonical_pad_bits() {
+    // "QR==" differs from canonical "QQ==" only in pad bits; a strict
+    // decoder must not accept two encodings of the same signature bytes.
+    assert_eq!(b64_decode("QQ==").unwrap(), b"A");
+    assert!(b64_decode("QR==").is_none());
+    assert!(b64_decode("QV==").is_none());
+    assert_eq!(b64_decode("QUI=").unwrap(), b"AB");
+    assert!(b64_decode("QUJ=").is_none());
+}
+
+#[test]
+fn self_audit_load_seq_state_rejects_corrupt_hash_and_zero_seq() {
+    let dir = tmpdir("seqcorrupt");
+    let path = dir.join("state.json");
+    for body in [
+        format!(
+            "{{\"accepted_seq\":3,\"manifest_sha256\":\"{}\"}}",
+            "Z".repeat(64)
+        ),
+        format!(
+            "{{\"accepted_seq\":0,\"manifest_sha256\":\"{}\"}}",
+            "a".repeat(64)
+        ),
+        format!(
+            "{{\"accepted_seq\":3,\"manifest_sha256\":\"{}\"}}",
+            "A".repeat(64)
+        ),
+    ] {
+        std::fs::write(&path, &body).unwrap();
+        assert_eq!(load_seq_state(&path), Err(Reject::StateCorrupt), "{body}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_audit_load_seq_state_bounded_on_dev_zero() {
+    // A state path replaced by a symlink to /dev/zero must fail closed
+    // promptly, not read unboundedly into memory.
+    let dir = tmpdir("seqzero");
+    let path = dir.join("state.json");
+    std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+    assert_eq!(load_seq_state(&path), Err(Reject::StateCorrupt));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn self_audit_seq_lock_wait_is_bounded() {
+    // Doc: bounded wait ~5s, then fail closed. Hold the flock from this
+    // process via a second fd; save_seq_state must error, not hang.
+    use std::os::unix::io::AsRawFd;
+    let dir = tmpdir("seqlockbound");
+    let path = dir.join("state.json");
+    let lock_path = PathBuf::from(format!("{}.lock", path.display()));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .unwrap();
+    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX) }, 0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p2 = path.clone();
+    std::thread::spawn(move || {
+        let st = SeqState {
+            accepted_seq: 1,
+            manifest_sha256_hex: "a".repeat(64),
+        };
+        let _ = tx.send(save_seq_state(&p2, &st).is_err());
+    });
+    let is_err = rx
+        .recv_timeout(std::time::Duration::from_secs(8))
+        .expect("save_seq_state must fail closed within ~5s, not hang");
+    assert!(is_err);
+    unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) };
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}

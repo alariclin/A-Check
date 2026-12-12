@@ -68,7 +68,7 @@ pub(crate) struct App {
 impl App {
     fn start_geo(&self, consume: bool) {
         {
-            let mut started = self.geo_started.lock().unwrap();
+            let mut started = self.geo_started.lock().unwrap_or_else(|e| e.into_inner());
             if *started {
                 return;
             }
@@ -76,7 +76,7 @@ impl App {
         }
         if self.args.geo_update {
             geo_update_sync(&self.client);
-            *self.geo_started.lock().unwrap() = false;
+            *self.geo_started.lock().unwrap_or_else(|e| e.into_inner()) = false;
         } else if consume && !self.args.no_geo_update && !env_no_geo_update() {
             let client = self.client.clone();
             match std::thread::Builder::new()
@@ -85,12 +85,12 @@ impl App {
             {
                 Ok(h) => geo_register_handle(h),
                 Err(e) => {
-                    *self.geo_error.lock().unwrap() = Some(e.to_string());
-                    *self.geo_started.lock().unwrap() = false;
+                    *self.geo_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
+                    *self.geo_started.lock().unwrap_or_else(|e| e.into_inner()) = false;
                 }
             }
         } else {
-            *self.geo_started.lock().unwrap() = false;
+            *self.geo_started.lock().unwrap_or_else(|e| e.into_inner()) = false;
         }
     }
 }

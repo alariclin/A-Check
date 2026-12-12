@@ -4,7 +4,8 @@
 # Fails closed if the exe still imports VCRUNTIME/MSVCP (dumpbin check).
 param(
     [string]$Version = $(throw "set -Version x.y.z"),
-    [string]$CrateDir = (Join-Path $PSScriptRoot "..\.."),
+    [string]$CrateDir = (Join-Path $PSScriptRoot "..\..\.."),
+    [switch]$AllowNoManifest,
     [string]$BinName = "acheck-rs",
     [string]$Out = (Join-Path $PSScriptRoot "dist"),
     [string]$Target = "x86_64-pc-windows-msvc"
@@ -21,14 +22,19 @@ try {
 $exe = Join-Path $CrateDir "target\$Target\release\$BinName.exe"
 if (-not (Test-Path $exe)) { throw "missing $exe" }
 
-# Embed UTF-8 manifest if mt.exe is available (Windows SDK).
+# Embed UTF-8 manifest (Windows SDK mt.exe). Fail closed like the
+# dumpbin gate below: without the manifest the exe loses the UTF-8
+# code page declaration, a functional downgrade, not a cosmetic one.
+# -AllowNoManifest is the explicit escape hatch for SDK-less hosts.
 $mt = Get-Command mt.exe -ErrorAction SilentlyContinue
 if ($mt) {
     & $mt.Source -manifest (Join-Path $PSScriptRoot "acheck.exe.manifest") `
         -outputresource:"$exe;#1"
     if ($LASTEXITCODE -ne 0) { throw "mt.exe manifest embed failed" }
+} elseif ($AllowNoManifest) {
+    Write-Warning "mt.exe not found and -AllowNoManifest set: UTF-8 manifest NOT embedded"
 } else {
-    Write-Warning "mt.exe not found: UTF-8 manifest NOT embedded (run.bat chcp 65001 still applies)"
+    throw "mt.exe not found: UTF-8 manifest cannot be embedded, refusing to package (pass -AllowNoManifest to override)"
 }
 
 # Static-CRT gate: no VCRUNTIME140/MSVCP140 imports allowed.

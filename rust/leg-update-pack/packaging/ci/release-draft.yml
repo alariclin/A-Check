@@ -133,6 +133,7 @@ jobs:
         shell: pwsh
         run: |
           target/x86_64-pc-windows-msvc/release/acheck-rs.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "--help smoke failed" }
           # shortcut is POSIX-only: must refuse rc=2, create nothing
           target/x86_64-pc-windows-msvc/release/acheck-rs.exe --shortcut status --json
           if ($LASTEXITCODE -ne 2) { throw "shortcut on Windows must exit 2" }

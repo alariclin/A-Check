@@ -555,3 +555,52 @@ fn neon5_managed_hash_mismatch_reports_legacy_path_when_only_legacy_tampered() {
         res.errors
     );
 }
+
+#[test]
+fn self_audit_remove_retires_legacy_pyc_when_script_gone() {
+    // Legacy acheck.py already deleted manually, but its tracked pyc
+    // remains: remove must retire the pyc instead of orphaning it
+    // under a deleted state file.
+    let home = tmpdir("pycresidue");
+    let src = fake_source(&home);
+    let (out, _, rc) = cmd_shortcut(&cmd("install", &home, &src));
+    assert_eq!(rc, 0, "{out}");
+    let data = home.join(".local/share/acheck");
+    let pyc_dir = data.join("__pycache__");
+    std::fs::create_dir_all(&pyc_dir).unwrap();
+    let pyc = pyc_dir.join("acheck.pyc");
+    std::fs::write(&pyc, b"fake-pyc").unwrap();
+    let state_path = data.join("shortcut-state.json");
+    let mut st: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    st["legacy_managed_sha256"] =
+        serde_json::json!(leg_update_pack::update::sha256_hex(b"gone-legacy"));
+    st["legacy_managed_pyc_sha256"] =
+        serde_json::json!(leg_update_pack::update::sha256_hex(b"fake-pyc"));
+    std::fs::write(&state_path, st.to_string()).unwrap();
+    let (out, _, rc) = cmd_shortcut(&cmd("remove", &home, &src));
+    assert_eq!(rc, 0, "{out}");
+    assert!(!pyc.exists(), "tracked legacy pyc orphaned: {out}");
+    assert!(!state_path.exists());
+}
+
+#[test]
+fn self_audit_install_verify_launcher_times_out() {
+    // Python baseline _shortcut_verify_launcher(timeout=20): a managed
+    // copy whose --help hangs must fail install, not hold the state
+    // lock forever.
+    let home = tmpdir("verifytimeout");
+    let src = home.join("acheck-slow");
+    std::fs::write(&src, "#!/bin/sh\nsleep 25\necho help\n").unwrap();
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["acheck".into()]);
+    let t0 = std::time::Instant::now();
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_ne!(rc, 0, "hanging --help must fail install: {out}");
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(23),
+        "verify must time out ~20s, took {:?}",
+        t0.elapsed()
+    );
+}

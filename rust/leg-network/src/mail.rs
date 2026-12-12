@@ -234,6 +234,9 @@ pub fn check_mx_with<R: Resolver>(
     _family: u8,
     connect: MxConnect,
 ) -> Option<bool> {
+    if timeout.is_zero() {
+        return None; // no budget: unknown, never a definitive false
+    }
     let mxs = resolver.query(domain, QTYPE_MX)?;
     // Null MX (RFC 7505): "." / "" / "0 ." target = no mail accepted;
     // never connect to it.

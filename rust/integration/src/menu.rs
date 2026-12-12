@@ -33,7 +33,9 @@ pub(crate) fn read_line_prompt(prompt: &str) -> Option<String> {
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     let n = if let Some(tty) = tty_file() {
-        tty.lock().unwrap().read_line(&mut line)
+        tty.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .read_line(&mut line)
     } else {
         std::io::stdin().lock().read_line(&mut line)
     };
@@ -52,7 +54,9 @@ pub(crate) fn read_password_prompt(prompt: &str) -> Option<String> {
     let guard = EchoGuard::disable()?;
     let mut line = String::new();
     let n = if let Some(tty) = tty_file() {
-        tty.lock().unwrap().read_line(&mut line)
+        tty.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .read_line(&mut line)
     } else {
         std::io::stdin().lock().read_line(&mut line)
     };
@@ -78,7 +82,9 @@ pub(crate) fn read_secret_line() -> SecretLine {
     };
     let mut line = String::new();
     let n = if let Some(tty) = tty_file() {
-        tty.lock().unwrap().read_line(&mut line)
+        tty.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .read_line(&mut line)
     } else {
         std::io::stdin().lock().read_line(&mut line)
     };
@@ -111,7 +117,11 @@ impl EchoGuard {
             } else {
                 use std::os::unix::io::AsRawFd;
                 match tty_file() {
-                    Some(t) => t.lock().unwrap().get_ref().as_raw_fd(),
+                    Some(t) => t
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_ref()
+                        .as_raw_fd(),
                     None => return Some(Self { saved: None }),
                 }
             };
@@ -148,7 +158,11 @@ impl EchoGuard {
             } else {
                 use std::os::windows::io::AsRawHandle;
                 match tty_file() {
-                    Some(t) => t.lock().unwrap().get_ref().as_raw_handle() as isize,
+                    Some(t) => t
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get_ref()
+                        .as_raw_handle() as isize,
                     None => return Some(Self { saved: None }),
                 }
             };
@@ -400,7 +414,7 @@ pub(crate) fn print_banner(app: &App) {
     static NET: OnceLock<Mutex<Option<(std::time::Instant, BannerNet, bool)>>> = OnceLock::new();
     let cell = NET.get_or_init(|| Mutex::new(None));
     let net = {
-        let cached = cell.lock().unwrap().clone();
+        let cached = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match cached {
             Some((_, n, true)) => n,
             Some((at, n, false)) if at.elapsed() < Duration::from_secs(60) => n,
@@ -470,7 +484,8 @@ pub(crate) fn print_banner(app: &App) {
                     geo,
                 };
                 let permanent = n.v4.is_some() && n.geo.is_some() && n.v6_state.is_some();
-                *cell.lock().unwrap() = Some((std::time::Instant::now(), n.clone(), permanent));
+                *cell.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((std::time::Instant::now(), n.clone(), permanent));
                 n
             }
         }
