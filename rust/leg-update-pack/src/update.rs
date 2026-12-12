@@ -557,14 +557,74 @@ pub fn accept_and_persist(
     Ok(m)
 }
 
-/// Cross-process lock for the seq-state critical section.
-/// Unix: flock on `<state>.lock`. Non-unix: O_EXCL lock file with
-/// bounded spin (stale locks fail closed after ~5s, never steal).
+/// Cross-process lock for the seq-state critical section (Neon5
+/// Supp6). OS-held lock on `<state>.lock` everywhere: unix flock,
+/// windows LockFileEx byte 0 (same scheme as the geo publish lock).
+/// The old windows O_EXCL sentinel wedged forever when a crash left
+/// the .lock file behind; an OS lock is released by the kernel on
+/// process death and a pre-existing file is simply re-locked.
+/// Bounded wait ~5s, then fail closed (never steal). The lock file
+/// itself is never unlinked while held (unlink+recreate would split
+/// the lock across inodes/handles).
 struct SeqStateLock {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     _file: fs::File,
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    _win_locked: bool,
+    #[cfg(not(any(unix, windows)))]
     path: PathBuf,
+}
+#[cfg(windows)]
+#[repr(C)]
+struct SeqOverlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    event: *mut std::ffi::c_void,
+}
+#[cfg(windows)]
+impl SeqOverlapped {
+    fn zeroed() -> Self {
+        Self {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            event: std::ptr::null_mut(),
+        }
+    }
+}
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn LockFileEx(
+        h: *mut std::ffi::c_void,
+        flags: u32,
+        reserved: u32,
+        low: u32,
+        high: u32,
+        overlapped: *mut SeqOverlapped,
+    ) -> i32;
+    fn UnlockFileEx(
+        h: *mut std::ffi::c_void,
+        reserved: u32,
+        low: u32,
+        high: u32,
+        overlapped: *mut SeqOverlapped,
+    ) -> i32;
+}
+#[cfg(windows)]
+impl Drop for SeqStateLock {
+    fn drop(&mut self) {
+        if self._win_locked {
+            use std::os::windows::io::AsRawHandle;
+            let mut ov = SeqOverlapped::zeroed();
+            unsafe {
+                UnlockFileEx(self._file.as_raw_handle(), 0, 1, 0, &mut ov);
+            }
+        }
+    }
 }
 impl SeqStateLock {
     fn acquire(state_path: &Path) -> Result<Self, Reject> {
@@ -573,20 +633,71 @@ impl SeqStateLock {
         let lock_path = PathBuf::from(format!("{}.lock", state_path.display()));
         #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
             use std::os::unix::io::AsRawFd;
             let f = fs::OpenOptions::new()
                 .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
+                .custom_flags(libc::O_NOFOLLOW)
                 .open(&lock_path)
                 .map_err(|e| Reject::StateIo(e.to_string()))?;
+            if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                return Err(Reject::StateIo("seq state lock not a file".into()));
+            }
             if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
                 return Err(Reject::StateIo("flock failed".into()));
             }
             Ok(Self { _file: f })
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use std::os::windows::io::AsRawHandle;
+            const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x2;
+            const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x1;
+            // Open the reparse point itself: a planted symlink/
+            // junction at the lock path is refused, not followed.
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&lock_path)
+                .map_err(|e| Reject::StateIo(e.to_string()))?;
+            let md = f.metadata().map_err(|e| Reject::StateIo(e.to_string()))?;
+            if !md.is_file() || md.file_type().is_symlink() {
+                return Err(Reject::StateIo("seq state lock not a file".into()));
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let mut ov = SeqOverlapped::zeroed();
+                let rc = unsafe {
+                    LockFileEx(
+                        f.as_raw_handle(),
+                        LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                        0,
+                        1,
+                        0,
+                        &mut ov,
+                    )
+                };
+                if rc != 0 {
+                    return Ok(Self {
+                        _file: f,
+                        _win_locked: true,
+                    });
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(Reject::StateIo("seq state lock timeout".into()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             for _ in 0..500 {
                 match fs::OpenOptions::new()
@@ -605,7 +716,7 @@ impl SeqStateLock {
         }
     }
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 impl Drop for SeqStateLock {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
@@ -615,4 +726,88 @@ impl Drop for SeqStateLock {
 /// Asset bytes must match manifest size+sha256 before any use.
 pub fn verify_asset(asset: &Asset, bytes: &[u8]) -> bool {
     bytes.len() as u64 == asset.size && sha256_hex(bytes) == asset.sha256_hex
+}
+
+#[cfg(test)]
+mod seq_lock_tests {
+    use super::*;
+
+    fn tmp_state(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("acheck-seq-lock-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d.join("update-state.json")
+    }
+
+    #[test]
+    fn neon5_stale_lock_file_does_not_wedge() {
+        // Crash residual: a pre-existing .lock file (old windows
+        // sentinel) must not block save on any OS-lock platform.
+        let state = tmp_state("stale");
+        fs::write(format!("{}.lock", state.display()), b"").unwrap();
+        let st = SeqState {
+            accepted_seq: 7,
+            manifest_sha256_hex: "a".repeat(64),
+        };
+        save_seq_state(&state, &st).expect("stale .lock must not wedge");
+        assert_eq!(load_seq_state(&state).unwrap(), Some(st));
+        let _ = fs::remove_dir_all(state.parent().unwrap());
+    }
+
+    #[test]
+    fn neon5_concurrent_saves_serialize() {
+        // Threads contending on the OS lock: every save succeeds,
+        // final state is one writer's complete record (no torn mix).
+        let state = tmp_state("conc");
+        let mut handles = Vec::new();
+        for i in 0..8u64 {
+            let p = state.clone();
+            handles.push(std::thread::spawn(move || {
+                save_seq_state(
+                    &p,
+                    &SeqState {
+                        accepted_seq: i,
+                        manifest_sha256_hex: format!("{i:064x}"),
+                    },
+                )
+            }));
+        }
+        for h in handles {
+            h.join().unwrap().expect("concurrent save");
+        }
+        let fin = load_seq_state(&state).unwrap().expect("final state");
+        assert_eq!(
+            fin.manifest_sha256_hex,
+            format!("{:064x}", fin.accepted_seq),
+            "seq/hash pair torn across writers: {fin:?}"
+        );
+        let _ = fs::remove_dir_all(state.parent().unwrap());
+    }
+
+    #[test]
+    fn neon5_lock_excludes_second_holder_until_release() {
+        let state = tmp_state("excl");
+        let first = SeqStateLock::acquire(&state).expect("first");
+        let p2 = state.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let got = SeqStateLock::acquire(&p2);
+            let _ = tx.send(got.is_ok());
+            drop(got);
+        });
+        // Unix flock blocks, windows polls: either way no acquire
+        // while held (bounded wait exceeds this probe window).
+        assert!(
+            !rx.recv_timeout(std::time::Duration::from_millis(500))
+                .unwrap_or(false),
+            "second holder acquired while first held"
+        );
+        drop(first);
+        assert!(
+            rx.recv_timeout(std::time::Duration::from_secs(6))
+                .unwrap_or(false),
+            "second holder never acquired after release"
+        );
+        let _ = fs::remove_dir_all(state.parent().unwrap());
+    }
 }

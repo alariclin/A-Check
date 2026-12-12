@@ -49,10 +49,9 @@ pub(crate) fn fnv1a64(data: &[u8]) -> u64 {
     }
     h
 }
-fn geo_fp_of(path: &std::path::Path) -> Option<(u64, u64)> {
+fn geo_fp_reader(f: &mut std::fs::File) -> Option<(u64, u64)> {
     // Streamed FNV-1a in 64 KiB chunks: never buffer the whole file.
     use std::io::Read as _;
-    let mut f = std::fs::File::open(path).ok()?;
     let (mut len, mut h) = (0u64, 0xcbf2_9ce4_8422_2325u64);
     let mut buf = [0u8; 65536];
     loop {
@@ -68,6 +67,21 @@ fn geo_fp_of(path: &std::path::Path) -> Option<(u64, u64)> {
     }
     Some((len, h))
 }
+fn geo_fp_of(path: &std::path::Path) -> Option<(u64, u64)> {
+    geo_fp_reader(&mut std::fs::File::open(path).ok()?)
+}
+type GeoSnapCell = Mutex<Option<(std::path::PathBuf, (u64, u64), Arc<GeoDb>)>>;
+fn geo_snap_cell() -> &'static GeoSnapCell {
+    static SNAP: OnceLock<GeoSnapCell> = OnceLock::new();
+    SNAP.get_or_init(|| Mutex::new(None))
+}
+/// Poison-recovering lock: a panic while holding the snapshot cell
+/// must not wedge every later geo_snapshot() into panicking too.
+type GeoSnapGuard =
+    std::sync::MutexGuard<'static, Option<(std::path::PathBuf, (u64, u64), Arc<GeoDb>)>>;
+fn lock_snap() -> GeoSnapGuard {
+    geo_snap_cell().lock().unwrap_or_else(|e| e.into_inner())
+}
 pub(crate) fn geo_snapshot() -> Option<Arc<GeoDb>> {
     // Content-hash-checked cache: a refresh landing mid-process (or a
     // corrupt file being replaced) is picked up, not pinned forever.
@@ -76,25 +90,28 @@ pub(crate) fn geo_snapshot() -> Option<Arc<GeoDb>> {
     // replacement inside one mtime tick, and that stale-DB failure is
     // worse than the read. Unchanged content returns the cached DB
     // without reparsing.
-    type Snap = Mutex<Option<(std::path::PathBuf, (u64, u64), Arc<GeoDb>)>>;
-    static SNAP: OnceLock<Snap> = OnceLock::new();
     if replay_doc().is_some() {
         return None;
     }
     let path = geo_path()?;
-    let hash = geo_fp_of(&path)?;
-    let cell = SNAP.get_or_init(|| Mutex::new(None));
+    // Single handle for hash + parse (Neon5 A5 TOCTOU): hashing one
+    // open and parsing a second could cache (old hash, new DB) when
+    // a refresh rename lands between them. One handle pins the
+    // inode, so the hash always describes the bytes parsed.
+    use std::io::{Seek as _, SeekFrom};
+    let mut file = std::fs::File::open(&path).ok()?;
+    let hash = geo_fp_reader(&mut file)?;
     {
-        let g = cell.lock().unwrap();
+        let g = lock_snap();
         if let Some((p, h, db)) = &*g {
             if *p == path && *h == hash {
                 return Some(db.clone());
             }
         }
     }
-    let file = std::fs::File::open(&path).ok()?;
+    file.seek(SeekFrom::Start(0)).ok()?;
     let db = Arc::new(GeoDb::from_gzip_reader(std::io::BufReader::new(file)).ok()?);
-    *cell.lock().unwrap() = Some((path, hash, db.clone()));
+    *lock_snap() = Some((path, hash, db.clone()));
     Some(db)
 }
 pub(crate) fn geo_stale() -> bool {
@@ -499,19 +516,56 @@ fn lock_registry() -> &'static LockRegistry {
     REG.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 fn lock_key(path: &std::path::Path) -> std::path::PathBuf {
+    // Canonicalize the longest EXISTING ancestor and append the
+    // not-yet-created remainder lexically (Neon5 A5): canonicalizing
+    // only the parent made the key change once the lock dir was
+    // created under a symlinked ancestor (before: .../link/sub/x,
+    // after: .../real/sub/x), splitting the reentrancy registry.
     let abs = if path.is_absolute() {
         path.to_path_buf()
     } else {
         std::env::current_dir().unwrap_or_default().join(path)
     };
-    match (
-        abs.parent().and_then(|d| std::fs::canonicalize(d).ok()),
-        abs.file_name(),
-    ) {
-        (Some(dir), Some(name)) => dir.join(name),
-        _ => abs,
+    let mut ancestor = abs.as_path();
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(canon) = std::fs::canonicalize(ancestor) {
+            let mut key = canon;
+            for part in rest.iter().rev() {
+                key.push(part);
+            }
+            return key;
+        }
+        match (ancestor.parent(), ancestor.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_os_string());
+                ancestor = parent;
+            }
+            _ => return abs,
+        }
     }
 }
+/// RAII cleanup for an in-flight Acquiring slot (Neon5 A5): if the
+/// OS acquire panics, Drop removes our Acquiring entry instead of
+/// wedging every later acquire on this path at None forever.
+/// Disarmed once the slot becomes Held (or is removed on failure).
+struct AcquiringGuard {
+    key: std::path::PathBuf,
+    owner: std::thread::ThreadId,
+    armed: bool,
+}
+impl Drop for AcquiringGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut reg = lock_registry().lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(reg.get(&self.key), Some(LockSlot::Acquiring(o)) if *o == self.owner) {
+            reg.remove(&self.key);
+        }
+    }
+}
+
 pub(crate) fn acquire_file_lock(path: &std::path::Path) -> Option<ReentrantFileLock> {
     let key = lock_key(path);
     let me = std::thread::current().id();
@@ -532,19 +586,17 @@ pub(crate) fn acquire_file_lock(path: &std::path::Path) -> Option<ReentrantFileL
         }
     }
     // Registry mutex released: OS wait (unix NB / windows 10s poll)
-    // blocks only this thread, never other locks or drops.
-    let os = match acquire_file_lock_os(path) {
-        Some(os) => os,
-        None => {
-            let mut reg = lock_registry().lock().unwrap_or_else(|e| e.into_inner());
-            if matches!(reg.get(&key), Some(LockSlot::Acquiring(owner)) if *owner == me) {
-                reg.remove(&key);
-            }
-            return None;
-        }
+    // blocks only this thread, never other locks or drops. The
+    // guard cleans the Acquiring slot if the OS acquire panics.
+    let mut guard = AcquiringGuard {
+        key: key.clone(),
+        owner: me,
+        armed: true,
     };
+    let os = acquire_file_lock_os(path)?;
     let mut reg = lock_registry().lock().unwrap_or_else(|e| e.into_inner());
     reg.insert(key.clone(), LockSlot::Held(me, 1, os));
+    guard.armed = false;
     Some(ReentrantFileLock { key })
 }
 impl Drop for ReentrantFileLock {
@@ -724,7 +776,10 @@ pub(crate) fn current_ym() -> (i32, i32) {
 /// Process-level registry of background geo threads, joined (bounded)
 /// at exit so main returning cannot hard-kill a publish mid-flight.
 pub(crate) fn geo_register_handle(h: std::thread::JoinHandle<()>) {
-    geo_registry().lock().unwrap().push(h);
+    geo_registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(h);
 }
 pub(crate) fn geo_join_registered() {
     geo_join_impl();
@@ -734,7 +789,8 @@ fn geo_registry() -> &'static Mutex<Vec<std::thread::JoinHandle<()>>> {
     REG.get_or_init(|| Mutex::new(Vec::new()))
 }
 fn geo_join_impl() {
-    let handles: Vec<_> = std::mem::take(&mut *geo_registry().lock().unwrap());
+    let handles: Vec<_> =
+        std::mem::take(&mut *geo_registry().lock().unwrap_or_else(|e| e.into_inner()));
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     for h in handles {
         while !h.is_finished() && std::time::Instant::now() < deadline {
@@ -882,6 +938,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Serializes tests that mutate process-global env (XDG) and
+    /// restores the old value on drop, panic included (Neon5 A5).
+    struct EnvGuard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+        key: &'static str,
+        old: Option<std::ffi::OsString>,
+    }
+    impl EnvGuard {
+        fn set(key: &'static str, val: &std::path::Path) -> Self {
+            static ENV_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+            let lock = ENV_LOCK
+                .get_or_init(|| Mutex::new(()))
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let old = std::env::var_os(key);
+            std::env::set_var(key, val);
+            Self {
+                _lock: lock,
+                key,
+                old,
+            }
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match &self.old {
+                Some(v) => std::env::set_var(self.key, v),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
+    #[test]
+    fn neon5_acquiring_guard_clears_slot_on_panic() {
+        // A panic during the OS acquire must not leave Acquiring
+        // wedged: later acquires on the path must still work.
+        let dir = tmpdir("acqpanic");
+        let path = dir.join("geo-v1.bin.gz.lock");
+        let key = lock_key(&path);
+        let me = std::thread::current().id();
+        let r = std::panic::catch_unwind(|| {
+            lock_registry()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key.clone(), LockSlot::Acquiring(me));
+            let _guard = AcquiringGuard {
+                key: key.clone(),
+                owner: me,
+                armed: true,
+            };
+            panic!("simulated OS acquire panic");
+        });
+        assert!(r.is_err());
+        assert!(
+            acquire_eventually(&path).is_some(),
+            "Acquiring slot wedged after panic"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn neon5_geo_snapshot_recovers_poisoned_cell() {
+        // Poison the snapshot cell, then snapshot must still work
+        // (recover via into_inner, not panic forever).
+        let dir = tmpdir("snap-poison");
+        let cache = dir.join("acheck").join("geo");
+        std::fs::create_dir_all(&cache).unwrap();
+        use acheck_leg_scoring::geo::build_geo_bytes;
+        let bytes = build_geo_bytes(
+            &[(0x0101_0100, 0x0101_01FF, "US".to_string())],
+            &[],
+            &[],
+            &[],
+            "src-poison",
+            Some(1_700_000_000),
+            None,
+            None,
+        )
+        .unwrap();
+        std::fs::write(cache.join("geo-v1.bin.gz"), gzip_bytes(&bytes)).unwrap();
+        let _env = EnvGuard::set("XDG_CACHE_HOME", &dir);
+        let _ = std::panic::catch_unwind(|| {
+            let _g = geo_snap_cell().lock().unwrap();
+            panic!("poison snapshot cell");
+        });
+        let snap = geo_snapshot().expect("snapshot after poison");
+        assert_eq!(
+            snap.meta.get("source").and_then(|v| v.as_str()),
+            Some("src-poison")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn neon4_geo_snapshot_same_tick_same_size_reloads() {
         use acheck_leg_scoring::geo::build_geo_bytes;
@@ -907,8 +1056,7 @@ mod tests {
         assert_eq!(a.len(), b.len(), "fixture must be same-size");
         let path = cache.join("geo-v1.bin.gz");
         std::fs::write(&path, &a).unwrap();
-        let old_xdg = std::env::var_os("XDG_CACHE_HOME");
-        std::env::set_var("XDG_CACHE_HOME", &dir);
+        let _env = EnvGuard::set("XDG_CACHE_HOME", &dir);
         let snap1 = geo_snapshot().expect("first snapshot");
         assert_eq!(
             snap1.meta.get("source").and_then(|v| v.as_str()),
@@ -918,26 +1066,13 @@ mod tests {
         std::fs::write(&path, &b).unwrap();
         // Restore identical mtime (same tick) + same size + same inode:
         // only a content check can see the replacement.
-        #[cfg(unix)]
+        // Cross-platform mtime restore (unix + windows): File::set_times.
         {
-            use std::os::unix::ffi::OsStrExt;
-            let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-            let dur = mtime.duration_since(std::time::UNIX_EPOCH).unwrap();
-            let ts = libc::timespec {
-                tv_sec: dur.as_secs() as _,
-                tv_nsec: dur.subsec_nanos() as _,
-            };
-            let times = [ts, ts];
-            assert_eq!(
-                unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) },
-                0
-            );
+            let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+            f.set_times(std::fs::FileTimes::new().set_modified(mtime))
+                .unwrap();
         }
         let snap2 = geo_snapshot().expect("second snapshot");
-        match old_xdg {
-            Some(v) => std::env::set_var("XDG_CACHE_HOME", v),
-            None => std::env::remove_var("XDG_CACHE_HOME"),
-        }
         assert_eq!(
             snap2.meta.get("source").and_then(|v| v.as_str()),
             Some("src-bbbb"),
@@ -1010,13 +1145,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn neon5_lock_key_stable_before_and_after_dir_creation() {
+        // Key must not change when the lock dir is created between
+        // acquires (symlinked ancestor canonicalizes only once the
+        // parent exists), or reentrancy/registry splits in two.
+        let dir = tmpdir("keystable");
+        let real = dir.join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&real, dir.join("link")).unwrap();
+        #[cfg(not(unix))]
+        std::fs::create_dir_all(dir.join("link")).unwrap();
+        let lock = dir.join("link").join("sub").join("geo-v1.bin.gz.lock");
+        let before = lock_key(&lock);
+        std::fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        let after = lock_key(&lock);
+        assert_eq!(before, after, "lock_key changed after dir creation");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(windows)]
     #[test]
     fn neon4_geo_lock_python_msvcrt_interlock() {
-        // Python baseline locks byte 0 via msvcrt.locking; Rust LockFileEx
-        // on the same file/byte must exclude it (and vice versa).
+        // Bidirectional (Neon5 A5): Python msvcrt byte-0 lock must
+        // exclude Rust LockFileEx AND Rust-held lock must exclude
+        // Python; after each release the other side re-acquires.
+        // No Python: hard fail in CI (never a silent green skip);
+        // local non-CI may skip loudly.
         let dir = tmpdir("msvcrt");
         let path = dir.join("geo-v1.bin.gz.lock");
+        let py = ["python", "py", "python3"].into_iter().find(|c| {
+            std::process::Command::new(c)
+                .arg("--version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false)
+        });
+        let Some(py) = py else {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must provide python for the msvcrt interlock test"
+            );
+            eprintln!("no python on PATH; msvcrt interlock test skipped (non-CI)");
+            return;
+        };
+        // Direction 1: Python holds -> Rust blocked -> release -> Rust gets it.
         let ready = dir.join("ready");
         let release = dir.join("release");
         let script = format!(
@@ -1030,17 +1204,10 @@ mod tests {
             ready.display(),
             release.display()
         );
-        let mut child = None;
-        for py in ["python", "py", "python3"] {
-            if let Ok(c) = std::process::Command::new(py).args(["-c", &script]).spawn() {
-                child = Some(c);
-                break;
-            }
-        }
-        let Some(mut child) = child else {
-            eprintln!("no python on PATH; msvcrt interlock test skipped");
-            return;
-        };
+        let mut child = std::process::Command::new(py)
+            .args(["-c", &script])
+            .spawn()
+            .unwrap();
         for _ in 0..200 {
             if ready.exists() {
                 break;
@@ -1061,7 +1228,34 @@ mod tests {
         );
         std::fs::write(&release, b"1").unwrap();
         let _ = child.wait();
+        // Release -> re-acquire: the polling thread (or we) gets it.
         let _ = rx.recv_timeout(Duration::from_secs(12));
+        std::thread::sleep(Duration::from_millis(100));
+        let rust_lock = acquire_eventually(&path).expect("rust re-acquire after python release");
+        // Direction 2: Rust holds -> Python LK_NBLCK must fail.
+        let try_script = format!(
+            "import msvcrt,os,sys\n\
+             fd=os.open(r'{}',os.O_RDWR|os.O_CREAT)\n\
+             os.lseek(fd,0,os.SEEK_SET)\n\
+             try:\n\
+             \x20   msvcrt.locking(fd,msvcrt.LK_NBLCK,1)\n\
+             except OSError:\n\
+             \x20   sys.exit(3)\n\
+             sys.exit(0)\n",
+            path.display()
+        );
+        let st = std::process::Command::new(py)
+            .args(["-c", &try_script])
+            .status()
+            .unwrap();
+        assert_eq!(st.code(), Some(3), "python acquired while rust held byte 0");
+        drop(rust_lock);
+        // Release -> Python re-acquires.
+        let st = std::process::Command::new(py)
+            .args(["-c", &try_script])
+            .status()
+            .unwrap();
+        assert_eq!(st.code(), Some(0), "python re-acquire after rust release");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -466,3 +466,92 @@ fn neon4_sequential_single_name_migration_retires_legacy() {
             .unwrap();
     assert!(state.get("legacy_managed_sha256").is_none(), "{state}");
 }
+
+fn legacy_three_entry_home(tag: &str) -> (PathBuf, PathBuf) {
+    let home = tmpdir(tag);
+    let src = fake_source(&home);
+    let data = home.join(".local/share/acheck");
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = data.join("acheck.py");
+    std::fs::write(&script, "VERSION = \"4.15.2\"\n").unwrap();
+    let id = "0123456789abcdef";
+    let mut entries = serde_json::Map::new();
+    for nm in ["acheck", "ac", "xyz"] {
+        let launcher = format!(
+            "#!/bin/sh\n# acheck-managed: {id}\nexec '/usr/bin/python3' '{}' \"$@\"\n",
+            script.display()
+        );
+        std::fs::write(bin.join(nm), &launcher).unwrap();
+        std::fs::set_permissions(bin.join(nm), std::fs::Permissions::from_mode(0o755)).unwrap();
+        entries.insert(
+            nm.into(),
+            serde_json::json!({
+            "path": bin.join(nm).to_string_lossy(),
+            "sha256": leg_update_pack::update::sha256_hex(launcher.as_bytes()),
+            "marker": id}),
+        );
+    }
+    let state = serde_json::json!({
+        "format_version": 1, "instance_id": id, "scope": "user",
+        "managed_script": script.to_string_lossy(),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.15.2\"\n"),
+        "managed_pyc_sha256": "pyc-hash-abc",
+        "bin_dir": bin.to_string_lossy(), "entries": entries,
+        "install_status": "ok", "installed_version": "4.15.2"
+    });
+    std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
+    (home, src)
+}
+
+#[test]
+fn neon5_legacy_pyc_hash_survives_sequential_migrations() {
+    // Supp2: migrating entries one per run must not overwrite
+    // legacy_managed_pyc_sha256 with the new state's empty
+    // managed_pyc_sha256 on the second/third round.
+    let (home, src) = legacy_three_entry_home("neon5-pyc-seq");
+    let data = home.join(".local/share/acheck");
+    for nm in ["acheck", "ac"] {
+        let mut a = cmd("install", &home, &src);
+        a.names = Some(vec![nm.into()]);
+        let (out, _, rc) = cmd_shortcut(&a);
+        assert_eq!(rc, 0, "{nm}: {out}");
+        let state: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(data.join("shortcut-state.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            state["legacy_managed_pyc_sha256"], "pyc-hash-abc",
+            "after migrating {nm}: {state}"
+        );
+    }
+}
+
+#[test]
+fn neon5_managed_hash_mismatch_reports_legacy_path_when_only_legacy_tampered() {
+    let (home, src) = legacy_two_entry_home("neon5-legacy-mismatch");
+    // Partial migration: acheck -> binary (managed ok), ac stays legacy.
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["acheck".into()]);
+    assert_eq!(cmd_shortcut(&a).2, 0);
+    let data = home.join(".local/share/acheck");
+    let legacy = data.join("acheck.py");
+    std::fs::write(&legacy, "VERSION = \"tampered\"\n").unwrap();
+    let res = remove(Scope::User, Some(&home), None);
+    assert_eq!(res.rc, 1, "{:?}", res.errors);
+    let paths: Vec<String> = res
+        .errors
+        .iter()
+        .filter_map(|e| match e {
+            ShortcutMessage::ManagedHashMismatch { path } => Some(path.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paths,
+        vec![legacy.display().to_string()],
+        "only legacy mismatched; must not blame acheck-bin: {:?}",
+        res.errors
+    );
+}

@@ -5,6 +5,12 @@ import pathlib, shutil, subprocess, sys, tempfile
 def main():
     here = pathlib.Path(__file__).resolve().parent
     root = pathlib.Path(tempfile.mkdtemp())
+    try:
+        return _run(root, here)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+def _run(root, here):
     tools = root / "leg-i18n" / "tools"
     tools.mkdir(parents=True)
     for f in ["validate_i18n.py", "extract_i18n.py"]:
