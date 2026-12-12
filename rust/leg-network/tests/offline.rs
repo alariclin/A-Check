@@ -1217,3 +1217,136 @@ fn neon5_empty_creds_auth_unused_and_label() {
     assert!(r.ok, "{r:?}");
     assert!(!r.auth_unused, "empty creds must not count as unused auth");
 }
+
+#[test]
+fn self_audit_net_red() {
+    // speed: NaN secs must not yield Some(NaN) (best_row partial_cmp unwrap)
+    assert_eq!(speed::mbps(1_000_000, f64::NAN), None);
+    assert_eq!(speed::mbps(1_000_000, f64::INFINITY), None);
+    let nan_row = speed::SpeedRow {
+        region: "x".into(),
+        host: "h".into(),
+        url: "u".into(),
+        latency_ms: None,
+        down_mbps: Some(f64::NAN),
+        bytes: 1,
+    };
+    assert!(speed::best_row(&[nan_row]).is_none());
+    // regional_run: measure returning >allot / huge bytes must clamp, not overflow spent
+    let rows = speed::regional_run(4, |_, _, _| (Some(1.0), u64::MAX, 1.0));
+    assert!(rows.iter().all(|r| r.bytes <= speed::DL_CAP_BYTES));
+    assert!(rows.iter().map(|r| r.bytes).sum::<u64>() <= speed::SPEED_RUN_CAP_BYTES);
+    // tcp stats: count < ok samples must not underflow; NaN sample must not poison
+    let s = tcp_ping::stats_from_samples(&[10.0, 20.0], 1, 1, 100.0, None);
+    assert_eq!(s.loss_pct, Some(0.0));
+    let s = tcp_ping::stats_from_samples(&[f64::NAN, 20.0], 2, 2, 100.0, None);
+    assert!(s.avg_ms.map(|v| v.is_finite()).unwrap_or(true), "{s:?}");
+    // streaming timeout inf must not panic in Duration::from_secs_f64
+    let t = std::sync::Arc::new(MockTransport::new().route("https://example.com/", 200, "ok"));
+    let p = streaming::probe_url(&t, "https://example.com/", Family::Any, f64::INFINITY);
+    assert_eq!(p.status, Some(200));
+    // dns encode_name: control/space in ASCII label must be rejected
+    assert!(dns::encode_name("bad host.example").is_err());
+    assert!(dns::encode_name("bad\nhost.example").is_err());
+    assert!(dns::idna_encode("exa mple.com").is_err());
+    // batch: one-sided socks auth and ?/# in host rejected; invalid-utf8 pct creds rejected
+    assert!(batch::parse_node_line("socks5://user@127.0.0.1:1080").is_none());
+    assert!(batch::parse_node_line("socks5://:pass@127.0.0.1:1080").is_none());
+    assert!(batch::parse_node_line("example.com?x:1080").is_none());
+    assert!(batch::parse_node_line("socks5://%ff:%ff@127.0.0.1:1080").is_none());
+    // mail MX: zero timeout is unknown, never a definitive false
+    struct Mx;
+    impl dns::Resolver for Mx {
+        fn query(&self, _d: &str, _t: u16) -> Option<Vec<String>> {
+            Some(vec!["mx.example.com".into()])
+        }
+    }
+    let v = mail::check_mx_with(
+        &Mx,
+        "example.com",
+        Duration::ZERO,
+        4,
+        std::sync::Arc::new(|_, _| false),
+    );
+    assert_eq!(v, None);
+}
+
+#[test]
+fn self_audit_dns_rdata_name_overflow() {
+    // PTR answer rdlen=2 but name labels extend past rdata into following bytes:
+    // must be rejected, not parsed from beyond the record.
+    let q = dns::build_query(7, "1.0.0.127.in-addr.arpa", dns::QTYPE_PTR).unwrap();
+    let mut pkt = Vec::new();
+    pkt.extend_from_slice(&7u16.to_be_bytes());
+    pkt.extend_from_slice(&0x8180u16.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // qd
+    pkt.extend_from_slice(&1u16.to_be_bytes()); // an
+    pkt.extend_from_slice(&[0; 4]);
+    pkt.extend_from_slice(&q[12..]);
+    pkt.extend_from_slice(&[0xC0, 0x0C]); // name ptr to question
+    pkt.extend_from_slice(&dns::QTYPE_PTR.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&60u32.to_be_bytes());
+    pkt.extend_from_slice(&2u16.to_be_bytes()); // rdlen=2
+    pkt.extend_from_slice(&[3, b'a', b'b', b'c', 0]); // name needs 5 bytes
+    assert!(
+        dns::validate_response(&pkt, 7, &q).is_none()
+            || dns::validate_response(&pkt, 7, &q).unwrap().answers[0]
+                .text
+                .is_none()
+    );
+}
+
+#[test]
+fn self_audit_shared_budget_reservation() {
+    // Default download_count_shared must reserve before reading: two
+    // concurrent streams sharing budget=100 must not each take 100.
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use transport::Transport as _;
+    struct Slow;
+    impl transport::Transport for Slow {
+        fn get(&self, req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(transport::HttpResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![],
+                body: vec![b'x'; req.cap_bytes],
+                complete: true,
+            })
+        }
+    }
+    let budget = std::sync::Arc::new(AtomicU64::new(100));
+    let t = std::sync::Arc::new(Slow);
+    let hs: Vec<_> = (0..2)
+        .map(|_| {
+            let (t, b) = (t.clone(), budget.clone());
+            std::thread::spawn(move || {
+                let mut r = transport::HttpRequest::get("https://example.com/");
+                r.cap_bytes = 100;
+                t.download_count_shared(&r, &b).0
+            })
+        })
+        .collect();
+    let total: u64 = hs.into_iter().map(|h| h.join().unwrap()).sum();
+    assert!(total <= 100, "shared budget overshoot: {total}");
+    assert_eq!(budget.load(Ordering::SeqCst), 100 - total);
+}
+
+#[test]
+fn self_audit_cache_evict_exact_url() {
+    // evict(".../a") must not evict cached ".../a|b" (prefix collision)
+    let m = MockTransport::new()
+        .route("https://example.com/a", 200, "A")
+        .route("https://example.com/a|b", 200, "AB");
+    let c = HttpClient::new(m);
+    let _ = c
+        .get(&transport::HttpRequest::get("https://example.com/a"))
+        .unwrap();
+    let _ = c
+        .get(&transport::HttpRequest::get("https://example.com/a|b"))
+        .unwrap();
+    assert_eq!(c.cache_len(), 2);
+    c.evict("https://example.com/a");
+    assert_eq!(c.cache_len(), 1, "evict must match exact URL only");
+}

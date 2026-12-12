@@ -155,6 +155,14 @@ pub fn idna_encode(domain: &str) -> Result<String, String> {
         if label.is_empty() {
             return Err("empty DNS label".into());
         }
+        // Whitespace/control bytes are never valid in a wire label
+        // (ASCII path passed them through; punycode would encode them).
+        if label
+            .chars()
+            .any(|c| c.is_whitespace() || (c as u32) < 0x20 || c as u32 == 0x7f)
+        {
+            return Err("invalid DNS label".into());
+        }
         if label.is_ascii() {
             if label.len() > 63 {
                 return Err("DNS label too long".into());
@@ -407,16 +415,23 @@ pub fn parse_response(pkt: &[u8]) -> Option<DnsResponse> {
                 b.copy_from_slice(&data);
                 Some(IpAddr::from(b).to_string())
             }
-            QTYPE_PTR | QTYPE_CNAME => decode_name(pkt, off).map(|(s, _)| s),
-            QTYPE_MX if rdlen > 2 => decode_name(pkt, off + 2).map(|(s, _)| {
-                // Null MX root target decodes as "." (RFC 7505),
-                // not the empty string.
-                if s.is_empty() {
-                    ".".to_string()
-                } else {
-                    s
-                }
-            }),
+            // The name's inline portion must fit inside rdata; a
+            // compression pointer may jump out, labels may not spill
+            // into the next record.
+            QTYPE_PTR | QTYPE_CNAME => decode_name(pkt, off)
+                .filter(|(_, next)| *next <= off + rdlen)
+                .map(|(s, _)| s),
+            QTYPE_MX if rdlen > 2 => decode_name(pkt, off + 2)
+                .filter(|(_, next)| *next <= off + rdlen)
+                .map(|(s, _)| {
+                    // Null MX root target decodes as "." (RFC 7505),
+                    // not the empty string.
+                    if s.is_empty() {
+                        ".".to_string()
+                    } else {
+                        s
+                    }
+                }),
             _ => None,
         };
         answers.push(DnsAnswer {

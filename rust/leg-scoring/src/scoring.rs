@@ -94,7 +94,7 @@ pub fn score_threat(s: &Value) -> (i64, Vec<String>) {
     let f = get(s, "stopforumspam");
     let eff_freq = if src_ok(f) { sfs_effective_count(f) } else { 0 };
     if eff_freq != 0 {
-        let add = (eff_freq.max(0) * 3).min(25);
+        let add = eff_freq.max(0).saturating_mul(3).min(25);
         pts += add;
         ev.push(format!("SFS {} hits +{}", eff_freq, add));
     }
@@ -115,7 +115,7 @@ pub fn score_threat(s: &Value) -> (i64, Vec<String>) {
     if src_ok(sh) {
         let n_vulns = shodan_vuln_count(sh);
         if n_vulns > 0 {
-            let add = (n_vulns as i64 * 5).min(20);
+            let add = (n_vulns as i64).saturating_mul(5).min(20);
             pts += add;
             ev.push(format!("Shodan {} vulns +{}", n_vulns, add));
         }
@@ -227,7 +227,7 @@ pub fn score_reputation(s: &Value) -> (i64, Vec<String>) {
     };
     if let Some(total) = total {
         if total != 0 {
-            let add = (total * 5).min(15);
+            let add = total.saturating_mul(5).min(15);
             pts += add;
             ev.push(format!("urlscan malicious {} +{}", total, add));
         }
@@ -257,7 +257,7 @@ pub fn score_reputation(s: &Value) -> (i64, Vec<String>) {
 /// reputation x2 (cap 30); negatives floor at 0.
 pub fn calibrate_v6_dims(t_pts: i64, r_pts: i64) -> (i64, i64) {
     let t = py_round(t_pts.max(0) as f64 * 5.0 / 3.0).min(100);
-    let r = (r_pts.max(0) * 2).min(30);
+    let r = r_pts.max(0).saturating_mul(2).min(30);
     (t, r)
 }
 

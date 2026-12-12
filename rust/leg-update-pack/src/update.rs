@@ -235,6 +235,15 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
     if b[..b.len() - pad].contains(&b'=') {
         return None;
     }
+    // Canonical pad bits: the bits discarded by padding must be zero,
+    // else two encodings decode to the same signature bytes
+    // ("QR==" vs "QQ==").
+    if pad == 2 && val(b[b.len() - 3])? & 0x0f != 0 {
+        return None;
+    }
+    if pad == 1 && val(b[b.len() - 2])? & 0x03 != 0 {
+        return None;
+    }
     let mut out = Vec::with_capacity(b.len() / 4 * 3);
     for chunk in b.chunks(4) {
         let mut acc: u32 = 0;
@@ -412,11 +421,18 @@ pub struct SeqState {
 }
 
 pub fn load_seq_state(path: &Path) -> Result<Option<SeqState>, Reject> {
-    let raw = match fs::read(path) {
-        Ok(r) => r,
+    // Bounded read: a replaced state path (symlink to /dev/zero, huge
+    // file) must fail closed, not buffer unboundedly before the cap.
+    use std::io::Read as _;
+    let mut f = match fs::File::open(path) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(Reject::StateIo(e.to_string())),
     };
+    let mut raw = Vec::new();
+    std::io::Read::take(&mut f, 64 * 1024 + 1)
+        .read_to_end(&mut raw)
+        .map_err(|e| Reject::StateIo(e.to_string()))?;
     if raw.len() > 64 * 1024 {
         return Err(Reject::StateCorrupt);
     }
@@ -424,11 +440,16 @@ pub fn load_seq_state(path: &Path) -> Result<Option<SeqState>, Reject> {
     let seq = v
         .get("accepted_seq")
         .and_then(Value::as_u64)
+        .filter(|&s| s > 0)
         .ok_or(Reject::StateCorrupt)?;
     let hash = v
         .get("manifest_sha256")
         .and_then(Value::as_str)
-        .filter(|s| s.len() == 64)
+        .filter(|s| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
         .ok_or(Reject::StateCorrupt)?
         .to_string();
     Ok(Some(SeqState {
@@ -633,23 +654,40 @@ impl SeqStateLock {
         let lock_path = PathBuf::from(format!("{}.lock", state_path.display()));
         #[cfg(unix)]
         {
-            use std::os::unix::fs::OpenOptionsExt;
+            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
             use std::os::unix::io::AsRawFd;
-            let f = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .custom_flags(libc::O_NOFOLLOW)
-                .open(&lock_path)
-                .map_err(|e| Reject::StateIo(e.to_string()))?;
-            if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
-                return Err(Reject::StateIo("seq state lock not a file".into()));
+            // Bounded wait ~5s (same as windows), then fail closed;
+            // re-verify the path still names the held inode after the
+            // wait (an unlink+recreate while waiting would otherwise
+            // split the lock across inodes).
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let f = fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .create(true)
+                    .truncate(false)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(&lock_path)
+                    .map_err(|e| Reject::StateIo(e.to_string()))?;
+                if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                    return Err(Reject::StateIo("seq state lock not a file".into()));
+                }
+                if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                    let same = match (fs::symlink_metadata(&lock_path), f.metadata()) {
+                        (Ok(a), Ok(b)) => a.ino() == b.ino() && a.dev() == b.dev(),
+                        _ => false,
+                    };
+                    if same {
+                        return Ok(Self { _file: f });
+                    }
+                    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err(Reject::StateIo("seq state lock timeout".into()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(Reject::StateIo("flock failed".into()));
-            }
-            Ok(Self { _file: f })
         }
         #[cfg(windows)]
         {

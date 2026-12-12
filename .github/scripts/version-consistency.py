@@ -5,8 +5,12 @@ Extracted from the workflow inline step (N-31d) so the filter is
 fixture-testable. A three-component dotted token counts as an A-Check
 version when it differs from VERSION and either:
   - same major as VERSION (any file), or
-  - older major AND (v-prefixed, or in a known version-bearing file:
-    README*.md, A-Check.app/Contents/Info.plist).
+  - older major AND v-prefixed, or any other major in a known
+    version-bearing file (README*.md, A-Check.app/Contents/Info.plist):
+    a newer-major README/plist token is stale too (a bump that never
+    landed must not read as current), while v-prefixed newer-major
+    pins elsewhere (actions/checkout v6.1.0 comments, test fixtures)
+    stay exempt as other tools' versions.
 The older-major arm closes the cross-major blind spot (a major bump
 with residual previous-major strings previously skipped wholesale)
 while keeping other tools' bare versions in code and newer-major
@@ -56,8 +60,8 @@ def main():
             tok_major = int(parts[0])
             if TOOL_CTX.search(text[max(0, hit.start() - 32):hit.start()]):
                 continue
-            if tok_major == major or (
-                    tok_major < major and (hit.group(1) or known)):
+            if tok_major == major or known or (
+                    tok_major < major and hit.group(1)):
                 bad.append(f"{p}: {hit.group(0)}")
                 break
     if bad:

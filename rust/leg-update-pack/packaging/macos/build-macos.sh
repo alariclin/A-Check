@@ -5,7 +5,8 @@
 #   SIGN=1 SIGN_IDENTITY="Developer ID Application: ..." \
 #     NOTARY_PROFILE=<notarytool keychain profile> ./build-macos.sh
 # Without BIN_* it cargo-builds both darwin targets from $CRATE_DIR
-# (default: repo root two levels up; binary name $BIN_NAME=acheck-rs).
+# (default: the rust/ workspace root three levels up from this
+# script; binary name $BIN_NAME=acheck-rs).
 # SIGN=1 is fail-closed: missing identity/profile aborts before any
 # signing. This script never creates credentials or keychains.
 # MACOSX_DEPLOYMENT_TARGET=10.15 matches Info.plist LSMinimumSystemVersion.
@@ -21,7 +22,7 @@ APP="$OUT/A-Check.app"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-10.15}"
 
 if [ -z "${BIN_ARM64:-}" ] || [ -z "${BIN_X86_64:-}" ]; then
-    CRATE_DIR="${CRATE_DIR:-$PWD/../..}"
+    CRATE_DIR="${CRATE_DIR:-$PWD/../../..}"
     BIN_NAME="${BIN_NAME:-acheck-rs}"
     for t in aarch64-apple-darwin x86_64-apple-darwin; do
         (cd "$CRATE_DIR" && cargo build --release --locked -p acheck-rs --target "$t")
@@ -32,6 +33,20 @@ fi
 for b in "$BIN_ARM64" "$BIN_X86_64"; do
     [ -f "$b" ] || { echo "missing binary: $b" >&2; exit 1; }
 done
+# Identity gate: the host-arch slice must run and report $VERSION,
+# so a stale/wrong binary cannot ship under a fresh version label.
+case "$(uname -m)" in
+  arm64) HOST_BIN="$BIN_ARM64" ;;
+  x86_64) HOST_BIN="$BIN_X86_64" ;;
+  *) HOST_BIN="" ;;
+esac
+if [ -n "$HOST_BIN" ]; then
+    BIN_VER="$("$HOST_BIN" --version 2>/dev/null || true)"
+    case "$BIN_VER" in
+      *"$VERSION"*) ;;
+      *) echo "binary version mismatch: '$BIN_VER' does not contain $VERSION" >&2; exit 1 ;;
+    esac
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -39,14 +54,22 @@ sed "s/__VERSION__/$VERSION/g" Info.plist > "$APP/Contents/Info.plist"
 install -m 0755 A-Check-launcher.sh "$APP/Contents/MacOS/A-Check"
 if command -v lipo >/dev/null 2>&1; then
     lipo -create "$BIN_ARM64" "$BIN_X86_64" -output "$APP/Contents/MacOS/acheck-bin"
-    lipo -info "$APP/Contents/MacOS/acheck-bin"
+    LIPO_INFO="$(lipo -info "$APP/Contents/MacOS/acheck-bin")"
+    echo "$LIPO_INFO"
+    case "$LIPO_INFO" in *arm64*) ;; *) echo "universal binary lacks arm64 slice" >&2; exit 1 ;; esac
+    case "$LIPO_INFO" in *x86_64*) ;; *) echo "universal binary lacks x86_64 slice" >&2; exit 1 ;; esac
 else
     echo "lipo not found (not macOS): cannot make universal binary" >&2
     exit 1
 fi
 chmod 0755 "$APP/Contents/MacOS/acheck-bin"
-[ -f "${ICON:-}" ] && install -m 0644 "$ICON" "$APP/Contents/Resources/A-Check.icns" || \
+if [ -f "${ICON:-}" ]; then
+    install -m 0644 "$ICON" "$APP/Contents/Resources/A-Check.icns"
+elif [ "${SIGN:-0}" = "1" ]; then
+    echo "SIGN=1 requires ICON (release bundle must carry .icns)" >&2; exit 1
+else
     echo "note: no ICON given; bundle has no .icns (release must set ICON)" >&2
+fi
 
 if [ "${SIGN:-0}" = "1" ]; then
     : "${SIGN_IDENTITY:?SIGN=1 requires SIGN_IDENTITY (Developer ID Application)}"

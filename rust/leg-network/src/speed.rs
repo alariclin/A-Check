@@ -144,12 +144,12 @@ pub fn proxy_hubs(family: u8) -> Vec<(String, String, String)> {
     }
 }
 pub fn mbps(bytes: u64, secs: f64) -> Option<f64> {
-    if bytes <= 1 || secs <= 0.0 {
+    if bytes <= 1 || !secs.is_finite() || secs <= 0.0 {
         return None;
     }
     // baseline: round(mbps, 2); round-to-0.0 => None
     let v = ((bytes as f64 * 8.0 / secs / 1_000_000.0) * 100.0).round() / 100.0;
-    if v == 0.0 {
+    if v == 0.0 || !v.is_finite() {
         None
     } else {
         Some(v)
@@ -171,7 +171,7 @@ pub fn measure_streams<S: Read>(mut streams: Vec<S>, duration: Duration, cap: u6
             match s.read(&mut buf) {
                 Ok(0) => alive[i] = false,
                 Ok(n) => {
-                    total += n as u64;
+                    total = total.saturating_add(n as u64);
                     if total >= cap {
                         break;
                     }
@@ -217,7 +217,10 @@ where
             0
         };
         let (latency, bytes, secs) = measure(&name, &url, allot);
-        spent += bytes;
+        // Clamp to the allotment: a measure over-report must not
+        // overflow the segment budget or inflate the row.
+        let bytes = bytes.min(allot);
+        spent = spent.saturating_add(bytes);
         rows.push(SpeedRow {
             region: name,
             host,
@@ -231,11 +234,6 @@ where
 }
 pub fn best_row(rows: &[SpeedRow]) -> Option<&SpeedRow> {
     rows.iter()
-        .filter(|r| r.down_mbps.is_some())
-        .max_by(|a, b| {
-            a.down_mbps
-                .unwrap()
-                .partial_cmp(&b.down_mbps.unwrap())
-                .unwrap()
-        })
+        .filter(|r| r.down_mbps.is_some_and(|v| v.is_finite()))
+        .max_by(|a, b| a.down_mbps.unwrap().total_cmp(&b.down_mbps.unwrap()))
 }

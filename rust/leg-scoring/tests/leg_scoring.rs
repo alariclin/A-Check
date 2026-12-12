@@ -869,3 +869,16 @@ fn geodb_streaming_reader_equivalence() {
     evil[off..off + 4].copy_from_slice(&u32::MAX.to_be_bytes());
     assert!(GeoDb::from_reader(&evil[..]).is_err());
 }
+
+#[test]
+fn self_audit_scoring_huge_counts_do_not_overflow() {
+    // Provider JSON can carry i64::MAX counts; scoring must cap, not
+    // panic (debug) or wrap negative (release).
+    let s = json!({"stopforumspam": {"ok": true, "appears": 1, "frequency": i64::MAX}});
+    let (pts, ev) = score_threat(&s);
+    assert_eq!(pts, 25, "{ev:?}");
+    let s = json!({"urlscan": {"ok": true, "total": i64::MAX}});
+    let (pts, ev) = score_reputation(&s);
+    assert_eq!(pts, 15, "{ev:?}");
+    assert_eq!(calibrate_v6_dims(i64::MAX, i64::MAX), (100, 30));
+}

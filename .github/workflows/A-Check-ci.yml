@@ -39,8 +39,13 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: a-check-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
 jobs:
   harness:
+    timeout-minutes: 20
     runs-on: ubuntu-22.04
     strategy:
       fail-fast: false
@@ -57,6 +62,7 @@ jobs:
         run: ACHECK_LOCAL_ONLY=1 bash acheck-all-systems-test.sh ./acheck.py
 
   consistency:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -118,10 +124,24 @@ jobs:
         run: |
           python3 backtest/evaluate.py --self-test
           python3 .github/scripts/source_probe.py --self-test
+      - name: Formula sha256 placeholder is visible (tap not yet created)
+        run: |
+          python3 - <<'PY'
+          import re
+          t = open("Formula/a-check.rb").read()
+          m = re.search(r'sha256 "([0-9a-f]{64})"', t)
+          assert m, "Formula sha256 missing or not 64-hex"
+          if set(m.group(1)) == {"0"}:
+              print("::warning::Formula/a-check.rb sha256 is still the all-zero placeholder; fill it before publishing the tap")
+          else:
+              print("OK: Formula sha256 is a real digest")
+          PY
       - name: Test scripts pass bash -n
         run: |
           bash -n acheck-all-systems-test.sh
           bash -n vps-test.sh
+          bash -n run.sh
+          bash -n run.command
       - name: vps-test.sh local mode actually runs (N-30)
         # Relative invocation on purpose: path resolution must not
         # depend on the caller's cwd or an absolute script path.
