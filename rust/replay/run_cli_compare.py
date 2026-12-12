@@ -32,7 +32,14 @@ CASES += [
 ]
 def run(cmd, env=None):
     p = subprocess.run(cmd, capture_output=True, timeout=60, stdin=subprocess.DEVNULL, env=env)
-    return p.returncode, p.stdout, p.stderr
+    # argparse "choose from" quoting changed across Python versions
+    # (<=3.12 quotes choices, newer does not); normalize that one
+    # version-dependent rendering on both sides.
+    import re
+    err = re.sub(rb"choose from (?:'[^']+'(?:, )?)+",
+                 lambda m: b"choose from " + m.group(0)[len(b"choose from "):].replace(b"'", b""),
+                 p.stderr)
+    return p.returncode, p.stdout, err
 def main():
     import hashlib
     commit = os.environ.get("ACHECK_BASELINE_COMMIT", "f01e357")

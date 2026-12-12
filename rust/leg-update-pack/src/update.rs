@@ -230,6 +230,11 @@ pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
     if pad > 2 {
         return None;
     }
+    // Padding only at the very end: any interior '=' is rejected
+    // (e.g. "QQ==QQ==" must not decode as two padded groups).
+    if b[..b.len() - pad].contains(&b'=') {
+        return None;
+    }
     let mut out = Vec::with_capacity(b.len() / 4 * 3);
     for chunk in b.chunks(4) {
         let mut acc: u32 = 0;
@@ -432,8 +437,15 @@ pub fn load_seq_state(path: &Path) -> Result<Option<SeqState>, Reject> {
     }))
 }
 
-/// Atomic save: tmp in same dir + fsync + rename + dir fsync (unix).
+/// Atomic save under the seq-state lock (public entry; cannot
+/// bypass the lock). accept_and_persist holds the lock across
+/// load/check/save and calls the unlocked inner save.
 pub fn save_seq_state(path: &Path, state: &SeqState) -> Result<(), Reject> {
+    let _lock = SeqStateLock::acquire(path)?;
+    save_seq_state_locked(path, state)
+}
+
+fn save_seq_state_locked(path: &Path, state: &SeqState) -> Result<(), Reject> {
     let dir = path.parent().ok_or(Reject::StateCorrupt)?;
     fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
     // Random O_EXCL temp (never follow a pre-planted symlink).
@@ -528,9 +540,14 @@ pub fn accept_and_persist(
     state_path: &Path,
 ) -> Result<Manifest, Reject> {
     let m = verify_manifest_signature(bytes, sig_b64, keyring, revoked_fps, now_unix)?;
+    // Serialize load -> check -> save across processes: without the
+    // lock two concurrent accepts could both pass the seq check
+    // (equal seq, different manifest) and the later save would
+    // silently bless a reuse.
+    let _lock = SeqStateLock::acquire(state_path)?;
     let state = load_seq_state(state_path)?;
     check_acceptance(&m, current_version, state.as_ref())?;
-    save_seq_state(
+    save_seq_state_locked(
         state_path,
         &SeqState {
             accepted_seq: m.seq,
@@ -538,6 +555,61 @@ pub fn accept_and_persist(
         },
     )?;
     Ok(m)
+}
+
+/// Cross-process lock for the seq-state critical section.
+/// Unix: flock on `<state>.lock`. Non-unix: O_EXCL lock file with
+/// bounded spin (stale locks fail closed after ~5s, never steal).
+struct SeqStateLock {
+    #[cfg(unix)]
+    _file: fs::File,
+    #[cfg(not(unix))]
+    path: PathBuf,
+}
+impl SeqStateLock {
+    fn acquire(state_path: &Path) -> Result<Self, Reject> {
+        let dir = state_path.parent().ok_or(Reject::StateCorrupt)?;
+        fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
+        let lock_path = PathBuf::from(format!("{}.lock", state_path.display()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let f = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+                .map_err(|e| Reject::StateIo(e.to_string()))?;
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(Reject::StateIo("flock failed".into()));
+            }
+            Ok(Self { _file: f })
+        }
+        #[cfg(not(unix))]
+        {
+            for _ in 0..500 {
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&lock_path)
+                {
+                    Ok(_) => return Ok(Self { path: lock_path }),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(e) => return Err(Reject::StateIo(e.to_string())),
+                }
+            }
+            Err(Reject::StateIo("seq state lock timeout".into()))
+        }
+    }
+}
+#[cfg(not(unix))]
+impl Drop for SeqStateLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
 }
 
 /// Asset bytes must match manifest size+sha256 before any use.

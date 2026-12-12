@@ -125,17 +125,305 @@ const LAUNCHER_MAX: usize = 65536;
 #[cfg(unix)]
 const STATE_MAX: usize = 262144;
 
+/// Structured shortcut message (Neon4 A1): kind + args, never a
+/// pre-formatted English string. `Display` is the canonical English
+/// rendering (JSON `error` field, leg-level CLI, tests); the
+/// integration layer renders six languages by exhaustive `match`
+/// over this enum, so a new variant cannot compile until it is
+/// localized. OS errors ride in `Io` verbatim (never swallowed).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShortcutMessage {
+    // fmt_finding classes
+    InvalidName {
+        name: String,
+    },
+    TargetExists {
+        detail: String,
+        path: String,
+    },
+    PathHit {
+        first: bool,
+        path: String,
+    },
+    SystemPathHit {
+        path: String,
+    },
+    AcRiskFinding,
+    AlreadyOwned {
+        path: String,
+    },
+    // install / change / remove business errors
+    HomeNotAbsolute {
+        path: String,
+    },
+    SystemRootNotAbsolute {
+        path: String,
+    },
+    InvalidInstanceId {
+        id: String,
+    },
+    PermissionDeniedState {
+        path: String,
+    },
+    StateCorruptOverwrite {
+        path: String,
+    },
+    StateCorruptDelete {
+        path: String,
+    },
+    StateCorruptChange,
+    StateCorruptStatus {
+        path: String,
+    },
+    NoShortcuts,
+    EntryNotInstalled {
+        name: String,
+    },
+    EntryAlreadyInstalled {
+        name: String,
+    },
+    NewNameSame {
+        name: String,
+    },
+    ManagedPathMismatch {
+        state_path: String,
+        current: String,
+    },
+    CannotReadLegacyLauncher,
+    AcRiskNotConfirmedInstall,
+    AcRiskNotConfirmedChange,
+    Randomness,
+    CannotReadSourceBinary {
+        path: String,
+    },
+    ExistingNotOurs {
+        name: String,
+    },
+    LauncherStartupCheck {
+        name: String,
+    },
+    LauncherStartupCheckOldKept {
+        name: String,
+    },
+    ChangedDuringInstall {
+        name: String,
+    },
+    TargetAppeared {
+        path: String,
+    },
+    CannotWriteLauncherTemp {
+        err: Box<ShortcutMessage>,
+    },
+    CannotSaveState {
+        err: Box<ShortcutMessage>,
+    },
+    CannotSaveStateAfterRemove {
+        err: Box<ShortcutMessage>,
+    },
+    CannotSaveTransitionState {
+        err: Box<ShortcutMessage>,
+        new: String,
+        old: String,
+        rolled_back: bool,
+    },
+    CannotSaveFinalState {
+        err: Box<ShortcutMessage>,
+    },
+    OldEntryPreDeleteRecheck {
+        old: String,
+        path: String,
+    },
+    OutsideLauncherDir {
+        name: String,
+        path: String,
+    },
+    PreDeleteRecheck {
+        name: String,
+        path: String,
+        why: String,
+    },
+    ManagedHashMismatch {
+        path: String,
+    },
+    CannotRemoveStateFile {
+        path: String,
+        err: String,
+    },
+    CannotCreateLockFile {
+        path: String,
+        err: String,
+    },
+    CannotLockState {
+        path: String,
+    },
+    FlockFailed,
+    NewManagedStartupCheck,
+    CannotBackUpManaged {
+        err: String,
+    },
+    Io {
+        err: String,
+    },
+    Named {
+        name: String,
+        inner: Box<ShortcutMessage>,
+    },
+}
+impl ShortcutMessage {
+    pub fn io(e: &std::io::Error) -> Self {
+        ShortcutMessage::Io { err: e.to_string() }
+    }
+    pub fn named(name: &str, inner: ShortcutMessage) -> Self {
+        ShortcutMessage::Named {
+            name: name.to_string(),
+            inner: Box::new(inner),
+        }
+    }
+}
+impl std::fmt::Display for ShortcutMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use ShortcutMessage::*;
+        match self {
+            InvalidName { name } => write!(f, "invalid name {name:?}"),
+            TargetExists { detail, path } => {
+                write!(f, "target already exists ({detail}): {path}")
+            }
+            PathHit { first, path } => {
+                write!(f, "PATH hit{}: {path}", if *first { " (first)" } else { "" })
+            }
+            SystemPathHit { path } => write!(f, "system path hit: {path}"),
+            AcRiskFinding => write!(f, "known future risk 'ac': {AC_RISK_EN}"),
+            AlreadyOwned { path } => write!(f, "already owned: {path}"),
+            HomeNotAbsolute { path } => {
+                write!(f, "Home directory is not an absolute path: {path}")
+            }
+            SystemRootNotAbsolute { path } => {
+                write!(f, "System root is not an absolute path: {path}")
+            }
+            InvalidInstanceId { id } => write!(f, "Invalid instance id: {id:?}"),
+            PermissionDeniedState { path } => {
+                write!(f, "Permission denied reading state file: {path}")
+            }
+            StateCorruptOverwrite { path } => write!(
+                f,
+                "State file is corrupt: {path}; refusing to overwrite anything"
+            ),
+            StateCorruptDelete { path } => write!(
+                f,
+                "State file is corrupt: {path} (refusing to delete anything)"
+            ),
+            StateCorruptChange => {
+                write!(f, "State file is corrupt; refusing to change anything")
+            }
+            StateCorruptStatus { path } => write!(f, "State file is corrupt: {path}"),
+            NoShortcuts => write!(f, "No shortcuts installed"),
+            EntryNotInstalled { name } => write!(f, "Entry not installed: {name}"),
+            EntryAlreadyInstalled { name } => {
+                write!(f, "Entry already installed: {name}")
+            }
+            NewNameSame { name } => {
+                write!(f, "New name is the same as old name: {name}")
+            }
+            ManagedPathMismatch { state_path, current } => write!(
+                f,
+                "Managed script path in state ({state_path}) does not match current install ({current}); refusing rename"
+            ),
+            CannotReadLegacyLauncher => write!(f, "Cannot read legacy launcher"),
+            AcRiskNotConfirmedInstall => write!(
+                f,
+                "ac risk not confirmed ({AC_RISK_EN}); pass --accept-ac-risk"
+            ),
+            AcRiskNotConfirmedChange => {
+                write!(f, "ac risk not confirmed; pass --accept-ac-risk")
+            }
+            Randomness => {
+                write!(f, "Cannot obtain strong randomness for instance id")
+            }
+            CannotReadSourceBinary { path } => {
+                write!(f, "Cannot read source binary {path}")
+            }
+            ExistingNotOurs { name } => {
+                write!(f, "{name}: existing entry is not verifiably ours; kept")
+            }
+            LauncherStartupCheck { name } => write!(
+                f,
+                "{name}: launcher failed minimal startup check (--help)"
+            ),
+            LauncherStartupCheckOldKept { name } => write!(
+                f,
+                "{name}: launcher failed minimal startup check (--help); old entry kept"
+            ),
+            ChangedDuringInstall { name } => {
+                write!(f, "{name}: existing entry changed during install; kept")
+            }
+            TargetAppeared { path } => write!(
+                f,
+                "Target appeared during install: {path} (refusing to overwrite)"
+            ),
+            CannotWriteLauncherTemp { err } => {
+                write!(f, "Cannot write launcher temp file: {err}")
+            }
+            CannotSaveState { err } => write!(f, "Cannot save state: {err}"),
+            CannotSaveStateAfterRemove { err } => {
+                write!(f, "Cannot save state after remove: {err}")
+            }
+            CannotSaveTransitionState { err, rolled_back, .. } => write!(
+                f,
+                "Cannot save transition state: {err}{}",
+                if *rolled_back {
+                    "; rename rolled back"
+                } else {
+                    "; rollback incomplete, new launcher kept"
+                }
+            ),
+            CannotSaveFinalState { err } => write!(
+                f,
+                "Cannot save final state: {err} (transition state with both entries remains)"
+            ),
+            OldEntryPreDeleteRecheck { old, .. } => write!(
+                f,
+                "Old entry {old} failed pre-delete re-check; both entries kept"
+            ),
+            OutsideLauncherDir { name, .. } => {
+                write!(f, "{name} is outside the launcher directory; kept")
+            }
+            PreDeleteRecheck { name, why, .. } => write!(
+                f,
+                "{name} failed the pre-delete re-check ({why}); kept, handle manually"
+            ),
+            ManagedHashMismatch { .. } => write!(
+                f,
+                "Managed copy does not match state hash; kept with state for manual handling"
+            ),
+            CannotRemoveStateFile { err, .. } => {
+                write!(f, "Cannot remove state file: {err}")
+            }
+            CannotCreateLockFile { path, err } => {
+                write!(f, "Cannot create state lock file {path}: {err}")
+            }
+            CannotLockState { path } => write!(f, "Cannot lock state file {path}"),
+            FlockFailed => write!(f, "flock failed"),
+            NewManagedStartupCheck => write!(
+                f,
+                "New managed binary failed minimal startup check (--help); old copy kept"
+            ),
+            CannotBackUpManaged { err } => {
+                write!(f, "Cannot back up managed copy: {err}")
+            }
+            Io { err } => write!(f, "{err}"),
+            Named { name, inner } => write!(f, "{name}: {inner}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ShortcutError {
-    pub message: String,
+    pub message: ShortcutMessage,
     pub rc: i32,
 }
 impl ShortcutError {
-    fn new(message: impl Into<String>, rc: i32) -> Self {
-        Self {
-            message: message.into(),
-            rc,
-        }
+    fn new(message: ShortcutMessage, rc: i32) -> Self {
+        Self { message, rc }
     }
 }
 impl std::fmt::Display for ShortcutError {
@@ -179,7 +467,9 @@ pub fn shortcut_paths(scope: Scope, home: Option<&Path>, sysroot: Option<&Path>)
             };
             if !h.is_absolute() {
                 return Err(ShortcutError::new(
-                    format!("Home directory is not an absolute path: {}", h.display()),
+                    ShortcutMessage::HomeNotAbsolute {
+                        path: h.display().to_string(),
+                    },
                     2,
                 ));
             }
@@ -203,7 +493,9 @@ pub fn shortcut_paths(scope: Scope, home: Option<&Path>, sysroot: Option<&Path>)
             };
             if !prefix.is_absolute() {
                 return Err(ShortcutError::new(
-                    format!("System root is not an absolute path: {}", prefix.display()),
+                    ShortcutMessage::SystemRootNotAbsolute {
+                        path: prefix.display().to_string(),
+                    },
                     2,
                 ));
             }
@@ -247,7 +539,9 @@ pub fn sh_quote(s: &str) -> String {
 pub fn launcher_content(managed: &Path, instance_id: &str) -> SResult<String> {
     if !valid_instance_id(instance_id) {
         return Err(ShortcutError::new(
-            format!("Invalid instance id: {instance_id:?}"),
+            ShortcutMessage::InvalidInstanceId {
+                id: instance_id.to_string(),
+            },
             2,
         ));
     }
@@ -599,10 +893,9 @@ mod imp {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((None, false)),
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
                 return Err(ShortcutError::new(
-                    format!(
-                        "Permission denied reading state file: {}",
-                        paths.state_path.display()
-                    ),
+                    ShortcutMessage::PermissionDeniedState {
+                        path: paths.state_path.display().to_string(),
+                    },
                     1,
                 ))
             }
@@ -689,10 +982,11 @@ mod imp {
     }
 
     pub fn save_state(paths: &Paths, state: &Value) -> SResult<()> {
-        fs::create_dir_all(&paths.data_dir).map_err(|e| ShortcutError::new(e.to_string(), 1))?;
+        fs::create_dir_all(&paths.data_dir)
+            .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let body = serde_json::to_string_pretty(state).unwrap() + "\n";
         let (tmp, tmp_file) = create_random_temp(&paths.data_dir, ".shortcut-state-", 0o600)
-            .map_err(|e| ShortcutError::new(e.to_string(), 1))?;
+            .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let mut tmp_file = Some(tmp_file);
         let r = (|| -> std::io::Result<()> {
             let mut f = tmp_file.take().expect("tmp file present");
@@ -708,7 +1002,7 @@ mod imp {
         if r.is_err() {
             let _ = fs::remove_file(&tmp);
         }
-        r.map_err(|e| ShortcutError::new(e.to_string(), 1))
+        r.map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))
     }
 
     // -- lock --------------------------------------------------------
@@ -720,7 +1014,7 @@ mod imp {
             let lock_path = PathBuf::from(format!("{}.lock", paths.state_path.display()));
             for _ in 0..100 {
                 fs::create_dir_all(&paths.data_dir)
-                    .map_err(|e| ShortcutError::new(e.to_string(), 1))?;
+                    .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
                 let f = fs::OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -730,7 +1024,10 @@ mod imp {
                     .open(&lock_path)
                     .map_err(|e| {
                         ShortcutError::new(
-                            format!("Cannot create state lock file {}: {e}", lock_path.display()),
+                            ShortcutMessage::CannotCreateLockFile {
+                                path: lock_path.display().to_string(),
+                                err: e.to_string(),
+                            },
                             1,
                         )
                     })?;
@@ -747,7 +1044,9 @@ mod imp {
                 let _ = flock(f.as_raw_fd(), false);
             }
             Err(ShortcutError::new(
-                format!("Cannot lock state file {}", paths.state_path.display()),
+                ShortcutMessage::CannotLockState {
+                    path: paths.state_path.display().to_string(),
+                },
                 1,
             ))
         }
@@ -760,7 +1059,7 @@ mod imp {
     fn flock(fd: i32, lock: bool) -> SResult<()> {
         let op = if lock { libc::LOCK_EX } else { libc::LOCK_UN };
         if unsafe { libc::flock(fd, op) } != 0 {
-            return Err(ShortcutError::new("flock failed", 1));
+            return Err(ShortcutError::new(ShortcutMessage::FlockFailed, 1));
         }
         Ok(())
     }
@@ -845,14 +1144,16 @@ mod imp {
     }
 
     fn publish_launcher(bin_dir: &Path, name: &str, content: &[u8]) -> SResult<PathBuf> {
-        fs::create_dir_all(bin_dir).map_err(|e| ShortcutError::new(e.to_string(), 1))?;
+        fs::create_dir_all(bin_dir).map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let target = bin_dir.join(name);
         let (tmp, mut tmp_file) =
             match create_random_temp(bin_dir, &format!(".acheck-launcher-{name}-"), 0o755) {
                 Ok(v) => v,
                 Err(e) => {
                     return Err(ShortcutError::new(
-                        format!("Cannot write launcher temp file: {e}"),
+                        ShortcutMessage::CannotWriteLauncherTemp {
+                            err: Box::new(ShortcutMessage::io(&e)),
+                        },
                         1,
                     ))
                 }
@@ -865,17 +1166,18 @@ mod imp {
         if let Err(e) = write_tmp {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
-                format!("Cannot write launcher temp file: {e}"),
+                ShortcutMessage::CannotWriteLauncherTemp {
+                    err: Box::new(ShortcutMessage::io(&e)),
+                },
                 1,
             ));
         }
         let result = match fs::hard_link(&tmp, &target) {
             Ok(()) => Ok(target.clone()),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(ShortcutError::new(
-                format!(
-                    "Target appeared during install: {} (refusing to overwrite)",
-                    target.display()
-                ),
+                ShortcutMessage::TargetAppeared {
+                    path: target.display().to_string(),
+                },
                 2,
             )),
             Err(_) => {
@@ -891,19 +1193,18 @@ mod imp {
                         Err(e) => {
                             drop(f);
                             let _ = fs::remove_file(&target);
-                            Err(ShortcutError::new(e.to_string(), 1))
+                            Err(ShortcutError::new(ShortcutMessage::io(&e), 1))
                         }
                     },
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                         Err(ShortcutError::new(
-                            format!(
-                                "Target appeared during install: {} (refusing to overwrite)",
-                                target.display()
-                            ),
+                            ShortcutMessage::TargetAppeared {
+                                path: target.display().to_string(),
+                            },
                             2,
                         ))
                     }
-                    Err(e) => Err(ShortcutError::new(e.to_string(), 1)),
+                    Err(e) => Err(ShortcutError::new(ShortcutMessage::io(&e), 1)),
                 }
             }
         };
@@ -922,11 +1223,18 @@ mod imp {
         content: &[u8],
         old_still_ours: &dyn Fn(&Path) -> bool,
     ) -> SResult<PathBuf> {
-        fs::create_dir_all(bin_dir).map_err(|e| ShortcutError::new(e.to_string(), 1))?;
+        fs::create_dir_all(bin_dir).map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let target = bin_dir.join(name);
         let (tmp, mut tmp_file) =
             create_random_temp(bin_dir, &format!(".acheck-launcher-{name}-"), 0o755).map_err(
-                |e| ShortcutError::new(format!("Cannot write launcher temp file: {e}"), 1),
+                |e| {
+                    ShortcutError::new(
+                        ShortcutMessage::CannotWriteLauncherTemp {
+                            err: Box::new(ShortcutMessage::io(&e)),
+                        },
+                        1,
+                    )
+                },
             )?;
         let write_tmp = (|| -> std::io::Result<()> {
             tmp_file.write_all(content)?;
@@ -936,21 +1244,27 @@ mod imp {
         if let Err(e) = write_tmp {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
-                format!("Cannot write launcher temp file: {e}"),
+                ShortcutMessage::CannotWriteLauncherTemp {
+                    err: Box::new(ShortcutMessage::io(&e)),
+                },
                 1,
             ));
         }
         if !verify_launcher(&tmp) {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
-                format!("{name}: launcher failed minimal startup check (--help); old entry kept"),
+                ShortcutMessage::LauncherStartupCheckOldKept {
+                    name: name.to_string(),
+                },
                 1,
             ));
         }
         if !old_still_ours(&target) {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
-                format!("{name}: existing entry changed during install; kept"),
+                ShortcutMessage::ChangedDuringInstall {
+                    name: name.to_string(),
+                },
                 1,
             ));
         }
@@ -959,7 +1273,7 @@ mod imp {
             let _ = fs::remove_file(&tmp);
         }
         r.map(|_| target)
-            .map_err(|e| ShortcutError::new(e.to_string(), 1))
+            .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))
     }
 
     fn verify_launcher(path: &Path) -> bool {
@@ -1005,7 +1319,7 @@ mod imp {
         pub failed: Vec<String>,
         pub kept: Vec<String>,
         pub degraded: bool,
-        pub errors: Vec<String>,
+        pub errors: Vec<ShortcutMessage>,
     }
 
     pub struct InstallOpts<'a> {
@@ -1057,10 +1371,9 @@ mod imp {
             }
         };
         if corrupt {
-            result.errors.push(format!(
-                "State file is corrupt: {}; refusing to overwrite anything",
-                paths.state_path.display()
-            ));
+            result.errors.push(ShortcutMessage::StateCorruptOverwrite {
+                path: paths.state_path.display().to_string(),
+            });
             result.rc = 1;
             return;
         }
@@ -1082,9 +1395,7 @@ mod imp {
             None => match new_instance_id() {
                 Some(id) => id,
                 None => {
-                    result
-                        .errors
-                        .push("Cannot obtain strong randomness for instance id".into());
+                    result.errors.push(ShortcutMessage::Randomness);
                     result.rc = 1;
                     return;
                 }
@@ -1118,7 +1429,9 @@ mod imp {
                 blocked_names.push(nm.clone());
                 for f in &findings {
                     if f.kind != "target_own" {
-                        result.errors.push(format!("{}: {}", nm, fmt_finding(f)));
+                        result
+                            .errors
+                            .push(ShortcutMessage::named(nm, fmt_finding(f)));
                     }
                 }
             } else if findings.iter().any(|f| f.kind == "ac_risk") {
@@ -1128,10 +1441,9 @@ mod imp {
         if !risk_names.is_empty() && !opts.accept_ac_risk {
             let accepted = opts.confirm.map(|c| c(AC_RISK_EN)).unwrap_or(false);
             if !accepted {
-                result.errors.push(format!(
-                    "ac risk not confirmed ({}); pass --accept-ac-risk",
-                    AC_RISK_EN
-                ));
+                result
+                    .errors
+                    .push(ShortcutMessage::AcRiskNotConfirmedInstall);
                 blocked_names.extend(risk_names);
             }
         }
@@ -1155,7 +1467,7 @@ mod imp {
             None => match std::env::current_exe() {
                 Ok(p) => p,
                 Err(e) => {
-                    result.errors.push(e.to_string());
+                    result.errors.push(ShortcutMessage::io(&e));
                     result.rc = 1;
                     return;
                 }
@@ -1164,9 +1476,9 @@ mod imp {
         let src_bytes = match fs::read(&source) {
             Ok(b) if !b.is_empty() => b,
             _ => {
-                result
-                    .errors
-                    .push(format!("Cannot read source binary {}", source.display()));
+                result.errors.push(ShortcutMessage::CannotReadSourceBinary {
+                    path: source.display().to_string(),
+                });
                 result.rc = 1;
                 return;
             }
@@ -1211,7 +1523,7 @@ mod imp {
                     result.failed.push(nm.clone());
                     result
                         .errors
-                        .push(format!("{nm}: existing entry is not verifiably ours; kept"));
+                        .push(ShortcutMessage::ExistingNotOurs { name: nm.clone() });
                     continue;
                 }
                 if let Some(old_bytes) = read_launcher_capped(&target) {
@@ -1231,7 +1543,7 @@ mod imp {
                     }
                     Err(e) => {
                         result.failed.push(nm.clone());
-                        result.errors.push(format!("{nm}: {}", e.message));
+                        result.errors.push(ShortcutMessage::named(nm, e.message));
                     }
                 }
                 continue;
@@ -1244,35 +1556,126 @@ mod imp {
                 Ok(_) => {
                     let _ = unlink_if_intact(&target, &entry, &instance_id);
                     result.failed.push(nm.clone());
-                    result.errors.push(format!(
-                        "{nm}: launcher failed minimal startup check (--help)"
-                    ));
+                    result
+                        .errors
+                        .push(ShortcutMessage::LauncherStartupCheck { name: nm.clone() });
                 }
                 Err(e) => {
                     result.failed.push(nm.clone());
-                    result.errors.push(format!("{nm}: {}", e.message));
+                    result.errors.push(ShortcutMessage::named(nm, e.message));
                 }
             }
         }
         if result.installed.is_empty() {
             restore_managed(paths, &managed_backup);
         }
-        let new_state = json!({
+        // Neon4-1: a failed upgrade restored the old managed copy;
+        // state must keep describing THAT copy (old hash/version/
+        // path), never the new source that did not take.
+        // Neon4-2: partial legacy migration keeps the legacy script
+        // hash recorded (legacy_managed_sha256) while any previous
+        // entry remains unmigrated, so remove can still retire
+        // acheck.py instead of orphaning it.
+        let failed_upgrade = result.installed.is_empty() && state.is_some();
+        let prior = |k: &str| {
+            state
+                .as_ref()
+                .and_then(|st| st.raw.get(k).cloned())
+                .unwrap_or(Value::Null)
+        };
+        let legacy_path = paths.data_dir.join("acheck.py");
+        let legacy_hash = state.as_ref().and_then(|st| {
+            let recorded = st
+                .raw
+                .get("legacy_managed_sha256")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .or_else(|| {
+                    let is_legacy = st
+                        .raw
+                        .get("managed_script")
+                        .and_then(Value::as_str)
+                        .map(|ms| canon_entry(Path::new(ms)) == canon_entry(&legacy_path))
+                        .unwrap_or(false);
+                    if is_legacy {
+                        st.raw
+                            .get("managed_sha256")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    } else {
+                        None
+                    }
+                })?;
+            // Legacy remains while any final entry still references
+            // it (old-format launcher on disk), including sequential
+            // single-name migrations across runs. An unreadable /
+            // tampered prior entry counts as remaining (fail-safe:
+            // keep the record so remove can report the tamper).
+            let legacy_remaining = entries.keys().any(|nm| {
+                if result.installed.contains(nm) {
+                    return false;
+                }
+                match read_launcher_capped(&paths.bin_dir.join(nm))
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .and_then(|t| parse_launcher(&t, &instance_id))
+                {
+                    Some(parsed) => parsed.old_format,
+                    None => st.entries.contains_key(nm),
+                }
+            });
+            if legacy_remaining {
+                return Some(recorded);
+            }
+            // Fully migrated: cleanup below deletes a hash-matching
+            // legacy script; keep the record only if it cannot
+            // (tampered/mismatched file must stay tracked).
+            match sha256_file_nofollow(&legacy_path) {
+                Some(h) if h == recorded => None,
+                Some(_) => Some(recorded),
+                None => None,
+            }
+        });
+        let mut new_state = json!({
             "format_version": STATE_VERSION,
             "instance_id": instance_id,
             "scope": paths.scope.as_str(),
-            "managed_script": paths.managed.to_string_lossy(),
-            "managed_sha256": sha256_hex(&src_bytes),
-            "managed_pyc_sha256": "",
-            "managed_pyc": "",
-            "interpreter": "",
+            "managed_script": if failed_upgrade && prior("managed_script").is_string() {
+                prior("managed_script")
+            } else {
+                json!(paths.managed.to_string_lossy())
+            },
+            "managed_sha256": if failed_upgrade && prior("managed_sha256").is_string() {
+                prior("managed_sha256")
+            } else {
+                json!(sha256_hex(&src_bytes))
+            },
+            "managed_pyc_sha256": if failed_upgrade { prior("managed_pyc_sha256") } else { json!("") },
+            "managed_pyc": if failed_upgrade { prior("managed_pyc") } else { json!("") },
+            "interpreter": if failed_upgrade { prior("interpreter") } else { json!("") },
             "bin_dir": paths.bin_dir.to_string_lossy(),
             "entries": entries,
             "install_status": if result.installed.is_empty() { "failed" } else { "ok" },
-            "installed_version": opts.running_version,
-            "source_path": source.to_string_lossy(),
+            "installed_version": if failed_upgrade && prior("installed_version").is_string() {
+                prior("installed_version")
+            } else {
+                json!(opts.running_version)
+            },
+            "source_path": if failed_upgrade && prior("source_path").is_string() {
+                prior("source_path")
+            } else {
+                json!(source.to_string_lossy())
+            },
             "updated_at": unix_now(),
         });
+        if let Some(h) = &legacy_hash {
+            new_state["legacy_managed_sha256"] = json!(h);
+            if let Some(pyc) = state
+                .as_ref()
+                .and_then(|st| st.raw.get("managed_pyc_sha256").cloned())
+            {
+                new_state["legacy_managed_pyc_sha256"] = pyc;
+            }
+        }
         if let Err(e) = save_state(paths, &new_state) {
             // Roll back launchers written this round: restore replaced
             // old content atomically, unlink brand-new ones intact-only.
@@ -1290,9 +1693,9 @@ mod imp {
                 }
             }
             restore_managed(paths, &managed_backup);
-            result
-                .errors
-                .push(format!("Cannot save state: {}", e.message));
+            result.errors.push(ShortcutMessage::CannotSaveState {
+                err: Box::new(e.message),
+            });
             result.rc = 1;
             return;
         }
@@ -1303,13 +1706,30 @@ mod imp {
         // to the binary format, retire the verified legacy script/pyc
         // instead of orphaning it under a state that no longer hashes it.
         if let Some(old) = &state {
-            let all_migrated = old.entries.keys().all(|nm| result.installed.contains(nm));
+            // Same remaining-legacy definition as legacy_hash above:
+            // no final entry references the legacy script.
+            let all_migrated = legacy_hash.is_none()
+                && (old.raw.get("legacy_managed_sha256").is_some()
+                    || old
+                        .raw
+                        .get("managed_script")
+                        .and_then(Value::as_str)
+                        .map(|ms| {
+                            canon_entry(Path::new(ms))
+                                == canon_entry(&paths.data_dir.join("acheck.py"))
+                        })
+                        .unwrap_or(false));
             if all_migrated {
                 let legacy = paths.data_dir.join("acheck.py");
+                // After a partial migration the legacy hash lives in
+                // legacy_managed_sha256; managed_sha256 is the binary's.
+                let recorded = old
+                    .raw
+                    .get("legacy_managed_sha256")
+                    .and_then(Value::as_str)
+                    .or_else(|| old.raw.get("managed_sha256").and_then(Value::as_str));
                 if sha256_file_nofollow(&legacy)
-                    .map(|h| {
-                        Some(h.as_str()) == old.raw.get("managed_sha256").and_then(Value::as_str)
-                    })
+                    .map(|h| Some(h.as_str()) == recorded)
                     .unwrap_or(false)
                 {
                     let _ = fs::remove_file(&legacy);
@@ -1327,9 +1747,10 @@ mod imp {
     /// Returns a hard-link backup of the previous managed copy (if
     /// any) for rollback until install state is saved.
     fn write_managed(paths: &Paths, bytes: &[u8]) -> SResult<Option<PathBuf>> {
-        fs::create_dir_all(&paths.data_dir).map_err(|e| ShortcutError::new(e.to_string(), 1))?;
+        fs::create_dir_all(&paths.data_dir)
+            .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let (tmp, mut tmp_file) = create_random_temp(&paths.data_dir, ".acheck-bin-", 0o755)
-            .map_err(|e| ShortcutError::new(e.to_string(), 1))?;
+            .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let write_r = (|| -> std::io::Result<()> {
             tmp_file.write_all(bytes)?;
             tmp_file.sync_all()
@@ -1337,18 +1758,18 @@ mod imp {
         drop(tmp_file);
         if let Err(e) = write_r {
             let _ = fs::remove_file(&tmp);
-            return Err(ShortcutError::new(e.to_string(), 1));
+            return Err(ShortcutError::new(ShortcutMessage::io(&e), 1));
         }
         if !verify_launcher(&tmp) {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
-                "New managed binary failed minimal startup check (--help); old copy kept",
+                ShortcutMessage::NewManagedStartupCheck,
                 1,
             ));
         }
         let backup = if fs::symlink_metadata(&paths.managed).is_ok() {
             let (bp, bf) = create_random_temp(&paths.data_dir, ".acheck-bin-backup-", 0o755)
-                .map_err(|e| ShortcutError::new(e.to_string(), 1))?;
+                .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
             drop(bf);
             let _ = fs::remove_file(&bp);
             match fs::hard_link(&paths.managed, &bp) {
@@ -1356,7 +1777,7 @@ mod imp {
                 Err(e) => {
                     let _ = fs::remove_file(&tmp);
                     return Err(ShortcutError::new(
-                        format!("Cannot back up managed copy: {e}"),
+                        ShortcutMessage::CannotBackUpManaged { err: e.to_string() },
                         1,
                     ));
                 }
@@ -1373,7 +1794,7 @@ mod imp {
             }
         }
         r.map(|_| backup)
-            .map_err(|e| ShortcutError::new(e.to_string(), 1))
+            .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))
     }
 
     fn restore_managed(paths: &Paths, backup: &Option<PathBuf>) {
@@ -1399,41 +1820,30 @@ mod imp {
             .unwrap_or(0)
     }
 
-    pub fn fmt_finding(f: &Finding) -> String {
+    pub fn fmt_finding(f: &Finding) -> ShortcutMessage {
+        let path = f
+            .path
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         match f.kind {
-            "invalid" => format!("invalid name {:?}", f.name),
-            "target_foreign" => format!(
-                "target already exists ({}): {}",
-                f.detail.as_deref().unwrap_or("?"),
-                f.path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            ),
-            "path_hit" => format!(
-                "PATH hit{}: {}",
-                if f.first { " (first)" } else { "" },
-                f.path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            ),
-            "system_hit" => format!(
-                "system path hit: {}",
-                f.path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            ),
-            "ac_risk" => format!("known future risk 'ac': {AC_RISK_EN}"),
-            "target_own" => format!(
-                "already owned: {}",
-                f.path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default()
-            ),
-            _ => f.kind.to_string(),
+            "invalid" => ShortcutMessage::InvalidName {
+                name: f.name.clone(),
+            },
+            "target_foreign" => ShortcutMessage::TargetExists {
+                detail: f.detail.clone().unwrap_or_else(|| "?".into()),
+                path,
+            },
+            "path_hit" => ShortcutMessage::PathHit {
+                first: f.first,
+                path,
+            },
+            "system_hit" => ShortcutMessage::SystemPathHit { path },
+            "ac_risk" => ShortcutMessage::AcRiskFinding,
+            "target_own" => ShortcutMessage::AlreadyOwned { path },
+            other => ShortcutMessage::Io {
+                err: other.to_string(),
+            },
         }
     }
 
@@ -1446,13 +1856,47 @@ mod imp {
         path_dirs: Option<&[PathBuf]>,
         system_dirs: Option<&[PathBuf]>,
     ) -> (Value, i32) {
+        let (doc, rc, _) = status_doc_with_error(
+            scope,
+            home,
+            sysroot,
+            running_version,
+            path_dirs,
+            system_dirs,
+        );
+        (doc, rc)
+    }
+
+    /// status_doc + structured error (text UI localizes it; the JSON
+    /// `error` field stays canonical English for shape stability).
+    pub fn status_doc_with_error(
+        scope: Scope,
+        home: Option<&Path>,
+        sysroot: Option<&Path>,
+        running_version: &str,
+        path_dirs: Option<&[PathBuf]>,
+        system_dirs: Option<&[PathBuf]>,
+    ) -> (Value, i32, Option<ShortcutMessage>) {
         let paths = match shortcut_paths(scope, home, sysroot) {
             Ok(p) => p,
-            Err(e) => return (json!({"scope": scope.as_str(), "error": e.message}), 2),
+            Err(e) => {
+                return (
+                    json!({"scope": scope.as_str(), "error": e.message.to_string()}),
+                    2,
+                    Some(e.message),
+                )
+            }
         };
         let (state, corrupt) = match load_state(&paths) {
             Ok(s) => s,
-            Err(e) => return (json!({"scope": scope.as_str(), "error": e.message}), e.rc),
+            Err(e) => {
+                let rc = e.rc;
+                return (
+                    json!({"scope": scope.as_str(), "error": e.message.to_string()}),
+                    rc,
+                    Some(e.message),
+                );
+            }
         };
         if corrupt {
             return (
@@ -1462,9 +1906,12 @@ mod imp {
                     "launcher_dir": paths.bin_dir.to_string_lossy(),
                     "bin_in_path": bin_in_path(&paths.bin_dir),
                     "installed": false, "entries": [],
-                    "error": format!("State file is corrupt: {}", paths.state_path.display()),
+                    "error": ShortcutMessage::StateCorruptStatus { path: paths.state_path.display().to_string() }.to_string(),
                 }),
                 1,
+                Some(ShortcutMessage::StateCorruptStatus {
+                    path: paths.state_path.display().to_string(),
+                }),
             );
         }
         let mut doc = json!({
@@ -1477,7 +1924,7 @@ mod imp {
             None => {
                 doc["installed"] = json!(false);
                 doc["entries"] = json!([]);
-                return (doc, 0);
+                return (doc, 0, None);
             }
             Some(s) => s,
         };
@@ -1494,15 +1941,52 @@ mod imp {
             state.raw.get("installed_version").and_then(Value::as_str) != Some(running_version)
         );
         if state.raw.get("managed_script").is_some() {
-            let ok_m = sha256_file_nofollow(&paths.managed)
+            // Neon4-2: hash the managed copy the state actually
+            // names -- legacy Python installs name acheck.py, Rust
+            // installs name acheck-bin. Only those two fixed paths
+            // in data_dir are trusted; anything else is CHANGED.
+            let legacy = paths.data_dir.join("acheck.py");
+            let named = state
+                .raw
+                .get("managed_script")
+                .and_then(Value::as_str)
+                .map(Path::new);
+            let (report_path, hash_path) = match named {
+                Some(ms) if canon_entry(ms) == canon_entry(&legacy) => {
+                    (legacy.clone(), Some(legacy.clone()))
+                }
+                Some(ms) if canon_entry(ms) == canon_entry(&paths.managed) => {
+                    (paths.managed.clone(), Some(paths.managed.clone()))
+                }
+                _ => (paths.managed.clone(), None),
+            };
+            let ok_m = hash_path
+                .as_deref()
+                .and_then(sha256_file_nofollow)
                 .map(|h| {
                     Some(h.as_str()) == state.raw.get("managed_sha256").and_then(Value::as_str)
                 })
                 .unwrap_or(false);
+            let pyc_status = match state
+                .raw
+                .get("managed_pyc_sha256")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+            {
+                Some(want) => {
+                    let pyc = paths.data_dir.join("__pycache__/acheck.pyc");
+                    if sha256_file_nofollow(&pyc).as_deref() == Some(want) {
+                        "OK"
+                    } else {
+                        "CHANGED"
+                    }
+                }
+                None => "NONE",
+            };
             doc["managed_script"] = json!({
-                "path": paths.managed.to_string_lossy(),
+                "path": report_path.to_string_lossy(),
                 "status": if ok_m { "OK" } else { "CHANGED" },
-                "pyc_status": "NONE",
+                "pyc_status": pyc_status,
             });
         }
         let mut entries = Vec::new();
@@ -1532,7 +2016,7 @@ mod imp {
         } else {
             0
         };
-        (doc, rc)
+        (doc, rc, None)
     }
 
     fn sha256_file_nofollow(path: &Path) -> Option<String> {
@@ -1590,9 +2074,9 @@ mod imp {
         };
         if corrupt || state.is_none() {
             result.errors.push(if corrupt {
-                "State file is corrupt; refusing to change anything".into()
+                ShortcutMessage::StateCorruptChange
             } else {
-                "No shortcuts installed".into()
+                ShortcutMessage::NoShortcuts
             });
             result.rc = 1;
             return result;
@@ -1601,15 +2085,17 @@ mod imp {
         let old_entry = match state.entries.get(old) {
             Some(e) => e.clone(),
             None => {
-                result.errors.push(format!("Entry not installed: {old}"));
+                result.errors.push(ShortcutMessage::EntryNotInstalled {
+                    name: old.to_string(),
+                });
                 result.rc = 1;
                 return result;
             }
         };
         if old == new {
-            result
-                .errors
-                .push(format!("New name is the same as old name: {old}"));
+            result.errors.push(ShortcutMessage::NewNameSame {
+                name: old.to_string(),
+            });
             result.rc = 2;
             return result;
         }
@@ -1629,9 +2115,9 @@ mod imp {
                 }
             }
             if collision {
-                result
-                    .errors
-                    .push(format!("Entry already installed: {new}"));
+                result.errors.push(ShortcutMessage::EntryAlreadyInstalled {
+                    name: new.to_string(),
+                });
             }
             result.rc = 2;
             return result;
@@ -1641,7 +2127,7 @@ mod imp {
             if !accepted {
                 result
                     .errors
-                    .push("ac risk not confirmed; pass --accept-ac-risk".into());
+                    .push(ShortcutMessage::AcRiskNotConfirmedChange);
                 result.rc = 2;
                 return result;
             }
@@ -1655,10 +2141,10 @@ mod imp {
             .unwrap_or(false);
         if let Some(ms) = state.raw.get("managed_script").and_then(Value::as_str) {
             if canon_entry(Path::new(ms)) != canon_entry(&paths.managed) && !is_legacy {
-                result.errors.push(format!(
-                    "Managed script path in state ({ms}) does not match current install ({}); refusing rename",
-                    paths.managed.display()
-                ));
+                result.errors.push(ShortcutMessage::ManagedPathMismatch {
+                    state_path: ms.to_string(),
+                    current: paths.managed.display().to_string(),
+                });
                 result.rc = 1;
                 return result;
             }
@@ -1672,7 +2158,9 @@ mod imp {
             {
                 Some(c) => c,
                 None => {
-                    result.errors.push("Cannot read legacy launcher".into());
+                    result
+                        .errors
+                        .push(ShortcutMessage::CannotReadLegacyLauncher);
                     result.rc = 1;
                     return result;
                 }
@@ -1696,9 +2184,9 @@ mod imp {
             let entry = json!({"path": new_target.to_string_lossy(),
                 "sha256": sha256_hex(content.as_bytes()), "marker": state.instance_id});
             let _ = unlink_if_intact(&new_target, &entry, &state.instance_id);
-            result.errors.push(format!(
-                "{new}: launcher failed minimal startup check (--help)"
-            ));
+            result.errors.push(ShortcutMessage::LauncherStartupCheck {
+                name: new.to_string(),
+            });
             result.rc = 1;
             return result;
         }
@@ -1713,15 +2201,14 @@ mod imp {
             raw["entries"] = json!(entries);
             if let Err(e) = save_state(&paths, &raw) {
                 let rolled = unlink_if_intact(&new_target, &new_entry, &state.instance_id);
-                result.errors.push(format!(
-                    "Cannot save transition state: {}{}",
-                    e.message,
-                    if rolled.is_err() {
-                        "; rollback incomplete, new launcher kept"
-                    } else {
-                        "; rename rolled back"
-                    }
-                ));
+                result
+                    .errors
+                    .push(ShortcutMessage::CannotSaveTransitionState {
+                        err: Box::new(e.message),
+                        new: new.to_string(),
+                        old: old.to_string(),
+                        rolled_back: rolled.is_ok(),
+                    });
                 result.rc = 1;
                 return result;
             }
@@ -1736,10 +2223,9 @@ mod imp {
         let mut raw = state.raw.clone();
         raw["entries"] = json!(state.entries);
         if let Err(e) = save_state(&paths, &raw) {
-            result.errors.push(format!(
-                "Cannot save final state: {} (transition state with both entries remains)",
-                e.message
-            ));
+            result.errors.push(ShortcutMessage::CannotSaveFinalState {
+                err: Box::new(e.message),
+            });
             result.rc = 1;
             return result;
         }
@@ -1749,9 +2235,12 @@ mod imp {
             result.installed = vec![new.into()];
             result.removed = vec![old.into()];
         } else {
-            result.errors.push(format!(
-                "Old entry {old} failed pre-delete re-check; both entries kept"
-            ));
+            result
+                .errors
+                .push(ShortcutMessage::OldEntryPreDeleteRecheck {
+                    old: old.to_string(),
+                    path: old_path.display().to_string(),
+                });
             result.rc = 1;
             result.installed = vec![new.into()];
             result.kept = vec![old.into()];
@@ -1788,10 +2277,9 @@ mod imp {
             }
         };
         if corrupt {
-            result.errors.push(format!(
-                "State file is corrupt: {} (refusing to delete anything)",
-                paths.state_path.display()
-            ));
+            result.errors.push(ShortcutMessage::StateCorruptDelete {
+                path: paths.state_path.display().to_string(),
+            });
             result.rc = 1;
             return result;
         }
@@ -1799,7 +2287,7 @@ mod imp {
             None => {
                 result.ok = true;
                 result.rc = 0;
-                result.errors.push("No shortcuts installed".into());
+                result.errors.push(ShortcutMessage::NoShortcuts);
                 return result;
             }
             Some(s) => s,
@@ -1812,18 +2300,21 @@ mod imp {
             }
             if !path_in_bin_dir(&p, &paths.bin_dir) {
                 result.kept.push(nm.clone());
-                result
-                    .errors
-                    .push(format!("{nm} is outside the launcher directory; kept"));
+                result.errors.push(ShortcutMessage::OutsideLauncherDir {
+                    name: nm.clone(),
+                    path: p.display().to_string(),
+                });
                 continue;
             }
             match unlink_if_intact(&p, entry, &state.instance_id) {
                 Ok(()) => result.removed.push(nm.clone()),
                 Err(why) => {
                     result.kept.push(nm.clone());
-                    result.errors.push(format!(
-                        "{nm} failed the pre-delete re-check ({why}); kept, handle manually"
-                    ));
+                    result.errors.push(ShortcutMessage::PreDeleteRecheck {
+                        name: nm.clone(),
+                        path: p.display().to_string(),
+                        why,
+                    });
                 }
             }
         }
@@ -1838,34 +2329,46 @@ mod imp {
                 .unwrap_or(false);
             let legacy_path = paths.data_dir.join("acheck.py");
             let legacy_exists = fs::symlink_metadata(&legacy_path).is_ok();
-            let legacy_ok = sha256_file_nofollow(&legacy_path)
-                .map(|h| {
-                    Some(h.as_str()) == state.raw.get("managed_sha256").and_then(Value::as_str)
-                })
-                .unwrap_or(false);
-            // Tampered managed/legacy copy: keep state (entries now
-            // empty) so the object stays tracked; rc=1.
-            if (managed_exists && !managed_ok)
-                || (legacy_exists
-                    && !legacy_ok
-                    && state
+            // Neon4-2: after a partial migration the legacy hash
+            // lives in legacy_managed_sha256 (managed_sha256 now
+            // describes the Rust binary).
+            let legacy_recorded = state
+                .raw
+                .get("legacy_managed_sha256")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    let is_legacy = state
                         .raw
                         .get("managed_script")
                         .and_then(Value::as_str)
                         .map(|ms| canon_entry(Path::new(ms)) == canon_entry(&legacy_path))
-                        .unwrap_or(false))
+                        .unwrap_or(false);
+                    if is_legacy {
+                        state.raw.get("managed_sha256").and_then(Value::as_str)
+                    } else {
+                        None
+                    }
+                });
+            let legacy_ok = sha256_file_nofollow(&legacy_path)
+                .map(|h| Some(h.as_str()) == legacy_recorded)
+                .unwrap_or(false);
+            // Tampered managed/legacy copy: keep state (entries now
+            // empty) so the object stays tracked; rc=1.
+            if (managed_exists && !managed_ok)
+                || (legacy_exists && !legacy_ok && legacy_recorded.is_some())
             {
                 let mut raw = state.raw.clone();
                 raw["entries"] = json!({});
                 if let Err(e) = save_state(&paths, &raw) {
                     result
                         .errors
-                        .push(format!("Cannot save state after remove: {}", e.message));
+                        .push(ShortcutMessage::CannotSaveStateAfterRemove {
+                            err: Box::new(e.message),
+                        });
                 }
-                result.errors.push(
-                    "Managed copy does not match state hash; kept with state for manual handling"
-                        .into(),
-                );
+                result.errors.push(ShortcutMessage::ManagedHashMismatch {
+                    path: paths.managed.display().to_string(),
+                });
                 result.kept.push("managed".into());
                 result.ok = false;
                 result.rc = 1;
@@ -1876,12 +2379,7 @@ mod imp {
             }
             // Legacy managed script/pyc from Python installs.
             let legacy = paths.data_dir.join("acheck.py");
-            if sha256_file_nofollow(&legacy)
-                .map(|h| {
-                    Some(h.as_str()) == state.raw.get("managed_sha256").and_then(Value::as_str)
-                })
-                .unwrap_or(false)
-            {
+            if legacy_ok {
                 let _ = fs::remove_file(&legacy);
                 let _ = fs::remove_file(paths.data_dir.join("__pycache__/acheck.pyc"));
                 let _ = fs::remove_dir(paths.data_dir.join("__pycache__"));
@@ -1890,7 +2388,10 @@ mod imp {
             if let Err(e) = fs::remove_file(&paths.state_path) {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     state_remove_failed = true;
-                    result.errors.push(format!("Cannot remove state file: {e}"));
+                    result.errors.push(ShortcutMessage::CannotRemoveStateFile {
+                        path: paths.state_path.display().to_string(),
+                        err: e.to_string(),
+                    });
                 }
             }
             if state_remove_failed {
@@ -1925,7 +2426,9 @@ mod imp {
             if let Err(e) = save_state(&paths, &raw) {
                 result
                     .errors
-                    .push(format!("Cannot save state after remove: {}", e.message));
+                    .push(ShortcutMessage::CannotSaveStateAfterRemove {
+                        err: Box::new(e.message),
+                    });
             }
         }
         result.ok = result.kept.is_empty();
@@ -1943,7 +2446,7 @@ mod imp {
 #[cfg(unix)]
 pub use imp::{
     bin_in_path, change, check_name, entry_intact, fmt_finding, install, load_state, remove,
-    save_state, status_doc, InstallOpts, OpResult, State, StateLock,
+    save_state, status_doc, status_doc_with_error, InstallOpts, OpResult, State, StateLock,
 };
 
 /// CLI dispatch equivalent (`_cmd_shortcut`): returns (stdout, stderr, rc).

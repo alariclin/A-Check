@@ -34,6 +34,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
         with:
           toolchain: 1.100.1
@@ -69,7 +70,13 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
           # codesign only searches keychains on the user search list:
           # prepend build.keychain, preserving existing entries.
-          security list-keychains -d user -s build.keychain $(security list-keychains -d user | sed 's/"//g')
+          existing=()
+          while IFS= read -r kc; do
+            kc="${kc//\"/}"
+            kc="$(printf '%s' "$kc" | sed 's/^ *//;s/ *$//')"
+            [ -n "$kc" ] && existing+=("$kc")
+          done < <(security list-keychains -d user)
+          security list-keychains -d user -s build.keychain "${existing[@]}"
           security find-identity -v -p codesigning build.keychain
           rm /tmp/cert.p12
       - name: Sign + notarize + staple
@@ -90,9 +97,11 @@ jobs:
           BIN_X86_64=target/x86_64-apple-darwin/release/acheck-rs \
           NOTARY_PROFILE=ci-notary \
           leg-update-pack/packaging/macos/build-macos.sh
-      - name: Cleanup keychain
+      - name: Cleanup certificate + keychain
         if: ${{ always() && inputs.sign }}
-        run: security delete-keychain build.keychain || true
+        run: |
+          rm -f /tmp/cert.p12
+          security delete-keychain build.keychain || true
       - name: Smoke (arm64 native slice)
         run: target/aarch64-apple-darwin/release/acheck-rs --help
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -107,6 +116,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
         with:
           toolchain: 1.100.1
@@ -134,11 +144,15 @@ jobs:
           if-no-files-found: error
 
   windows-arm64:
-    runs-on: windows-latest
+    # Real ARM64 runner: native build + smoke, not cross-compile
+    # on x64 (Neon4 A7). Static CRT via rust/.cargo/config.toml,
+    # verified by build-windows.ps1 dumpbin gate.
+    runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
         with:
           toolchain: 1.100.1
@@ -146,14 +160,21 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           key: windows-arm64
-      - name: Build aarch64-pc-windows-msvc
+      - name: Build + static-CRT gate + bundle (arm64)
         shell: pwsh
         run: |
-          $env:RUSTFLAGS = "-C target-feature=+crt-static"
-          cargo build --release --locked -p acheck-rs --target aarch64-pc-windows-msvc
-          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+          $v = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object { $_.name -eq "acheck-rs" }).version
+          leg-update-pack/packaging/windows/build-windows.ps1 -Version $v -CrateDir . -Target aarch64-pc-windows-msvc
+      - name: Smoke + shortcut refusal (arm64 native)
+        shell: pwsh
+        run: |
+          target/aarch64-pc-windows-msvc/release/acheck-rs.exe --help
+          if ($LASTEXITCODE -ne 0) { throw "--help smoke failed" }
+          target/aarch64-pc-windows-msvc/release/acheck-rs.exe --shortcut status --json
+          if ($LASTEXITCODE -ne 2) { throw "shortcut on Windows must exit 2" }
+          exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-arm64
-          path: rust/target/aarch64-pc-windows-msvc/release/acheck-rs.exe
+          path: rust/leg-update-pack/packaging/windows/dist/*.zip
           if-no-files-found: error

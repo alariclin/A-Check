@@ -1,15 +1,20 @@
 name: Rust CI
 
-# A-Check Rust 版 CI（2026-12-11 入仓）：五腿 ubuntu / MSRV 1.88 /
-# macos / windows-x64 / windows-11-arm。仅 rust/** 变更触发，
-# Python CI 不受影响。未切默认、未发 Release。
+# A-Check Rust 版 CI（2026-12-11 入仓，Neon4 B2/B4 扩）：
+# ubuntu / MSRV 1.88 / macos / windows-x64 / windows-11-arm +
+# drift（acheck.py 漂移：i18n/replay55/golden36/cli40/interop）+
+# deny（advisories/licenses/bans，禁 OpenSSL）。
+# rust/** 或 acheck.py 变更触发；每周 schedule 全跑防工具链/
+# advisory 漂移。未切默认、未发 Release。
 
 on:
   push:
     branches: ["main", "fix/**"]
-    paths: ["rust/**"]
+    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml"]
   pull_request:
-    paths: ["rust/**"]
+    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml"]
+  schedule:
+    - cron: "17 3 * * 1" # weekly Mon 03:17 UTC
   workflow_dispatch:
 
 permissions:
@@ -26,6 +31,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable --component clippy --component rustfmt && rustup default stable
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -38,6 +44,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install 1.88 && rustup default 1.88
       - run: cargo check --workspace --all-targets --locked
       - run: cargo test --workspace --locked
@@ -48,30 +55,67 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
 
   windows-x64:
     runs-on: windows-latest
-    env:
-      RUSTFLAGS: "-C target-feature=+crt-static"
+    # static CRT from rust/.cargo/config.toml (Neon4 A7)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
 
   windows-11-arm:
     runs-on: windows-11-arm
-    env:
-      RUSTFLAGS: "-C target-feature=+crt-static"
+    # static CRT from rust/.cargo/config.toml (Neon4 A7)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
+
+  drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
+      - run: python3 --version
+      - run: rustup toolchain install stable && rustup default stable
+      - run: cargo build --release --locked -p acheck-rs --features replay
+      - name: i18n drift vs acheck.py
+        working-directory: .
+        run: |
+          python3 rust/leg-i18n/tools/validate_i18n.py acheck.py
+          python3 rust/leg-i18n/tools/test_validate_i18n.py
+      - name: replay 55 + golden 36 + cli 40 + shortcut interop
+        working-directory: .
+        env:
+          ACHECK_BASELINE_COMMIT: ${{ github.sha }}
+        run: |
+          python3 rust/replay/run_replay.py
+          python3 rust/replay/run_text_golden.py
+          python3 rust/replay/run_cli_compare.py
+          python3 rust/replay/run_shortcut_interop.py
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
+      - run: rustup toolchain install stable && rustup default stable
+      - run: cargo install cargo-deny --locked
+      - run: cargo deny check advisories licenses bans

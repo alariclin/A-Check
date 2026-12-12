@@ -317,3 +317,152 @@ fn neon2_bad_source_smoke_keeps_old_managed_and_launcher() {
         .unwrap();
     assert!(st.status.success());
 }
+
+#[test]
+fn neon4_failed_upgrade_keeps_state_hash_and_version() {
+    // Upgrade whose launcher smoke fails after write_managed:
+    // old managed binary is restored, so state must keep the OLD
+    // managed_sha256 / installed_version, not the new source's.
+    let home = tmpdir("neon4-upgrade-fail");
+    let src = fake_source(&home);
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["acheck".into()]);
+    assert_eq!(cmd_shortcut(&a).2, 0);
+    let data = home.join(".local/share/acheck");
+    let state_path = data.join("shortcut-state.json");
+    let before: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    // Source passes the first --help (managed smoke), fails the second
+    // (launcher smoke), via a counter file.
+    let counter = home.join("counter");
+    let flaky = home.join("acheck-flaky");
+    std::fs::write(
+        &flaky,
+        format!(
+            "#!/bin/sh\nc=$(cat '{}' 2>/dev/null || echo 0)\nc=$((c+1))\necho $c > '{}'\n[ $c -ge 2 ] && exit 3\necho help\n",
+            counter.display(),
+            counter.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&flaky, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut a = cmd("install", &home, &flaky);
+    a.names = Some(vec!["acheck".into()]);
+    a.running_version = "9.9.9";
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_ne!(rc, 0, "{out}");
+    let after: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    assert_eq!(
+        after["managed_sha256"], before["managed_sha256"],
+        "restored old binary must keep old state hash: {after}"
+    );
+    assert_eq!(after["installed_version"], before["installed_version"]);
+    assert_eq!(after["managed_script"], before["managed_script"]);
+    // Status must not report the restored copy as CHANGED.
+    let mut a = cmd("status", &home, &src);
+    a.json = true;
+    let (out, _, _) = cmd_shortcut(&a);
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["managed_script"]["status"], "OK", "{doc}");
+}
+
+fn legacy_two_entry_home(tag: &str) -> (PathBuf, PathBuf) {
+    let home = tmpdir(tag);
+    let src = fake_source(&home);
+    let data = home.join(".local/share/acheck");
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = data.join("acheck.py");
+    std::fs::write(&script, "VERSION = \"4.15.2\"\n").unwrap();
+    let id = "0123456789abcdef";
+    let mut entries = serde_json::Map::new();
+    for nm in ["acheck", "ac"] {
+        let launcher = format!(
+            "#!/bin/sh\n# acheck-managed: {id}\nexec '/usr/bin/python3' '{}' \"$@\"\n",
+            script.display()
+        );
+        std::fs::write(bin.join(nm), &launcher).unwrap();
+        std::fs::set_permissions(bin.join(nm), std::fs::Permissions::from_mode(0o755)).unwrap();
+        entries.insert(
+            nm.into(),
+            serde_json::json!({
+            "path": bin.join(nm).to_string_lossy(),
+            "sha256": leg_update_pack::update::sha256_hex(launcher.as_bytes()),
+            "marker": id}),
+        );
+    }
+    let state = serde_json::json!({
+        "format_version": 1, "instance_id": id, "scope": "user",
+        "managed_script": script.to_string_lossy(),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.15.2\"\n"),
+        "bin_dir": bin.to_string_lossy(), "entries": entries,
+        "install_status": "ok", "installed_version": "4.15.2"
+    });
+    std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
+    (home, src)
+}
+
+#[test]
+fn neon4_legacy_status_managed_ok_and_partial_migration_remove() {
+    let (home, src) = legacy_two_entry_home("neon4-legacy-partial");
+    // status_doc must hash the legacy acheck.py named in state,
+    // not the (absent) Rust acheck-bin.
+    let mut a = cmd("status", &home, &src);
+    a.json = true;
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 0, "{out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["managed_script"]["status"], "OK", "{doc}");
+    assert!(
+        doc["managed_script"]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("acheck.py"),
+        "{doc}"
+    );
+    // Migrate only one name; the legacy script record must survive
+    // so remove can still delete acheck.py (no orphan).
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["acheck".into()]);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 0, "{out}");
+    let data = home.join(".local/share/acheck");
+    assert!(
+        data.join("acheck.py").exists(),
+        "ac still legacy: script kept"
+    );
+    let (out, _, rc) = cmd_shortcut(&cmd("remove", &home, &src));
+    assert_eq!(rc, 0, "{out}");
+    assert!(
+        !data.join("acheck.py").exists(),
+        "legacy script must be removed, not orphaned"
+    );
+    assert!(!data.join("acheck-bin").exists());
+    assert!(!data.join("shortcut-state.json").exists());
+    assert!(!home.join(".local/bin/ac").exists());
+}
+
+#[test]
+fn neon4_sequential_single_name_migration_retires_legacy() {
+    // Migrate acheck, then ac in a separate run: after the second
+    // run no entry references acheck.py, so it must be retired
+    // (not kept forever by an all-in-this-round check).
+    let (home, src) = legacy_two_entry_home("neon4-seq-migrate");
+    for nm in ["acheck", "ac"] {
+        let mut a = cmd("install", &home, &src);
+        a.names = Some(vec![nm.into()]);
+        let (out, _, rc) = cmd_shortcut(&a);
+        assert_eq!(rc, 0, "{nm}: {out}");
+    }
+    let data = home.join(".local/share/acheck");
+    assert!(
+        !data.join("acheck.py").exists(),
+        "legacy retired after sequential migration"
+    );
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("shortcut-state.json")).unwrap())
+            .unwrap();
+    assert!(state.get("legacy_managed_sha256").is_none(), "{state}");
+}

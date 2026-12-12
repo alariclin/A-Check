@@ -1,0 +1,38 @@
+# cargo-deny gate (Neon4 B4): advisories + licenses + bans.
+# Ban OpenSSL/native-tls outright: TLS is rustls+ring only, so a
+# future dependency pulling OpenSSL fails CI instead of silently
+# changing the TLS stack / static-linking story.
+[graph]
+all-features = true
+
+[advisories]
+unmaintained = "all"
+unsound = "all"
+
+[licenses]
+allow = [
+  "MIT",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "CDLA-Permissive-2.0",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow" # workspace path deps are version-less by design
+deny = [
+  { name = "openssl" },
+  { name = "openssl-sys" },
+  { name = "native-tls" },
+  { name = "openssl-src" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

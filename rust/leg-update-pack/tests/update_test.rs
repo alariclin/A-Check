@@ -261,3 +261,13 @@ fn neon3b_save_seq_state_no_unix_only_paths() {
     assert_eq!(load_seq_state(&path).unwrap(), Some(st));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn neon4_b64_rejects_interior_padding() {
+    use leg_update_pack::update::b64_decode;
+    assert_eq!(b64_decode("QQ==").unwrap(), b"A");
+    assert_eq!(b64_decode("QUI=").unwrap(), b"AB");
+    for bad in ["QQ==QQ==", "QQ=Q", "Q===", "====", "QQ==\nQQ==", "Q Q=="] {
+        assert!(b64_decode(bad).is_none(), "{bad:?} must be rejected");
+    }
+}
