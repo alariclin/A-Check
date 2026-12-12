@@ -144,7 +144,7 @@ fn signed_manifest_accept_then_rollback_rejected() {
     assert_eq!(
         accept_and_persist(&m2, &sig2, &ring, &[], now, &format!("4.{}.0", 16), &state),
         Err(Reject::NotNewer {
-            offered: format!("4.{}.0", 16).into()
+            offered: format!("4.{}.0", 16)
         })
     );
     // Newer seq advances.
