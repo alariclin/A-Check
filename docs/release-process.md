@@ -73,3 +73,75 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
 回滚 = 重新指向上一 Python 版且 shortcut 状态兼容（门禁 9）。
 6 个月期满后是否退役 Python（删旧版判据）须用户另行决定；在该决定
 作出前不删 Python 版、不删其 Release。
+
+## Rust 迁移策略（Neon4 B，2026-12-11 定）
+
+### 四阶段门禁
+
+1. **等价期**（现行）：Rust 与 Python 双轨，replay55/golden36/cli40/
+   i18n 校验/shortcut 互操作在 rust-ci `drift` job 常驻；acheck.py
+   任何变更触发 drift。未切默认、不发 Rust Release。
+2. **灰度期**：切默认判据（上节 1–12）全过 + 用户确认后，Rust 作
+   默认、Python 保留回退，灰度 2–4 周（见下）。
+3. **双轨维护期**：切默认后 6 个月双轨发版（上节回滚保留期），
+   Python 近 3–5 版 Release 始终可下载。
+4. **退役期**：删 acheck.py 须五证据齐全（见下）+ 用户单独决定；
+   在此之前不删 Python、不删其 Release。
+
+### MSRV 1.88 固定，显式升级
+
+- MSRV 固定 1.88（`rust/Cargo.toml` workspace `rust-version`），
+  CI `msrv` job 以 1.88 工具链构建+测试。
+- 升 MSRV 须单独决定：PR 说明理由（新语言/库特性）、同步改
+  `rust-version` 与 CI msrv job、记录在本文件；禁止顺手跟随
+  stable 漂移。stable job 失败而 MSRV 绿 = 工具链漂移告警，
+  每周 schedule 全跑即为此设。
+
+### Cargo.lock 更新节奏
+
+- 月度更新：每月一次 `cargo update` PR，过全 CI + drift + deny
+  后合并；不与功能改动混批。
+- CVE 48h：advisory 命中（deny job / 每周 schedule）后 48 小时内
+  出修复 PR（升级受影响 crate 或记录不可达证明）；超时未修
+  须向用户报告并暂停发版。
+- `cargo deny check advisories licenses bans` 常驻 CI；OpenSSL/
+  native-tls 已 ban（TLS 只走 rustls+ring）。
+
+### report.rs 拆分时机
+
+- `rust/integration/src/report.rs`（约 2.7k 行）在**切默认之后**
+  再拆（按 passive/active/batch/文本渲染分模块）；等价期不拆，
+  避免与 Python 对照 diff 失去行级可追溯性。拆分批只搬移不改
+  行为，golden36 逐字不变为门。
+
+### replay 冻结 + 增量
+
+- 现有 55 fixture 冻结：不改既有 fixture 的 routes/期望来迁就
+  Rust 输出；Python 行为变更时先改 acheck.py，再以增量新
+  fixture（varNN 续号）覆盖新行为，旧 fixture 只增不改。
+- golden36（6 场景 × 6 语）与 cli40 同理冻结+增量；删除用例须
+  说明对应 Python 行为已删除。
+
+### Release 先于 tap
+
+- 发版顺序：先发 GitHub Release（资产可下载验证）→ 再更新
+  Homebrew tap Formula（`Formula/`、docs/homebrew-tap.md）。
+  tap 永不指向未发布的 tag/资产；Release 失败回滚时 tap 不动。
+
+### 删 acheck.py 五证据
+
+删除 Python 版前须同时具备书面证据：
+
+1. 切默认判据 1–12 全过记录（回放/矩阵/真机/安全/翻译/RSS）。
+2. 灰度 2–4 周无回滚、无未关闭 Critical/High/Medium。
+3. shortcut 双向互操作 + 回滚演练记录（Python 建→Rust 接管→
+   卸载干净；Rust 建→Python fail-safe 拒绝→Rust 收尾）。
+4. 近 3–5 版 Python Release 仍可下载且回滚路径实测可用。
+5. 用户明确决定删旧版（口头/书面均记录日期）。
+
+### 灰度 2–4 周
+
+- 切默认后灰度观察 2–4 周：只看本地回放、CI 与用户反馈，
+  不收集遥测（判据 7）。期间 Python 版保持可下载、shortcut
+  状态双向兼容；出现回滚级缺陷立即切回 Python 并重置灰度
+  计时。灰度期满无回滚才进入双轨维护期计时。

@@ -1,4 +1,4 @@
-# Build acheck-rs.exe (shipped as acheck.exe) (x86_64-pc-windows-msvc, static CRT) + run.bat bundle.
+# Build acheck-rs.exe (shipped as acheck.exe) (MSVC x64/arm64, static CRT) + run.bat bundle.
 # Static CRT via RUSTFLAGS -C target-feature=+crt-static (also pinned in
 # packaging/ci/config.toml snippet for the repo .cargo/config.toml).
 # Fails closed if the exe still imports VCRUNTIME/MSVCP (dumpbin check).
@@ -6,18 +6,19 @@ param(
     [string]$Version = $(throw "set -Version x.y.z"),
     [string]$CrateDir = (Join-Path $PSScriptRoot "..\.."),
     [string]$BinName = "acheck-rs",
-    [string]$Out = (Join-Path $PSScriptRoot "dist")
+    [string]$Out = (Join-Path $PSScriptRoot "dist"),
+    [string]$Target = "x86_64-pc-windows-msvc"
 )
 $ErrorActionPreference = "Stop"
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "bad -Version $Version (want x.y.z)" }
-$env:RUSTFLAGS = "-C target-feature=+crt-static"
+# Static CRT pinned in rust/.cargo/config.toml (crt-static).
 Push-Location $CrateDir
 try {
-    cargo build --release --locked -p acheck-rs --target x86_64-pc-windows-msvc
+    cargo build --release --locked -p acheck-rs --target $Target
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 } finally { Pop-Location }
 
-$exe = Join-Path $CrateDir "target\x86_64-pc-windows-msvc\release\$BinName.exe"
+$exe = Join-Path $CrateDir "target\$Target\release\$BinName.exe"
 if (-not (Test-Path $exe)) { throw "missing $exe" }
 
 # Embed UTF-8 manifest if mt.exe is available (Windows SDK).
@@ -42,7 +43,8 @@ if ($dumpbin) {
     Write-Warning "dumpbin.exe not found: static CRT NOT verified"
 }
 
-$bundle = Join-Path $Out "A-Check-$Version-windows"
+$arch = if ($Target -like "aarch64*") { "windows-arm64" } else { "windows" }
+$bundle = Join-Path $Out "A-Check-$Version-$arch"
 New-Item -ItemType Directory -Force $bundle | Out-Null
 Copy-Item $exe (Join-Path $bundle "acheck.exe") -Force
 Copy-Item (Join-Path $PSScriptRoot "run.bat") $bundle -Force

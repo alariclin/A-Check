@@ -46,7 +46,7 @@ def check_l_refs(data):
     refs = set()
     src = root / "integration" / "src"
     if src.is_dir():
-        for f in src.glob("*.rs"):
+        for f in src.rglob("*.rs"):
             refs.update(re.findall(r'"(L\d{4})"', f.read_text(encoding="utf-8")))
     errs = [f"L refs missing from i18n.json: {sorted(refs - ids)}"] \
         if refs - ids else []

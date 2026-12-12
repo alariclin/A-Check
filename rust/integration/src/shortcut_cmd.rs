@@ -1,71 +1,173 @@
 //! Split from main.rs (Neon review: 9 modules).
 use super::*;
 
-/// Localize a leg-layer shortcut error (English String) via the
-/// six-language inline templates. Known shapes map by stable prefix
-/// to their L-template with extracted args; unknown/OS errors pass
-/// through verbatim (never swallowed).
+/// Localize a structured shortcut message (Neon4 A1). Exhaustive
+/// match over ShortcutMessage: a new leg variant fails compilation
+/// here until localized in all six languages. Existing _L templates
+/// are reused where the baseline has one; variants with no baseline
+/// template carry inline six-language text. OS error text (Io / err
+/// args) passes through verbatim inside the localized frame.
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn localize_shortcut_error(lang: Lang, msg: &str) -> String {
+pub(crate) fn localize_shortcut_message(
+    lang: Lang,
+    msg: &leg_update_pack::shortcut::ShortcutMessage,
+) -> String {
+    use leg_update_pack::shortcut::ShortcutMessage as M;
     let inl = |id: &str| inline_template(lang, id).unwrap_or("").to_string();
-    let after = |prefix: &str| msg.strip_prefix(prefix);
-    let rules: &[(&str, &str)] = &[
-        ("Home directory is not an absolute path: ", "L0044"),
-        ("System root is not an absolute path: ", "L0045"),
-        ("Invalid instance id: ", "L0046"),
-        ("Permission denied reading state file: ", "L0048"),
-        ("Cannot write launcher temp file: ", "L0050"),
-        ("Cannot read source binary ", "L0068"),
-        ("Cannot save state: ", "L0095"),
-        ("Cannot save state after remove: ", "L0095"),
-        ("Cannot remove state file: ", "L0146"),
-        ("Entry not installed: ", "L0115"),
-        ("Entry already installed: ", "L0120"),
-    ];
-    for (prefix, id) in rules {
-        if let Some(arg) = after(prefix) {
-            return pct_format(&inl(id), &[arg]);
+    let tpl = |id: &str, args: &[&str]| pct_format(&inl(id), args);
+    // Inline six-language fallback: [zh, zh-TW, en, ja, ru, fa].
+    let six = |texts: [&str; 6], args: &[&str]| {
+        let t = match lang {
+            Lang::Zh => texts[0],
+            Lang::ZhTw => texts[1],
+            Lang::En => texts[2],
+            Lang::Ja => texts[3],
+            Lang::Ru => texts[4],
+            Lang::Fa => texts[5],
+        };
+        pct_format(t, args)
+    };
+    let quoted = |v: &str| format!("'{v}'");
+    match msg {
+        M::InvalidName { name } => tpl("L0056", &[&quoted(name)]),
+        M::TargetExists { detail, path } => {
+            let what = match detail.as_str() {
+                "existing symlink" => six(
+                    ["已存在的符号链接", "已存在的符號連結", "existing symlink",
+                     "既存のシンボリックリンク", "существующая символическая ссылка",
+                     "پیوند نمادین موجود"],
+                    &[],
+                ),
+                "existing directory" => six(
+                    ["已存在的目录", "已存在的目錄", "existing directory",
+                     "既存のディレクトリ", "существующий каталог", "پوشه موجود"],
+                    &[],
+                ),
+                "existing file" => six(
+                    ["已存在的文件", "已存在的檔案", "existing file",
+                     "既存のファイル", "существующий файл", "فایل موجود"],
+                    &[],
+                ),
+                other => other.to_string(),
+            };
+            tpl("L0057", &[&what, path])
+        }
+        M::PathHit { first, path } => {
+            let suffix = if *first {
+                six(
+                    ["（首个）", "（首個）", " (first)", "（最初）", " (первый)", " (نخستین)"],
+                    &[],
+                )
+            } else {
+                String::new()
+            };
+            tpl("L0058", &[&suffix, path])
+        }
+        M::SystemPathHit { path } => tpl("L0059", &[path]),
+        M::AcRiskFinding => tpl("L0060", &[&inl("L0047")]),
+        M::AlreadyOwned { path } => tpl("L0061", &[path]),
+        M::HomeNotAbsolute { path } => tpl("L0044", &[path]),
+        M::SystemRootNotAbsolute { path } => tpl("L0045", &[path]),
+        M::InvalidInstanceId { id } => tpl("L0046", &[&quoted(id)]),
+        M::PermissionDeniedState { path } => tpl("L0048", &[path]),
+        M::StateCorruptOverwrite { path } => tpl("L0070", &[path]),
+        M::StateCorruptDelete { path } => tpl("L0135", &[path]),
+        M::StateCorruptChange => tpl("L0113", &[""]),
+        M::StateCorruptStatus { path } => tpl("L0113", &[path]),
+        M::NoShortcuts => inl("L0160"),
+        M::EntryNotInstalled { name } => tpl("L0115", &[&quoted(name)]),
+        M::EntryAlreadyInstalled { name } => tpl("L0120", &[&quoted(name)]),
+        M::NewNameSame { .. } => inl("L0119"),
+        M::ManagedPathMismatch { .. } => inl("L0124"),
+        M::CannotReadLegacyLauncher => six(
+            ["无法读取旧版启动器", "無法讀取舊版啟動器", "Cannot read legacy launcher",
+             "旧ランチャーを読み取れません", "Не удалось прочитать старый лаунчер",
+             "خواندن راه‌انداز قدیمی ممکن نیست"],
+            &[],
+        ),
+        M::AcRiskNotConfirmedInstall => tpl("L0082", &["ac"]),
+        M::AcRiskNotConfirmedChange => inl("L0123"),
+        M::Randomness => six(
+            ["无法获得强随机数生成实例 ID", "無法取得強隨機數產生實例 ID",
+             "Cannot obtain strong randomness for instance id",
+             "インスタンス ID 用の強い乱数を取得できません",
+             "Не удалось получить надёжную случайность для ID экземпляра",
+             "دریافت تصادفی قوی برای شناسه نمونه ممکن نیست"],
+            &[],
+        ),
+        M::CannotReadSourceBinary { path } => tpl("L0068", &[path]),
+        M::ExistingNotOurs { name } => tpl("L0088", &[name]),
+        M::LauncherStartupCheck { name } => tpl("L0089", &[name]),
+        M::LauncherStartupCheckOldKept { name } => six(
+            ["%s：启动器未通过最小启动检查 (--help)，已保留旧入口",
+             "%s：啟動器未通過最小啟動檢查 (--help)，已保留舊入口",
+             "%s: launcher failed minimal startup check (--help); old entry kept",
+             "%s: ランチャーが最小起動チェック (--help) に失敗しました。旧エントリを保持しました",
+             "%s: лаунчер не прошёл минимальную проверку запуска (--help); старая запись сохранена",
+             "%s: راه‌انداز در بررسی حداقلی راه‌اندازی (--help) ناموفق بود؛ ورودی قدیمی نگه داشته شد"],
+            &[name],
+        ),
+        M::ChangedDuringInstall { name } => tpl("L0090", &[name]),
+        M::TargetAppeared { path } => tpl("L0051", &[path]),
+        M::CannotWriteLauncherTemp { err } => {
+            tpl("L0050", &[&localize_shortcut_message(lang, err)])
+        }
+        M::CannotSaveState { err } => {
+            tpl("L0095", &[&localize_shortcut_message(lang, err)])
+        }
+        M::CannotSaveStateAfterRemove { err } => {
+            tpl("L0147", &[&localize_shortcut_message(lang, err)])
+        }
+        M::CannotSaveTransitionState { err, new, old, rolled_back } => {
+            let e = localize_shortcut_message(lang, err);
+            if *rolled_back {
+                tpl("L0128", &[&e, new, old])
+            } else {
+                tpl("L0127", &[&e, new, &six(
+                    ["删除前重验失败", "刪除前重驗失敗", "pre-delete re-check failed",
+                     "削除前再確認に失敗", "повторная проверка перед удалением не пройдена",
+                     "بازبینی پیش از حذف ناموفق بود"],
+                    &[],
+                )])
+            }
+        }
+        M::CannotSaveFinalState { err } => {
+            tpl("L0132", &[&localize_shortcut_message(lang, err)])
+        }
+        M::OldEntryPreDeleteRecheck { old, path } => tpl("L0131", &[path, old]),
+        M::OutsideLauncherDir { name, path } => tpl("L0139", &[name, path]),
+        M::PreDeleteRecheck { name, path, why } => {
+            let _ = why;
+            tpl("L0140", &[name, path])
+        }
+        M::ManagedHashMismatch { path } => tpl("L0145", &[path]),
+        M::CannotRemoveStateFile { path, err } => tpl("L0146", &[path, err]),
+        M::CannotCreateLockFile { path, err } => tpl("L0062", &[path, err]),
+        M::CannotLockState { path } => tpl("L0063", &[path, &six(
+            ["无法锁定", "無法鎖定", "lock failed", "ロック失敗",
+             "не удалось заблокировать", "قفل ناموفق بود"],
+            &[],
+        )]),
+        M::FlockFailed => six(
+            ["文件锁定失败 (flock)", "檔案鎖定失敗 (flock)", "flock failed",
+             "ファイルロック (flock) に失敗しました", "Не удалось выполнить flock",
+             "قفل فایل (flock) ناموفق بود"],
+            &[],
+        ),
+        M::NewManagedStartupCheck => inl("L0086"),
+        M::CannotBackUpManaged { err } => six(
+            ["无法备份受管理副本：%s", "無法備份受管理副本：%s",
+             "Cannot back up managed copy: %s",
+             "管理コピーをバックアップできません: %s",
+             "Не удалось создать резервную копию управляемой копии: %s",
+             "پشتیبان‌گیری از نسخه مدیریت‌شده ممکن نیست: %s"],
+            &[err],
+        ),
+        M::Io { err } => err.clone(),
+        M::Named { name, inner } => {
+            format!("{name}: {}", localize_shortcut_message(lang, inner))
         }
     }
-    if let Some(rest) = after("Target appeared during install: ") {
-        let arg = rest
-            .strip_suffix(" (refusing to overwrite)")
-            .unwrap_or(rest);
-        return pct_format(&inl("L0051"), &[arg]);
-    }
-    if let Some(rest) = after("State file is corrupt: ") {
-        if let Some(arg) = rest.strip_suffix(" (refusing to delete anything)") {
-            return pct_format(&inl("L0135"), &[arg]);
-        }
-        if let Some(arg) = rest.strip_suffix("; refusing to overwrite anything") {
-            return pct_format(&inl("L0070"), &[arg]);
-        }
-        return pct_format(&inl("L0113"), &[rest]);
-    }
-    if msg == "State file is corrupt; refusing to change anything" {
-        return inl("L0113").replace("%s", "");
-    }
-    if msg.starts_with("New name is the same as old name") {
-        return inl("L0119");
-    }
-    if msg.starts_with("Managed script path in state") {
-        return inl("L0124");
-    }
-    if msg == "No shortcuts installed" {
-        return inl("L0160");
-    }
-    if msg.starts_with("Cannot create state lock file ") {
-        let rest = msg
-            .strip_prefix("Cannot create state lock file ")
-            .unwrap_or("");
-        if let Some((path, err)) = rest.rsplit_once(": ") {
-            return pct_format(&inl("L0062"), &[path, err]);
-        }
-    }
-    if let Some(rest) = after("Cannot lock state file ") {
-        return pct_format(&inl("L0063"), &[rest, ""]);
-    }
-    msg.to_string()
 }
 
 pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
@@ -116,7 +218,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
     } else {
         sc::Scope::User
     };
-    let interactive = std::io::stdin().is_terminal();
+    let interactive = interactive_available();
     let confirm = |prompt: &str| -> bool {
         // Leg passes the English ac-risk text; render six-language.
         let shown = if prompt.starts_with("ac is provided") {
@@ -124,21 +226,21 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
         } else {
             prompt.to_string()
         };
-        eprint!("{shown} [y/N]: ");
-        let _ = std::io::stderr().flush();
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line).is_ok()
-            && matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+        match read_line_prompt(&format!("{shown} [y/N]: ")) {
+            Some(line) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes"),
+            None => false,
+        }
     };
     match action {
         "status" => {
-            let (doc, rc) = sc::status_doc(scope, None, sysroot.as_deref(), VERSION, None, None);
+            let (doc, rc, status_err) =
+                sc::status_doc_with_error(scope, None, sysroot.as_deref(), VERSION, None, None);
             if app.args.json {
                 println!("{}", py_dumps(&doc));
                 return rc;
             }
-            if let Some(err) = doc.get("error").and_then(|v| v.as_str()) {
-                println!("{}", localize_shortcut_error(lang, err));
+            if let Some(err) = &status_err {
+                println!("{}", localize_shortcut_message(lang, err));
                 return rc;
             }
             let g = |k: &str| {
@@ -248,7 +350,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 }
             }
             for e in &res.errors {
-                println!("  {}", localize_shortcut_error(lang, e));
+                println!("  {}", localize_shortcut_message(lang, e));
             }
             if !res.failed.is_empty() {
                 println!("{}", pct_format(&inl("L0166"), &[&res.failed.join(", ")]));
@@ -264,11 +366,10 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                     return 2;
                 }
                 let ask = |label: &str| -> String {
-                    eprint!("{label}: ");
-                    let _ = std::io::stderr().flush();
-                    let mut line = String::new();
-                    let _ = std::io::stdin().lock().read_line(&mut line);
-                    line.trim().to_string()
+                    read_line_prompt(&format!("{label}: "))
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
                 };
                 if old.is_empty() {
                     old = ask(inl("L0168").trim_end());
@@ -297,7 +398,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 0
             } else {
                 for e in &res.errors {
-                    println!("  {}", localize_shortcut_error(lang, e));
+                    println!("  {}", localize_shortcut_message(lang, e));
                 }
                 res.rc
             }
@@ -312,7 +413,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 }
             }
             for e in &res.errors {
-                println!("  {}", localize_shortcut_error(lang, e));
+                println!("  {}", localize_shortcut_message(lang, e));
             }
             res.rc
         }
@@ -376,28 +477,177 @@ pub(crate) fn check_update(app: &App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use leg_update_pack::shortcut::ShortcutMessage as M;
+
+    fn all_messages() -> Vec<M> {
+        vec![
+            M::InvalidName { name: "Bad".into() },
+            M::TargetExists {
+                detail: "existing file".into(),
+                path: "/p/ac".into(),
+            },
+            M::PathHit {
+                first: true,
+                path: "/usr/bin/ac".into(),
+            },
+            M::PathHit {
+                first: false,
+                path: "/opt/bin/ac".into(),
+            },
+            M::SystemPathHit {
+                path: "/usr/bin/ac".into(),
+            },
+            M::AcRiskFinding,
+            M::AlreadyOwned {
+                path: "/p/ac".into(),
+            },
+            M::HomeNotAbsolute { path: "rel".into() },
+            M::SystemRootNotAbsolute { path: "rel".into() },
+            M::InvalidInstanceId { id: "!!".into() },
+            M::PermissionDeniedState {
+                path: "/s.json".into(),
+            },
+            M::StateCorruptOverwrite {
+                path: "/s.json".into(),
+            },
+            M::StateCorruptDelete {
+                path: "/s.json".into(),
+            },
+            M::StateCorruptChange,
+            M::StateCorruptStatus {
+                path: "/s.json".into(),
+            },
+            M::NoShortcuts,
+            M::EntryNotInstalled { name: "ac".into() },
+            M::EntryAlreadyInstalled { name: "ac".into() },
+            M::NewNameSame { name: "ac".into() },
+            M::ManagedPathMismatch {
+                state_path: "/a".into(),
+                current: "/b".into(),
+            },
+            M::CannotReadLegacyLauncher,
+            M::AcRiskNotConfirmedInstall,
+            M::AcRiskNotConfirmedChange,
+            M::Randomness,
+            M::CannotReadSourceBinary {
+                path: "/tmp/x".into(),
+            },
+            M::ExistingNotOurs { name: "ac".into() },
+            M::LauncherStartupCheck { name: "ac".into() },
+            M::LauncherStartupCheckOldKept { name: "ac".into() },
+            M::ChangedDuringInstall { name: "ac".into() },
+            M::TargetAppeared {
+                path: "/p/ac".into(),
+            },
+            M::CannotWriteLauncherTemp {
+                err: Box::new(M::Io {
+                    err: "EACCES".into(),
+                }),
+            },
+            M::CannotSaveState {
+                err: Box::new(M::Io {
+                    err: "EACCES".into(),
+                }),
+            },
+            M::CannotSaveStateAfterRemove {
+                err: Box::new(M::Io {
+                    err: "EACCES".into(),
+                }),
+            },
+            M::CannotSaveTransitionState {
+                err: Box::new(M::Io {
+                    err: "EACCES".into(),
+                }),
+                new: "new1".into(),
+                old: "old1".into(),
+                rolled_back: true,
+            },
+            M::CannotSaveTransitionState {
+                err: Box::new(M::Io {
+                    err: "EACCES".into(),
+                }),
+                new: "new1".into(),
+                old: "old1".into(),
+                rolled_back: false,
+            },
+            M::CannotSaveFinalState {
+                err: Box::new(M::Io {
+                    err: "EACCES".into(),
+                }),
+            },
+            M::OldEntryPreDeleteRecheck {
+                old: "ac".into(),
+                path: "/p/ac".into(),
+            },
+            M::OutsideLauncherDir {
+                name: "ac".into(),
+                path: "/p/ac".into(),
+            },
+            M::PreDeleteRecheck {
+                name: "ac".into(),
+                path: "/p/ac".into(),
+                why: "recheck".into(),
+            },
+            M::ManagedHashMismatch {
+                path: "/p/managed".into(),
+            },
+            M::CannotRemoveStateFile {
+                path: "/s.json".into(),
+                err: "EACCES".into(),
+            },
+            M::CannotCreateLockFile {
+                path: "/s.lock".into(),
+                err: "EACCES".into(),
+            },
+            M::CannotLockState {
+                path: "/s.json".into(),
+            },
+            M::FlockFailed,
+            M::NewManagedStartupCheck,
+            M::CannotBackUpManaged {
+                err: "EACCES".into(),
+            },
+            M::Io {
+                err: "Permission denied (os error 13)".into(),
+            },
+            M::named(
+                "ac",
+                M::TargetAppeared {
+                    path: "/p/ac".into(),
+                },
+            ),
+        ]
+    }
+
+    /// Neon4 A1: every variant renders non-empty in all six
+    /// languages, and non-English renderings are not the English
+    /// canonical text (Io verbatim passthrough excepted).
     #[test]
-    fn shortcut_errors_localize_six_lang() {
-        let zh = localize_shortcut_error(Lang::Zh, "Entry not installed: ac");
-        assert!(
-            zh.contains("ac") && !zh.contains("Entry not installed"),
-            "{zh}"
-        );
-        let ja = localize_shortcut_error(
-            Lang::Ja,
-            "State file is corrupt: /tmp/s.json (refusing to delete anything)",
-        );
-        assert!(ja.contains("/tmp/s.json"), "{ja}");
+    fn shortcut_messages_localize_six_lang() {
+        for msg in all_messages() {
+            let en = localize_shortcut_message(Lang::En, &msg);
+            assert!(!en.trim().is_empty(), "{msg:?} en empty");
+            assert!(!en.contains("<?>"), "{msg:?} en placeholder leak: {en}");
+            for lang in Lang::ALL {
+                let m = localize_shortcut_message(lang, &msg);
+                assert!(!m.trim().is_empty(), "{msg:?} {lang:?} empty");
+                assert!(!m.contains("<?>"), "{msg:?} {lang:?} placeholder leak: {m}");
+                if lang != Lang::En && !matches!(msg, M::Io { .. }) {
+                    assert_ne!(m, en, "{msg:?} {lang:?} leaked English: {m}");
+                }
+            }
+        }
+        // OS errors pass through verbatim in every language.
         for lang in Lang::ALL {
-            let m = localize_shortcut_error(lang, "No shortcuts installed");
-            assert!(!m.is_empty(), "{lang:?}");
-            // unknown OS errors pass through verbatim
             assert_eq!(
-                localize_shortcut_error(lang, "Permission denied (os error 13)"),
+                localize_shortcut_message(
+                    lang,
+                    &M::Io {
+                        err: "Permission denied (os error 13)".into()
+                    }
+                ),
                 "Permission denied (os error 13)"
             );
         }
-        let en = localize_shortcut_error(Lang::En, "Home directory is not an absolute path: rel");
-        assert!(en.contains("rel"), "{en}");
     }
 }
