@@ -38,6 +38,11 @@ import sys
 PNGS = [f"docs/showcase-{kind}-{lang}.png"
         for kind in ("report", "ipv6")
         for lang in ("en", "zh", "zh-TW", "ja", "ru", "fa")]
+# Existence covers every README-referenced screenshot (5 kinds x 6
+# langs); only report/ipv6 above must follow a VERSION bump.
+ALL_PNGS = [f"docs/showcase-{kind}-{lang}.png"
+            for kind in ("menu", "report", "ipv6", "scope", "batch")
+            for lang in ("en", "zh", "zh-TW", "ja", "ru", "fa")]
 VER_RE = re.compile(r'^VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', re.M)
 TAG_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)\Z")
 ZERO_SHA = "0" * 40
@@ -167,10 +172,10 @@ def main_cumulative(head_ver, how):
 
 def main():
     # 1. Existence first, before any vacuous early return.
-    gone = [p for p in PNGS
+    gone = [p for p in ALL_PNGS
             if git("cat-file", "-e", f"HEAD:{p}").returncode != 0]
     if gone:
-        print(f"ERROR: {len(gone)}/12 showcase PNGs missing at HEAD:")
+        print(f"ERROR: {len(gone)}/30 showcase PNGs missing at HEAD:")
         for p in gone:
             print(f"  - {p}")
         print("VERDICT: FAIL")

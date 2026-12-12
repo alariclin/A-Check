@@ -23,12 +23,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
 defaults:
   run:
     working-directory: rust
 
 jobs:
   ubuntu:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -45,6 +50,7 @@ jobs:
       - run: cargo test --workspace --locked
 
   msrv:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -53,9 +59,13 @@ jobs:
       - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install 1.88 && rustup default 1.88
       - run: cargo check --workspace --all-targets --locked
+      # replay-gated code must also compile on MSRV (drift leg only
+      # proves it on stable).
+      - run: cargo check --workspace --all-targets --features replay --locked
       - run: cargo test --workspace --locked
 
   macos:
+    timeout-minutes: 30
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -67,6 +77,7 @@ jobs:
       - run: cargo build --release --locked -p acheck-rs
 
   windows-x64:
+    timeout-minutes: 30
     runs-on: windows-latest
     # static CRT from rust/.cargo/config.toml (Neon4 A7)
     steps:
@@ -86,6 +97,7 @@ jobs:
       - run: cargo build --release --locked -p acheck-rs
 
   windows-11-arm:
+    timeout-minutes: 30
     runs-on: windows-11-arm
     # static CRT from rust/.cargo/config.toml (Neon4 A7)
     steps:
@@ -103,6 +115,7 @@ jobs:
       - run: cargo build --release --locked -p acheck-rs
 
   drift:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -166,6 +179,7 @@ jobs:
           if-no-files-found: error
 
   deny:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -180,3 +194,46 @@ jobs:
       # Neon5 B4: sources too -- deny.toml already denies unknown
       # registries/git, but the check list never ran it.
       - run: cargo deny check advisories licenses bans sources
+
+  packaging:
+    # validate-packaging.sh existed but no CI ran it: packaging
+    # scripts could break (syntax/path/fail-closed drift) green.
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
+      - name: packaging validation (bash -n/plist/YAML/fail-closed gates)
+        working-directory: .
+        run: bash rust/leg-update-pack/scripts/validate-packaging.sh
+
+  linux-musl:
+    # Linux release + musl static builds had no CI coverage
+    # (release-process criterion 3 / Debian 10 path). x86_64 musl
+    # is built + smoked + verified static; aarch64 musl is
+    # cross-built only.
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
+      - run: rustup toolchain install stable --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl && rustup default stable
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+      - run: cargo build --release --locked -p acheck-rs
+      - run: ./target/release/acheck-rs --help > /dev/null
+      - run: cargo build --release --locked -p acheck-rs --target x86_64-unknown-linux-musl
+      - name: x86_64 musl smoke + static check
+        run: |
+          ./target/x86_64-unknown-linux-musl/release/acheck-rs --help > /dev/null
+          file ./target/x86_64-unknown-linux-musl/release/acheck-rs
+          if ldd ./target/x86_64-unknown-linux-musl/release/acheck-rs 2>&1 | grep -q "=>"; then
+            echo "musl binary is dynamically linked" >&2; exit 1
+          fi
+      - name: aarch64 musl cross-build
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+        run: cargo build --release --locked -p acheck-rs --target aarch64-unknown-linux-musl

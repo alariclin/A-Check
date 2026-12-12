@@ -61,4 +61,11 @@ check "release-draft keychain on search list + cleanup" \
 check "version single source + format gates" \
   "grep -q 'CARGO_PKG_VERSION' ../integration/src/main.rs && grep -q 'bad VERSION' packaging/macos/build-macos.sh && grep -q 'bad -Version' packaging/windows/build-windows.ps1"
 
+check "default crate dir is workspace root (H1)" \
+  "grep -q 'CRATE_DIR:-\$PWD/../../..' packaging/macos/build-macos.sh && grep -q 'Join-Path \$PSScriptRoot \"..\\\\..\\\\..\"' packaging/windows/build-windows.ps1"
+check "mt.exe + lipo arch + version gates fail closed (M6/M7)" \
+  "grep -q 'AllowNoManifest' packaging/windows/build-windows.ps1 && grep -q 'refusing to package' packaging/windows/build-windows.ps1 && grep -q 'lacks arm64 slice' packaging/macos/build-macos.sh && grep -q 'binary version mismatch' packaging/macos/build-macos.sh"
+check "release-draft x64 --help rc checked (M1)" \
+  "[ \$(grep -c -- '--help smoke failed' packaging/ci/release-draft.yml) -ge 2 ]"
+
 [ "$fail" = 0 ] && echo "VALIDATE_OK" || { echo "VALIDATE_FAILED"; exit 1; }
