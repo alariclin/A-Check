@@ -760,6 +760,22 @@ mod tests {
         d
     }
 
+    /// Post-drop re-acquire with a bounded retry: a parallel test that
+    /// fork()s a child (cross-process lock test) briefly duplicates our
+    /// flock fd in the child until exec closes it (CLOEXEC), so a single
+    /// LOCK_NB attempt right after drop can spuriously fail under load
+    /// (observed: msrv CI run 48927473654). Negative assertions stay
+    /// single-shot; only the "released" direction retries.
+    fn acquire_eventually(path: &std::path::Path) -> Option<ReentrantFileLock> {
+        for _ in 0..500 {
+            if let Some(l) = acquire_file_lock(path) {
+                return Some(l);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
     #[test]
     fn lock_is_exclusive_and_released_on_drop() {
         let dir = tmpdir("excl");
@@ -782,7 +798,7 @@ mod tests {
         );
         drop(first);
         assert!(
-            acquire_file_lock(&path).is_some(),
+            acquire_eventually(&path).is_some(),
             "lock must be re-acquirable after drop (file may remain)"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -846,7 +862,7 @@ mod tests {
         let other = std::thread::spawn(move || acquire_file_lock(&p3).is_some());
         assert!(!other.join().unwrap(), "still held after inner drop");
         drop(outer);
-        assert!(acquire_file_lock(&path).is_some());
+        assert!(acquire_eventually(&path).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -988,7 +1004,7 @@ mod tests {
         let _ = rx.recv_timeout(Duration::from_secs(12));
         std::thread::sleep(Duration::from_millis(100));
         assert!(
-            acquire_file_lock(&path).is_some(),
+            acquire_eventually(&path).is_some(),
             "lock not released by child exit"
         );
         let _ = std::fs::remove_dir_all(&dir);
