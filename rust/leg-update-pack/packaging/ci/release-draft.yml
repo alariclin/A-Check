@@ -31,7 +31,7 @@ jobs:
   macos-universal:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
@@ -95,7 +95,7 @@ jobs:
         run: security delete-keychain build.keychain || true
       - name: Smoke (arm64 native slice)
         run: target/aarch64-apple-darwin/release/acheck-rs --help
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos-universal
           path: rust/leg-update-pack/packaging/macos/dist/*.zip
@@ -104,7 +104,7 @@ jobs:
   windows-msvc:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
@@ -127,7 +127,7 @@ jobs:
           target/x86_64-pc-windows-msvc/release/acheck-rs.exe --shortcut status --json
           if ($LASTEXITCODE -ne 2) { throw "shortcut on Windows must exit 2" }
           exit 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-x86_64
           path: rust/leg-update-pack/packaging/windows/dist/*.zip
@@ -136,7 +136,7 @@ jobs:
   windows-arm64:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
@@ -152,7 +152,7 @@ jobs:
           $env:RUSTFLAGS = "-C target-feature=+crt-static"
           cargo build --release --locked -p acheck-rs --target aarch64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: windows-arm64
           path: rust/target/aarch64-pc-windows-msvc/release/acheck-rs.exe

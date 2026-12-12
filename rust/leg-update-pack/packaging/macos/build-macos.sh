@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build A-Check.app (universal arm64+x86_64), optionally sign+notarize.
 # Usage:
-#   VERSION=4.16.0 BIN_ARM64=... BIN_X86_64=... ./build-macos.sh
+#   VERSION=4.15.2 BIN_ARM64=... BIN_X86_64=... ./build-macos.sh
 #   SIGN=1 SIGN_IDENTITY="Developer ID Application: ..." \
 #     NOTARY_PROFILE=<notarytool keychain profile> ./build-macos.sh
 # Without BIN_* it cargo-builds both darwin targets from $CRATE_DIR
