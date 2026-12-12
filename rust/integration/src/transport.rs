@@ -219,17 +219,20 @@ fn env_proxy_url_with(
         &["http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"]
     };
     let mut raw: Option<String> = None;
-    let mut suppress_twin = false;
+    let mut suppressed: Option<String> = None;
     for k in keys {
-        if suppress_twin && !k.to_ascii_lowercase().starts_with("all") {
+        if suppressed.as_deref() == Some(*k) {
             continue;
         }
         if let Some(v) = get(k) {
             let v = v.trim().to_string();
             if v.is_empty() {
-                // Empty suppresses the same-scheme uppercase twin;
-                // all_proxy may still apply (measured).
-                suppress_twin = true;
+                // Empty suppresses exactly its uppercase twin
+                // (https_proxy->HTTPS_PROXY, all_proxy->ALL_PROXY);
+                // other keys may still apply (measured).
+                if k.chars().all(|c| !c.is_ascii_uppercase()) {
+                    suppressed = Some(k.to_ascii_uppercase());
+                }
                 continue;
             }
             raw = Some(v);
@@ -237,6 +240,12 @@ fn env_proxy_url_with(
         }
     }
     let Some(raw) = raw else { return Ok(None) };
+    // NO_PROXY is checked before the proxy value is parsed or its
+    // scheme refused: a bypassed target goes direct and an invalid
+    // or socks5 proxy value that never applies must not error.
+    if no_proxy_bypass(url, get) {
+        return Ok(None);
+    }
     // Schemeless (curl/Python both accept host:port): assume http.
     let normalized = if raw.contains("://") {
         raw.clone()
@@ -256,6 +265,10 @@ fn env_proxy_url_with(
     {
         return Err("invalid environment proxy URL".into());
     }
+    Ok(Some(normalized))
+}
+
+fn no_proxy_bypass(url: &reqwest::Url, get: &dyn Fn(&str) -> Option<String>) -> bool {
     // NO_PROXY: lowercase presence (even empty) wins; no fallback to
     // the uppercase twin (Python getproxies + curl measured).
     let no_proxy = match get("no_proxy") {
@@ -274,7 +287,7 @@ fn env_proxy_url_with(
             continue;
         }
         if e == "*" {
-            return Ok(None);
+            return true;
         }
         // Split optional :port. Bracketed IPv6 may carry a port
         // ([::1]:8080); bare IPv6 (::1) has no port. An out-of-range
@@ -317,7 +330,14 @@ fn env_proxy_url_with(
         }
         let eh = eh_raw.trim_start_matches('.');
         if host == eh || host.ends_with(&format!(".{eh}")) {
-            return Ok(None);
+            return true;
+        }
+        // Non-canonical IP literal (2001:0db8::1 vs canonical host
+        // 2001:db8::1): compare as addresses, not strings.
+        if let (Ok(hip), Ok(eip)) = (host.parse::<IpAddr>(), eh.parse::<IpAddr>()) {
+            if hip == eip {
+                return true;
+            }
         }
         if let Some((net, bits)) = eh.split_once('/') {
             if let (Ok(hip), Ok(nip), Ok(bits)) = (
@@ -335,13 +355,13 @@ fn env_proxy_url_with(
                 if bits <= max {
                     let shift = max - bits;
                     if shift >= 128 || (h >> shift) == (n >> shift) {
-                        return Ok(None);
+                        return true;
                     }
                 }
             }
         }
     }
-    Ok(Some(normalized))
+    false
 }
 
 /// Validate one hop target before sending: scheme http/https and
@@ -592,7 +612,11 @@ fn deflate_reader<R: Read + 'static>(inner: R) -> Box<dyn Read> {
         match inner.read(&mut prefix[got..]) {
             Ok(0) => break,
             Ok(n) => got += n,
-            Err(_) => break,
+            // EINTR must retry: breaking would mis-sniff zlib as raw.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            // A hard error on the sniff bytes must surface as a read
+            // error, never be swallowed into a clean empty body.
+            Err(e) => return Box::new(FailedReader(Some(e))),
         }
     }
     let zlib = got == 2
@@ -603,6 +627,17 @@ fn deflate_reader<R: Read + 'static>(inner: R) -> Box<dyn Read> {
         Box::new(flate2::read::ZlibDecoder::new(chained))
     } else {
         Box::new(flate2::read::DeflateDecoder::new(chained))
+    }
+}
+
+/// Reader that yields one stored error, then EOF.
+struct FailedReader(Option<std::io::Error>);
+impl Read for FailedReader {
+    fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+        match self.0.take() {
+            Some(e) => Err(e),
+            None => Ok(0),
+        }
     }
 }
 
@@ -1381,5 +1416,311 @@ mod tests {
         assert!(env_proxy_url_with(&url("http://example.com/"), &bad_port)
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn neon5_env_proxy_all_empty_suppresses_twin() {
+        // all_proxy="" must suppress ALL_PROXY (same rule as scheme keys).
+        let f = |k: &str| match k {
+            "all_proxy" => Some("".into()),
+            "ALL_PROXY" => Some("http://127.0.0.1:18081".into()),
+            _ => None,
+        };
+        assert_eq!(
+            env_proxy_url_with(&url("https://example.com/"), &f).unwrap(),
+            None
+        );
+        assert_eq!(
+            env_proxy_url_with(&url("http://example.com/"), &f).unwrap(),
+            None
+        );
+        // scheme empty + all empty: nothing applies.
+        let g = |k: &str| match k {
+            "https_proxy" => Some("".into()),
+            "HTTPS_PROXY" => Some("http://127.0.0.1:18082".into()),
+            "all_proxy" => Some("".into()),
+            "ALL_PROXY" => Some("http://127.0.0.1:18081".into()),
+            _ => None,
+        };
+        assert_eq!(
+            env_proxy_url_with(&url("https://example.com/"), &g).unwrap(),
+            None
+        );
+    }
+    #[test]
+    fn neon5_no_proxy_hit_skips_proxy_validation() {
+        // NO_PROXY hit: direct, even if the proxy value is socks5
+        // (refused scheme) or outright invalid — it never applies.
+        for bad in ["socks5://127.0.0.1:1080", "::::", "ftp://127.0.0.1:9"] {
+            let f = |k: &str| match k {
+                "https_proxy" => Some(bad.to_string()),
+                "no_proxy" => Some("example.com".into()),
+                _ => None,
+            };
+            assert_eq!(
+                env_proxy_url_with(&url("https://example.com/"), &f).unwrap(),
+                None,
+                "{bad} with NO_PROXY hit must go direct, not error"
+            );
+            // Without the hit the same value still errors.
+            let g = |k: &str| match k {
+                "https_proxy" => Some(bad.to_string()),
+                _ => None,
+            };
+            assert!(env_proxy_url_with(&url("https://example.com/"), &g).is_err());
+        }
+    }
+    #[test]
+    fn neon5_no_proxy_ipv6_noncanonical() {
+        for np in [
+            "2001:0db8::1",
+            "[2001:0db8:0000:0000:0000:0000:0000:0001]",
+            "[2001:0db8::1]:80",
+            "2001:db8:0:0:0:0:0:1",
+        ] {
+            let f = |k: &str| match k {
+                "http_proxy" => Some("http://127.0.0.1:18080".into()),
+                "no_proxy" => Some(np.to_string()),
+                _ => None,
+            };
+            assert_eq!(
+                env_proxy_url_with(&url("http://[2001:db8::1]/"), &f).unwrap(),
+                None,
+                "no_proxy={np} must bypass canonical host"
+            );
+        }
+        // Different address must not bypass.
+        let f = |k: &str| match k {
+            "http_proxy" => Some("http://127.0.0.1:18080".into()),
+            "no_proxy" => Some("2001:0db8::2".into()),
+            _ => None,
+        };
+        assert!(env_proxy_url_with(&url("http://[2001:db8::1]/"), &f)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn neon5_a4_truncated_chunked_and_codings() {
+        use std::io::Write as _;
+        // Chunked missing terminal 0-chunk, and half a chunk.
+        for body in [&b"5\r\nhello\r\n"[..], b"5\r\nhel", b"5\r\nhello"] {
+            let (port, _) = serve_once(http_resp(
+                "200 OK",
+                &[("Transfer-Encoding", "chunked")],
+                body,
+            ));
+            let o = loopback_transport()
+                .fetch(&loopback_req(port, "/"), Sink::Collect)
+                .unwrap();
+            assert!(!o.complete, "truncated chunked {body:?} must be incomplete");
+        }
+        let gz = |data: &[u8]| {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(data).unwrap();
+            e.finish().unwrap()
+        };
+        let zlib = |data: &[u8]| {
+            let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(data).unwrap();
+            e.finish().unwrap()
+        };
+        let raw_def = |data: &[u8]| {
+            let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(data).unwrap();
+            e.finish().unwrap()
+        };
+        // Raw RFC1951 deflate end to end.
+        let wire = raw_def(b"raw-body");
+        let cl = wire.len().to_string();
+        let (port, _) = serve_once(http_resp(
+            "200 OK",
+            &[("Content-Encoding", "deflate"), ("Content-Length", &cl)],
+            &wire,
+        ));
+        let o = loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .unwrap();
+        assert_eq!(o.body, b"raw-body");
+        assert!(o.complete);
+        // Truncated / corrupt gzip and deflate: incomplete, never
+        // silently complete with partial text.
+        let mut corrupt_gz = gz(b"hello world hello world");
+        let mid = corrupt_gz.len() / 2;
+        corrupt_gz[mid] ^= 0xFF;
+        let mut corrupt_z = zlib(b"hello world hello world");
+        let mid = corrupt_z.len() / 2;
+        corrupt_z[mid] ^= 0xFF;
+        let full_gz = gz(b"hello world");
+        let full_z = zlib(b"hello world");
+        let cases: Vec<(&str, Vec<u8>)> = vec![
+            ("gzip", full_gz[..full_gz.len() - 8].to_vec()),
+            ("gzip", corrupt_gz),
+            ("deflate", full_z[..full_z.len() - 4].to_vec()),
+            ("deflate", corrupt_z),
+            ("deflate", raw_def(b"hello world")[..3].to_vec()),
+        ];
+        for (ce, wire) in cases {
+            let cl = wire.len().to_string();
+            let (port, _) = serve_once(http_resp(
+                "200 OK",
+                &[("Content-Encoding", ce), ("Content-Length", &cl)],
+                &wire,
+            ));
+            let o = loopback_transport()
+                .fetch(&loopback_req(port, "/"), Sink::Collect)
+                .unwrap();
+            assert!(!o.complete, "{ce} truncated/corrupt must be incomplete");
+        }
+    }
+    #[test]
+    fn neon5_a4_deflate_reader_eintr_and_first_error() {
+        use std::io::Write as _;
+        let zlib = {
+            let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(b"zlib-body").unwrap();
+            e.finish().unwrap()
+        };
+        // EINTR on the sniff reads must retry, not mis-sniff as raw.
+        struct Eintr {
+            inner: std::io::Cursor<Vec<u8>>,
+            left: usize,
+        }
+        impl Read for Eintr {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.left > 0 {
+                    self.left -= 1;
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                self.inner.read(buf)
+            }
+        }
+        let mut r = deflate_reader(Eintr {
+            inner: std::io::Cursor::new(zlib.clone()),
+            left: 3,
+        });
+        let mut out = String::new();
+        r.read_to_string(&mut out).unwrap();
+        assert_eq!(out, "zlib-body");
+        // A hard error on the first sniff byte must surface, not be
+        // swallowed into a clean empty body.
+        struct FailOnce(bool);
+        impl Read for FailOnce {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 {
+                    self.0 = false;
+                    Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+        let mut r = deflate_reader(FailOnce(true));
+        let mut out = Vec::new();
+        assert!(
+            r.read_to_end(&mut out).is_err(),
+            "first-byte error must not be swallowed"
+        );
+    }
+    #[test]
+    fn neon5_a4_redirect_ssrf_same_origin_hops() {
+        // Second hop to a private literal: refused before connect.
+        let (port, _) = serve_once(http_resp(
+            "302 Found",
+            &[
+                ("Location", "http://10.0.0.1/admin"),
+                ("Content-Length", "0"),
+            ],
+            b"",
+        ));
+        let e = loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .err()
+            .expect("must error");
+        assert!(e.contains("non-public"), "{e}");
+        // Second hop to ftp: refused (cross-scheme gate fires first).
+        let (port, _) = serve_once(http_resp(
+            "302 Found",
+            &[("Location", "ftp://127.0.0.1/x"), ("Content-Length", "0")],
+            b"",
+        ));
+        assert!(loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .is_err());
+        // Cross-scheme (incl. https->http downgrade direction) is
+        // refused outright, stronger than strip-auth-and-follow.
+        let (port, _) = serve_once(http_resp(
+            "302 Found",
+            &[("Location", "https://127.0.0.1/x"), ("Content-Length", "0")],
+            b"",
+        ));
+        let e = loopback_transport()
+            .fetch(&loopback_req(port, "/"), Sink::Collect)
+            .err()
+            .expect("must error");
+        assert!(e.contains("cross-scheme"), "{e}");
+        // Same-origin redirect retains Authorization/Cookie.
+        let (port, rx) = serve_seq(vec![
+            http_resp(
+                "302 Found",
+                &[("Location", "/landing"), ("Content-Length", "0")],
+                b"",
+            ),
+            http_resp("200 OK", &[("Content-Length", "2")], b"ok"),
+        ]);
+        let mut req = loopback_req(port, "/start");
+        req.headers
+            .push(("Authorization".into(), "Bearer <redacted>".into()));
+        req.headers.push(("Cookie".into(), "sid=1".into()));
+        let o = loopback_transport().fetch(&req, Sink::Collect).unwrap();
+        assert_eq!(o.body, b"ok");
+        let _first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let second = rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(
+            second.contains("authorization"),
+            "same-origin auth dropped: {second}"
+        );
+        assert!(
+            second.contains("cookie"),
+            "same-origin cookie dropped: {second}"
+        );
+        // More than 5 hops: refused.
+        let redir = http_resp(
+            "302 Found",
+            &[("Location", "/next"), ("Content-Length", "0")],
+            b"",
+        );
+        let (port, _rx) = serve_seq(vec![redir; 8]);
+        let e = loopback_transport()
+            .fetch(&loopback_req(port, "/start"), Sink::Collect)
+            .err()
+            .expect("must error");
+        assert!(e.contains("too many redirects"), "{e}");
+    }
+    #[test]
+    fn neon5_a4_download_count_shared_budget() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let budget = std::sync::Arc::new(AtomicU64::new(3));
+        let (port, _) = serve_once(http_resp(
+            "200 OK",
+            &[("Content-Length", "10")],
+            b"0123456789",
+        ));
+        let (n, ok) = loopback_transport().download_count_shared(&loopback_req(port, "/"), &budget);
+        assert!(ok);
+        assert_eq!(n, 3, "shared budget caps counted bytes");
+        assert_eq!(budget.load(Ordering::SeqCst), 0);
+        // Exhausted budget: second stream counts nothing more.
+        let (port, _) = serve_once(http_resp(
+            "200 OK",
+            &[("Content-Length", "10")],
+            b"0123456789",
+        ));
+        let (n, ok) = loopback_transport().download_count_shared(&loopback_req(port, "/"), &budget);
+        assert!(ok);
+        assert_eq!(n, 0);
     }
 }

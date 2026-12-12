@@ -307,13 +307,15 @@ pub fn decode_body(raw: &[u8], content_type: &str) -> String {
         .collect();
     match norm.as_str() {
         "" | "utf8" => String::from_utf8_lossy(raw).into_owned(),
-        "ascii" | "usascii" | "646" | "isoir6" => raw
+        // Python utf-8-sig: strip one leading BOM, keep inner BOMs.
+        "utf8sig" => String::from_utf8_lossy(raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw))
+            .into_owned(),
+        "ascii" | "usascii" | "646" | "isoir6" | "csascii" | "cp367" => raw
             .iter()
             .map(|b| if *b < 0x80 { *b as char } else { '\u{fffd}' })
             .collect(),
-        "iso88591" | "iso8859" | "latin1" | "l1" | "8859" | "cp819" => {
-            raw.iter().map(|b| *b as char).collect()
-        }
+        "iso88591" | "iso8859" | "latin1" | "latin" | "l1" | "8859" | "cp819" | "ibm819"
+        | "csisolatin1" => raw.iter().map(|b| *b as char).collect(),
         "utf32" | "u32" => decode_utf32(raw, None),
         "utf32le" => decode_utf32(raw, Some(true)),
         "utf32be" => decode_utf32(raw, Some(false)),
@@ -619,5 +621,61 @@ mod decode_neon4_tests {
             decode_body(&[0x3D, 0xD8, 0x41, 0], &ct("utf-16le")),
             "\u{fffd}A"
         );
+    }
+
+    #[test]
+    fn neon5_utf8sig_and_python_aliases() {
+        // Python: utf-8-sig strips a leading BOM only.
+        assert_eq!(
+            decode_body(&[0xEF, 0xBB, 0xBF, 0x41], &ct("utf-8-sig")),
+            "A"
+        );
+        assert_eq!(decode_body(b"A", &ct("utf-8-sig")), "A");
+        assert_eq!(
+            decode_body(&[0x41, 0xEF, 0xBB, 0xBF, 0x42], &ct("utf-8-sig")),
+            "A\u{feff}B"
+        );
+        // Python codecs.lookup: latin/ibm819/csisolatin1 -> iso8859-1;
+        // csascii/cp367 -> ascii (measured 2026-12-11).
+        for cs in ["latin", "ibm819", "csisolatin1"] {
+            assert_eq!(decode_body(&[0x80, 0xE9], &ct(cs)), "\u{80}\u{e9}", "{cs}");
+        }
+        for cs in ["csascii", "cp367"] {
+            assert_eq!(decode_body(&[0x41, 0x80], &ct(cs)), "A\u{fffd}", "{cs}");
+        }
+    }
+    #[test]
+    fn neon5_multibyte_malformed_counts_match_python() {
+        // WHATWG (encoding_rs) vs Python replace counts, measured
+        // 2026-12-11 on truncated/invalid sequences: identical.
+        let cases: &[(&str, &[u8], &str)] = &[
+            ("gbk", &[0x81, 0x40, 0x81], "\u{4e02}\u{fffd}"),
+            ("gbk", &[0x81, 0x3F, 0x81, 0x40], "\u{fffd}?\u{4e02}"),
+            ("gb18030", &[0x81, 0x30, 0x81], "\u{fffd}"),
+            ("big5", &[0xA4, 0x40, 0xA4], "\u{4e00}\u{fffd}"),
+            ("shift_jis", &[0x82, 0xA0, 0x82], "\u{3042}\u{fffd}"),
+            ("shift_jis", &[0x82, 0x20], "\u{fffd} "),
+            ("euc-jp", &[0xA4, 0xA2, 0xA4], "\u{3042}\u{fffd}"),
+            ("euc-kr", &[0xB0, 0xA1, 0xB0], "\u{ac00}\u{fffd}"),
+            ("euc-kr", &[0xB0, 0x20], "\u{fffd} "),
+        ];
+        for (cs, raw, want) in cases {
+            assert_eq!(decode_body(raw, &ct(cs)), *want, "{cs} {raw:02x?}");
+        }
+    }
+    #[test]
+    fn neon5_utf8_malformed_counts_match_python() {
+        // Python utf-8 replace counts (measured): maximal-subpart style.
+        let cases: &[(&[u8], &str)] = &[
+            (&[0xE2, 0x82], "\u{fffd}"),
+            (&[0xF0, 0x9F, 0x92], "\u{fffd}"),
+            (&[0xE2, 0x61], "\u{fffd}a"),
+            (&[0xED, 0xA0, 0x80], "\u{fffd}\u{fffd}\u{fffd}"),
+            (&[0xC0, 0xAF], "\u{fffd}\u{fffd}"),
+            (&[0xF0, 0x28, 0x8C, 0x28], "\u{fffd}(\u{fffd}("),
+        ];
+        for (raw, want) in cases {
+            assert_eq!(decode_body(raw, &ct("utf-8")), *want, "{raw:02x?}");
+        }
     }
 }

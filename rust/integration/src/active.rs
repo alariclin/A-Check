@@ -15,15 +15,18 @@ pub(crate) fn orig_tag(lang: Lang) -> &'static str {
 pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
     let client = app.client.clone();
     // Unlock-type check runs inside each service thread right after
-    // classify (baseline pool behaviour), under one shared deadline.
-    let unlock_deadline = std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE;
+    // classify (baseline pool behaviour). The 10s budget starts at
+    // that callback, per service — starting it before run_table let
+    // the probing phase eat the whole budget (baseline worst case
+    // per get_unlock_type call is 3x2.5s sys + 2.5s public).
     let results = streaming::run_table(
         Arc::new(TransportShim(client)),
         family,
         10.0,
         orig_tag(app.lang),
         move |host| {
-            if get_unlock_type_deadline(host, family, unlock_deadline) == Some(true) {
+            let deadline = std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE;
+            if get_unlock_type_deadline(host, family, deadline) == Some(true) {
                 Some("native".to_string())
             } else {
                 None
@@ -462,7 +465,7 @@ pub(crate) fn speed_allowed(app: &App, json_mode: bool) -> bool {
         false
     } else if app.args.with_speed {
         true
-    } else if json_mode || !std::io::stdin().is_terminal() {
+    } else if json_mode || !interactive_available() {
         false
     } else {
         print!(
@@ -474,11 +477,11 @@ pub(crate) fn speed_allowed(app: &App, json_mode: bool) -> bool {
             )
         );
         let _ = std::io::stdout().flush();
-        let mut line = String::new();
-        if std::io::stdin().lock().read_line(&mut line).is_err() {
-            false
-        } else {
-            matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
+        // read_line_prompt honours the /dev/tty fallback when stdin
+        // is piped (interactive_available), EOF counts as no.
+        match read_line_prompt("") {
+            Some(line) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes"),
+            None => false,
         }
     };
     *app.speed_decision.lock().unwrap() = Some(v);
@@ -604,8 +607,7 @@ enum StackChoice {
 fn ask_stack(app: &App) -> Option<StackChoice> {
     // Baseline: auto + text + stdin TTY asks 1/2/3; Enter=auto,
     // b/0 cancels, invalid re-asks, EOF cancels (never auto).
-    if app.args.json || app.args.ipv4_only || app.args.ipv6_only || !std::io::stdin().is_terminal()
-    {
+    if app.args.json || app.args.ipv4_only || app.args.ipv6_only || !interactive_available() {
         return Some(if app.args.ipv6_only {
             StackChoice::V6
         } else if app.args.ipv4_only {
@@ -781,7 +783,8 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
                     ..Default::default()
                 },
             );
-            report::sec_resume();
+            // embedded print no longer sec_ends; numbering continues
+            // without a sec_resume workaround.
         }
         let (streaming6, dns6, mail6, speed6) = std::thread::scope(|s| {
             let hs = s.spawn(|| streaming_json(app, Family::V6));

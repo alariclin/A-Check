@@ -163,7 +163,10 @@ pub fn node_label(nd: &Node) -> String {
     } else {
         ("", "", host.as_str())
     };
-    let pre = if nd.proto == "socks5" && (nd.user.is_some() || nd.pass.is_some()) {
+    let pre = if nd.proto == "socks5"
+        && (nd.user.as_deref().is_some_and(|u| !u.is_empty())
+            || nd.pass.as_deref().is_some_and(|p| !p.is_empty()))
+    {
         "socks5://***@"
     } else if nd.proto == "socks5" {
         "socks5://"

@@ -384,7 +384,10 @@ pub fn socks5_probe(
         } else {
             Some(format!("unexpected HTTP status {code}"))
         },
-        auth_unused: ok && username.is_some() && password.is_some() && conn.auth_method == 0x00,
+        auth_unused: ok
+            && username.is_some_and(|u| !u.is_empty())
+            && password.is_some_and(|p| !p.is_empty())
+            && conn.auth_method == 0x00,
         latency_ms: Some(hs),
         handshake_ms: Some(hs),
         total_ms: total(t0),
