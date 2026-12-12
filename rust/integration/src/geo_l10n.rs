@@ -228,26 +228,35 @@ pub fn loc_city(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
     if lang == Lang::En || text.is_empty() {
         return text;
     }
-    if let Some(ctx) = ctx_country {
-        let code = cc_en_lookup(&ctx.to_lowercase())
-            .or_else(|| cc_local().get(&ctx.to_lowercase()).cloned())
-            .unwrap_or_else(|| {
-                if ctx.len() == 2 {
-                    ctx.to_uppercase()
-                } else {
-                    String::new()
-                }
-            });
-        if (text == "Alexandria" && !code.is_empty() && code != "EG")
-            || (text == "Berlin" && !code.is_empty() && code != "DE")
-        {
-            return text;
+    // Country guard aligned with loc_region: ctx resolves through
+    // country_code_of (CITY_CTX_ALIASES usa/uk/..., localized names,
+    // case-insensitive codes); city name matched case-insensitively.
+    let guarded = if text.eq_ignore_ascii_case("Alexandria") {
+        Some("EG")
+    } else if text.eq_ignore_ascii_case("Berlin") {
+        Some("DE")
+    } else {
+        None
+    };
+    if let (Some(want), Some(ctx)) = (guarded, ctx_country) {
+        if let Some(code) = country_code_of(ctx) {
+            let code = if code == "UK" { "GB".to_string() } else { code };
+            if code != want {
+                return text;
+            }
         }
     }
     if let Some(v) = geo_extra_lookup(lang, "city", &text) {
         return v;
     }
-    match city_any2en().get(&text) {
+    let key = if text.eq_ignore_ascii_case("Alexandria") {
+        "Alexandria"
+    } else if text.eq_ignore_ascii_case("Berlin") {
+        "Berlin"
+    } else {
+        text.as_str()
+    };
+    match city_any2en().get(key) {
         Some(en) => table_get(CITY_L10N, lang, en)
             .map(|s| s.to_string())
             .unwrap_or(text),
@@ -996,5 +1005,25 @@ mod tests {
         let out = wd_run_parallel(Lang::Zh, &todo, &fetch2, std::time::Instant::now());
         assert!(out.iter().all(|o| o.is_none()));
         assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn neon4_loc_city_country_guard_aliases_case() {
+        // Correct-country context translates.
+        assert_eq!(loc_city(Lang::Zh, "Berlin", Some("DE")), "柏林");
+        assert_eq!(loc_city(Lang::Zh, "Alexandria", Some("EG")), "亚历山大");
+        assert_eq!(loc_city(Lang::Zh, "berlin", Some("de")), "柏林");
+        // Alias contexts resolve like loc_region (CITY_CTX_ALIASES):
+        // Alexandria in the USA / Berlin in the UK keep original.
+        assert_eq!(loc_city(Lang::Zh, "Alexandria", Some("USA")), "Alexandria");
+        assert_eq!(loc_city(Lang::Zh, "Alexandria", Some("us")), "Alexandria");
+        assert_eq!(loc_city(Lang::Zh, "Berlin", Some("UK")), "Berlin");
+        assert_eq!(
+            loc_city(Lang::Zh, "Berlin", Some("United Kingdom")),
+            "Berlin"
+        );
+        // City-name case variants still guarded.
+        assert_eq!(loc_city(Lang::Zh, "ALEXANDRIA", Some("US")), "ALEXANDRIA");
+        assert_eq!(loc_city(Lang::Zh, "berlin", Some("FR")), "berlin");
     }
 }

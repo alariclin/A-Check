@@ -49,26 +49,6 @@ pub(crate) fn fnv1a64(data: &[u8]) -> u64 {
     }
     h
 }
-/// Content fingerprint: (len, FNV-1a of contents). len+mtime missed
-/// same-size replacements inside one mtime tick (and ino is 0 on
-/// Windows); the file is read for parsing anyway.
-fn geo_quick_fp(path: &std::path::Path) -> Option<(u64, u64, i128, u64)> {
-    let md = std::fs::metadata(path).ok()?;
-    let mtime_ns = md
-        .modified()
-        .ok()?
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos() as i128)
-        .unwrap_or(0);
-    #[cfg(unix)]
-    let (dev, ino) = {
-        use std::os::unix::fs::MetadataExt;
-        (md.dev(), md.ino())
-    };
-    #[cfg(not(unix))]
-    let (dev, ino) = (0u64, 0u64);
-    Some((dev, ino, mtime_ns, md.len()))
-}
 fn geo_fp_of(path: &std::path::Path) -> Option<(u64, u64)> {
     // Streamed FNV-1a in 64 KiB chunks: never buffer the whole file.
     use std::io::Read as _;
@@ -89,48 +69,32 @@ fn geo_fp_of(path: &std::path::Path) -> Option<(u64, u64)> {
     Some((len, h))
 }
 pub(crate) fn geo_snapshot() -> Option<Arc<GeoDb>> {
-    // Fingerprint-checked cache: a refresh landing mid-process (or a
+    // Content-hash-checked cache: a refresh landing mid-process (or a
     // corrupt file being replaced) is picked up, not pinned forever.
-    type Snap = Mutex<
-        Option<(
-            std::path::PathBuf,
-            ((u64, u64, i128, u64), (u64, u64)),
-            Arc<GeoDb>,
-        )>,
-    >;
+    // The hash is computed on every call (streamed, ~7 MiB): a stat
+    // fingerprint (dev/ino/mtime/size) cannot see a same-size
+    // replacement inside one mtime tick, and that stale-DB failure is
+    // worse than the read. Unchanged content returns the cached DB
+    // without reparsing.
+    type Snap = Mutex<Option<(std::path::PathBuf, (u64, u64), Arc<GeoDb>)>>;
     static SNAP: OnceLock<Snap> = OnceLock::new();
     if replay_doc().is_some() {
         return None;
     }
     let path = geo_path()?;
-    // Quick stat fingerprint first (dev/ino/mtime_ns/size, baseline
-    // _file_fingerprint): cache hits do not re-read the ~7 MiB file.
-    // On stat change, read once and compare the content hash: a
-    // same-size replacement inside one mtime tick still reloads,
-    // a touch with identical content does not reparse.
-    let quick = geo_quick_fp(&path)?;
+    let hash = geo_fp_of(&path)?;
     let cell = SNAP.get_or_init(|| Mutex::new(None));
     {
         let g = cell.lock().unwrap();
-        if let Some((p, f, db)) = &*g {
-            if *p == path && f.0 == quick {
-                return Some(db.clone());
-            }
-        }
-    }
-    let hash = geo_fp_of(&path)?;
-    {
-        let mut g = cell.lock().unwrap();
-        if let Some((p, f, db)) = &mut *g {
-            if *p == path && f.1 == hash {
-                f.0 = quick;
+        if let Some((p, h, db)) = &*g {
+            if *p == path && *h == hash {
                 return Some(db.clone());
             }
         }
     }
     let file = std::fs::File::open(&path).ok()?;
     let db = Arc::new(GeoDb::from_gzip_reader(std::io::BufReader::new(file)).ok()?);
-    *cell.lock().unwrap() = Some((path, (quick, hash), db.clone()));
+    *cell.lock().unwrap() = Some((path, hash, db.clone()));
     Some(db)
 }
 pub(crate) fn geo_stale() -> bool {
@@ -521,8 +485,15 @@ fn acquire_file_lock_os(path: &std::path::Path) -> Option<FileLock> {
 pub(crate) struct ReentrantFileLock {
     key: std::path::PathBuf,
 }
-type LockRegistry =
-    Mutex<std::collections::HashMap<std::path::PathBuf, (std::thread::ThreadId, usize, FileLock)>>;
+#[allow(dead_code)] // Held's FileLock is RAII-only
+enum LockSlot {
+    /// OS acquire in flight (windows polls up to 10s): the registry
+    /// mutex must NOT be held across it, or every other lock/drop in
+    /// the process stalls behind one contended acquire.
+    Acquiring(std::thread::ThreadId),
+    Held(std::thread::ThreadId, usize, FileLock),
+}
+type LockRegistry = Mutex<std::collections::HashMap<std::path::PathBuf, LockSlot>>;
 fn lock_registry() -> &'static LockRegistry {
     static REG: OnceLock<LockRegistry> = OnceLock::new();
     REG.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
@@ -544,24 +515,42 @@ fn lock_key(path: &std::path::Path) -> std::path::PathBuf {
 pub(crate) fn acquire_file_lock(path: &std::path::Path) -> Option<ReentrantFileLock> {
     let key = lock_key(path);
     let me = std::thread::current().id();
-    let mut reg = lock_registry().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((owner, count, _)) = reg.get_mut(&key) {
-        if *owner == me {
-            *count += 1;
-            return Some(ReentrantFileLock { key });
+    {
+        let mut reg = lock_registry().lock().unwrap_or_else(|e| e.into_inner());
+        match reg.get_mut(&key) {
+            Some(LockSlot::Held(owner, count, _)) => {
+                if *owner == me {
+                    *count += 1;
+                    return Some(ReentrantFileLock { key });
+                }
+                return None; // held by another thread in this process
+            }
+            Some(LockSlot::Acquiring(_)) => return None,
+            None => {
+                reg.insert(key.clone(), LockSlot::Acquiring(me));
+            }
         }
-        return None; // held by another thread in this process
     }
-    // Hold registry across OS acquire so two threads cannot both pass
-    // the registry check; OS wait is bounded (unix NB / windows 10s).
-    let os = acquire_file_lock_os(path)?;
-    reg.insert(key.clone(), (me, 1, os));
+    // Registry mutex released: OS wait (unix NB / windows 10s poll)
+    // blocks only this thread, never other locks or drops.
+    let os = match acquire_file_lock_os(path) {
+        Some(os) => os,
+        None => {
+            let mut reg = lock_registry().lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(reg.get(&key), Some(LockSlot::Acquiring(owner)) if *owner == me) {
+                reg.remove(&key);
+            }
+            return None;
+        }
+    };
+    let mut reg = lock_registry().lock().unwrap_or_else(|e| e.into_inner());
+    reg.insert(key.clone(), LockSlot::Held(me, 1, os));
     Some(ReentrantFileLock { key })
 }
 impl Drop for ReentrantFileLock {
     fn drop(&mut self) {
         let mut reg = lock_registry().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, count, _)) = reg.get_mut(&self.key) {
+        if let Some(LockSlot::Held(_, count, _)) = reg.get_mut(&self.key) {
             *count = count.saturating_sub(1);
             if *count == 0 {
                 reg.remove(&self.key); // drops OS FileLock: unlock+close
@@ -581,37 +570,64 @@ fn file_age_secs(path: &std::path::Path) -> Option<u64> {
         .map(|e| e.as_secs())
 }
 
-/// Windows: named mutex derived from the canonical lock path, so a
-/// planted symlink/reparse point at the lock path cannot redirect the
-/// lock. Wait is bounded (10s, baseline); abandoned mutex counts as
-/// acquired. Drop releases + closes.
 /// Windows: LockFileEx byte lock on the same lock file the Python
 /// baseline locks via msvcrt (geo-v1.bin.gz.lock, first byte), so
 /// Python and Rust publishers exclude each other. Bounded wait
 /// (10s, baseline); RAII unlock+close on drop, including every
 /// early-return path. The OS releases the lock if the process dies.
 #[cfg(windows)]
+#[repr(C)]
+struct Overlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    event: *mut std::ffi::c_void,
+}
+#[cfg(windows)]
+impl Overlapped {
+    fn zeroed() -> Self {
+        Self {
+            internal: 0,
+            internal_high: 0,
+            offset: 0,
+            offset_high: 0,
+            event: std::ptr::null_mut(),
+        }
+    }
+}
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn LockFileEx(
+        h: *mut std::ffi::c_void,
+        flags: u32,
+        reserved: u32,
+        low: u32,
+        high: u32,
+        overlapped: *mut Overlapped,
+    ) -> i32;
+    fn UnlockFileEx(
+        h: *mut std::ffi::c_void,
+        reserved: u32,
+        low: u32,
+        high: u32,
+        overlapped: *mut Overlapped,
+    ) -> i32;
+}
+#[cfg(windows)]
 impl Drop for FileLock {
     fn drop(&mut self) {
         if self.win_locked {
             use std::os::windows::io::AsRawHandle;
-            extern "system" {
-                fn UnlockFileEx(
-                    h: *mut std::ffi::c_void,
-                    reserved: u32,
-                    low: u32,
-                    high: u32,
-                    overlapped: *mut std::ffi::c_void,
-                ) -> i32;
-            }
-            let mut ov = [0u8; 32];
+            let mut ov = Overlapped::zeroed();
             unsafe {
                 UnlockFileEx(
                     self.file.as_raw_handle() as *mut std::ffi::c_void,
                     0,
                     1,
                     0,
-                    ov.as_mut_ptr() as *mut std::ffi::c_void,
+                    &mut ov,
                 );
             }
         }
@@ -619,32 +635,29 @@ impl Drop for FileLock {
 }
 #[cfg(windows)]
 fn acquire_file_lock_windows(path: &std::path::Path) -> Option<FileLock> {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    extern "system" {
-        fn LockFileEx(
-            h: *mut std::ffi::c_void,
-            flags: u32,
-            reserved: u32,
-            low: u32,
-            high: u32,
-            overlapped: *mut std::ffi::c_void,
-        ) -> i32;
-    }
     const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x2;
     const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x1;
+    // FILE_FLAG_OPEN_REPARSE_POINT: open the reparse point itself, not
+    // its target, so a planted symlink/junction at the lock path is
+    // detected and refused instead of redirecting the lock.
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let f = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .ok()?;
-    if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+    let md = f.metadata().ok()?;
+    if !md.is_file() || md.file_type().is_symlink() {
         return None;
     }
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let mut ov = [0u8; 32];
+        let mut ov = Overlapped::zeroed();
         let rc = unsafe {
             LockFileEx(
                 f.as_raw_handle() as *mut std::ffi::c_void,
@@ -652,7 +665,7 @@ fn acquire_file_lock_windows(path: &std::path::Path) -> Option<FileLock> {
                 0,
                 1,
                 0,
-                ov.as_mut_ptr() as *mut std::ffi::c_void,
+                &mut ov,
             )
         };
         if rc != 0 {
@@ -747,6 +760,22 @@ mod tests {
         d
     }
 
+    /// Post-drop re-acquire with a bounded retry: a parallel test that
+    /// fork()s a child (cross-process lock test) briefly duplicates our
+    /// flock fd in the child until exec closes it (CLOEXEC), so a single
+    /// LOCK_NB attempt right after drop can spuriously fail under load
+    /// (observed: msrv CI run 48927473654). Negative assertions stay
+    /// single-shot; only the "released" direction retries.
+    fn acquire_eventually(path: &std::path::Path) -> Option<ReentrantFileLock> {
+        for _ in 0..500 {
+            if let Some(l) = acquire_file_lock(path) {
+                return Some(l);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
+    }
+
     #[test]
     fn lock_is_exclusive_and_released_on_drop() {
         let dir = tmpdir("excl");
@@ -769,7 +798,7 @@ mod tests {
         );
         drop(first);
         assert!(
-            acquire_file_lock(&path).is_some(),
+            acquire_eventually(&path).is_some(),
             "lock must be re-acquirable after drop (file may remain)"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -833,7 +862,7 @@ mod tests {
         let other = std::thread::spawn(move || acquire_file_lock(&p3).is_some());
         assert!(!other.join().unwrap(), "still held after inner drop");
         drop(outer);
-        assert!(acquire_file_lock(&path).is_some());
+        assert!(acquire_eventually(&path).is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -850,6 +879,189 @@ mod tests {
         assert_eq!(buf, "hello-disk");
         drop(f);
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn neon4_geo_snapshot_same_tick_same_size_reloads() {
+        use acheck_leg_scoring::geo::build_geo_bytes;
+        let dir = tmpdir("snap");
+        let cache = dir.join("acheck").join("geo");
+        std::fs::create_dir_all(&cache).unwrap();
+        let mk = |src: &str| {
+            let bytes = build_geo_bytes(
+                &[(0x0101_0100, 0x0101_01FF, "US".to_string())],
+                &[],
+                &[],
+                &[],
+                src,
+                Some(1_700_000_000),
+                None,
+                None,
+            )
+            .unwrap();
+            gzip_bytes(&bytes)
+        };
+        let a = mk("src-aaaa");
+        let b = mk("src-bbbb");
+        assert_eq!(a.len(), b.len(), "fixture must be same-size");
+        let path = cache.join("geo-v1.bin.gz");
+        std::fs::write(&path, &a).unwrap();
+        let old_xdg = std::env::var_os("XDG_CACHE_HOME");
+        std::env::set_var("XDG_CACHE_HOME", &dir);
+        let snap1 = geo_snapshot().expect("first snapshot");
+        assert_eq!(
+            snap1.meta.get("source").and_then(|v| v.as_str()),
+            Some("src-aaaa")
+        );
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::fs::write(&path, &b).unwrap();
+        // Restore identical mtime (same tick) + same size + same inode:
+        // only a content check can see the replacement.
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let cpath = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+            let dur = mtime.duration_since(std::time::UNIX_EPOCH).unwrap();
+            let ts = libc::timespec {
+                tv_sec: dur.as_secs() as _,
+                tv_nsec: dur.subsec_nanos() as _,
+            };
+            let times = [ts, ts];
+            assert_eq!(
+                unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), times.as_ptr(), 0) },
+                0
+            );
+        }
+        let snap2 = geo_snapshot().expect("second snapshot");
+        match old_xdg {
+            Some(v) => std::env::set_var("XDG_CACHE_HOME", v),
+            None => std::env::remove_var("XDG_CACHE_HOME"),
+        }
+        assert_eq!(
+            snap2.meta.get("source").and_then(|v| v.as_str()),
+            Some("src-bbbb"),
+            "same-tick same-size replacement must reload"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn neon4_geo_lock_cross_process() {
+        // Child mode: hold the OS lock until the release file appears.
+        if let Ok(lock_path) = std::env::var("ACHECK_GEO_LOCK_CHILD") {
+            let ready = std::env::var("ACHECK_GEO_LOCK_READY").unwrap();
+            let release = std::env::var("ACHECK_GEO_LOCK_RELEASE").unwrap();
+            let _lock = acquire_file_lock(std::path::Path::new(&lock_path)).expect("child lock");
+            std::fs::write(&ready, b"1").unwrap();
+            for _ in 0..600 {
+                if std::path::Path::new(&release).exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            return;
+        }
+        let dir = tmpdir("xproc");
+        let path = dir.join("geo-v1.bin.gz.lock");
+        let ready = dir.join("ready");
+        let release = dir.join("release");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "geo::tests::neon4_geo_lock_cross_process",
+                "--nocapture",
+            ])
+            .env("ACHECK_GEO_LOCK_CHILD", &path)
+            .env("ACHECK_GEO_LOCK_READY", &ready)
+            .env("ACHECK_GEO_LOCK_RELEASE", &release)
+            .spawn()
+            .unwrap();
+        for _ in 0..200 {
+            if ready.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(ready.exists(), "child never acquired");
+        // Parent must not acquire while child holds (windows polls up to
+        // 10s inside acquire, so attempt on a thread with a deadline).
+        let p2 = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let got = acquire_file_lock(&p2);
+            let _ = tx.send(got.is_some());
+            drop(got);
+        });
+        assert!(
+            !rx.recv_timeout(Duration::from_millis(700)).unwrap_or(false),
+            "parent acquired while child held the lock"
+        );
+        std::fs::write(&release, b"1").unwrap();
+        let _ = child.wait();
+        // After release the lock is acquirable (thread attempt may have
+        // taken it on windows; wait for it to drop first).
+        let _ = rx.recv_timeout(Duration::from_secs(12));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            acquire_eventually(&path).is_some(),
+            "lock not released by child exit"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn neon4_geo_lock_python_msvcrt_interlock() {
+        // Python baseline locks byte 0 via msvcrt.locking; Rust LockFileEx
+        // on the same file/byte must exclude it (and vice versa).
+        let dir = tmpdir("msvcrt");
+        let path = dir.join("geo-v1.bin.gz.lock");
+        let ready = dir.join("ready");
+        let release = dir.join("release");
+        let script = format!(
+            "import msvcrt,os,time\n\
+             fd=os.open(r'{}',os.O_RDWR|os.O_CREAT)\n\
+             os.lseek(fd,0,os.SEEK_SET)\n\
+             msvcrt.locking(fd,msvcrt.LK_NBLCK,1)\n\
+             open(r'{}','w').write('1')\n\
+             [time.sleep(0.05) for _ in range(600) if not os.path.exists(r'{}')]\n",
+            path.display(),
+            ready.display(),
+            release.display()
+        );
+        let mut child = None;
+        for py in ["python", "py", "python3"] {
+            if let Ok(c) = std::process::Command::new(py).args(["-c", &script]).spawn() {
+                child = Some(c);
+                break;
+            }
+        }
+        let Some(mut child) = child else {
+            eprintln!("no python on PATH; msvcrt interlock test skipped");
+            return;
+        };
+        for _ in 0..200 {
+            if ready.exists() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(ready.exists(), "python never locked");
+        let p2 = path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let got = acquire_file_lock(&p2);
+            let _ = tx.send(got.is_some());
+            drop(got);
+        });
+        assert!(
+            !rx.recv_timeout(Duration::from_millis(700)).unwrap_or(false),
+            "rust acquired while python msvcrt held byte 0"
+        );
+        std::fs::write(&release, b"1").unwrap();
+        let _ = child.wait();
+        let _ = rx.recv_timeout(Duration::from_secs(12));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
