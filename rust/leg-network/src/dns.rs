@@ -489,6 +489,15 @@ pub fn query_udp(
     qtype: u16,
     timeout: Duration,
 ) -> Option<DnsResponse> {
+    query_udp_port(server, 53, domain, qtype, timeout)
+}
+fn query_udp_port(
+    server: IpAddr,
+    port: u16,
+    domain: &str,
+    qtype: u16,
+    timeout: Duration,
+) -> Option<DnsResponse> {
     let id = rand_id()?;
     let pkt = build_query(id, domain, qtype).ok()?;
     let bind: &str = if server.is_ipv6() {
@@ -498,11 +507,18 @@ pub fn query_udp(
     };
     let sock = UdpSocket::bind(bind).ok()?;
     sock.set_read_timeout(Some(nonzero_timeout(timeout))).ok()?;
-    sock.connect((server, 53)).ok()?;
+    sock.connect((server, port)).ok()?;
     sock.send(&pkt).ok()?;
     let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 4096];
     loop {
+        // Shrink each recv to the remaining deadline: a drip of
+        // invalid packets must not extend the total timeout.
+        let remain = deadline.checked_duration_since(Instant::now())?;
+        if remain.is_zero() {
+            return None;
+        }
+        sock.set_read_timeout(Some(nonzero_timeout(remain))).ok()?;
         let (n, _) = sock.recv_from(&mut buf).ok()?;
         if let Some(r) = validate_response(&buf[..n], id, &pkt) {
             return Some(r);
@@ -722,4 +738,41 @@ pub fn sort_rows(rows: &mut [DnsTestRow]) {
                 .unwrap(),
         )
     });
+}
+
+#[cfg(test)]
+mod neon5_tests {
+    use super::*;
+    #[test]
+    fn query_udp_invalid_packets_do_not_extend_timeout() {
+        // Server drips invalid (wrong-id) packets every 300ms; the
+        // 500ms total timeout must still bound the call (per-recv
+        // timeout must shrink to the remaining deadline).
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = sock.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let Ok((_, peer)) = sock.recv_from(&mut buf) else {
+                return;
+            };
+            for _ in 0..6 {
+                let _ = sock.send_to(&[0u8; 12], peer);
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        let t0 = Instant::now();
+        let r = query_udp_port(
+            "127.0.0.1".parse().unwrap(),
+            port,
+            "example.com",
+            1,
+            Duration::from_millis(500),
+        );
+        assert!(r.is_none());
+        assert!(
+            t0.elapsed() < Duration::from_millis(580),
+            "invalid-packet drip extended timeout: {:?}",
+            t0.elapsed()
+        );
+    }
 }

@@ -99,7 +99,10 @@ def main():
         print("nothing to evaluate yet: fill placeholders with verified IPs")
         # Neon4 M-10 (GPT): results supplied against zero labelled
         # samples must not exit 0 as if the gate had passed.
-        return 3 if args.results else 0
+        # Neon5 A6: an explicit --type-only gate run likewise must
+        # not pass on an empty labelled set, results or not; the
+        # bare skeleton invocation (no results, no flag) stays 0.
+        return 3 if (args.results or args.type_only) else 0
     if not args.results:
         print("labelled samples present but no --results given; "
               "produce results with the build under test first")
@@ -199,17 +202,20 @@ def self_test():
     import tempfile
 
     def run(samples, results, extra=()):
+        # results=None: invoke without --results at all (A6).
         with tempfile.TemporaryDirectory() as d:
             sp = pathlib.Path(d, "samples.jsonl")
             rp = pathlib.Path(d, "results.jsonl")
             sp.write_text("\n".join(json.dumps(x) for x in samples),
                           encoding="utf-8")
-            rp.write_text("\n".join(json.dumps(x) for x in results),
-                          encoding="utf-8")
-            proc = subprocess.run(
-                [sys.executable, str(pathlib.Path(__file__).resolve()),
-                 "--samples", str(sp), "--results", str(rp)] + list(extra),
-                capture_output=True, text=True)
+            cmd = [sys.executable, str(pathlib.Path(__file__).resolve()),
+                   "--samples", str(sp)]
+            if results is not None:
+                rp.write_text("\n".join(json.dumps(x) for x in results),
+                              encoding="utf-8")
+                cmd += ["--results", str(rp)]
+            proc = subprocess.run(cmd + list(extra),
+                                  capture_output=True, text=True)
             return proc.returncode, proc.stdout + proc.stderr
 
     type_row = {"id": "t1", "kind": "datacenter",
@@ -250,8 +256,34 @@ def self_test():
                   [{"id": "v1", "verdict": "high", "type": "datacenter"},
                    {"id": "v2", "verdict": "clean", "type": "residential"}])
     assert rc == 0 and "GATE PASS" in out, (rc, out)
+    # 7. Neon5 A6: empty labelled set (labelled=[]). Bare skeleton
+    #    invocation passes; results or an explicit --type-only gate
+    #    against zero labelled rows must not.
+    placeholder = {"id": "p1", "kind": "datacenter",
+                   "expected_verdict": None, "expected_type": None,
+                   "status": "placeholder"}
+    rc, out = run([placeholder], None)
+    assert rc == 0 and "nothing to evaluate" in out, (rc, out)
+    rc, out = run([placeholder], [{"id": "p1", "type": "datacenter"}])
+    assert rc == 3, (rc, out)
+    rc, out = run([placeholder], [{"id": "p1", "type": "datacenter"}],
+                  ["--type-only"])
+    assert rc == 3, (rc, out)
+    rc, out = run([placeholder], None, ["--type-only"])
+    assert rc == 3, (rc, out)
+    rc, out = run([], None, ["--type-only"])
+    assert rc == 3, (rc, out)
+    # 8. Neon5 A6: results row missing `type` (absent or null) in a
+    #    --type-only run scores as a mismatch, never a silent pass.
+    rc, out = run([type_row], [{"id": "t1", "verdict": "clean"}],
+                  ["--type-only"])
+    assert rc == 3 and "accuracy" in out, (rc, out)
+    rc, out = run([type_row], [{"id": "t1", "type": None}],
+                  ["--type-only"])
+    assert rc == 3 and "accuracy" in out, (rc, out)
     print("self-test OK: strict NA gate + explicit --type-only waiver "
-          "(accuracy/missing/verdict-row misuse still breach)")
+          "(accuracy/missing/verdict-row misuse still breach) + "
+          "empty labelled set + results missing type")
     return 0
 
 

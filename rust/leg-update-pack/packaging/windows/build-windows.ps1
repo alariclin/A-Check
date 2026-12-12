@@ -32,16 +32,20 @@ if ($mt) {
 }
 
 # Static-CRT gate: no VCRUNTIME140/MSVCP140 imports allowed.
+# Fail closed (Neon5 A7): a missing dumpbin.exe means the gate
+# cannot run, so the bundle must not ship unverified -- the old
+# Write-Warning path packaged it anyway. Install the MSVC tools
+# (dumpbin ships with them) or put dumpbin.exe on PATH.
 $dumpbin = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
-if ($dumpbin) {
-    $deps = & $dumpbin.Source /dependents $exe | Out-String
-    if ($deps -match "VCRUNTIME|MSVCP") {
-        throw "dynamic CRT import found, static CRT gate failed:`n$deps"
-    }
-    Write-Host "static CRT gate: OK"
-} else {
-    Write-Warning "dumpbin.exe not found: static CRT NOT verified"
+if (-not $dumpbin) {
+    throw "dumpbin.exe not found: static CRT gate cannot run, refusing to package unverified exe"
 }
+$deps = & $dumpbin.Source /dependents $exe | Out-String
+if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents failed (rc=$LASTEXITCODE)" }
+if ($deps -match "VCRUNTIME|MSVCP") {
+    throw "dynamic CRT import found, static CRT gate failed:`n$deps"
+}
+Write-Host "static CRT gate: OK"
 
 $arch = if ($Target -like "aarch64*") { "windows-arm64" } else { "windows" }
 $bundle = Join-Path $Out "A-Check-$Version-$arch"

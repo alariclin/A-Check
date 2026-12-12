@@ -131,6 +131,32 @@ const STATE_MAX: usize = 262144;
 /// integration layer renders six languages by exhaustive `match`
 /// over this enum, so a new variant cannot compile until it is
 /// localized. OS errors ride in `Io` verbatim (never swallowed).
+/// What already sits at a shortcut target (Neon5 A1: structured,
+/// never an English detail string the UI must string-match).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExistingKind {
+    Symlink,
+    Directory,
+    File,
+}
+impl ExistingKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ExistingKind::Symlink => "existing symlink",
+            ExistingKind::Directory => "existing directory",
+            ExistingKind::File => "existing file",
+        }
+    }
+}
+
+/// Interactive confirmation the leg asks the UI to render (Neon5 A1:
+/// typed prompt, no English string the UI prefix-matches / passes
+/// through). Exhaustive match in the UI localizes every variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmPrompt {
+    AcRisk,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutMessage {
     // fmt_finding classes
@@ -138,7 +164,7 @@ pub enum ShortcutMessage {
         name: String,
     },
     TargetExists {
-        detail: String,
+        kind: ExistingKind,
         path: String,
     },
     PathHit {
@@ -285,8 +311,8 @@ impl std::fmt::Display for ShortcutMessage {
         use ShortcutMessage::*;
         match self {
             InvalidName { name } => write!(f, "invalid name {name:?}"),
-            TargetExists { detail, path } => {
-                write!(f, "target already exists ({detail}): {path}")
+            TargetExists { kind, path } => {
+                write!(f, "target already exists ({}): {path}", kind.as_str())
             }
             PathHit { first, path } => {
                 write!(f, "PATH hit{}: {path}", if *first { " (first)" } else { "" })
@@ -667,12 +693,37 @@ pub fn parse_launcher(text: &str, instance_id: &str) -> Option<ParsedLauncher> {
     None
 }
 
+/// Check finding class (Neon5 A1: enum, not a string kind with an
+/// English detail; fmt_finding matches exhaustively, so an unknown
+/// class cannot leak through as raw text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingKind {
+    Invalid,
+    TargetOwn,
+    TargetForeign(ExistingKind),
+    PathHit,
+    SystemHit,
+    AcRisk,
+}
+impl FindingKind {
+    /// Stable JSON `kind` string (status warnings shape).
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            FindingKind::Invalid => "invalid",
+            FindingKind::TargetOwn => "target_own",
+            FindingKind::TargetForeign(_) => "target_foreign",
+            FindingKind::PathHit => "path_hit",
+            FindingKind::SystemHit => "system_hit",
+            FindingKind::AcRisk => "ac_risk",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
-    pub kind: &'static str, // invalid|target_own|target_foreign|path_hit|system_hit|ac_risk
+    pub kind: FindingKind,
     pub name: String,
     pub path: Option<PathBuf>,
-    pub detail: Option<String>,
     pub first: bool,
 }
 
@@ -680,7 +731,10 @@ pub fn blocked(findings: &[Finding]) -> bool {
     findings.iter().any(|f| {
         matches!(
             f.kind,
-            "invalid" | "target_foreign" | "path_hit" | "system_hit"
+            FindingKind::Invalid
+                | FindingKind::TargetForeign(_)
+                | FindingKind::PathHit
+                | FindingKind::SystemHit
         )
     })
 }
@@ -731,13 +785,9 @@ mod imp {
         let mut findings = Vec::new();
         if !valid_name(name) {
             findings.push(Finding {
-                kind: "invalid",
+                kind: FindingKind::Invalid,
                 name: name.into(),
                 path: None,
-                detail: Some(
-                    "name must match ^[a-z][a-z0-9_-]{0,31}$ and must not be a shell keyword/builtin"
-                        .into(),
-                ),
                 first: false,
             });
             return findings;
@@ -747,26 +797,24 @@ mod imp {
         if fs::symlink_metadata(&target).is_ok() {
             if own.contains(&canon_entry(&target)) {
                 findings.push(Finding {
-                    kind: "target_own",
+                    kind: FindingKind::TargetOwn,
                     name: name.into(),
                     path: Some(target),
-                    detail: None,
                     first: false,
                 });
             } else {
                 let md = fs::symlink_metadata(&target).unwrap();
                 let what = if md.file_type().is_symlink() {
-                    "symlink"
+                    ExistingKind::Symlink
                 } else if md.is_dir() {
-                    "directory"
+                    ExistingKind::Directory
                 } else {
-                    "file"
+                    ExistingKind::File
                 };
                 findings.push(Finding {
-                    kind: "target_foreign",
+                    kind: FindingKind::TargetForeign(what),
                     name: name.into(),
                     path: Some(target),
-                    detail: Some(format!("existing {what}")),
                     first: false,
                 });
             }
@@ -815,10 +863,9 @@ mod imp {
             }
             if is_executable_file(&cand) {
                 findings.push(Finding {
-                    kind: "path_hit",
+                    kind: FindingKind::PathHit,
                     name: name.into(),
                     path: Some(cand),
-                    detail: None,
                     first,
                 });
                 first = false;
@@ -847,10 +894,9 @@ mod imp {
             }
             if is_executable_file(&cand) {
                 findings.push(Finding {
-                    kind: "system_hit",
+                    kind: FindingKind::SystemHit,
                     name: name.into(),
                     path: Some(cand),
-                    detail: None,
                     first: false,
                 });
             }
@@ -859,15 +905,17 @@ mod imp {
             && !findings.iter().any(|f| {
                 matches!(
                     f.kind,
-                    "path_hit" | "system_hit" | "target_foreign" | "target_own"
+                    FindingKind::PathHit
+                        | FindingKind::SystemHit
+                        | FindingKind::TargetForeign(_)
+                        | FindingKind::TargetOwn
                 )
             })
         {
             findings.push(Finding {
-                kind: "ac_risk",
+                kind: FindingKind::AcRisk,
                 name: name.into(),
                 path: None,
-                detail: Some(AC_RISK_EN.into()),
                 first: false,
             });
         }
@@ -1334,7 +1382,7 @@ mod imp {
         pub path_dirs: Option<Vec<PathBuf>>,
         pub system_dirs: Option<Vec<PathBuf>>,
         /// Interactive confirmations (ac risk). None = non-interactive.
-        pub confirm: Option<&'a dyn Fn(&str) -> bool>,
+        pub confirm: Option<&'a dyn Fn(ConfirmPrompt) -> bool>,
     }
 
     pub fn install(opts: &InstallOpts) -> OpResult {
@@ -1428,18 +1476,21 @@ mod imp {
             if blocked(&findings) {
                 blocked_names.push(nm.clone());
                 for f in &findings {
-                    if f.kind != "target_own" {
+                    if f.kind != FindingKind::TargetOwn {
                         result
                             .errors
                             .push(ShortcutMessage::named(nm, fmt_finding(f)));
                     }
                 }
-            } else if findings.iter().any(|f| f.kind == "ac_risk") {
+            } else if findings.iter().any(|f| f.kind == FindingKind::AcRisk) {
                 risk_names.push(nm.clone());
             }
         }
         if !risk_names.is_empty() && !opts.accept_ac_risk {
-            let accepted = opts.confirm.map(|c| c(AC_RISK_EN)).unwrap_or(false);
+            let accepted = opts
+                .confirm
+                .map(|c| c(ConfirmPrompt::AcRisk))
+                .unwrap_or(false);
             if !accepted {
                 result
                     .errors
@@ -1669,10 +1720,17 @@ mod imp {
         });
         if let Some(h) = &legacy_hash {
             new_state["legacy_managed_sha256"] = json!(h);
-            if let Some(pyc) = state
-                .as_ref()
-                .and_then(|st| st.raw.get("managed_pyc_sha256").cloned())
-            {
+            // Supp2: on round 2+ of a sequential migration the pyc
+            // hash already lives in legacy_managed_pyc_sha256 and
+            // managed_pyc_sha256 is the new state's "" -- reading
+            // only the latter overwrote the legacy record with "".
+            if let Some(pyc) = state.as_ref().and_then(|st| {
+                st.raw
+                    .get("legacy_managed_pyc_sha256")
+                    .filter(|v| v.as_str().is_some_and(|t| !t.is_empty()))
+                    .or_else(|| st.raw.get("managed_pyc_sha256"))
+                    .cloned()
+            }) {
                 new_state["legacy_managed_pyc_sha256"] = pyc;
             }
         }
@@ -1827,23 +1885,17 @@ mod imp {
             .map(|p| p.display().to_string())
             .unwrap_or_default();
         match f.kind {
-            "invalid" => ShortcutMessage::InvalidName {
+            FindingKind::Invalid => ShortcutMessage::InvalidName {
                 name: f.name.clone(),
             },
-            "target_foreign" => ShortcutMessage::TargetExists {
-                detail: f.detail.clone().unwrap_or_else(|| "?".into()),
-                path,
-            },
-            "path_hit" => ShortcutMessage::PathHit {
+            FindingKind::TargetForeign(kind) => ShortcutMessage::TargetExists { kind, path },
+            FindingKind::PathHit => ShortcutMessage::PathHit {
                 first: f.first,
                 path,
             },
-            "system_hit" => ShortcutMessage::SystemPathHit { path },
-            "ac_risk" => ShortcutMessage::AcRiskFinding,
-            "target_own" => ShortcutMessage::AlreadyOwned { path },
-            other => ShortcutMessage::Io {
-                err: other.to_string(),
-            },
+            FindingKind::SystemHit => ShortcutMessage::SystemPathHit { path },
+            FindingKind::AcRisk => ShortcutMessage::AcRiskFinding,
+            FindingKind::TargetOwn => ShortcutMessage::AlreadyOwned { path },
         }
     }
 
@@ -1997,8 +2049,15 @@ mod imp {
             let findings = check_name(nm, &paths.bin_dir, &own, path_dirs, system_dirs);
             let warnings: Vec<Value> = findings
                 .iter()
-                .filter(|f| matches!(f.kind, "path_hit" | "system_hit" | "target_foreign"))
-                .map(|f| json!({"kind": f.kind, "path": f.path.as_ref().map(|p| p.to_string_lossy().into_owned())}))
+                .filter(|f| {
+                    matches!(
+                        f.kind,
+                        FindingKind::PathHit
+                            | FindingKind::SystemHit
+                            | FindingKind::TargetForeign(_)
+                    )
+                })
+                .map(|f| json!({"kind": f.kind.as_str(), "path": f.path.as_ref().map(|p| p.to_string_lossy().into_owned())}))
                 .collect();
             entries.push(json!({
                 "name": nm,
@@ -2043,7 +2102,7 @@ mod imp {
         sysroot: Option<&Path>,
         path_dirs: Option<&[PathBuf]>,
         system_dirs: Option<&[PathBuf]>,
-        confirm: Option<&dyn Fn(&str) -> bool>,
+        confirm: Option<&dyn Fn(ConfirmPrompt) -> bool>,
     ) -> OpResult {
         let mut result = OpResult {
             rc: 2,
@@ -2110,7 +2169,7 @@ mod imp {
         let collision = state.entries.contains_key(new);
         if blocked(&findings) || collision {
             for f in &findings {
-                if f.kind != "target_own" {
+                if f.kind != FindingKind::TargetOwn {
                     result.errors.push(fmt_finding(f));
                 }
             }
@@ -2122,8 +2181,8 @@ mod imp {
             result.rc = 2;
             return result;
         }
-        if findings.iter().any(|f| f.kind == "ac_risk") && !accept_ac_risk {
-            let accepted = confirm.map(|c| c(AC_RISK_EN)).unwrap_or(false);
+        if findings.iter().any(|f| f.kind == FindingKind::AcRisk) && !accept_ac_risk {
+            let accepted = confirm.map(|c| c(ConfirmPrompt::AcRisk)).unwrap_or(false);
             if !accepted {
                 result
                     .errors
@@ -2366,9 +2425,19 @@ mod imp {
                             err: Box::new(e.message),
                         });
                 }
-                result.errors.push(ShortcutMessage::ManagedHashMismatch {
-                    path: paths.managed.display().to_string(),
-                });
+                // Report each mismatched copy by its own path: a
+                // legacy-only mismatch must name acheck.py, not
+                // blame the (matching) managed binary.
+                if managed_exists && !managed_ok {
+                    result.errors.push(ShortcutMessage::ManagedHashMismatch {
+                        path: paths.managed.display().to_string(),
+                    });
+                }
+                if legacy_exists && !legacy_ok && legacy_recorded.is_some() {
+                    result.errors.push(ShortcutMessage::ManagedHashMismatch {
+                        path: legacy_path.display().to_string(),
+                    });
+                }
                 result.kept.push("managed".into());
                 result.ok = false;
                 result.rc = 1;
@@ -2465,7 +2534,7 @@ pub struct CmdArgs<'a> {
     pub source_path: Option<&'a Path>,
     pub path_dirs: Option<Vec<PathBuf>>,
     pub system_dirs: Option<Vec<PathBuf>>,
-    pub confirm: Option<&'a dyn Fn(&str) -> bool>,
+    pub confirm: Option<&'a dyn Fn(ConfirmPrompt) -> bool>,
 }
 
 pub fn cmd_shortcut(args: &CmdArgs) -> (String, String, i32) {
@@ -2494,7 +2563,7 @@ pub fn cmd_shortcut(args: &CmdArgs) -> (String, String, i32) {
                 2,
             );
         }
-        return (String::new(), format!("{msg}\n"), 2);
+        (String::new(), format!("{msg}\n"), 2)
     }
     #[cfg(unix)]
     {

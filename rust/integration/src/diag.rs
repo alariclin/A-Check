@@ -49,7 +49,18 @@ pub(crate) fn ip_asn_org(
         Ok(r) if r.status == 200 => r,
         _ => return (None, None, None),
     };
-    let d: Value = match serde_json::from_slice(&resp.body) {
+    parse_ip_asn_org(resp.complete, &resp.body)
+}
+/// A truncated (incomplete) body is never trusted, even if the
+/// partial bytes happen to parse as JSON.
+fn parse_ip_asn_org(
+    complete: bool,
+    body: &[u8],
+) -> (Option<Value>, Option<String>, Option<String>) {
+    if !complete {
+        return (None, None, None);
+    }
+    let d: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return (None, None, None),
     };
@@ -192,19 +203,16 @@ pub(crate) fn tcp_ping_json(tcp: &tcp_ping::TcpPing) -> Value {
 
 // ---------- batch ----------
 pub(crate) fn parse_batch_cli(spec: &str) -> (Vec<batch::Node>, Vec<Value>) {
-    let mut nodes = Vec::new();
-    let mut invalid = Vec::new();
-    if !spec.trim().is_empty() {
-        for (i, part) in spec.split(',').enumerate() {
-            match batch::parse_node_line(part) {
-                Some(n) => nodes.push(n),
-                None => {
-                    invalid.push(json!({"line": i + 1, "reason": batch::node_line_reason(part)}))
-                }
-            }
-        }
-    }
-    (nodes, invalid)
+    // Delegate to the leg parser: empty comma segments are skipped,
+    // invalid line numbers keep their original 1-based positions.
+    let (nodes, invalid) = batch::parse_batch(spec);
+    (
+        nodes,
+        invalid
+            .into_iter()
+            .map(|(line, reason)| json!({"line": line, "reason": reason}))
+            .collect(),
+    )
 }
 pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchResult> {
     // pool=8 concurrent, rank usable-then-avg (leg batch_node_test is sequential;
@@ -351,3 +359,27 @@ pub(crate) fn batch_best_throughput(app: &App, results: &[batch::BatchResult]) {
 }
 
 // ---------- shortcut / update ----------
+
+#[cfg(test)]
+mod neon5_tests {
+    use super::*;
+    #[test]
+    fn parse_batch_cli_skips_empty_segments() {
+        let (nodes, invalid) = parse_batch_cli("127.0.0.1:80,,127.0.0.1:81, ,");
+        assert_eq!(nodes.len(), 2, "{nodes:?}");
+        assert!(invalid.is_empty(), "{invalid:?}");
+        let (nodes, invalid) = parse_batch_cli(",junk,");
+        assert!(nodes.is_empty());
+        assert_eq!(invalid.len(), 1, "{invalid:?}");
+        assert_eq!(invalid[0]["line"], 2);
+    }
+    #[test]
+    fn ip_asn_org_rejects_incomplete_body() {
+        let body = br#"{"success":true,"country":"US","connection":{"asn":64500,"org":"Example"}}"#;
+        let (asn, org, cc) = parse_ip_asn_org(true, body);
+        assert_eq!(asn, Some(json!(64500)));
+        assert_eq!(org.as_deref(), Some("Example"));
+        assert_eq!(cc.as_deref(), Some("US"));
+        assert_eq!(parse_ip_asn_org(false, body), (None, None, None));
+    }
+}

@@ -3,8 +3,8 @@
  "source": {
   "file": "acheck.py",
   "version": "4.15.2",
-  "sha256": "cee76548a049ff0b1b2f19a2261de68a8b9abfb809f8e7c9d53d8991a9282499",
-  "lines": 24426
+  "sha256": "dfe2fd8f4828e3980981511c719bb6a662fbf583f3518ebe30ae39b8b87ab91f",
+  "lines": 24504
  },
  "languages": [
   "zh",
@@ -7576,7 +7576,7 @@
    "count": 1,
    "kwargs": [],
    "lines": [
-    24135
+    24213
    ]
   },
   "active_mode": {
@@ -7590,8 +7590,8 @@
    "count": 2,
    "kwargs": [],
    "lines": [
-    21543,
-    24294
+    21621,
+    24372
    ]
   },
   "batch_best": {
@@ -7808,10 +7808,10 @@
    "count": 4,
    "kwargs": [],
    "lines": [
-    24397,
-    24411,
-    24420,
-    24424
+    24475,
+    24489,
+    24498,
+    24502
    ]
   },
   "cat_ai": {
@@ -8362,26 +8362,26 @@
     17353,
     18314,
     19744,
-    21650,
-    24218,
-    24312,
-    24314,
-    24394
+    21728,
+    24296,
+    24390,
+    24392,
+    24472
    ]
   },
   "invalid_ip": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24384
+    24462
    ]
   },
   "invalid_proxy_format": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    24160,
-    24357
+    24238,
+    24435
    ]
   },
   "ip_range": {
@@ -8396,7 +8396,7 @@
    "count": 1,
    "kwargs": [],
    "lines": [
-    24003
+    24081
    ]
   },
   "isp": {
@@ -8560,14 +8560,14 @@
    "count": 1,
    "kwargs": [],
    "lines": [
-    24018
+    24096
    ]
   },
   "no_tty": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24266
+    24344
    ]
   },
   "no_type_data": {
@@ -8582,7 +8582,7 @@
    "count": 1,
    "kwargs": [],
    "lines": [
-    24203
+    24281
    ]
   },
   "none": {
@@ -8620,21 +8620,21 @@
    "count": 1,
    "kwargs": [],
    "lines": [
-    24277
+    24355
    ]
   },
   "prompt_ip": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24375
+    24453
    ]
   },
   "prompt_proxy": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24345
+    24423
    ]
   },
   "prompt_proxy_pass": {
@@ -8642,7 +8642,7 @@
    "kwargs": [],
    "lines": [
     16752,
-    24368
+    24446
    ]
   },
   "prompt_proxy_user": {
@@ -8650,7 +8650,7 @@
    "kwargs": [],
    "lines": [
     16757,
-    24364
+    24442
    ]
   },
   "prompt_tcp": {
@@ -8674,7 +8674,7 @@
    "lines": [
     16775,
     16780,
-    24174
+    24252
    ]
   },
   "ptr_none": {
@@ -9119,12 +9119,12 @@
     9412,
     9840,
     15258,
-    21913,
-    21962,
-    22012,
-    22061,
-    22110,
-    22159
+    21991,
+    22040,
+    22090,
+    22139,
+    22188,
+    22237
    ]
   },
   "unknown": {
@@ -9440,11 +9440,11 @@
  },
  "dynamic_t_calls": [
   {
-   "line": 24241,
+   "line": 24319,
    "expr": "T(ver)"
   },
   {
-   "line": 24386,
+   "line": 24464,
    "expr": "T(ver)"
   }
  ],
@@ -18063,7 +18063,7 @@
   },
   {
    "id": "L0135",
-   "line": 21098,
+   "line": 21143,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18135,7 +18135,79 @@
   },
   {
    "id": "L0136",
-   "line": 21140,
+   "line": 21162,
+   "kind": "pct_format",
+   "zhtw_fallback_zh": false,
+   "templates": {
+    "zh": "检测到 Rust 版/混合态命令入口（%s）：Python 版移除已拒绝，未删除任何内容。请先运行 Rust 版 --shortcut remove 收尾（或人工核对后处理）。",
+    "zh-TW": "偵測到 Rust 版/混合態命令入口（%s）：Python 版移除已拒絕，未刪除任何內容。請先執行 Rust 版 --shortcut remove 收尾（或人工核對後處理）。",
+    "en": "Rust/mixed shortcut state detected (%s): Python remove refused, nothing was deleted. Run the Rust build's --shortcut remove first (or inspect manually).",
+    "ja": "Rust 版/混合状態の入口を検出（%s）：Python 版の削除は拒否され、何も削除されていません。先に Rust 版の --shortcut remove を実行してください（または手動で確認してください）。",
+    "ru": "Обнаружено состояние ярлыков Rust/смешанное (%s): удаление Python отклонено, ничего не удалено. Сначала выполните --shortcut remove в Rust-версии (или проверьте вручную).",
+    "fa": "وضعیت میانبر Rust/ترکیبی شناسایی شد (%s): حذف نسخهٔ Python رد شد و چیزی حذف نشد. ابتدا --shortcut remove نسخهٔ Rust را اجرا کنید (یا دستی بررسی کنید)."
+   },
+   "pct_args": {
+    "zh": [
+     "', '.join(_markers)"
+    ],
+    "zh-TW": [
+     "', '.join(_markers)"
+    ],
+    "en": [
+     "', '.join(_markers)"
+    ],
+    "ja": [
+     "', '.join(_markers)"
+    ],
+    "ru": [
+     "', '.join(_markers)"
+    ],
+    "fa": [
+     "', '.join(_markers)"
+    ]
+   },
+   "placeholders": {
+    "zh": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "zh-TW": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "en": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "ja": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "ru": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "fa": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    }
+   }
+  },
+  {
+   "id": "L0137",
+   "line": 21218,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18206,8 +18278,8 @@
    }
   },
   {
-   "id": "L0137",
-   "line": 21152,
+   "id": "L0138",
+   "line": 21230,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18278,8 +18350,8 @@
    }
   },
   {
-   "id": "L0138",
-   "line": 21167,
+   "id": "L0139",
+   "line": 21245,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18326,8 +18398,8 @@
    }
   },
   {
-   "id": "L0139",
-   "line": 21182,
+   "id": "L0140",
+   "line": 21260,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18410,8 +18482,8 @@
    }
   },
   {
-   "id": "L0140",
-   "line": 21210,
+   "id": "L0141",
+   "line": 21288,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18494,8 +18566,8 @@
    }
   },
   {
-   "id": "L0141",
-   "line": 21225,
+   "id": "L0142",
+   "line": 21303,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18578,8 +18650,8 @@
    }
   },
   {
-   "id": "L0142",
-   "line": 21240,
+   "id": "L0143",
+   "line": 21318,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18662,8 +18734,8 @@
    }
   },
   {
-   "id": "L0143",
-   "line": 21298,
+   "id": "L0144",
+   "line": 21376,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18746,8 +18818,8 @@
    }
   },
   {
-   "id": "L0144",
-   "line": 21309,
+   "id": "L0145",
+   "line": 21387,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18818,8 +18890,8 @@
    }
   },
   {
-   "id": "L0145",
-   "line": 21328,
+   "id": "L0146",
+   "line": 21406,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18890,8 +18962,8 @@
    }
   },
   {
-   "id": "L0146",
-   "line": 21382,
+   "id": "L0147",
+   "line": 21460,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18974,8 +19046,8 @@
    }
   },
   {
-   "id": "L0147",
-   "line": 21466,
+   "id": "L0148",
+   "line": 21544,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19046,8 +19118,8 @@
    }
   },
   {
-   "id": "L0148",
-   "line": 21493,
+   "id": "L0149",
+   "line": 21571,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19094,8 +19166,8 @@
    }
   },
   {
-   "id": "L0149",
-   "line": 21525,
+   "id": "L0150",
+   "line": 21603,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19142,8 +19214,8 @@
    }
   },
   {
-   "id": "L0150",
-   "line": 21530,
+   "id": "L0151",
+   "line": 21608,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19190,8 +19262,8 @@
    }
   },
   {
-   "id": "L0151",
-   "line": 21536,
+   "id": "L0152",
+   "line": 21614,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19238,8 +19310,8 @@
    }
   },
   {
-   "id": "L0152",
-   "line": 21538,
+   "id": "L0153",
+   "line": 21616,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19286,8 +19358,8 @@
    }
   },
   {
-   "id": "L0153",
-   "line": 21541,
+   "id": "L0154",
+   "line": 21619,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19334,8 +19406,8 @@
    }
   },
   {
-   "id": "L0154",
-   "line": 21545,
+   "id": "L0155",
+   "line": 21623,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19382,8 +19454,8 @@
    }
   },
   {
-   "id": "L0155",
-   "line": 21559,
+   "id": "L0156",
+   "line": 21637,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19430,8 +19502,8 @@
    }
   },
   {
-   "id": "L0156",
-   "line": 21572,
+   "id": "L0157",
+   "line": 21650,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19478,8 +19550,8 @@
    }
   },
   {
-   "id": "L0157",
-   "line": 21589,
+   "id": "L0158",
+   "line": 21667,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19526,8 +19598,8 @@
    }
   },
   {
-   "id": "L0158",
-   "line": 21601,
+   "id": "L0159",
+   "line": 21679,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19610,8 +19682,8 @@
    }
   },
   {
-   "id": "L0159",
-   "line": 21622,
+   "id": "L0160",
+   "line": 21700,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19682,8 +19754,8 @@
    }
   },
   {
-   "id": "L0160",
-   "line": 21640,
+   "id": "L0161",
+   "line": 21718,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19730,8 +19802,8 @@
    }
   },
   {
-   "id": "L0161",
-   "line": 21656,
+   "id": "L0162",
+   "line": 21734,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19802,8 +19874,8 @@
    }
   },
   {
-   "id": "L0162",
-   "line": 21668,
+   "id": "L0163",
+   "line": 21746,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19874,8 +19946,8 @@
    }
   },
   {
-   "id": "L0163",
-   "line": 21692,
+   "id": "L0164",
+   "line": 21770,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19922,8 +19994,8 @@
    }
   },
   {
-   "id": "L0164",
-   "line": 21709,
+   "id": "L0165",
+   "line": 21787,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19994,8 +20066,8 @@
    }
   },
   {
-   "id": "L0165",
-   "line": 21728,
+   "id": "L0166",
+   "line": 21806,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20042,8 +20114,8 @@
    }
   },
   {
-   "id": "L0166",
-   "line": 21756,
+   "id": "L0167",
+   "line": 21834,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20114,8 +20186,8 @@
    }
   },
   {
-   "id": "L0167",
-   "line": 21774,
+   "id": "L0168",
+   "line": 21852,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20186,8 +20258,8 @@
    }
   },
   {
-   "id": "L0168",
-   "line": 21822,
+   "id": "L0169",
+   "line": 21900,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20234,8 +20306,8 @@
    }
   },
   {
-   "id": "L0169",
-   "line": 21829,
+   "id": "L0170",
+   "line": 21907,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20282,8 +20354,8 @@
    }
   },
   {
-   "id": "L0170",
-   "line": 21836,
+   "id": "L0171",
+   "line": 21914,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20330,8 +20402,8 @@
    }
   },
   {
-   "id": "L0171",
-   "line": 21854,
+   "id": "L0172",
+   "line": 21932,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20414,8 +20486,8 @@
    }
   },
   {
-   "id": "L0172",
-   "line": 21873,
+   "id": "L0173",
+   "line": 21951,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20486,8 +20558,8 @@
    }
   },
   {
-   "id": "L0173",
-   "line": 21876,
+   "id": "L0174",
+   "line": 21954,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20534,8 +20606,8 @@
    }
   },
   {
-   "id": "L0174",
-   "line": 24007,
+   "id": "L0175",
+   "line": 24085,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20582,8 +20654,8 @@
    }
   },
   {
-   "id": "L0175",
-   "line": 24051,
+   "id": "L0176",
+   "line": 24129,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20648,8 +20720,8 @@
    }
   },
   {
-   "id": "L0176",
-   "line": 24115,
+   "id": "L0177",
+   "line": 24193,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20714,8 +20786,8 @@
    }
   },
   {
-   "id": "L0177",
-   "line": 24125,
+   "id": "L0178",
+   "line": 24203,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {

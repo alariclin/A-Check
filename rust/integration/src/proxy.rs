@@ -146,12 +146,10 @@ pub(crate) fn parse_http_body(raw: &[u8]) -> Option<String> {
             let v = v.trim();
             if k.eq_ignore_ascii_case("transfer-encoding") {
                 has_te = true;
-                let toks: Vec<String> = v
-                    .split(',')
-                    .map(|x| x.trim().to_ascii_lowercase())
-                    .collect();
-                if toks.last().map(|x| x.as_str()) == Some("chunked") {
-                    chunked = true;
+                // Multiple TE lines combine in order (RFC 9110):
+                // only the final token overall decides chunked.
+                if let Some(last) = v.split(',').map(|x| x.trim()).rfind(|x| !x.is_empty()) {
+                    chunked = last.eq_ignore_ascii_case("chunked");
                 }
             } else if k.eq_ignore_ascii_case("content-length") {
                 for part in v.split(',') {
@@ -471,17 +469,19 @@ pub(crate) fn is_chunked_head(head: &str) -> bool {
     // Exact header-name match; last TE token must be chunked (same
     // rule as parse_http_body). Substring matches would let an
     // X-Note: chunked header flip body accounting.
-    head.lines().skip(1).any(|line| {
+    // Multiple TE lines combine in order; final token decides.
+    let mut chunked = false;
+    for line in head.lines().skip(1) {
         let Some((k, v)) = line.split_once(':') else {
-            return false;
+            continue;
         };
-        k.trim().eq_ignore_ascii_case("transfer-encoding")
-            && v.rsplit(',')
-                .map(|t| t.trim())
-                .find(|t| !t.is_empty())
-                .map(|t| t.eq_ignore_ascii_case("chunked"))
-                .unwrap_or(false)
-    })
+        if k.trim().eq_ignore_ascii_case("transfer-encoding") {
+            if let Some(last) = v.split(',').map(|t| t.trim()).rfind(|t| !t.is_empty()) {
+                chunked = last.eq_ignore_ascii_case("chunked");
+            }
+        }
+    }
+    chunked
 }
 fn feed_body(data: &[u8], counter: &mut Option<ChunkCounter>, cl_left: &mut Option<u64>) -> u64 {
     if let Some(c) = counter {
@@ -971,5 +971,27 @@ mod tests {
         assert!(!is_chunked_head(
             "HTTP/1.1 200 OK\r\nX-Transfer-Encoding: chunked"
         ));
+    }
+
+    #[test]
+    fn neon5_te_multiline_last_token_wins() {
+        // RFC 9110: multiple TE field lines combine in order; only
+        // the final token decides chunked.
+        assert!(!is_chunked_head(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip"
+        ));
+        assert!(is_chunked_head(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked"
+        ));
+        assert!(!is_chunked_head(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\nTransfer-Encoding: identity"
+        ));
+        // parse_http_body same rule: TE chunked then gzip is not
+        // chunked framing; body is read by Content-Length rules
+        // (here CL absent + TE present -> plain body bytes).
+        let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\nhello";
+        assert_eq!(parse_http_body(raw).as_deref(), Some("hello"));
+        let raw2 = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        assert_eq!(parse_http_body(raw2).as_deref(), Some("hello"));
     }
 }

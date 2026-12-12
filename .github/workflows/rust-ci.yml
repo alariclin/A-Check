@@ -1,18 +1,21 @@
 name: Rust CI
 
-# A-Check Rust 版 CI（2026-12-11 入仓，Neon4 B2/B4 扩）：
-# ubuntu / MSRV 1.88 / macos / windows-x64 / windows-11-arm +
-# drift（acheck.py 漂移：i18n/replay55/golden36/cli40/interop）+
-# deny（advisories/licenses/bans，禁 OpenSSL）。
+# A-Check Rust 版 CI（2026-12-11 入仓，Neon4 B2/B4 扩，Neon5
+# B2/B4/B5/B6 再扩）：
+# ubuntu（clippy workspace + workspace/replay 双口径）/ MSRV 1.88 /
+# macos / windows-x64 / windows-11-arm +
+# drift（acheck.py 漂移：i18n/replay55/golden36/cli40/interop +
+# fixture 冻结门 + measure_rss 趋势 artifact，非硬门）+
+# deny（advisories/licenses/bans/sources，禁 OpenSSL，版本固定）。
 # rust/** 或 acheck.py 变更触发；每周 schedule 全跑防工具链/
 # advisory 漂移。未切默认、未发 Release。
 
 on:
   push:
     branches: ["main", "fix/**"]
-    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml"]
+    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py"]
   pull_request:
-    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml"]
+    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py"]
   schedule:
     - cron: "17 3 * * 1" # weekly Mon 03:17 UTC
   workflow_dispatch:
@@ -35,7 +38,10 @@ jobs:
       - run: rustup toolchain install stable --component clippy --component rustfmt && rustup default stable
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy -p acheck-rs --features replay --all-targets --locked -- -D warnings
+      # Neon5 B2: replay feature across the whole workspace (was
+      # -p acheck-rs only, so replay-gated code paths in other
+      # members' targets were never linted under the feature).
+      - run: cargo clippy --workspace --all-targets --features replay --locked -- -D warnings
       - run: cargo test --workspace --locked
 
   msrv:
@@ -68,6 +74,13 @@ jobs:
         with:
           persist-credentials: false
       - run: echo "commit ${{ github.sha }}"
+      # Neon5: msvcrt interlock test hard-fails in CI without python
+      # on PATH; pin setup-python so runner image drift cannot turn
+      # the forced test red (or silently green).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: python --version
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
@@ -80,6 +93,11 @@ jobs:
         with:
           persist-credentials: false
       - run: echo "commit ${{ github.sha }}"
+      # Neon5: same msvcrt/python pin as windows-x64 (see above).
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: python --version
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
@@ -90,7 +108,19 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # Fixture freeze gate needs the merge-base / tag history.
+          fetch-depth: 0
       - run: echo "commit ${{ github.sha }}"
+      - name: replay fixture freeze gate (Neon5 B6)
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          python3 .github/scripts/fixture-freeze-gate.py --self-test
+          python3 .github/scripts/fixture-freeze-gate.py
       - run: python3 --version
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo build --release --locked -p acheck-rs --features replay
@@ -108,6 +138,32 @@ jobs:
           python3 rust/replay/run_text_golden.py
           python3 rust/replay/run_cli_compare.py
           python3 rust/replay/run_shortcut_interop.py
+      - name: RSS trend (measure_rss.py, recorded not gated)
+        working-directory: .
+        # Neon5 B2: trend only. Runner RSS is noisy (shared host,
+        # page cache), so a hard median gate here would flake;
+        # the release gate-10 judgement stays a same-machine
+        # manual measurement. Record the numbers as an artifact
+        # + job summary every drift run so regressions are
+        # visible in the trend instead of discovered at cutover.
+        run: |
+          set +e
+          python3 rust/replay/measure_rss.py > rss-trend.txt 2>&1
+          rc=$?
+          set -e
+          echo "measure_rss rc=$rc" >> rss-trend.txt
+          cat rss-trend.txt
+          {
+            echo "### RSS trend (measure_rss.py, not a gate)"
+            echo '```'
+            cat rss-trend.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rss-trend
+          path: rss-trend.txt
+          if-no-files-found: error
 
   deny:
     runs-on: ubuntu-latest
@@ -117,5 +173,10 @@ jobs:
           persist-credentials: false
       - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable && rustup default stable
-      - run: cargo install cargo-deny --locked
-      - run: cargo deny check advisories licenses bans
+      # Neon5 B2: pin cargo-deny (0.22.3 is the version the deny
+      # config was verified against); unpinned installs drifted
+      # the gate whenever upstream shipped. Bump deliberately.
+      - run: cargo install cargo-deny --locked --version 0.22.3
+      # Neon5 B4: sources too -- deny.toml already denies unknown
+      # registries/git, but the check list never ran it.
+      - run: cargo deny check advisories licenses bans sources

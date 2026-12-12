@@ -1199,3 +1199,21 @@ fn pool_bounded_order_deadline_panic() {
     );
     assert_eq!(out, vec![None, Some(2)]);
 }
+
+#[test]
+fn neon5_empty_creds_auth_unused_and_label() {
+    // socks5://:@host: empty credentials are no credentials
+    // (Python auth_unused = bool(ok and username and password ...)).
+    let nd = batch::parse_node_line("socks5://:@127.0.0.1:1080").unwrap();
+    assert_eq!(batch::node_label(&nd), "socks5://127.0.0.1:1080");
+    let port = mock_socks_server("clients3.google.com");
+    let r = socks::socks5_probe(
+        "127.0.0.1",
+        port,
+        Some(""),
+        Some(""),
+        Duration::from_secs(5),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(!r.auth_unused, "empty creds must not count as unused auth");
+}

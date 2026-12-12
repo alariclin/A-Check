@@ -30,25 +30,25 @@ pub(crate) fn localize_shortcut_message(
     let quoted = |v: &str| format!("'{v}'");
     match msg {
         M::InvalidName { name } => tpl("L0056", &[&quoted(name)]),
-        M::TargetExists { detail, path } => {
-            let what = match detail.as_str() {
-                "existing symlink" => six(
+        M::TargetExists { kind, path } => {
+            use leg_update_pack::shortcut::ExistingKind as EK;
+            let what = match kind {
+                EK::Symlink => six(
                     ["已存在的符号链接", "已存在的符號連結", "existing symlink",
                      "既存のシンボリックリンク", "существующая символическая ссылка",
                      "پیوند نمادین موجود"],
                     &[],
                 ),
-                "existing directory" => six(
+                EK::Directory => six(
                     ["已存在的目录", "已存在的目錄", "existing directory",
                      "既存のディレクトリ", "существующий каталог", "پوشه موجود"],
                     &[],
                 ),
-                "existing file" => six(
+                EK::File => six(
                     ["已存在的文件", "已存在的檔案", "existing file",
                      "既存のファイル", "существующий файл", "فایل موجود"],
                     &[],
                 ),
-                other => other.to_string(),
             };
             tpl("L0057", &[&what, path])
         }
@@ -74,7 +74,7 @@ pub(crate) fn localize_shortcut_message(
         M::StateCorruptDelete { path } => tpl("L0135", &[path]),
         M::StateCorruptChange => tpl("L0113", &[""]),
         M::StateCorruptStatus { path } => tpl("L0113", &[path]),
-        M::NoShortcuts => inl("L0160"),
+        M::NoShortcuts => inl("L0161"),
         M::EntryNotInstalled { name } => tpl("L0115", &[&quoted(name)]),
         M::EntryAlreadyInstalled { name } => tpl("L0120", &[&quoted(name)]),
         M::NewNameSame { .. } => inl("L0119"),
@@ -116,7 +116,7 @@ pub(crate) fn localize_shortcut_message(
             tpl("L0095", &[&localize_shortcut_message(lang, err)])
         }
         M::CannotSaveStateAfterRemove { err } => {
-            tpl("L0147", &[&localize_shortcut_message(lang, err)])
+            tpl("L0148", &[&localize_shortcut_message(lang, err)])
         }
         M::CannotSaveTransitionState { err, new, old, rolled_back } => {
             let e = localize_shortcut_message(lang, err);
@@ -135,13 +135,13 @@ pub(crate) fn localize_shortcut_message(
             tpl("L0132", &[&localize_shortcut_message(lang, err)])
         }
         M::OldEntryPreDeleteRecheck { old, path } => tpl("L0131", &[path, old]),
-        M::OutsideLauncherDir { name, path } => tpl("L0139", &[name, path]),
+        M::OutsideLauncherDir { name, path } => tpl("L0140", &[name, path]),
         M::PreDeleteRecheck { name, path, why } => {
             let _ = why;
-            tpl("L0140", &[name, path])
+            tpl("L0141", &[name, path])
         }
-        M::ManagedHashMismatch { path } => tpl("L0145", &[path]),
-        M::CannotRemoveStateFile { path, err } => tpl("L0146", &[path, err]),
+        M::ManagedHashMismatch { path } => tpl("L0146", &[path]),
+        M::CannotRemoveStateFile { path, err } => tpl("L0147", &[path, err]),
         M::CannotCreateLockFile { path, err } => tpl("L0062", &[path, err]),
         M::CannotLockState { path } => tpl("L0063", &[path, &six(
             ["无法锁定", "無法鎖定", "lock failed", "ロック失敗",
@@ -179,7 +179,7 @@ pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
             .unwrap_or("Command shortcut management only supports Linux and macOS, not Windows.")
             .to_string();
         if matches!(action, "install" | "change" | "remove") && app.args.json {
-            let tpl = inline_template(app.lang, "L0167").unwrap_or("");
+            let tpl = inline_template(app.lang, "L0168").unwrap_or("");
             eprintln!("{}", pct_format(tpl, &[action]));
             return 2;
         }
@@ -200,7 +200,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
     let lang = app.lang;
     let inl = |id: &str| inline_template(lang, id).unwrap_or("").to_string();
     if matches!(action, "install" | "change" | "remove") && app.args.json {
-        eprintln!("{}", pct_format(&inl("L0167"), &[action]));
+        eprintln!("{}", pct_format(&inl("L0168"), &[action]));
         return 2;
     }
     let names = app.args.names.as_ref().map(|s| {
@@ -219,12 +219,13 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
         sc::Scope::User
     };
     let interactive = interactive_available();
-    let confirm = |prompt: &str| -> bool {
-        // Leg passes the English ac-risk text; render six-language.
-        let shown = if prompt.starts_with("ac is provided") {
-            pct_format(&inl("L0121"), &[&inl("L0047")])
-        } else {
-            prompt.to_string()
+    let confirm = |prompt: leg_update_pack::shortcut::ConfirmPrompt| -> bool {
+        // Typed prompt (Neon5 A1): exhaustive match, six-language,
+        // no English passthrough branch.
+        let shown = match prompt {
+            leg_update_pack::shortcut::ConfirmPrompt::AcRisk => {
+                pct_format(&inl("L0121"), &[&inl("L0047")])
+            }
         };
         match read_line_prompt(&format!("{shown} [y/N]: ")) {
             Some(line) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes"),
@@ -323,7 +324,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             if !res.installed.is_empty() {
                 println!(
                     "{}",
-                    pct_format(&inl("L0161"), &[&res.installed.join(", ")])
+                    pct_format(&inl("L0162"), &[&res.installed.join(", ")])
                 );
                 let paths = sc::shortcut_paths(scope, None, sysroot.as_deref()).ok();
                 let (data_dir, bin_dir) = paths
@@ -335,25 +336,25 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                         )
                     })
                     .unwrap_or_default();
-                println!("{}", pct_format(&inl("L0162"), &[&data_dir]));
+                println!("{}", pct_format(&inl("L0163"), &[&data_dir]));
                 if res.degraded {
-                    println!("{}", inl("L0163"));
+                    println!("{}", inl("L0164"));
                 }
                 let in_path = paths
                     .as_ref()
                     .map(|p| sc::bin_in_path(&p.bin_dir))
                     .unwrap_or(false);
                 if !in_path {
-                    println!("{}", pct_format(&inl("L0164"), &[&bin_dir]));
+                    println!("{}", pct_format(&inl("L0165"), &[&bin_dir]));
                 } else {
-                    println!("{}", inl("L0165"));
+                    println!("{}", inl("L0166"));
                 }
             }
             for e in &res.errors {
                 println!("  {}", localize_shortcut_message(lang, e));
             }
             if !res.failed.is_empty() {
-                println!("{}", pct_format(&inl("L0166"), &[&res.failed.join(", ")]));
+                println!("{}", pct_format(&inl("L0167"), &[&res.failed.join(", ")]));
             }
             res.rc
         }
@@ -362,7 +363,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             let mut new = app.args.new_name.clone().unwrap_or_default();
             if old.is_empty() || new.is_empty() {
                 if !interactive {
-                    eprintln!("{}", inl("L0170"));
+                    eprintln!("{}", inl("L0171"));
                     return 2;
                 }
                 let ask = |label: &str| -> String {
@@ -372,13 +373,13 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                         .to_string()
                 };
                 if old.is_empty() {
-                    old = ask(inl("L0168").trim_end());
+                    old = ask(inl("L0169").trim_end());
                 }
                 if new.is_empty() {
-                    new = ask(inl("L0169").trim_end());
+                    new = ask(inl("L0170").trim_end());
                 }
                 if old.is_empty() || new.is_empty() {
-                    eprintln!("{}", inl("L0170"));
+                    eprintln!("{}", inl("L0171"));
                     return 2;
                 }
             }
@@ -394,7 +395,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 if interactive { Some(&confirm) } else { None },
             );
             if res.ok {
-                println!("{}", pct_format(&inl("L0171"), &[&old, &new]));
+                println!("{}", pct_format(&inl("L0172"), &[&old, &new]));
                 0
             } else {
                 for e in &res.errors {
@@ -407,9 +408,9 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             let res = sc::remove(scope, None, sysroot.as_deref());
             if res.ok {
                 if !res.removed.is_empty() {
-                    println!("{}", pct_format(&inl("L0172"), &[&res.removed.join(", ")]));
+                    println!("{}", pct_format(&inl("L0173"), &[&res.removed.join(", ")]));
                 } else {
-                    println!("{}", inl("L0160"));
+                    println!("{}", inl("L0161"));
                 }
             }
             for e in &res.errors {
@@ -507,8 +508,16 @@ mod tests {
         vec![
             M::InvalidName { name: "Bad".into() },
             M::TargetExists {
-                detail: "existing file".into(),
+                kind: leg_update_pack::shortcut::ExistingKind::File,
                 path: "/p/ac".into(),
+            },
+            M::TargetExists {
+                kind: leg_update_pack::shortcut::ExistingKind::Symlink,
+                path: "/p/%s".into(),
+            },
+            M::TargetExists {
+                kind: leg_update_pack::shortcut::ExistingKind::Directory,
+                path: "/p/%s".into(),
             },
             M::PathHit {
                 first: true,
@@ -672,6 +681,42 @@ mod tests {
                 ),
                 "Permission denied (os error 13)"
             );
+        }
+    }
+
+    /// Neon5 A1: an arg literally containing %s must survive
+    /// pct_format verbatim (not be re-substituted / leak <?>),
+    /// in every language, for path- and name-carrying variants.
+    #[test]
+    fn neon5_pct_s_args_stay_literal_six_lang() {
+        use leg_update_pack::shortcut::ExistingKind as EK;
+        let msgs = [
+            M::TargetExists {
+                kind: EK::Symlink,
+                path: "/p/%s".into(),
+            },
+            M::TargetExists {
+                kind: EK::Directory,
+                path: "/p/%s".into(),
+            },
+            M::InvalidName { name: "%s".into() },
+            M::EntryNotInstalled { name: "%s".into() },
+            M::ManagedHashMismatch {
+                path: "/p/%s/acheck.py".into(),
+            },
+        ];
+        for msg in &msgs {
+            for lang in Lang::ALL {
+                let m = localize_shortcut_message(lang, msg);
+                assert!(m.contains("%s"), "{msg:?} {lang:?} lost literal %s: {m}");
+                assert!(!m.contains("<?>"), "{msg:?} {lang:?} placeholder leak: {m}");
+            }
+        }
+        // Symlink vs directory wording actually differs per language.
+        for lang in Lang::ALL {
+            let link = localize_shortcut_message(lang, &msgs[0]);
+            let dir = localize_shortcut_message(lang, &msgs[1]);
+            assert_ne!(link, dir, "{lang:?} symlink/directory identical: {link}");
         }
     }
 
