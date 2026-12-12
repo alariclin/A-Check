@@ -806,6 +806,15 @@ fn geo_join_impl() {
 mod tests {
     use super::*;
 
+    #[test]
+    fn self_audit_epoch_date_huge_ts_no_overflow() {
+        // asn_built comes from old-cache meta (attacker/corrupt file):
+        // i64::MAX must not overflow the civil-date conversion.
+        let _ = epoch_date(i64::MAX);
+        let _ = epoch_date(i64::MIN);
+        assert_eq!(epoch_date(0), "1970-01-01");
+    }
+
     fn tmpdir(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!(
             "acheck-geo-lock-test-{}-{}-{tag}",
