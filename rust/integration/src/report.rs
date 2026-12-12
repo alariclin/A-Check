@@ -2088,7 +2088,9 @@ pub fn print_passive_opts(lang: Lang, res: &Value, v6: bool, opts: &ReportOpts) 
     if let Some(attr) = geo_attribution(&prof) {
         println!("  {}", dim(&attr));
     }
-    sec_end();
+    if !opts.embedded {
+        sec_end();
+    }
 }
 
 // ---- streaming table (active) ----
@@ -2686,4 +2688,43 @@ pub fn speed_ask_text(lang: Lang, n4: usize, n6: usize) -> String {
             ("u6", &u6),
         ],
     )
+}
+
+#[cfg(test)]
+mod neon5_tests {
+    use super::*;
+    #[test]
+    fn embedded_passive_does_not_end_section_numbering() {
+        sec_begin();
+        let res = serde_json::json!({"ip": "203.0.113.1", "profile": {}});
+        print_passive_opts(
+            Lang::En,
+            &res,
+            true,
+            &ReportOpts {
+                include_inference: false,
+                tail_completeness: false,
+                dns_rec: false,
+                embedded: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            SEC_ON.with(|v| v.get()),
+            "embedded report must not sec_end (caller numbering continues)"
+        );
+        print_passive_opts(
+            Lang::En,
+            &res,
+            false,
+            &ReportOpts {
+                include_inference: false,
+                tail_completeness: false,
+                dns_rec: false,
+                embedded: false,
+                ..Default::default()
+            },
+        );
+        assert!(!SEC_ON.with(|v| v.get()), "top-level report ends numbering");
+    }
 }

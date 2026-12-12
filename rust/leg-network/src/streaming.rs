@@ -812,7 +812,9 @@ fn word_present(hay: &str, word: &str) -> Vec<(usize, usize)> {
         if before_ok && after_ok {
             out.push((s, e));
         }
-        search = s + 1;
+        // Advance by one char, not one byte: a multibyte needle
+        // would otherwise slice inside a char and panic.
+        search = s + hay[s..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
     }
     out
 }
@@ -1363,4 +1365,17 @@ pub fn run_table<T: Transport + 'static>(
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod neon5_tests {
+    use super::word_present;
+    #[test]
+    fn word_present_utf8_advance_no_panic() {
+        // Multibyte needle: advancing search by 1 byte lands inside
+        // the char and slicing panics. Must advance by char.
+        assert_eq!(word_present("éyes éyes", "éyes"), vec![(0, 5), (6, 11)]);
+        assert_eq!(word_present("éé", "é"), vec![(0, 2), (2, 4)]);
+        assert_eq!(word_present("a yes b", "yes"), vec![(2, 5)]);
+    }
 }
