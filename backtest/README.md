@@ -42,6 +42,8 @@ accuracy instead of eyeballing single IPs.
 3. `python3 backtest/evaluate.py --results results.jsonl`
 4. Gate: `evaluate.py` exits 3 when false-positive rate > `--max-fpr`
    (default 0.10), recall < `--min-recall` (default 0.80), accuracy <
-   `--min-accuracy`, or labelled results are missing. A scoring change
+   `--min-accuracy` (default 0.80), any of those metrics is NA (zero
+   denominator — NA never silently passes), or labelled results are
+   missing. Type-only rows report confusion as `type:x -> type:y`. A scoring change
    ships only if the gate passes and accuracy does not regress vs the
    previous recorded run.

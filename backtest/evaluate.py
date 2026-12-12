@@ -5,9 +5,12 @@ Reads backtest/samples.jsonl (labelled rows only; placeholders are
 skipped and counted) and a results JSONL produced by the build under
 test, then reports verdict accuracy overall and per kind plus a
 confusion summary, plus false-positive rate / recall for the flagged
-(medium|high) class. Gate (Neon audit2): exit 3 when FPR > --max-fpr,
-recall < --min-recall, accuracy < --min-accuracy, or results are
-missing for labelled samples. Rows with expected_verdict=null are
+(medium|high) class. Gate (Neon audit2, hardened Neon4 M-10): exit 3 when FPR >
+--max-fpr, recall < --min-recall, accuracy < --min-accuracy
+(defaults 0.10/0.80/0.80, all non-zero), a metric is NA (zero
+denominator: no flagged positives, no negatives, or no scored
+rows — NA never silently passes), or results are missing for
+labelled samples. Rows with expected_verdict=null are
 type-only labels and are compared on type, excluded from FPR/recall.
 """
 import argparse
@@ -68,7 +71,7 @@ def main():
     ap.add_argument("--results", help="results JSONL from the build under test")
     ap.add_argument("--max-fpr", type=float, default=0.10)
     ap.add_argument("--min-recall", type=float, default=0.80)
-    ap.add_argument("--min-accuracy", type=float, default=0.0)
+    ap.add_argument("--min-accuracy", type=float, default=0.80)
     args = ap.parse_args()
 
     samples = load_jsonl(args.samples)
@@ -78,7 +81,9 @@ def main():
           % (len(samples), len(labelled), placeholders))
     if not labelled:
         print("nothing to evaluate yet: fill placeholders with verified IPs")
-        return 0
+        # Neon4 M-10 (GPT): results supplied against zero labelled
+        # samples must not exit 0 as if the gate had passed.
+        return 3 if args.results else 0
     if not args.results:
         print("labelled samples present but no --results given; "
               "produce results with the build under test first")
@@ -93,13 +98,18 @@ def main():
             missing += 1
             continue
         if s.get("expected_verdict") is None:
-            ok = norm_type(r.get("type")) == norm_type(s.get("expected_type"))
+            # Neon4 M-10: type-only rows confuse on type, not verdict;
+            # recording (None, verdict) hid what actually mismatched.
+            want = "type:%s" % norm_type(s.get("expected_type"))
+            got = "type:%s" % norm_type(r.get("type"))
         else:
-            ok = norm_verdict(r.get("verdict")) == s.get("expected_verdict")
+            want = str(s.get("expected_verdict"))
+            got = str(norm_verdict(r.get("verdict")))
+        ok = want == got
         per_kind[s["kind"]][0] += 1 if ok else 0
         per_kind[s["kind"]][1] += 1
         if not ok:
-            confusion[(str(s.get("expected_verdict")), str(norm_verdict(r.get("verdict"))))] += 1
+            confusion[(want, got)] += 1
     total_ok = sum(v[0] for v in per_kind.values())
     total = sum(v[1] for v in per_kind.values())
     for kind in sorted(per_kind):
@@ -119,20 +129,32 @@ def main():
         got_pos = norm_verdict(r.get("verdict")) in flagged
         tp += want_pos and got_pos; fp += got_pos and not want_pos
         fn += want_pos and not got_pos; tn += not want_pos and not got_pos
-    false_positive_rate = fp / (fp + tn) if (fp + tn) else 0.0
-    recall = tp / (tp + fn) if (tp + fn) else 1.0
-    accuracy = total_ok / total if total else 0.0
+    # Neon4 M-10: undefined metrics are NA and breach the gate;
+    # defaulting recall=1.0/FPR=0.0 let an all-clean or all-flagged
+    # sample set pass a gate it never actually exercised.
+    false_positive_rate = fp / (fp + tn) if (fp + tn) else None
+    recall = tp / (tp + fn) if (tp + fn) else None
+    accuracy = total_ok / total if total else None
+    def fmt(v):
+        return "NA" if v is None else "%.3f" % v
     print("flagged-class: TP=%d FP=%d FN=%d TN=%d "
-          "false_positive_rate=%.3f recall=%.3f accuracy=%.3f"
-          % (tp, fp, fn, tn, false_positive_rate, recall, accuracy))
+          "false_positive_rate=%s recall=%s accuracy=%s"
+          % (tp, fp, fn, tn, fmt(false_positive_rate), fmt(recall),
+             fmt(accuracy)))
     breaches = []
     if missing:
         breaches.append("missing results: %d" % missing)
-    if false_positive_rate > args.max_fpr:
+    if false_positive_rate is None:
+        breaches.append("FPR NA (no negative samples)")
+    elif false_positive_rate > args.max_fpr:
         breaches.append("FPR %.3f > %.3f" % (false_positive_rate, args.max_fpr))
-    if recall < args.min_recall:
+    if recall is None:
+        breaches.append("recall NA (no flagged samples)")
+    elif recall < args.min_recall:
         breaches.append("recall %.3f < %.3f" % (recall, args.min_recall))
-    if accuracy < args.min_accuracy:
+    if accuracy is None:
+        breaches.append("accuracy NA (no scored samples)")
+    elif accuracy < args.min_accuracy:
         breaches.append("accuracy %.3f < %.3f" % (accuracy, args.min_accuracy))
     if breaches:
         print("GATE FAIL: " + "; ".join(breaches))

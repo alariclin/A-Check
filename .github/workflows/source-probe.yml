@@ -58,7 +58,10 @@ jobs:
           for key in "${keys[@]}"; do
             [ -n "$key" ] || continue
             title="[source-probe] $key structural_down >= 3 days"
-            existing=$(gh issue list --state open --search "in:title $title" \
+            # Neon4 M-09: no fuzzy --search (brackets/words in the title
+            # can miss or over-match); list open issues and match the
+            # title exactly via --json/--jq.
+            existing=$(gh issue list --state open --limit 100 \
               --json number,title --jq \
               ".[] | select(.title == \"$title\") | .number" | head -1)
             body="Source \`$key\` classified structural_down for >= 3 consecutive probe days. Latest run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
