@@ -426,14 +426,14 @@ pub(crate) fn proxy_dl_once(
                             budget.fetch_add(allowance, Ordering::SeqCst);
                             return (0, true);
                         }
-                        let low = head_text.to_ascii_lowercase();
-                        if is_chunked_head(&head_text) {
-                            counter = Some(ChunkCounter::new());
-                        } else {
-                            for line in low.lines() {
-                                if let Some(v) = line.strip_prefix("content-length:") {
-                                    cl_left = v.trim().parse::<u64>().ok();
-                                }
+                        // Strict head: garbage status/conflicting CL/
+                        // non-chunked TE must not count as download.
+                        match parse_dl_head(&head_text) {
+                            Some((true, _)) => counter = Some(ChunkCounter::new()),
+                            Some((false, cl)) => cl_left = cl,
+                            None => {
+                                budget.fetch_add(allowance, Ordering::SeqCst);
+                                return (0, true);
                             }
                         }
                         in_body = true;
@@ -464,7 +464,77 @@ pub(crate) fn proxy_dl_once(
     }
     (body_bytes, true)
 }
+/// Strict download-response head: HTTP/1.x 2xx status line, valid
+/// header lines, Content-Length duplicates must agree (digits only),
+/// Transfer-Encoding only chunked/identity (other codings would be
+/// counted as raw body bytes), TE+CL together rejected (smuggling
+/// shape). Returns (chunked, content_length).
+pub(crate) fn parse_dl_head(head: &str) -> Option<(bool, Option<u64>)> {
+    let mut lines = head.lines();
+    let status = lines.next()?;
+    let mut parts = status.splitn(3, ' ');
+    let ver = parts.next()?;
+    if !matches!(ver, "HTTP/1.0" | "HTTP/1.1") {
+        return None;
+    }
+    let code_s = parts.next()?;
+    if code_s.len() != 3 || !code_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let code: u16 = code_s.parse().ok()?;
+    if !(200..300).contains(&code) {
+        return None;
+    }
+    let mut chunked = false;
+    let mut has_te = false;
+    let mut cl: Option<u64> = None;
+    let mut nlines = 0usize;
+    for line in lines {
+        nlines += 1;
+        if nlines > 64 || line.is_empty() || line.starts_with([' ', '\t']) {
+            return None;
+        }
+        let (k, v) = line.split_once(':')?;
+        if k.is_empty()
+            || !k
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+        {
+            return None;
+        }
+        let v = v.trim();
+        if k.eq_ignore_ascii_case("transfer-encoding") {
+            has_te = true;
+            for tok in v.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()) {
+                if tok.eq_ignore_ascii_case("chunked") {
+                    chunked = true;
+                } else if tok.eq_ignore_ascii_case("identity") {
+                    chunked = false;
+                } else {
+                    return None;
+                }
+            }
+        } else if k.eq_ignore_ascii_case("content-length") {
+            for part in v.split(',') {
+                let part = part.trim();
+                if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let n: u64 = part.parse().ok()?;
+                if cl.is_some_and(|prev| prev != n) {
+                    return None;
+                }
+                cl = Some(n);
+            }
+        }
+    }
+    if has_te && cl.is_some() {
+        return None;
+    }
+    Some((chunked, cl))
+}
 /// Chunked iff a Transfer-Encoding header's last token is chunked.
+#[cfg(test)]
 pub(crate) fn is_chunked_head(head: &str) -> bool {
     // Exact header-name match; last TE token must be chunked (same
     // rule as parse_http_body). Substring matches would let an
@@ -993,5 +1063,37 @@ mod tests {
         assert_eq!(parse_http_body(raw).as_deref(), Some("hello"));
         let raw2 = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
         assert_eq!(parse_http_body(raw2).as_deref(), Some("hello"));
+    }
+
+    #[test]
+    fn self_audit_dl_head_strict() {
+        // Valid head
+        assert_eq!(
+            parse_dl_head("HTTP/1.1 200 OK\r\nContent-Length: 5"),
+            Some((false, Some(5)))
+        );
+        assert_eq!(
+            parse_dl_head("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked"),
+            Some((true, None))
+        );
+        // Garbage status line / conflicting CL / non-chunked TE / bad CL: reject
+        assert_eq!(parse_dl_head("garbage 200 ok\r\nContent-Length: 5"), None);
+        assert_eq!(
+            parse_dl_head("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Length: 6"),
+            None
+        );
+        assert_eq!(
+            parse_dl_head("HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip"),
+            None
+        );
+        assert_eq!(parse_dl_head("HTTP/1.1 200 OK\r\nContent-Length: +5"), None);
+        assert_eq!(
+            parse_dl_head("HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding: chunked"),
+            None
+        );
+        assert_eq!(
+            parse_dl_head("HTTP/1.1 404 Nope\r\nContent-Length: 5"),
+            None
+        );
     }
 }

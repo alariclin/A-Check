@@ -1288,6 +1288,14 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
     (Blocked, String::new())
 }
 
+/// from_secs_f64 panics on inf/overflow; NaN/negative floor at 0.1s.
+fn clamp_timeout_s(timeout_s: f64) -> f64 {
+    if timeout_s.is_nan() {
+        0.1
+    } else {
+        timeout_s.clamp(0.1, 3600.0)
+    }
+}
 pub fn probe_url<T: Transport>(
     transport: &Arc<T>,
     url: &str,
@@ -1295,7 +1303,7 @@ pub fn probe_url<T: Transport>(
     timeout_s: f64,
 ) -> Probe {
     let mut req = HttpRequest::direct(url, family);
-    req.timeout = std::time::Duration::from_secs_f64(timeout_s.max(0.1));
+    req.timeout = std::time::Duration::from_secs_f64(clamp_timeout_s(timeout_s));
     req.cap_bytes = 512 * 1024;
     req.sample_cap = true;
     req.headers.push(("Accept-Language".into(), "en-US".into()));
@@ -1329,7 +1337,7 @@ pub fn run_table<T: Transport + 'static>(
     // each, plus grace. Shared bounded pool (32) instead of 18 fresh
     // threads per table; late results discarded at the deadline.
     let deadline = std::time::Instant::now()
-        + std::time::Duration::from_secs_f64(timeout_s.max(0.1) * 2.0 + 0.5);
+        + std::time::Duration::from_secs_f64(clamp_timeout_s(timeout_s) * 2.0 + 0.5);
     let items: Vec<&'static Service> = SERVICES.iter().collect();
     let out = crate::pool::map_deadline(items, Some(deadline), move |svc| {
         let p = probe_url(&transport, svc.url, family, timeout_s);

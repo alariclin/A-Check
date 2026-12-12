@@ -124,21 +124,27 @@ pub trait Transport: Send + Sync {
         budget: &std::sync::Arc<std::sync::atomic::AtomicU64>,
     ) -> (u64, bool) {
         use std::sync::atomic::Ordering;
-        let avail = budget.load(Ordering::SeqCst);
-        if avail == 0 {
-            return (0, true);
-        }
-        let mut r = req.clone();
-        r.cap_bytes = r.cap_bytes.min(avail as usize);
-        let (n, ok) = self.download_count(&r);
-        loop {
-            let b = budget.load(Ordering::SeqCst);
+        // Reserve before reading (contract above): concurrent streams
+        // must not each spend the full remaining budget.
+        let reserved = loop {
+            let avail = budget.load(Ordering::SeqCst);
+            if avail == 0 {
+                return (0, true);
+            }
+            let want = avail.min(req.cap_bytes as u64);
             if budget
-                .compare_exchange(b, b.saturating_sub(n), Ordering::SeqCst, Ordering::SeqCst)
+                .compare_exchange(avail, avail - want, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
-                break;
+                break want;
             }
+        };
+        let mut r = req.clone();
+        r.cap_bytes = reserved as usize;
+        let (n, ok) = self.download_count(&r);
+        let n = n.min(reserved);
+        if reserved > n {
+            budget.fetch_add(reserved - n, Ordering::SeqCst);
         }
         (n, ok)
     }
@@ -151,7 +157,7 @@ pub trait Transport: Send + Sync {
 pub struct HttpClient<T: Transport> {
     pub inner: T,
     pub retry_sleep: Duration,
-    cache: Mutex<Vec<(String, Instant, HttpResponse)>>,
+    cache: Mutex<Vec<(String, String, Instant, HttpResponse)>>,
     /// _per_key_lock singleflight registry: same-key concurrent
     /// cached fetches serialize; waiters re-check the cache inside
     /// the lock instead of duplicating the download. Never pruned
@@ -201,12 +207,12 @@ impl<T: Transport> HttpClient<T> {
         {
             // prune expired entries on every call, not only cache reads
             let mut c = self.cache.lock().unwrap();
-            c.retain(|(_, exp, _)| *exp > Instant::now());
+            c.retain(|(_, _, exp, _)| *exp > Instant::now());
         }
         if req.use_cache {
             let mut c = self.cache.lock().unwrap();
-            c.retain(|(_, exp, _)| *exp > Instant::now());
-            if let Some((_, _, r)) = c.iter().find(|(k, _, _)| *k == key) {
+            c.retain(|(_, _, exp, _)| *exp > Instant::now());
+            if let Some((_, _, _, r)) = c.iter().find(|(k, _, _, _)| *k == key) {
                 return Ok(r.clone());
             }
         }
@@ -241,7 +247,12 @@ impl<T: Transport> HttpClient<T> {
                         while c.len() >= 256 {
                             c.remove(0);
                         }
-                        c.push((key, Instant::now() + Duration::from_secs(300), r.clone()));
+                        c.push((
+                            key,
+                            req.url.clone(),
+                            Instant::now() + Duration::from_secs(300),
+                            r.clone(),
+                        ));
                     }
                     return Ok(r);
                 }
@@ -257,14 +268,15 @@ impl<T: Transport> HttpClient<T> {
     }
     pub fn evict(&self, url: &str) {
         let mut c = self.cache.lock().unwrap();
-        c.retain(|(k, exp, _)| *exp > Instant::now() && !k.starts_with(&format!("{url}|")));
+        // Exact URL match: prefix matching evicted ".../a|b" on evict(".../a").
+        c.retain(|(_, u, exp, _)| *exp > Instant::now() && u != url);
     }
     pub fn clear_cache(&self) {
         self.cache.lock().unwrap().clear();
     }
     pub fn cache_len(&self) -> usize {
         let mut c = self.cache.lock().unwrap();
-        c.retain(|(_, exp, _)| *exp > Instant::now());
+        c.retain(|(_, _, exp, _)| *exp > Instant::now());
         c.len()
     }
 }
