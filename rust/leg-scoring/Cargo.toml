@@ -1,0 +1,22 @@
+[package]
+name = "acheck-leg-scoring"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A-Check Rust rewrite Phase2 leg A: scoring + http cache + GeoDB pure-computation layer (port of acheck.py v4.15.2)"
+
+# Phase0 selection: Tokio + mimalloc + rustls, opt=s. This leg is the pure
+# computation layer: it performs no I/O, so Tokio/rustls belong to the
+# network leg and are intentionally NOT depended on here (no dead deps).
+# mimalloc is available behind a feature for the final binary crate.
+[features]
+default = []
+mimalloc-alloc = ["dep:mimalloc"]
+
+[dependencies]
+serde_json = "1"
+flate2 = "1"
+mimalloc = { version = "0.1", default-features = false, optional = true }
+

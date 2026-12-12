@@ -1,0 +1,20 @@
+[package]
+name = "leg-update-pack"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A-Check Rust Phase2 leg D: signed update check (seq anti-rollback + expires), shortcut management, desktop packaging"
+
+# ring: already in skeleton stack (rustls ring provider); Ed25519 verify + SHA-256.
+# serde_json: manifest/state/status JSON. No network dep: fetch is injected
+# (integration leg wires reqwest with the request spec in update.rs).
+[dependencies]
+ring = "0.17"
+getrandom = "0.2" # cross-platform CSPRNG (Windows: BCryptGenRandom); no /dev/urandom
+serde_json = "1"
+
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

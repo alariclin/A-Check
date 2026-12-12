@@ -1,0 +1,406 @@
+//! `_build_unified_profile` (acheck.py L6794-L6998), pure part.
+//!
+//! The offline-Geo fallback (only when `ip` is given and online fields are
+//! empty) is injected via the [`GeoLookup`] trait so this leg stays I/O-free;
+//! the GeoDB in `geo.rs` implements it. Passing `geo: None` reproduces the
+//! Python `ip=None` path exactly (which is what `score_platform` uses).
+
+use crate::tables::{CC_EN, GEO_CC_OK};
+use crate::value::{clean_coord, clean_str, field, parse_asn, py_str, source, truthy};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub trait GeoLookup {
+    fn country(&self, ip: &str) -> Option<String>;
+    fn asn(&self, ip: &str) -> Option<u32>;
+    fn source_detail(&self) -> Option<String> {
+        None
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Profile {
+    pub ok: bool,
+    pub isp: String,
+    pub org: String,
+    pub asn: Option<u32>,
+    pub country: String,
+    pub country_code: String,
+    pub region: String,
+    pub city: String,
+    pub latitude: Option<f64>,
+    pub longitude: Option<f64>,
+    pub timezone: String,
+    pub geo_source: Option<String>,
+    pub geo_source_detail: Option<String>,
+}
+
+type Src<'a> = Option<&'a serde_json::Map<String, Value>>;
+
+fn ok_src<'a>(s: &'a Value, key: &str) -> Src<'a> {
+    let src = source(s, key);
+    if truthy(field(src, "ok")) {
+        src
+    } else {
+        None
+    }
+}
+
+fn cs(src: Src, key: &str) -> String {
+    clean_str(field(src, key))
+}
+
+fn first_nonempty(vals: impl IntoIterator<Item = String>) -> String {
+    vals.into_iter().find(|v| !v.is_empty()).unwrap_or_default()
+}
+
+fn cc_en() -> &'static HashMap<&'static str, &'static str> {
+    static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    MAP.get_or_init(|| CC_EN.iter().copied().collect())
+}
+
+pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLookup>) -> Profile {
+    let wi = ok_src(s, "ipwhois");
+    let ii = ok_src(s, "ipinfo");
+    let pc = ok_src(s, "proxycheck");
+    let db = ok_src(s, "dbip");
+    let fp = ok_src(s, "freeipapi");
+    let rs = ok_src(s, "ripestat");
+    let wa = ok_src(s, "ipwhoisapp");
+    let ai = ok_src(s, "ipapiis");
+    let gu = ok_src(s, "ipguide");
+    let gj = ok_src(s, "geojs");
+    let il = ok_src(s, "iplocate");
+    let iq = ok_src(s, "ipquery");
+    let co = ok_src(s, "ipapico");
+    let ti = ok_src(s, "twoip");
+    let ox = ok_src(s, "otx");
+    let ht = ok_src(s, "hackertarget");
+    let ci = ok_src(s, "countryis");
+    let rd = ok_src(s, "rdap");
+
+    let isp = first_nonempty([
+        cs(wi, "isp"),
+        cs(pc, "provider"),
+        cs(ii, "org"),
+        cs(ai, "isp"),
+        cs(il, "isp"),
+        cs(iq, "isp"),
+        cs(ti, "isp"),
+        cs(ox, "isp"),
+        cs(gu, "isp"),
+        cs(gj, "isp"),
+        cs(co, "isp"),
+        cs(wa, "isp"),
+    ]);
+    let org = first_nonempty([
+        cs(wi, "org"),
+        cs(ii, "org"),
+        cs(pc, "provider"),
+        cs(ai, "org"),
+        cs(gu, "org"),
+        cs(gj, "org"),
+        cs(il, "org"),
+        cs(iq, "org"),
+        cs(co, "org"),
+        cs(rd, "org"),
+        cs(rd, "netname"),
+        cs(wa, "org"),
+    ]);
+
+    // _asn_raw: first truthy of the chain, then int(str.upper().replace("AS",""))
+    let asn_chain = [
+        field(wi, "asn"),
+        field(rs, "asn"),
+        field(ii, "asn"),
+        field(pc, "asn"),
+        field(fp, "asn"),
+        field(wa, "asn"),
+        field(ai, "asn"),
+        field(gu, "asn"),
+        field(gj, "asn"),
+        field(il, "asn"),
+        field(iq, "asn"),
+        field(ti, "asn"),
+        field(co, "asn"),
+        field(ht, "asn"),
+        field(ox, "asn"),
+    ];
+    let asn_raw = asn_chain.into_iter().find(|v| truthy(*v)).flatten();
+    let mut asn: Option<i64> = match asn_raw {
+        None => None,
+        Some(v) => {
+            let text = py_str(v).to_uppercase().replace("AS", "");
+            let text = text.trim();
+            if text.is_empty() {
+                None // int("" or 0) or None -> None
+            } else {
+                // Python int() accepts +/- and underscores between digits
+                parse_py_int(text).filter(|n| *n != 0)
+            }
+        }
+    };
+
+    // Country: first source (in chain order) with a non-empty cleaned name.
+    let country_chain = [wi, db, fp, ii, pc, wa, ai, gu, gj, il, iq, co, ti, ht, ox];
+    let mut country = String::new();
+    let mut country_src: Src = None;
+    for src in country_chain {
+        let c = cs(src, "country");
+        if !c.is_empty() {
+            country = c;
+            country_src = src;
+            break;
+        }
+    }
+    let mut country_code = match country_src {
+        Some(src) => clean_str(field(Some(src), "country_code")),
+        None => String::new(),
+    };
+    let ct = country.trim();
+    if country_code.is_empty()
+        && ct.len() == 2
+        && ct.is_ascii()
+        && ct.chars().all(|c| c.is_alphabetic())
+    {
+        country_code = ct.to_uppercase();
+    }
+    if country_code.is_empty() && !country.is_empty() {
+        if let Some(code) = cc_en().get(country.trim().to_lowercase().as_str()) {
+            country_code = code.to_string();
+        }
+    }
+    if country_code.is_empty() && !country.is_empty() {
+        let cn = country.trim().to_lowercase();
+        for cand in [wi, db, fp, wa, gj, il, iq, co, ti] {
+            if let Some(Value::String(name)) = field(cand, "country") {
+                if name.trim().to_lowercase() == cn {
+                    let code = cs(cand, "country_code");
+                    if !code.is_empty() {
+                        country_code = code;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if country_code.is_empty() && country.is_empty() {
+        country_code = first_nonempty([
+            cs(wi, "country_code"),
+            cs(wa, "country_code"),
+            cs(gj, "country_code"),
+            cs(il, "country_code"),
+            cs(iq, "country_code"),
+            cs(co, "country_code"),
+            cs(ti, "country_code"),
+            cs(ai, "country_code"),
+            cs(ci, "country_code"),
+            cs(rd, "country"),
+        ]);
+    }
+
+    // CONF-7.1 same-country filtering for region/city/coords/timezone.
+    let sel_name = country.trim().to_lowercase();
+    let sel_code = {
+        let cc = country_code.trim().to_lowercase();
+        if !cc.is_empty() {
+            cc
+        } else if let Some(code) = cc_en().get(sel_name.as_str()) {
+            code.to_lowercase()
+        } else if sel_name.len() == 2 {
+            sel_name.clone()
+        } else {
+            String::new()
+        }
+    };
+    let same_country = |src: Src| -> bool {
+        if sel_name.is_empty() && sel_code.is_empty() {
+            return true;
+        }
+        let sc = match field(src, "country") {
+            Some(Value::String(v)) => v.trim().to_lowercase(),
+            _ => String::new(),
+        };
+        let scc = match field(src, "country_code") {
+            Some(Value::String(v)) => v.trim().to_lowercase(),
+            _ => String::new(),
+        };
+        if sel_name.is_empty() {
+            if !scc.is_empty() && scc != sel_code {
+                return false;
+            }
+            if !sc.is_empty() && sc.len() == 2 && sc != sel_code {
+                return false;
+            }
+            if !sc.is_empty() {
+                if let Some(code) = cc_en().get(sc.as_str()) {
+                    if code.to_lowercase() != sel_code {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+        if !sc.is_empty() && sc == sel_name {
+            return true;
+        }
+        if !scc.is_empty() && !sel_code.is_empty() && scc == sel_code {
+            return true;
+        }
+        if !sc.is_empty() && sc.len() == 2 && !sel_code.is_empty() && sc == sel_code {
+            return true;
+        }
+        if !sc.is_empty() && !sel_code.is_empty() {
+            if let Some(code) = cc_en().get(sc.as_str()) {
+                if code.to_lowercase() == sel_code {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+    let first_consistent = |pairs: &[(Src, String)]| -> String {
+        for (src, v) in pairs {
+            if !v.is_empty() && same_country(*src) {
+                return v.clone();
+            }
+        }
+        String::new()
+    };
+
+    let region = first_consistent(&[
+        (wi, cs(wi, "region")),
+        (ii, cs(ii, "region")),
+        (db, cs(db, "state")),
+        (wa, cs(wa, "region")),
+        (ai, cs(ai, "region")),
+        (il, cs(il, "region")),
+        (iq, cs(iq, "region")),
+        (co, cs(co, "region")),
+        (ti, cs(ti, "region")),
+        (ht, cs(ht, "region")),
+        (gj, cs(gj, "region")),
+    ]);
+    let city = first_consistent(&[
+        (wi, cs(wi, "city")),
+        (ii, cs(ii, "city")),
+        (db, cs(db, "city")),
+        (pc, cs(pc, "city")),
+        (fp, cs(fp, "city")),
+        (wa, cs(wa, "city")),
+        (ai, cs(ai, "city")),
+        (gu, cs(gu, "city")),
+        (gj, cs(gj, "city")),
+        (il, cs(il, "city")),
+        (iq, cs(iq, "city")),
+        (co, cs(co, "city")),
+        (ti, cs(ti, "city")),
+        (ht, cs(ht, "city")),
+        (ox, cs(ox, "city")),
+    ]);
+    let (mut latitude, mut longitude) = (None, None);
+    for src in [wi, wa, ai, gu, gj, il, iq, co, ti, ht] {
+        let la = clean_coord(field(src, "latitude"), -90.0, 90.0);
+        let lo = clean_coord(field(src, "longitude"), -180.0, 180.0);
+        if let (Some(la), Some(lo)) = (la, lo) {
+            if same_country(src) {
+                latitude = Some(la);
+                longitude = Some(lo);
+                break;
+            }
+        }
+    }
+    let timezone = first_consistent(&[
+        (wi, cs(wi, "timezone")),
+        (wa, cs(wa, "timezone")),
+        (ai, cs(ai, "timezone")),
+        (gu, cs(gu, "timezone")),
+        (gj, cs(gj, "timezone")),
+        (il, cs(il, "timezone")),
+        (iq, cs(iq, "timezone")),
+        (co, cs(co, "timezone")),
+        (ti, cs(ti, "timezone")),
+    ]);
+
+    // Offline Geo fallback: fill empties only, never overwrite online.
+    if !country_code.is_empty() && !GEO_CC_OK.contains(&country_code.to_uppercase().as_str()) {
+        country_code = String::new();
+    }
+    let mut geo_source = None;
+    let mut geo_source_detail = None;
+    if let (Some(ip), Some(geo)) = (ip, geo) {
+        if country.is_empty() || country_code.is_empty() || asn.is_none() {
+            if country.is_empty() {
+                if let Some(occ) = geo.country(ip) {
+                    if country_code.is_empty() || country_code.to_uppercase() == occ {
+                        country = occ.clone();
+                        if country_code.is_empty() {
+                            country_code = occ;
+                        }
+                        geo_source = Some("offline-geo".to_string());
+                    }
+                }
+            } else if country_code.is_empty() {
+                if let Some(occ) = geo.country(ip) {
+                    if cc_en().get(country.trim().to_lowercase().as_str()) == Some(&occ.as_str()) {
+                        country_code = occ;
+                        geo_source = Some("offline-geo".to_string());
+                    }
+                }
+            }
+            if asn.is_none() {
+                if let Some(oasn) = geo.asn(ip) {
+                    asn = Some(oasn as i64);
+                    geo_source = Some("offline-geo".to_string());
+                }
+            }
+            if geo_source.is_some() {
+                geo_source_detail = geo.source_detail();
+            }
+        }
+    }
+
+    let asn_out = asn.and_then(|n| parse_asn(Some(&Value::from(n))));
+    Profile {
+        // Python ok uses the pre-_parse_asn asn (truthy int), not asn_out.
+        ok: !(isp.is_empty()
+            && org.is_empty()
+            && country.is_empty()
+            && asn.is_none()
+            && country_code.is_empty()),
+        isp,
+        org,
+        asn: asn_out,
+        country,
+        country_code,
+        region,
+        city,
+        latitude,
+        longitude,
+        timezone,
+        geo_source,
+        geo_source_detail,
+    }
+}
+
+fn parse_py_int(text: &str) -> Option<i64> {
+    // Python int(str): sign, digits, single underscores between digits.
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => (-1i64, rest),
+        None => (1i64, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if digits.is_empty()
+        || digits.starts_with('_')
+        || digits.ends_with('_')
+        || digits.contains("__")
+        || !digits.chars().all(|c| c.is_ascii_digit() || c == '_')
+    {
+        return None;
+    }
+    digits
+        .replace('_', "")
+        .parse::<i64>()
+        .ok()
+        .map(|n| n * sign)
+}

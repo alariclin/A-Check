@@ -1,0 +1,180 @@
+{
+ "case": "v4-allfail",
+ "ip": "8.8.8.8",
+ "routes": [
+  {
+   "match": "scamalytics.com",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "stopforumspam",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "urlscan.io",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "prefix-overview",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "routing-history",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "ipwho.is",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "ipinfo.io",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "isc.sans.edu",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "greynoise",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "proxycheck.io",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "api.db-ip.com",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "freeipapi.com",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "internetdb.shodan.io",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "feodotracker",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "emergingthreats",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "torbulkexitlist",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "ipwhois.app",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "api.ipapi.is",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "ip.guide",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "geojs",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "spamhaus.org/drop/drop.txt",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "iplocate.io",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "ipquery.io",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "ipapi.co",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "api.2ip.io",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "otx.alienvault",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "blocklist.de",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "rdap.arin.net",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "ipsum.txt",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "lists_vpn",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "hackertarget.com/geoip",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "hackertarget.com/aslookup",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "country.is",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "nominatim",
+   "status": 500,
+   "body": "server error"
+  }
+ ],
+ "ptr": {
+  "ok": false,
+  "err": "PTR query timeout"
+ }
+}

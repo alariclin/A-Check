@@ -1,0 +1,353 @@
+//! Split from main.rs (Neon review: 9 modules).
+use super::*;
+
+pub(crate) fn dns_leak_json(
+    app: &App,
+    egress_ip: Option<IpAddr>,
+    _egress_profile: Option<&Value>,
+) -> Value {
+    dns_leak_check(app, egress_ip, true)
+}
+pub(crate) fn resolver_ips_one(timeout: Duration) -> Vec<String> {
+    // getaddrinfo("whoami.akamai.net",80,AF_INET) via system resolver,
+    // bounded by timeout (thread + recv_timeout; late thread is detached).
+    // Timed resolution; only public unicast answers count (Fake-IP
+    // ranges such as 198.18.0.0/15 are not resolver egress evidence).
+    match dns::resolve_timed("whoami.akamai.net", 80, timeout) {
+        Ok(addrs) => addrs
+            .into_iter()
+            .filter(|a| a.is_ipv4() && egress::is_public_unicast(a.ip()))
+            .take(1)
+            .map(|a| a.ip().to_string())
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+pub(crate) fn ip_asn_org(
+    app: &App,
+    ip: &str,
+    timeout: Duration,
+) -> (Option<Value>, Option<String>, Option<String>) {
+    let mut req = HttpRequest::get(format!(
+        "https://ipwho.is/{}?fields=connection,country",
+        ip.chars()
+            .map(|c| match c {
+                '%' => "%25".to_string(),
+                '&' => "%26".into(),
+                '#' => "%23".into(),
+                '?' => "%3F".into(),
+                '/' => "%2F".into(),
+                _ => c.to_string(),
+            })
+            .collect::<String>()
+    ));
+    req.timeout = timeout;
+    req.attempts = 1;
+    req.use_cache = false;
+    req.cap_bytes = 4096;
+    let resp = match app.client.get_raw(&req) {
+        Ok(r) if r.status == 200 => r,
+        _ => return (None, None, None),
+    };
+    let d: Value = match serde_json::from_slice(&resp.body) {
+        Ok(v) => v,
+        Err(_) => return (None, None, None),
+    };
+    if d.get("success").and_then(|v| v.as_bool()) == Some(false) {
+        return (None, None, None);
+    }
+    let conn = d.get("connection").cloned().unwrap_or(json!({}));
+    (
+        conn.get("asn").cloned().filter(|v| !v.is_null()),
+        conn.get("org")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+        d.get("country")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string()),
+    )
+}
+pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egress: bool) -> Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    let left = |d: std::time::Instant| d.saturating_duration_since(std::time::Instant::now());
+    if egress_ip.is_none() && require_egress {
+        return json!({"asn_mismatch": null,
+            "detail": {"error": "egress unknown", "egress": null, "resolvers": []}});
+    }
+    let egress = match egress_ip {
+        Some(ip) => Some(ip.to_string()),
+        None => egress::get_egress_ip(&app.client, Some(left(deadline))).map(|i| i.to_string()),
+    };
+    // 3 concurrent probes
+    let mut resolvers: Vec<String> = Vec::new();
+    {
+        let handles: Vec<_> = (0..3)
+            .map(|_| {
+                let t = left(deadline);
+                std::thread::spawn(move || resolver_ips_one(t))
+            })
+            .collect();
+        for h in handles {
+            if let Ok(ips) = h.join() {
+                for ip in ips {
+                    if !resolvers.contains(&ip) {
+                        resolvers.push(ip);
+                    }
+                }
+            }
+        }
+    }
+    let mut serial = 0;
+    while resolvers.len() == 1 && serial < 2 && left(deadline) > Duration::from_secs(1) {
+        serial += 1;
+        for ip in resolver_ips_one(left(deadline)) {
+            if !resolvers.contains(&ip) {
+                resolvers.push(ip);
+            }
+        }
+    }
+    let Some(egress) = egress else {
+        return json!({"asn_mismatch": null,
+            "detail": {"error": "query failed", "egress": null, "resolvers": resolvers}});
+    };
+    if resolvers.is_empty() {
+        return json!({"asn_mismatch": null,
+            "detail": {"error": "query failed", "egress": egress, "resolvers": resolvers}});
+    }
+    let (e_asn, e_org, e_cc) = ip_asn_org(app, &egress, left(deadline));
+    let mut rows = Vec::new();
+    let mut mismatch = false;
+    let mut unknown = e_asn.is_none();
+    for rip in &resolvers {
+        let (r_asn, r_org, r_cc) = ip_asn_org(app, rip, left(deadline));
+        let same: Option<bool> = match (&r_asn, &e_asn) {
+            (Some(a), Some(b)) => {
+                let mut same = a == b;
+                let ec = e_cc.clone().unwrap_or_default().trim().to_lowercase();
+                let rc = r_cc.clone().unwrap_or_default().trim().to_lowercase();
+                if same && !ec.is_empty() && !rc.is_empty() && ec != rc {
+                    same = false;
+                }
+                if !same {
+                    mismatch = true;
+                }
+                Some(same)
+            }
+            _ => {
+                unknown = true;
+                None
+            }
+        };
+        rows.push(json!({"resolver": rip,
+            "asn": r_asn.unwrap_or(Value::Null),
+            "org": r_org.map(|v| json!(v)).unwrap_or(Value::Null),
+            "country": r_cc.map(|v| json!(v)).unwrap_or(Value::Null),
+            "same_as_egress": same.map(|b| json!(b)).unwrap_or(Value::Null)}));
+    }
+    let asn_mismatch = if unknown && !mismatch {
+        Value::Null
+    } else {
+        json!(mismatch)
+    };
+    json!({"asn_mismatch": asn_mismatch,
+        "detail": {"egress": egress,
+            "egress_asn": e_asn.unwrap_or(Value::Null),
+            "egress_org": e_org.map(|v| json!(v)).unwrap_or(Value::Null),
+            "egress_country": e_cc.map(|v| json!(v)).unwrap_or(Value::Null),
+            "resolvers": rows}})
+}
+
+pub(crate) fn tcp_ping_json(tcp: &tcp_ping::TcpPing) -> Value {
+    let mut o = Map::new();
+    o.insert("ok".into(), json!(tcp.ok));
+    o.insert("sent".into(), json!(tcp.sent));
+    o.insert("ok_count".into(), json!(tcp.ok_count));
+    if let Some(e) = tcp.error_kind {
+        o.insert("error_kind".into(), json!(e));
+    }
+    o.insert(
+        "loss_pct".into(),
+        tcp.loss_pct.map(|x| json!(x)).unwrap_or(Value::Null),
+    );
+    o.insert("total_ms".into(), json!(tcp.total_ms));
+    o.insert(
+        "min_ms".into(),
+        tcp.min_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+    );
+    o.insert(
+        "avg_ms".into(),
+        tcp.avg_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+    );
+    o.insert(
+        "max_ms".into(),
+        tcp.max_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+    );
+    o.insert(
+        "jitter_ms".into(),
+        tcp.jitter_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+    );
+    o.insert("samples".into(), json!(tcp.samples));
+    Value::Object(o)
+}
+
+// ---------- batch ----------
+pub(crate) fn parse_batch_cli(spec: &str) -> (Vec<batch::Node>, Vec<Value>) {
+    let mut nodes = Vec::new();
+    let mut invalid = Vec::new();
+    if !spec.trim().is_empty() {
+        for (i, part) in spec.split(',').enumerate() {
+            match batch::parse_node_line(part) {
+                Some(n) => nodes.push(n),
+                None => {
+                    invalid.push(json!({"line": i + 1, "reason": batch::node_line_reason(part)}))
+                }
+            }
+        }
+    }
+    (nodes, invalid)
+}
+pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchResult> {
+    // pool=8 concurrent, rank usable-then-avg (leg batch_node_test is sequential;
+    // run per-node slices concurrently then merge+sort same criterion).
+    let (tx, rx) = mpsc::channel::<batch::BatchResult>();
+    let queue = Arc::new(Mutex::new(nodes.to_vec()));
+    let mut handles = Vec::new();
+    for _ in 0..8usize.min(nodes.len().max(1)) {
+        let queue = queue.clone();
+        let tx = tx.clone();
+        handles.push(std::thread::spawn(move || loop {
+            let node = {
+                let mut q = queue.lock().unwrap();
+                if q.is_empty() {
+                    None
+                } else {
+                    Some(q.remove(0))
+                }
+            };
+            match node {
+                Some(n) => {
+                    let r = batch::batch_node_test(std::slice::from_ref(&n), 5);
+                    for x in r {
+                        let _ = tx.send(x);
+                    }
+                }
+                None => break,
+            }
+        }));
+    }
+    drop(tx);
+    let mut results: Vec<_> = rx.iter().collect();
+    for h in handles {
+        let _ = h.join();
+    }
+    results.sort_by(|a, b| {
+        b.usable().cmp(&a.usable()).then(
+            a.tcp
+                .avg_ms
+                .unwrap_or(1e9)
+                .partial_cmp(&b.tcp.avg_ms.unwrap_or(1e9))
+                .unwrap(),
+        )
+    });
+    results
+}
+pub(crate) fn sanitize_batch(results: &[batch::BatchResult]) -> Vec<Value> {
+    results
+        .iter()
+        .map(|r| {
+            let mut o = Map::new();
+            o.insert("node".into(), batch::sanitized_node(&r.node));
+            o.insert("tcp".into(), tcp_ping_json(&r.tcp));
+            if let Some(p) = &r.socks5 {
+                let mut s = Map::new();
+                s.insert("ok".into(), json!(p.ok));
+                if p.error.as_deref() == Some("tcp unreachable (probe skipped)") {
+                    s.insert("skipped".into(), json!(true));
+                }
+                s.insert(
+                    "latency_ms".into(),
+                    p.latency_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+                );
+                s.insert(
+                    "handshake_ms".into(),
+                    p.handshake_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+                );
+                s.insert("total_ms".into(), json!(p.total_ms));
+                s.insert("auth_unused".into(), json!(p.auth_unused));
+                s.insert(
+                    "error".into(),
+                    p.error.as_ref().map(|e| json!(e)).unwrap_or(Value::Null),
+                );
+                o.insert("socks5".into(), Value::Object(s));
+            }
+            Value::Object(o)
+        })
+        .collect()
+}
+pub(crate) fn batch_best_throughput(app: &App, results: &[batch::BatchResult]) {
+    // baseline _batch_best_throughput: speed gate, first usable SOCKS5,
+    // egress-family probe via proxy, proxy_speed_regions, text order
+    // batch_tp_ok % (mbps, region); no usable => batch_tp_no_usable.
+    if !speed_allowed(app, false) {
+        println!("  {}", report::dim(t(app.lang, "speed_skipped")));
+        return;
+    }
+    for r in results {
+        if !r.usable() || r.node.proto != "socks5" {
+            continue;
+        }
+        println!("{}", t(app.lang, "batch_tp_testing"));
+        let mut efam: Option<u8> = None;
+        for target in socks::PROXY_EGRESS_HOSTS {
+            if let (Some(body), _) = tls_via_socks(
+                &r.node.host,
+                r.node.port,
+                r.node.user.as_deref(),
+                r.node.pass.as_deref(),
+                target,
+            ) {
+                if let Some(ip) = socks::parse_proxy_egress(&body) {
+                    efam = Some(if ip.is_ipv6() { 6 } else { 0 });
+                    break;
+                }
+            }
+        }
+        let efam = efam.unwrap_or_else(|| {
+            if r.node
+                .host
+                .parse::<IpAddr>()
+                .map(|i| i.is_ipv6())
+                .unwrap_or(false)
+            {
+                6
+            } else {
+                0
+            }
+        });
+        let (_, tbest) = proxy_speed_regions(
+            &r.node.host,
+            r.node.port,
+            r.node.user.as_deref(),
+            r.node.pass.as_deref(),
+            efam,
+            &|_, _| {},
+        );
+        match tbest {
+            Some((region, mbps)) => println!(
+                "{}",
+                report::green(&pct_format(
+                    t(app.lang, "batch_tp_ok"),
+                    &[
+                        &format!("{mbps:.1}"),
+                        &geo_l10n::loc_hub_name(app.lang, &region)
+                    ]
+                ))
+            ),
+            None => println!("{}", report::red(t(app.lang, "batch_tp_fail"))),
+        }
+        return;
+    }
+    println!("  {}", t(app.lang, "batch_tp_no_usable"));
+}
+
+// ---------- shortcut / update ----------

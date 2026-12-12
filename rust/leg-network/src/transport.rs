@@ -1,0 +1,451 @@
+//! HTTP transport abstraction. Baseline splits routing: `http_get` path may
+//! use environment proxy; direct-measurement path (`_active_get`, egress,
+//! speed, DoH) must disable env proxy and may pin address family.
+//! Integration wires reqwest(rustls) from the Phase1 stack behind this trait;
+//! tests inject an offline mock. No endpoint is invented here.
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const VERSION: &str = "4.15.2";
+pub const UA_BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+pub fn ua_tool() -> String {
+    format!("A-Check/{VERSION} (+https://github.com/alariclin/A-Check)")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Family {
+    Any,
+    V4,
+    V6,
+}
+impl Family {
+    pub fn code(self) -> u8 {
+        match self {
+            Family::Any => 0,
+            Family::V4 => 4,
+            Family::V6 => 6,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpRequest {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub timeout: Duration,
+    /// Baseline `retries` is total attempts (range(retries)), default 2.
+    pub attempts: u32,
+    pub use_cache: bool,
+    pub cap_bytes: usize,
+    pub family: Family,
+    pub env_proxy_allowed: bool,
+    pub follow_redirects: bool,
+    /// Streaming-style sampling cap: reaching cap cleanly is a complete
+    /// sample (baseline _active_get H-01); otherwise cap is a hard limit
+    /// and exceeding it makes the body incomplete (baseline _read_limited).
+    pub sample_cap: bool,
+}
+impl HttpRequest {
+    pub fn get(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            headers: vec![("User-Agent".into(), UA_BROWSER.into())],
+            timeout: Duration::from_secs(10),
+            attempts: 2,
+            use_cache: true,
+            cap_bytes: 1024 * 1024,
+            family: Family::Any,
+            env_proxy_allowed: true,
+            follow_redirects: true,
+            sample_cap: false,
+        }
+    }
+    /// Direct-measurement request: env proxy disabled (baseline ProxyHandler({})).
+    pub fn direct(url: impl Into<String>, family: Family) -> Self {
+        let mut r = Self::get(url);
+        r.env_proxy_allowed = false;
+        r.family = family;
+        r.use_cache = false;
+        r.attempts = 1;
+        r
+    }
+    pub fn header(mut self, k: &str, v: &str) -> Self {
+        self.headers.retain(|(ek, _)| !ek.eq_ignore_ascii_case(k));
+        self.headers.push((k.into(), v.into()));
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub final_url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// False when body was truncated by cap/deadline (baseline `complete`).
+    pub complete: bool,
+}
+impl HttpResponse {
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.body).into_owned()
+    }
+    /// Baseline _active_get/_decode_body: decode by Content-Type
+    /// charset (lock-region phrases must survive non-UTF-8 pages);
+    /// unknown charset falls back to UTF-8 replace. http_get paths
+    /// keep plain UTF-8 via text().
+    pub fn text_charset(&self) -> String {
+        decode_body(&self.body, self.header("content-type").unwrap_or(""))
+    }
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+pub trait Transport: Send + Sync {
+    fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String>;
+    /// Speed download: count body bytes until deadline/cap, partial bytes on
+    /// timeout count (baseline streaming workers). Returns (bytes, ok_2xx).
+    fn download_count(&self, req: &HttpRequest) -> (u64, bool) {
+        match self.get(req) {
+            Ok(r) => (r.body.len() as u64, (200..300).contains(&r.status)),
+            Err(_) => (0, false),
+        }
+    }
+    /// Count against a budget shared by concurrent streams: the budget
+    /// is the remaining byte allowance; implementations must reserve
+    /// before reading so the aggregate never exceeds it.
+    fn download_count_shared(
+        &self,
+        req: &HttpRequest,
+        budget: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    ) -> (u64, bool) {
+        use std::sync::atomic::Ordering;
+        let avail = budget.load(Ordering::SeqCst);
+        if avail == 0 {
+            return (0, true);
+        }
+        let mut r = req.clone();
+        r.cap_bytes = r.cap_bytes.min(avail as usize);
+        let (n, ok) = self.download_count(&r);
+        loop {
+            let b = budget.load(Ordering::SeqCst);
+            if budget
+                .compare_exchange(b, b.saturating_sub(n), Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                break;
+            }
+        }
+        (n, ok)
+    }
+}
+
+/// Baseline http_get semantics on top of a Transport: retry on 429/5xx and
+/// transport errors (0.5s/0.3s sleeps in baseline; injectable here, default
+/// real), other HTTP errors fail immediately, body cap enforced, optional
+/// TTL-300s / 256-entry FIFO cache keyed by (url, sorted headers, cap).
+pub struct HttpClient<T: Transport> {
+    pub inner: T,
+    pub retry_sleep: Duration,
+    cache: Mutex<Vec<(String, Instant, HttpResponse)>>,
+    /// _per_key_lock singleflight registry: same-key concurrent
+    /// cached fetches serialize; waiters re-check the cache inside
+    /// the lock instead of duplicating the download. Never pruned
+    /// (deleting a waited-on lock breaks singleflight; bounded by
+    /// distinct URLs one CLI process touches).
+    inflight: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
+}
+impl<T: Transport> HttpClient<T> {
+    pub fn new(inner: T) -> Self {
+        Self {
+            inner,
+            retry_sleep: Duration::from_millis(300),
+            cache: Mutex::new(Vec::new()),
+            inflight: Mutex::new(HashMap::new()),
+        }
+    }
+    fn cache_key(req: &HttpRequest) -> String {
+        let mut h = req.headers.clone();
+        h.sort();
+        format!(
+            "{}|{:?}|{}|{}|{}|{}|{}",
+            req.url,
+            h,
+            req.cap_bytes,
+            req.family.code(),
+            req.env_proxy_allowed,
+            req.follow_redirects,
+            req.sample_cap
+        )
+    }
+    pub fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+        if req.use_cache {
+            let key = Self::cache_key(req);
+            let lock = {
+                let mut map = self.inflight.lock().unwrap();
+                map.entry(key)
+                    .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
+                    .clone()
+            };
+            let _guard = lock.lock().unwrap();
+            return self.get_inner(req);
+        }
+        self.get_inner(req)
+    }
+    fn get_inner(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+        let key = Self::cache_key(req);
+        {
+            // prune expired entries on every call, not only cache reads
+            let mut c = self.cache.lock().unwrap();
+            c.retain(|(_, exp, _)| *exp > Instant::now());
+        }
+        if req.use_cache {
+            let mut c = self.cache.lock().unwrap();
+            c.retain(|(_, exp, _)| *exp > Instant::now());
+            if let Some((_, _, r)) = c.iter().find(|(k, _, _)| *k == key) {
+                return Ok(r.clone());
+            }
+        }
+        let mut last = String::new();
+        for attempt in 0..req.attempts.max(1) {
+            if attempt > 0 && !self.retry_sleep.is_zero() {
+                std::thread::sleep(self.retry_sleep);
+            }
+            match self.inner.get(req) {
+                Ok(mut r) => {
+                    if r.body.len() > req.cap_bytes {
+                        r.body.truncate(req.cap_bytes);
+                        if !req.sample_cap {
+                            r.complete = false;
+                        }
+                    }
+                    if !r.complete {
+                        // Truncated body is never a success (fail-closed):
+                        // retry like a transport error, never cache/return.
+                        last = "incomplete response body".into();
+                        continue;
+                    }
+                    if r.status == 429 || r.status >= 500 {
+                        last = format!("HTTP {}: {}", r.status, truncate(&r.text(), 120));
+                        continue;
+                    }
+                    if r.status >= 400 {
+                        return Err(format!("HTTP {}: {}", r.status, truncate(&r.text(), 200)));
+                    }
+                    if req.use_cache {
+                        let mut c = self.cache.lock().unwrap();
+                        while c.len() >= 256 {
+                            c.remove(0);
+                        }
+                        c.push((key, Instant::now() + Duration::from_secs(300), r.clone()));
+                    }
+                    return Ok(r);
+                }
+                Err(e) => last = truncate(&e, 120),
+            }
+        }
+        Err(last)
+    }
+    /// Raw status passthrough for _active_get-style callers (streaming/DoH):
+    /// HTTP error codes are data, not transport failure.
+    pub fn get_raw(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+        self.inner.get(req)
+    }
+    pub fn evict(&self, url: &str) {
+        let mut c = self.cache.lock().unwrap();
+        c.retain(|(k, exp, _)| *exp > Instant::now() && !k.starts_with(&format!("{url}|")));
+    }
+    pub fn clear_cache(&self) {
+        self.cache.lock().unwrap().clear();
+    }
+    pub fn cache_len(&self) -> usize {
+        let mut c = self.cache.lock().unwrap();
+        c.retain(|(_, exp, _)| *exp > Instant::now());
+        c.len()
+    }
+}
+/// Socket timeouts must never be ZERO: set_read_timeout(ZERO) errors
+/// (ignored at most call sites) and leaves the previous/blocking
+/// timeout in place, hanging past the deadline. Clamp to 1ms; the
+/// caller's deadline check then fires.
+/// _decode_body: charset parameter must start at a parameter
+/// boundary (x-charset must not match); quoted values allowed.
+/// encoding_rs (WHATWG) covers the common labels; iso-8859-1 and
+/// utf-32 are patched to Python codec semantics (WHATWG maps
+/// iso-8859-1 to windows-1252 and lacks utf-32).
+pub fn decode_body(raw: &[u8], content_type: &str) -> String {
+    let lower = content_type.to_ascii_lowercase();
+    let mut charset: Option<String> = None;
+    for (i, part) in lower.split(';').enumerate() {
+        let part = part.trim();
+        if i == 0 && !part.starts_with("charset") {
+            continue;
+        }
+        if let Some(v) = part.strip_prefix("charset") {
+            if let Some(v) = v.trim_start().strip_prefix('=') {
+                charset = Some(
+                    v.trim()
+                        .trim_matches('"')
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or("")
+                        .to_string(),
+                );
+            }
+        }
+    }
+    match charset.as_deref() {
+        None | Some("") | Some("utf-8") | Some("utf8") => String::from_utf8_lossy(raw).into_owned(),
+        Some("iso-8859-1") | Some("iso8859-1") | Some("latin1") | Some("latin-1") => {
+            raw.iter().map(|b| *b as char).collect()
+        }
+        Some(cs @ ("utf-32" | "utf-32le" | "utf-32be")) => {
+            let (le, body) = if cs == "utf-32be" {
+                (false, raw)
+            } else if raw.starts_with(&[0xFF, 0xFE, 0, 0]) {
+                (true, &raw[4..])
+            } else if raw.starts_with(&[0, 0, 0xFE, 0xFF]) {
+                (false, &raw[4..])
+            } else {
+                (true, raw)
+            };
+            body.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| {
+                    let v = if le {
+                        u32::from_le_bytes([c[0], c[1], c[2], c[3]])
+                    } else {
+                        u32::from_be_bytes([c[0], c[1], c[2], c[3]])
+                    };
+                    char::from_u32(v).unwrap_or('\u{fffd}')
+                })
+                .collect()
+        }
+        Some(cs) => match encoding_rs::Encoding::for_label(cs.as_bytes()) {
+            Some(enc) => enc.decode(raw).0.into_owned(),
+            None => String::from_utf8_lossy(raw).into_owned(),
+        },
+    }
+}
+pub fn nonzero_timeout(d: Duration) -> Duration {
+    d.max(Duration::from_millis(1))
+}
+pub fn truncate(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Offline mock transport for tests / replay: exact-URL canned responses,
+/// records every request so tests can assert zero new endpoints.
+pub struct MockTransport {
+    pub routes: HashMap<String, Result<HttpResponse, String>>,
+    pub seen: Mutex<Vec<HttpRequest>>,
+}
+impl MockTransport {
+    pub fn new() -> Self {
+        Self {
+            routes: HashMap::new(),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+    pub fn route(mut self, url: &str, status: u16, body: &str) -> Self {
+        self.routes.insert(
+            url.into(),
+            Ok(HttpResponse {
+                status,
+                final_url: url.into(),
+                headers: vec![],
+                body: body.as_bytes().to_vec(),
+                complete: true,
+            }),
+        );
+        self
+    }
+    pub fn route_final(mut self, url: &str, status: u16, final_url: &str, body: &str) -> Self {
+        self.routes.insert(
+            url.into(),
+            Ok(HttpResponse {
+                status,
+                final_url: final_url.into(),
+                headers: vec![],
+                body: body.as_bytes().to_vec(),
+                complete: true,
+            }),
+        );
+        self
+    }
+    pub fn route_incomplete(mut self, url: &str, status: u16, body: &str) -> Self {
+        self.routes.insert(
+            url.into(),
+            Ok(HttpResponse {
+                status,
+                final_url: url.into(),
+                headers: vec![],
+                body: body.as_bytes().to_vec(),
+                complete: false,
+            }),
+        );
+        self
+    }
+    pub fn seen_urls(&self) -> Vec<String> {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.url.clone())
+            .collect()
+    }
+}
+impl Default for MockTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl Transport for MockTransport {
+    fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+        self.seen.lock().unwrap().push(req.clone());
+        self.routes
+            .get(&req.url)
+            .cloned()
+            .unwrap_or_else(|| Err(format!("mock: no route for {}", req.url)))
+    }
+}
+
+/// `_q_ip`: percent-encode injection chars, keep ':' for IPv6.
+pub fn q_ip(ip: &str) -> String {
+    let mut out = String::new();
+    for b in ip.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+pub fn parse_asn(v: &serde_json::Value) -> Option<u32> {
+    match v {
+        serde_json::Value::Number(n) => n.as_u64().filter(|x| *x <= 0xFFFF_FFFF).map(|x| x as u32),
+        serde_json::Value::String(s) => {
+            let s = s.trim();
+            let s = s
+                .strip_prefix("AS")
+                .or_else(|| s.strip_prefix("as"))
+                .unwrap_or(s)
+                .trim();
+            if s.is_empty() || s.len() > 10 || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse::<u64>()
+                .ok()
+                .filter(|x| *x <= 0xFFFF_FFFF)
+                .map(|x| x as u32)
+        }
+        _ => None,
+    }
+}

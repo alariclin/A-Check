@@ -1,0 +1,1055 @@
+//! Split from main.rs (Neon review: 9 modules).
+use super::*;
+
+/// Interactive input channel. When stdin is a pipe but a controlling
+/// terminal exists, keep /dev/tty (CONIN$ on Windows) open for the whole
+/// process — dropping the handle made piped menus read EOF immediately.
+pub(crate) fn interactive_available() -> bool {
+    std::io::stdin().is_terminal() || tty_file().is_some()
+}
+fn tty_file() -> Option<&'static std::sync::Mutex<std::io::BufReader<std::fs::File>>> {
+    use std::sync::OnceLock;
+    static TTY: OnceLock<Option<std::sync::Mutex<std::io::BufReader<std::fs::File>>>> =
+        OnceLock::new();
+    TTY.get_or_init(|| {
+        if std::io::stdin().is_terminal() {
+            return None;
+        }
+        #[cfg(windows)]
+        let path = "CONIN$";
+        #[cfg(not(windows))]
+        let path = "/dev/tty";
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .ok()
+            .map(|f| std::sync::Mutex::new(std::io::BufReader::new(f)))
+    })
+    .as_ref()
+}
+pub(crate) fn read_line_prompt(prompt: &str) -> Option<String> {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let n = if let Some(tty) = tty_file() {
+        tty.lock().unwrap().read_line(&mut line)
+    } else {
+        std::io::stdin().lock().read_line(&mut line)
+    };
+    match n {
+        Ok(0) => None,
+        Ok(_) => Some(line.trim_end_matches(['\n', '\r']).to_string()),
+        Err(_) => None,
+    }
+}
+/// Read a password with terminal echo disabled; fail-closed: if echo
+/// cannot be disabled on a terminal, return None instead of reading
+/// the secret in cleartext.
+pub(crate) fn read_password_prompt(prompt: &str) -> Option<String> {
+    print!("{prompt}");
+    let _ = std::io::stdout().flush();
+    let guard = EchoGuard::disable()?;
+    let mut line = String::new();
+    let n = if let Some(tty) = tty_file() {
+        tty.lock().unwrap().read_line(&mut line)
+    } else {
+        std::io::stdin().lock().read_line(&mut line)
+    };
+    drop(guard);
+    println!();
+    match n {
+        Ok(0) => None,
+        Ok(_) => Some(line.trim_end_matches(['\n', '\r']).to_string()),
+        Err(_) => None,
+    }
+}
+pub(crate) enum SecretLine {
+    Line(String),
+    Eof,
+    EchoUnavailable,
+}
+/// Read one credential-bearing line with echo off on a terminal.
+/// Pipe input reads normally; echo failure aborts (never cleartext).
+pub(crate) fn read_secret_line() -> SecretLine {
+    let guard = match EchoGuard::disable() {
+        Some(g) => g,
+        None => return SecretLine::EchoUnavailable,
+    };
+    let mut line = String::new();
+    let n = if let Some(tty) = tty_file() {
+        tty.lock().unwrap().read_line(&mut line)
+    } else {
+        std::io::stdin().lock().read_line(&mut line)
+    };
+    drop(guard);
+    if interactive_available() {
+        println!();
+    }
+    match n {
+        Ok(0) => SecretLine::Eof,
+        Ok(_) => SecretLine::Line(line.trim_end_matches(['\n', '\r']).to_string()),
+        Err(_) => SecretLine::Eof,
+    }
+}
+struct EchoGuard {
+    // Owned duplicate of the terminal fd/handle: restore works even
+    // if the original stdin/tty handle is closed or replaced while
+    // the guard lives; Drop closes the duplicate exactly once.
+    #[cfg(unix)]
+    saved: Option<(i32, libc::termios)>,
+    #[cfg(windows)]
+    saved: Option<(isize, u32)>,
+}
+impl EchoGuard {
+    fn disable() -> Option<Self> {
+        #[cfg(unix)]
+        unsafe {
+            // Operate on the tty fd when stdin is piped.
+            let fd = if std::io::stdin().is_terminal() {
+                libc::STDIN_FILENO
+            } else {
+                use std::os::unix::io::AsRawFd;
+                match tty_file() {
+                    Some(t) => t.lock().unwrap().get_ref().as_raw_fd(),
+                    None => return Some(Self { saved: None }),
+                }
+            };
+            let mut term: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(fd, &mut term) != 0 {
+                return None;
+            }
+            let saved = term;
+            term.c_lflag &= !libc::ECHO;
+            if libc::tcsetattr(fd, libc::TCSANOW, &term) != 0 {
+                return None;
+            }
+            let owned = libc::dup(fd);
+            if owned < 0 {
+                libc::tcsetattr(fd, libc::TCSANOW, &saved);
+                return None;
+            }
+            Some(Self {
+                saved: Some((owned, saved)),
+            })
+        }
+        #[cfg(windows)]
+        unsafe {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn GetStdHandle(n: i32) -> isize;
+                fn GetConsoleMode(h: isize, mode: *mut u32) -> i32;
+                fn SetConsoleMode(h: isize, mode: u32) -> i32;
+            }
+            const STD_INPUT_HANDLE: i32 = -10;
+            const ENABLE_ECHO_INPUT: u32 = 0x0004;
+            let h = if std::io::stdin().is_terminal() {
+                GetStdHandle(STD_INPUT_HANDLE)
+            } else {
+                use std::os::windows::io::AsRawHandle;
+                match tty_file() {
+                    Some(t) => t.lock().unwrap().get_ref().as_raw_handle() as isize,
+                    None => return Some(Self { saved: None }),
+                }
+            };
+            let mut mode: u32 = 0;
+            if h == 0 || h == -1 || GetConsoleMode(h, &mut mode) == 0 {
+                return if interactive_available() {
+                    None
+                } else {
+                    Some(Self { saved: None })
+                };
+            }
+            if SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT) == 0 {
+                return None;
+            }
+            extern "system" {
+                fn GetCurrentProcess() -> isize;
+                fn DuplicateHandle(
+                    src_proc: isize,
+                    src: isize,
+                    dst_proc: isize,
+                    dst: *mut isize,
+                    access: u32,
+                    inherit: i32,
+                    options: u32,
+                ) -> i32;
+            }
+            const DUPLICATE_SAME_ACCESS: u32 = 0x2;
+            let mut owned: isize = 0;
+            let proc_h = GetCurrentProcess();
+            if DuplicateHandle(proc_h, h, proc_h, &mut owned, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+                SetConsoleMode(h, mode);
+                return None;
+            }
+            Some(Self {
+                saved: Some((owned, mode)),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Some(Self {})
+        }
+    }
+}
+impl Drop for EchoGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some((fd, saved)) = self.saved {
+            unsafe {
+                libc::tcsetattr(fd, libc::TCSANOW, &saved);
+                libc::close(fd);
+            }
+        }
+        #[cfg(windows)]
+        if let Some((h, mode)) = self.saved {
+            unsafe {
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn SetConsoleMode(h: isize, mode: u32) -> i32;
+                    fn CloseHandle(h: isize) -> i32;
+                }
+                SetConsoleMode(h, mode);
+                CloseHandle(h);
+            }
+        }
+    }
+}
+pub(crate) const LOGO_LINES: [&str; 6] = [
+    " █████╗            ██████╗ ██╗  ██╗ ███████╗  ██████╗ ██╗  ██╗",
+    "██╔══██╗          ██╔════╝ ██║  ██║ ██╔════╝ ██╔════╝ ██║ ██╔╝",
+    "███████║          ██║      ███████║ █████╗   ██║      █████╔╝ ",
+    "██╔══██║  ██████╗ ██║      ██╔══██║ ██╔══╝   ██║      ██╔═██╗ ",
+    "██║  ██║  ╚═════╝ ╚██████╗ ██║  ██║ ███████╗ ╚██████╗ ██║  ██║",
+    "╚═╝  ╚═╝           ╚═════╝ ╚═╝  ╚═╝ ╚══════╝  ╚═════╝ ╚═╝  ╚═╝",
+];
+pub(crate) const LOGO_PALETTE: [u32; 7] = [26, 27, 32, 33, 39, 39, 39];
+
+#[allow(clippy::if_same_then_else)]
+pub(crate) fn logo_spread(lines: &[String], target: usize) -> Vec<String> {
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let chars: Vec<Vec<char>> = lines.iter().map(|l| l.chars().collect()).collect();
+    let w0 = chars.iter().map(|l| l.len()).max().unwrap_or(0);
+    if w0 >= target {
+        return lines.to_vec();
+    }
+    let gaps: Vec<usize> = (1..w0.saturating_sub(1))
+        .filter(|c| chars.iter().all(|l| *c >= l.len() || l[*c] == ' '))
+        .collect();
+    if gaps.is_empty() {
+        return lines.to_vec();
+    }
+    let mut groups: Vec<Vec<usize>> = vec![vec![gaps[0]]];
+    for c in &gaps[1..] {
+        if *c == groups.last().unwrap().last().unwrap() + 1 {
+            groups.last_mut().unwrap().push(*c);
+        } else {
+            groups.push(vec![*c]);
+        }
+    }
+    let add = target - w0;
+    let total_gap: usize = groups.iter().map(|g| g.len()).sum();
+    let mut insert_at: std::collections::HashMap<usize, usize> = Default::default();
+    let mut rem = add as i64;
+    for (i, g) in groups.iter().enumerate() {
+        let a: i64 = if i == groups.len() - 1 {
+            rem
+        } else if rem <= (groups.len() - 1 - i) as i64 {
+            if rem > 0 {
+                1
+            } else {
+                0
+            }
+        } else {
+            // Python round() banker's
+            let v = add as f64 * g.len() as f64 / total_gap as f64;
+            let f = v.floor();
+            let d = v - f;
+            let r = if d > 0.5 {
+                f + 1.0
+            } else if d < 0.5 {
+                f
+            } else if (f as i64) % 2 == 0 {
+                f
+            } else {
+                f + 1.0
+            };
+            (r as i64).max(1).min(rem - (groups.len() - 1 - i) as i64)
+        };
+        insert_at.insert(*g.last().unwrap(), a.max(0) as usize);
+        rem -= a;
+    }
+    chars
+        .iter()
+        .map(|line| {
+            let mut out = String::new();
+            for (c, ch) in line.iter().enumerate() {
+                out.push(*ch);
+                if let Some(n) = insert_at.get(&c) {
+                    out.push_str(&" ".repeat(*n));
+                }
+            }
+            out
+        })
+        .collect()
+}
+pub(crate) fn logo_shift_a(lines: Vec<String>, n: usize) -> Vec<String> {
+    lines
+        .into_iter()
+        .map(|line| {
+            let ch: Vec<char> = line.chars().collect();
+            if ch.len() > 8 + n {
+                let mut out = " ".repeat(n);
+                out.extend(&ch[..8]);
+                out.extend(&ch[8 + n..]);
+                out
+            } else {
+                line
+            }
+        })
+        .collect()
+}
+pub(crate) fn logo_render() -> Vec<String> {
+    let lines = logo_shift_a(
+        logo_spread(
+            &LOGO_LINES.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            76,
+        ),
+        2,
+    );
+    if !report::color_enabled() {
+        return lines;
+    }
+    let refc: Vec<char> = lines[3].chars().collect();
+    let mut segs: Vec<(usize, usize)> = Vec::new();
+    let (mut start, mut end, mut gap) = (None::<usize>, 0usize, 0usize);
+    for (i, ch) in refc.iter().enumerate() {
+        if *ch != ' ' {
+            if start.is_none() {
+                start = Some(i);
+            }
+            end = i;
+            gap = 0;
+        } else if start.is_some() {
+            gap += 1;
+            if gap >= 3 {
+                segs.push((start.unwrap(), end));
+                start = None;
+                gap = 0;
+            }
+        }
+    }
+    if let Some(st) = start {
+        segs.push((st, end));
+    }
+    let bounds: Vec<f64> = segs
+        .windows(2)
+        .map(|w| (w[0].1 + w[1].0) as f64 / 2.0)
+        .collect();
+    lines
+        .iter()
+        .map(|line| {
+            let mut out = String::new();
+            for (ci, ch) in line.chars().enumerate() {
+                if ch == ' ' {
+                    out.push(ch);
+                } else {
+                    let gi = bounds.iter().filter(|b| ci as f64 > **b).count();
+                    out.push_str(&format!(
+                        "\x1b[38;5;{}m{}",
+                        LOGO_PALETTE[gi.min(LOGO_PALETTE.len() - 1)],
+                        ch
+                    ));
+                }
+            }
+            out.push_str("\x1b[0m");
+            out
+        })
+        .collect()
+}
+pub(crate) fn white(s: &str) -> String {
+    report::c("97", s)
+}
+
+pub(crate) fn print_banner(app: &App) {
+    let w = 78usize;
+    let border = report::cyan(&"═".repeat(w));
+    println!("{border}");
+    let logo = logo_render();
+    let logo_w = logo
+        .iter()
+        .map(|l| report::disp_width(l))
+        .max()
+        .unwrap_or(0);
+    let logo_pad = " ".repeat(w.saturating_sub(logo_w) / 2);
+    for line in &logo {
+        println!("{logo_pad}{line}");
+    }
+    println!("{border}");
+    // Network info: permanent cache only on a complete result;
+    // failures retry after 60s, showing the last info meanwhile.
+    #[derive(Clone)]
+    struct BannerNet {
+        v4: Option<String>,
+        v6: Option<String>,
+        v6_state: Option<bool>, // Some(true)=verified, Some(false)=none, None=untested
+        geo: Option<(String, String, String, Option<bool>)>, // country, city, org, hosting
+    }
+    static NET: OnceLock<Mutex<Option<(std::time::Instant, BannerNet, bool)>>> = OnceLock::new();
+    let cell = NET.get_or_init(|| Mutex::new(None));
+    let net = {
+        let cached = cell.lock().unwrap().clone();
+        match cached {
+            Some((_, n, true)) => n,
+            Some((at, n, false)) if at.elapsed() < Duration::from_secs(60) => n,
+            _ => {
+                let (v4, v6) = std::thread::scope(|sc| {
+                    let h4 = sc.spawn(|| {
+                        egress::get_egress_ip(&app.client, Some(Duration::from_secs(6)))
+                            .map(|i| i.to_string())
+                    });
+                    let h6 = sc.spawn(|| {
+                        egress::get_egress_ip6(&app.client, Some(Duration::from_secs(6)))
+                            .map(|i| i.to_string())
+                    });
+                    (h4.join().unwrap_or(None), h6.join().unwrap_or(None))
+                });
+                let v6_state = if v6.is_some() {
+                    Some(true)
+                } else {
+                    // UDP route probe distinguishes "no v6" from untested.
+                    let probe = std::net::UdpSocket::bind("[::]:0").and_then(|u| {
+                        u.connect("[2606:4700:4700::1111]:53")?;
+                        u.local_addr()
+                    });
+                    match probe {
+                        Ok(a) if egress::is_public_unicast(a.ip()) => None,
+                        _ => Some(false),
+                    }
+                };
+                let geo = v4.as_ref().and_then(|ip| {
+                    let mut r = HttpRequest::get(format!("https://ipwho.is/{ip}"))
+                        .header("User-Agent", &acheck_leg_network::transport::ua_tool());
+                    r.timeout = Duration::from_secs(5);
+                    r.attempts = 1;
+                    r.use_cache = false;
+                    let resp = app.client.get_raw(&r).ok()?;
+                    if resp.status != 200 || !resp.complete {
+                        return None;
+                    }
+                    let d: Value = serde_json::from_slice(&resp.body).ok()?;
+                    if d.get("success").and_then(|v| v.as_bool()) != Some(true) {
+                        return None;
+                    }
+                    let clean = |v: Option<&Value>| {
+                        v.and_then(|x| x.as_str())
+                            .map(|x| report::strip_cc(x).trim().to_string())
+                            .unwrap_or_default()
+                    };
+                    let org = {
+                        let o = clean(d.pointer("/connection/org"));
+                        if o.is_empty() {
+                            clean(d.pointer("/connection/isp"))
+                        } else {
+                            o
+                        }
+                    };
+                    Some((
+                        clean(d.get("country")),
+                        clean(d.get("city")),
+                        org,
+                        d.pointer("/security/hosting").and_then(|v| v.as_bool()),
+                    ))
+                });
+                let n = BannerNet {
+                    v4,
+                    v6,
+                    v6_state,
+                    geo,
+                };
+                let permanent = n.v4.is_some() && n.geo.is_some() && n.v6_state.is_some();
+                *cell.lock().unwrap() = Some((std::time::Instant::now(), n.clone(), permanent));
+                n
+            }
+        }
+    };
+    let si = system_info(app.lang);
+    let os_name = report::strip_cc(si.get("os").and_then(|v| v.as_str()).unwrap_or("?"));
+    let arch = report::strip_cc(si.get("arch").and_then(|v| v.as_str()).unwrap_or("?"));
+    // No runtime token in the banner (user decision 2026-12-11): neither
+    // "Python x.y.z" nor "Rust" — system line stays name/arch only.
+    let sys_val = report::truncate_disp(
+        &format!("{os_name} · {arch}"),
+        w.saturating_sub(1 + report::disp_width(t(app.lang, "bn_system")) + 3),
+    );
+    println!(
+        " {}:  {}",
+        report::cyan(t(app.lang, "bn_system")),
+        white(&sys_val)
+    );
+    let cores_n = std::thread::available_parallelism().map(|n| n.get()).ok();
+    let cores = cores_n.map(|n| n.to_string()).unwrap_or_else(|| "?".into());
+    let cores_word = if app.lang == Lang::Ru {
+        acheck_i18n::ru_plural(cores_n.unwrap_or(0) as i64, " ядро", " ядра", " ядер").to_string()
+    } else if app.lang == Lang::En && cores_n == Some(1) {
+        " core".to_string()
+    } else {
+        t(app.lang, "bn_cores").to_string()
+    };
+    let hw_budget = w.saturating_sub(1 + report::disp_width(t(app.lang, "bn_hardware")) + 3);
+    let hw_tail = format!(
+        " ({cores}{cores_word}) · {} {} · {} {}",
+        t(app.lang, "sys_mem"),
+        report::strip_cc(si.get("mem").and_then(|v| v.as_str()).unwrap_or("?")),
+        t(app.lang, "sys_disk"),
+        report::strip_cc(si.get("disk").and_then(|v| v.as_str()).unwrap_or("?"))
+    );
+    let cpu = report::strip_cc(si.get("cpu").and_then(|v| v.as_str()).unwrap_or("?"));
+    let hw_val = report::truncate_disp(
+        &format!(
+            "{}{}",
+            report::truncate_disp(&cpu, hw_budget.saturating_sub(report::disp_width(&hw_tail))),
+            hw_tail
+        ),
+        hw_budget,
+    );
+    println!(
+        " {}:  {}",
+        report::cyan(t(app.lang, "bn_hardware")),
+        white(&hw_val)
+    );
+    let v4 = match &net.v4 {
+        Some(ip) => {
+            let geo_txt = match &net.geo {
+                Some((country, city, org, hosting)) => {
+                    let mut parts: Vec<String> = Vec::new();
+                    let ctry = geo_l10n::loc_country_name(app.lang, country);
+                    if !ctry.is_empty() {
+                        parts.push(ctry);
+                    }
+                    let cty = geo_l10n::loc_city(app.lang, city, Some(country));
+                    if !cty.is_empty() {
+                        parts.push(cty);
+                    }
+                    match hosting {
+                        Some(true) => parts.push(t(app.lang, "dc").to_string()),
+                        Some(false) => parts.push(t(app.lang, "residential").to_string()),
+                        None => {}
+                    }
+                    if !org.is_empty() {
+                        parts.push(org.clone());
+                    }
+                    if parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" {}", parts.join(" · "))
+                    }
+                }
+                None => String::new(),
+            };
+            let txt = report::truncate_disp(
+                &format!("{ip}{geo_txt}"),
+                w.saturating_sub(1 + report::disp_width(t(app.lang, "bn_network")) + 3 + 7),
+            );
+            format!("{} {}", report::green("●"), white(&txt))
+        }
+        None => format!("{} {}", report::dim("○"), white(t(app.lang, "bn_none"))),
+    };
+    println!(
+        " {}:  {}{}",
+        report::cyan(t(app.lang, "bn_network")),
+        white("IPv4 "),
+        v4
+    );
+    let v6mark = if net.v6.is_some() {
+        report::green("●")
+    } else {
+        report::dim("○")
+    };
+    let v6t = match &net.v6 {
+        Some(addr) => format!(" {addr}"),
+        None if net.v6_state == Some(false) => format!(" {}", t(app.lang, "bn_none")),
+        None => format!(" {}", t(app.lang, "bn_untested")),
+    };
+    println!(
+        "{}{}{}{}",
+        " ".repeat(report::disp_width(t(app.lang, "bn_network")) + 4),
+        white("IPv6 "),
+        v6mark,
+        white(&v6t)
+    );
+    let legend = format!(
+        "{} {} · {} {} · {} {}",
+        report::green("●"),
+        white(t(app.lang, "bn_ok")),
+        report::dim("○"),
+        white(t(app.lang, "bn_untested")),
+        report::red("●"),
+        white(t(app.lang, "bn_fault"))
+    );
+    println!(" {}:  {}", report::cyan(t(app.lang, "bn_status")), legend);
+    println!("{border}");
+}
+pub(crate) fn print_menu(app: &App) {
+    let lang = app.lang;
+    let item = |n: u32, key: &str| format!("{} {}", report::cyan(&format!("{n}.")), t(lang, key));
+    let rows: Vec<(String, String)> = vec![
+        (
+            report::cyan(t(lang, "grp_ip")),
+            report::cyan(t(lang, "grp_net")),
+        ),
+        (item(1, "m_self"), item(7, "m_proxy")),
+        (item(2, "m_query"), item(8, "m_dnsleak")),
+        (item(3, "m_stream"), item(9, "m_tcpping")),
+        (
+            report::cyan(t(lang, "grp_sys")),
+            report::cyan(t(lang, "grp_tools")),
+        ),
+        (item(4, "m_sysinfo"), item(10, "m_explain")),
+        (item(5, "m_lang"), item(11, "m_batch")),
+        (item(6, "m_update"), item(12, "m_speed")),
+        (item(13, "m_shortcut"), String::new()),
+    ];
+    let colw = 40usize;
+    for (left, right) in rows {
+        if 2 + report::disp_width(&left).max(colw) + report::disp_width(&right) <= 82 {
+            println!("  {}{}", report::pad(&left, colw), right);
+        } else {
+            println!(
+                "  {}{}",
+                report::pad(&report::truncate_disp(&left, colw), colw),
+                report::truncate_disp(&right, 82 - 2 - colw)
+            );
+        }
+    }
+    println!("{}", report::cyan(&"═".repeat(78)));
+    println!("  {} {}", report::cyan("0."), t(lang, "m_quit"));
+    println!("{}", report::cyan(&"═".repeat(78)));
+    println!();
+}
+
+pub(crate) fn menu(app: &App) -> i32 {
+    let mut lang = app.lang;
+    let mut first = true;
+    loop {
+        if !first {
+            println!("{}", report::cyan(&"─".repeat(78)));
+        }
+        first = false;
+        // rebuild app view with current lang
+        let cur = App {
+            lang,
+            client: app.client.clone(),
+            args: app.args.clone(),
+            geo_started: Mutex::new(true),
+            geo_error: Mutex::new(None),
+            speed_decision: Mutex::new(None),
+        };
+        print_banner(&cur);
+        print_menu(&cur);
+        let choice = match read_line_prompt(t(lang, "prompt_choice2")) {
+            Some(c) => c.trim().to_lowercase(),
+            None => {
+                eprintln!("\n  {}", t(lang, "cancelled"));
+                return 130;
+            }
+        };
+        match choice.as_str() {
+            "q" | "0" => break,
+            "5" => {
+                let langs = Lang::ALL;
+                let names = [
+                    "简体中文",
+                    "繁體中文",
+                    "English",
+                    "日本語",
+                    "Русский",
+                    "فارسی",
+                ];
+                println!();
+                for (i, lg) in langs.iter().enumerate() {
+                    let mark = if *lg == lang { " ←" } else { "" };
+                    println!("  [{}] {}{}", i + 1, names[i], mark);
+                }
+                println!("  [0] {}", t(lang, "back"));
+                let prompt = match lang {
+                    Lang::Zh => "请选择 [0-6]: ",
+                    Lang::ZhTw => "請選擇 [0-6]: ",
+                    Lang::En => "Choose [0-6]: ",
+                    Lang::Ja => "選択してください [0-6]: ",
+                    Lang::Ru => "Выберите [0-6]: ",
+                    Lang::Fa => "انتخاب کنید [0-6]: ",
+                };
+                match read_line_prompt(prompt) {
+                    None => {
+                        eprintln!("\n  {}", t(lang, "cancelled"));
+                        return 130;
+                    }
+                    Some(sel) => {
+                        let sel = sel.trim();
+                        if sel == "0" || sel.eq_ignore_ascii_case("b") {
+                            continue;
+                        }
+                        match sel.parse::<usize>() {
+                            Ok(idx) if (1..=6).contains(&idx) => {
+                                lang = langs[idx - 1];
+                                println!("  → {}", names[idx - 1]);
+                            }
+                            _ => println!("{}", t(lang, "invalid_input")),
+                        }
+                    }
+                }
+            }
+            "1" => {
+                run_active(&cur);
+            }
+            "3" => {
+                // Dual-stack: IPv4 table, plus IPv6 table when a v6
+                // egress exists (explicit family flags pin one stack).
+                if cur.args.ipv4_only {
+                    let j = streaming_json(&cur, Family::V4);
+                    report::print_streaming(lang, &j);
+                } else if cur.args.ipv6_only {
+                    let j = streaming_json(&cur, Family::V6);
+                    report::print_streaming(lang, &j);
+                } else {
+                    let j4 = streaming_json(&cur, Family::V4);
+                    report::print_streaming(lang, &j4);
+                    if egress::get_egress_ip6(&cur.client, Some(Duration::from_secs(6))).is_some() {
+                        println!("IPv6:");
+                        let j6 = streaming_json(&cur, Family::V6);
+                        report::print_streaming(lang, &j6);
+                    }
+                }
+            }
+            "4" => {
+                let si = system_info(lang);
+                let io = disk_io_test().unwrap_or(Value::Null);
+                report::print_system(lang, &si, &io);
+            }
+            "10" => println!("{}", explain(lang)),
+            "11" => {
+                println!();
+                run_batch_nodes(&cur);
+            }
+            "12" => {
+                println!();
+                run_speed_only(&cur);
+            }
+            "13" => shortcut_menu(&cur),
+            "6" => {
+                println!();
+                check_update(&cur);
+            }
+            "8" => {
+                println!();
+                run_dnsleak_only(&cur);
+            }
+            "9" => run_tcpping_only(&cur),
+            "7" => loop {
+                let pinp = match read_line_prompt(t(lang, "prompt_proxy")) {
+                    Some(v) => v,
+                    None => {
+                        eprintln!("\n  {}", t(lang, "cancelled"));
+                        return 130;
+                    }
+                };
+                let pinp_t = pinp.trim();
+                if pinp_t.eq_ignore_ascii_case("q") {
+                    return 0;
+                }
+                if pinp_t.eq_ignore_ascii_case("b") || pinp_t.is_empty() {
+                    break;
+                }
+                let (host, port) = match batch::parse_host_port_strict(pinp_t) {
+                    Some(v) => v,
+                    None => {
+                        println!("{}", t(lang, "invalid_proxy_format"));
+                        continue;
+                    }
+                };
+                let user_in = match read_line_prompt(t(lang, "prompt_proxy_user")) {
+                    Some(v) => v,
+                    None => {
+                        eprintln!("\n  {}", t(lang, "cancelled"));
+                        return 130;
+                    }
+                };
+                let (user, pass) = if !user_in.is_empty() {
+                    match read_password_prompt(t(lang, "prompt_proxy_pass")) {
+                        Some(p) => (Some(user_in), Some(p)),
+                        None => {
+                            eprintln!("\n  {}", t(lang, "cancelled"));
+                            return 130;
+                        }
+                    }
+                } else {
+                    (None, None)
+                };
+                println!();
+                run_proxy_diag(&cur, &host, port, user.as_deref(), pass.as_deref(), false);
+            },
+            "2" => {
+                let inp = match read_line_prompt(t(lang, "prompt_ip")) {
+                    Some(v) => v,
+                    None => {
+                        eprintln!("\n  {}", t(lang, "cancelled"));
+                        return 130;
+                    }
+                };
+                let inp_t = inp.trim().to_lowercase();
+                if inp_t == "q" {
+                    return 0;
+                }
+                if inp_t == "b" || inp_t.is_empty() {
+                    continue;
+                }
+                match parse_any_ip(&inp_t) {
+                    Ok((ip, ver)) => {
+                        let res = run_passive(&cur, ip, false);
+                        let fetch = wd_fetch(&cur);
+                        report::print_passive(lang, &res, ver == 6, Some(&fetch));
+                    }
+                    Err(key) => {
+                        if key == "invalid_ip" {
+                            println!("{}", t(lang, "invalid_ip"));
+                        } else {
+                            println!("  {}", report::dim(t(lang, key)));
+                        }
+                    }
+                }
+            }
+            _ => println!("{}", t(lang, "invalid_input")),
+        }
+    }
+    0
+}
+
+pub(crate) fn run_batch_nodes(app: &App) {
+    println!("{}", t(app.lang, "batch_hint"));
+    let mut lines = Vec::new();
+    loop {
+        match read_secret_line() {
+            SecretLine::Line(l) if l.trim().eq_ignore_ascii_case("b") => return,
+            SecretLine::Line(l) if !l.trim().is_empty() => lines.push(l),
+            SecretLine::EchoUnavailable => {
+                println!("{}", t(app.lang, "batch_echo_unavailable"));
+                return;
+            }
+            _ => break,
+        }
+    }
+    let mut nodes = Vec::new();
+    let mut invalid = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        match batch::parse_node_line(line) {
+            Some(n) => nodes.push(n),
+            None => invalid.push(json!({"line": i + 1, "reason": batch::node_line_reason(line)})),
+        }
+    }
+    if nodes.is_empty() {
+        println!("{}", t(app.lang, "no_valid_nodes"));
+        return;
+    }
+    for iv in &invalid {
+        eprintln!(
+            "{} [{}]",
+            t(app.lang, "invalid_input"),
+            iv.get("reason").and_then(|v| v.as_str()).unwrap_or("")
+        );
+    }
+    let results = batch_node_test_pool(&nodes);
+    report::print_batch(app.lang, &sanitize_batch(&results));
+    batch_best_throughput(app, &results);
+}
+
+pub(crate) fn run_dnsleak_only(app: &App) {
+    let egress_ip = egress::get_egress_ip(&app.client, None);
+    let leak = dns_leak_check(app, egress_ip, false);
+    match leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
+        Some(true) => println!("{}", report::yellow(t(app.lang, "diag_dns_leaked"))),
+        Some(false) => println!("{}", report::green(t(app.lang, "diag_dns_clean"))),
+        None => println!("{}", t(app.lang, "diag_dns_unknown")),
+    }
+    if let Some(rows) = leak.pointer("/detail/resolvers").and_then(|v| v.as_array()) {
+        for r in rows {
+            // Upstream text: strip_cc against terminal escape injection.
+            println!(
+                "  {} AS{} {} {}",
+                report::strip_cc(r.get("resolver").and_then(|v| v.as_str()).unwrap_or("")),
+                report::strip_cc(
+                    &r.get("asn")
+                        .map(|v| v.to_string())
+                        .unwrap_or_else(|| "?".into())
+                ),
+                report::strip_cc(r.get("org").and_then(|v| v.as_str()).unwrap_or("")),
+                report::strip_cc(r.get("country").and_then(|v| v.as_str()).unwrap_or(""))
+            );
+        }
+    }
+    println!("  {}", report::dim(t(app.lang, "diag_dns_scope")));
+}
+
+pub(crate) fn run_tcpping_only(app: &App) {
+    loop {
+        let inp = match read_line_prompt(t(app.lang, "prompt_tcp")) {
+            Some(v) => v,
+            None => return,
+        };
+        let inp = inp.trim();
+        if inp.eq_ignore_ascii_case("b") || inp.is_empty() {
+            return;
+        }
+        match batch::parse_host_port_strict(inp) {
+            Some((host, port)) => {
+                let tcp = tcp_ping::tcp_ping_stats(&host, port, 5, Duration::from_secs(2), 0);
+                if tcp.ok {
+                    println!(
+                        "  {}",
+                        pct_format(
+                            t(app.lang, "diag_tcp_ok"),
+                            &[
+                                &format!("{:.1}", tcp.avg_ms.unwrap_or(0.0)),
+                                &format!("{:.1}", tcp.jitter_ms.unwrap_or(0.0)),
+                                &format!("{:.1}", tcp.loss_pct.unwrap_or(0.0))
+                            ]
+                        )
+                    );
+                    println!(
+                        "  min {:.1}ms max {:.1}ms ({}/{})",
+                        tcp.min_ms.unwrap_or(0.0),
+                        tcp.max_ms.unwrap_or(0.0),
+                        tcp.ok_count,
+                        tcp.sent
+                    );
+                } else {
+                    println!("  {}", report::red(t(app.lang, "diag_tcp_fail")));
+                }
+            }
+            None => println!("{}", t(app.lang, "invalid_proxy_format")),
+        }
+    }
+}
+
+pub(crate) fn inl(lang: Lang, id: &str) -> String {
+    inline_template(lang, id).unwrap_or("").to_string()
+}
+pub(crate) fn shortcut_menu_scope(app: &App) -> bool {
+    #[cfg(not(unix))]
+    {
+        let _ = app;
+        return false;
+    }
+    #[cfg(unix)]
+    return shortcut_menu_scope_unix(app);
+}
+#[cfg(unix)]
+fn shortcut_menu_scope_unix(app: &App) -> bool {
+    // returns system? baseline _shortcut_menu_scope: both installed -> ask
+    let sysroot = std::env::var("ACHECK_SYSROOT")
+        .ok()
+        .map(std::path::PathBuf::from);
+    let installed = |system: bool| -> bool {
+        let scope = if system {
+            leg_update_pack::shortcut::Scope::System
+        } else {
+            leg_update_pack::shortcut::Scope::User
+        };
+        match leg_update_pack::shortcut::shortcut_paths(scope, None, sysroot.as_deref()) {
+            Ok(paths) => match leg_update_pack::shortcut::load_state(&paths) {
+                Ok((Some(st), _)) => !st.entries.is_empty(),
+                _ => false,
+            },
+            Err(_) => false,
+        }
+    };
+    let (u, sy) = (installed(false), installed(true));
+    if u && sy {
+        match read_line_prompt(&inl(app.lang, "L0148")) {
+            Some(ans) => ans.trim() == "2",
+            None => false,
+        }
+    } else {
+        sy
+    }
+}
+pub(crate) fn shortcut_menu(app: &App) {
+    let lang = app.lang;
+    loop {
+        println!();
+        println!("  {}", report::cyan(&inl(lang, "L0149")));
+        println!("  [1] {}", inl(lang, "L0150"));
+        println!("  [2] {}", inl(lang, "L0151"));
+        println!("  [3] {}", inl(lang, "L0152"));
+        println!("  [4] {}", inl(lang, "L0153"));
+        println!("  [0] {}", t(lang, "back"));
+        let sel = match read_line_prompt(&inl(lang, "L0154")) {
+            Some(v) => v.trim().to_lowercase(),
+            None => return,
+        };
+        let mut sub = App {
+            lang,
+            client: app.client.clone(),
+            args: app.args.clone(),
+            geo_started: Mutex::new(true),
+            geo_error: Mutex::new(None),
+            speed_decision: Mutex::new(None),
+        };
+        sub.args.json = false;
+        sub.args.names = None;
+        sub.args.old_name = None;
+        sub.args.new_name = None;
+        match sel.as_str() {
+            "0" | "b" | "q" => return,
+            "2" => {
+                sub.args.system = shortcut_menu_scope(app);
+                cmd_shortcut(&sub, "status");
+            }
+            "1" => {
+                println!("{}", inl(lang, "L0155"));
+                let sc = match read_line_prompt(&inl(lang, "L0156")) {
+                    Some(v) => v.trim().to_string(),
+                    None => continue,
+                };
+                sub.args.system = sc == "2";
+                cmd_shortcut(&sub, "install");
+            }
+            "3" => {
+                sub.args.system = shortcut_menu_scope(app);
+                cmd_shortcut(&sub, "status");
+                let old = match read_line_prompt(&inl(lang, "L0157")) {
+                    Some(v) => v.trim().to_string(),
+                    None => continue,
+                };
+                if old.is_empty() {
+                    continue;
+                }
+                let new_prompt = match lang {
+                    Lang::Zh => "新名字 (空=取消): ",
+                    Lang::ZhTw => "新名字 (空=取消): ",
+                    Lang::En => "New name (empty=cancel): ",
+                    Lang::Ja => "新しい名前 (空=キャンセル): ",
+                    Lang::Ru => "Новое имя (пусто=отмена): ",
+                    Lang::Fa => "نام جدید (خالی=لغو): ",
+                };
+                let new = match read_line_prompt(new_prompt) {
+                    Some(v) => v.trim().to_string(),
+                    None => continue,
+                };
+                if new.is_empty() {
+                    continue;
+                }
+                sub.args.old_name = Some(old);
+                sub.args.new_name = Some(new);
+                cmd_shortcut(&sub, "change");
+            }
+            "4" => {
+                sub.args.system = shortcut_menu_scope(app);
+                cmd_shortcut(&sub, "remove");
+            }
+            _ => println!("{}", t(lang, "invalid_input")),
+        }
+    }
+}

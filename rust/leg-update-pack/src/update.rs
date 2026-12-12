@@ -1,0 +1,546 @@
+//! Update check + signed-manifest verification.
+//!
+//! Baseline (acheck.py `check_update` L17995, menu 6 only, manual):
+//! GET https://api.github.com/repos/alariclin/A-Check/releases/latest,
+//! UA `acheck/{VERSION}`, shared 8s deadline, compare `tag_name`
+//! (strip exactly one leading `v`) against local VERSION. No signature,
+//! no anti-rollback, no expiry — this module keeps that classification
+//! byte-compatible (`classify_github_latest`) and adds the signed layer
+//! the rewrite requires before any downloaded asset may be trusted:
+//!
+//! * STATUS: signed-manifest verification is implemented and unit-
+//!   tested but NOT ENABLED in the integration binary (no production
+//!   keyring compiled in, check_update only classifies GitHub latest).
+//!   Do not claim signed updates are live until a keyring is provisioned.
+//! * Manifest = exact JSON bytes, detached Ed25519 signature (base64 of
+//!   raw 64 bytes, same wire form as A-Box SIGNING) over those bytes.
+//!   Verification never re-serializes: sign/verify the fetched bytes.
+//! * `seq` strictly monotonic: persisted highest accepted seq; a lower
+//!   seq is rollback and is refused even with a valid signature. Equal
+//!   seq is accepted only for the identical manifest hash (idempotent
+//!   re-check); equal seq with different bytes is refused.
+//! * `expires_at` (unix seconds) must be in the future; `issued_at`
+//!   must not be beyond a small clock-skew allowance. Expired manifests
+//!   are refused even if seq is newer (stale-mirror replay).
+//! * Keyring is compiled in by the caller (trust root never fetched);
+//!   revoked keys are refused by sha256 fingerprint of the raw pubkey,
+//!   mirroring A-Box `ABOX_REVOKED_PUBKEY_FPS`.
+//! * Every asset carries sha256+size; bytes are verified before use.
+//! * Persisted seq state is fail-closed: a corrupt/unreadable state
+//!   file refuses the update instead of resetting seq to 0.
+//!
+//! Fetching is injected: integration wires reqwest/rustls with
+//! `GITHUB_LATEST_URL` / `user_agent()` / `DEADLINE_SECS` and maps
+//! transport errors onto `Cause` (same strings baseline prints).
+
+use ring::digest::{digest, SHA256};
+use ring::signature::{UnparsedPublicKey, ED25519};
+use serde_json::Value;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const GITHUB_LATEST_URL: &str =
+    "https://api.github.com/repos/alariclin/A-Check/releases/latest";
+pub const DEADLINE_SECS: u64 = 8;
+pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+pub const CLOCK_SKEW_SECS: i64 = 300;
+
+pub fn user_agent(version: &str) -> String {
+    format!("acheck/{version}")
+}
+
+/// Baseline `_parse_version`: 1-4 dot pieces, ASCII digits, each <=10
+/// chars. Anything else is None (response-side error upstream).
+pub fn parse_version(v: &str) -> Option<Vec<u64>> {
+    let pieces: Vec<&str> = v.trim().split('.').collect();
+    if pieces.is_empty() || pieces.len() > 4 {
+        return None;
+    }
+    let mut out = Vec::new();
+    for p in pieces {
+        if p.is_empty() || p.len() > 10 || !p.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        out.push(p.parse::<u64>().ok()?);
+    }
+    Some(out)
+}
+
+fn cmp_version(a: &[u64], b: &[u64]) -> std::cmp::Ordering {
+    let n = a.len().max(b.len());
+    for i in 0..n {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        match x.cmp(&y) {
+            std::cmp::Ordering::Equal => continue,
+            o => return o,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+/// Baseline failure causes, printed as `[cause: %s]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cause {
+    Timeout,
+    Dns,
+    Connection,
+    Http(u16),
+    Response,
+    Unknown,
+}
+impl Cause {
+    pub fn as_str(&self) -> String {
+        match self {
+            Cause::Timeout => "timeout".into(),
+            Cause::Dns => "dns".into(),
+            Cause::Connection => "connection".into(),
+            Cause::Http(c) => format!("http_{c}"),
+            Cause::Response => "response".into(),
+            Cause::Unknown => "unknown".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateStatus {
+    Available { latest: String },
+    Latest,
+    Ahead { latest: String },
+    Failed { cause: Cause },
+}
+
+/// Classify a fetched GitHub `releases/latest` body exactly as baseline:
+/// non-object JSON / missing, empty or unparseable tag -> response;
+/// strip exactly one leading `v` (`vv4.15.2` stays invalid).
+pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
+    let parsed: Result<Value, _> = serde_json::from_slice(body);
+    let tag = match parsed {
+        Ok(Value::Object(m)) => match m.get("tag_name") {
+            Some(Value::String(s)) => s.clone(),
+            _ => String::new(),
+        },
+        _ => {
+            return UpdateStatus::Failed {
+                cause: Cause::Response,
+            }
+        }
+    };
+    let latest = tag.strip_prefix('v').unwrap_or(&tag).to_string();
+    let (lv, cv) = match (parse_version(&latest), parse_version(current)) {
+        (Some(l), Some(c)) if !latest.is_empty() => (l, c),
+        _ => {
+            return UpdateStatus::Failed {
+                cause: Cause::Response,
+            }
+        }
+    };
+    match cmp_version(&lv, &cv) {
+        std::cmp::Ordering::Greater => UpdateStatus::Available { latest },
+        std::cmp::Ordering::Equal => UpdateStatus::Latest,
+        std::cmp::Ordering::Less => UpdateStatus::Ahead { latest },
+    }
+}
+
+// ---------------------------------------------------------------------
+// Signed manifest
+// ---------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct TrustedKey {
+    pub key_id: String,
+    /// Raw 32-byte Ed25519 public key.
+    pub pubkey: [u8; 32],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asset {
+    pub name: String,
+    pub sha256_hex: String,
+    pub size: u64,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    pub seq: u64,
+    pub version: String,
+    pub issued_at: i64,
+    pub expires_at: i64,
+    pub key_id: String,
+    pub assets: Vec<Asset>,
+    /// sha256 hex of the exact signed bytes.
+    pub manifest_sha256_hex: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reject {
+    TooLarge,
+    BadJson,
+    BadField(&'static str),
+    UnknownKey,
+    RevokedKey,
+    BadSignature,
+    Expired,
+    IssuedInFuture,
+    Rollback { offered: u64, accepted: u64 },
+    SeqReuse { seq: u64 },
+    NotNewer { offered: String },
+    StateCorrupt,
+    StateIo(String),
+}
+impl std::fmt::Display for Reject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for Reject {}
+
+pub fn sha256_hex(data: &[u8]) -> String {
+    digest(&SHA256, data)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn pubkey_fingerprint(pubkey: &[u8; 32]) -> String {
+    sha256_hex(pubkey)
+}
+
+/// Minimal strict base64 (standard alphabet, padding required) so the
+/// .sig wire form matches A-Box without another dependency.
+pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let b = s.trim().as_bytes();
+    if b.is_empty() || !b.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = b.iter().rev().take_while(|&&c| c == b'=').count();
+    if pad > 2 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    for chunk in b.chunks(4) {
+        let mut acc: u32 = 0;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc <<= 6;
+            if c == b'=' {
+                if i < 2 {
+                    return None;
+                }
+            } else {
+                acc |= val(c)?;
+            }
+        }
+        out.push((acc >> 16) as u8);
+        out.push((acc >> 8) as u8);
+        out.push(acc as u8);
+    }
+    out.truncate(out.len() - pad);
+    Some(out)
+}
+
+pub fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        let mut acc: u32 = 0;
+        for i in 0..3 {
+            acc = (acc << 8) | chunk.get(i).copied().unwrap_or(0) as u32;
+        }
+        for i in 0..4 {
+            if i < chunk.len() + 1 {
+                out.push(T[((acc >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Reject> {
+    if bytes.len() > MAX_MANIFEST_BYTES {
+        return Err(Reject::TooLarge);
+    }
+    let v: Value = serde_json::from_slice(bytes).map_err(|_| Reject::BadJson)?;
+    let o = v.as_object().ok_or(Reject::BadJson)?;
+    if o.get("format_version").and_then(Value::as_u64) != Some(1) {
+        return Err(Reject::BadField("format_version"));
+    }
+    let seq = o
+        .get("seq")
+        .and_then(Value::as_u64)
+        .filter(|&s| s > 0)
+        .ok_or(Reject::BadField("seq"))?;
+    let version = o
+        .get("version")
+        .and_then(Value::as_str)
+        .filter(|s| parse_version(s).is_some())
+        .ok_or(Reject::BadField("version"))?
+        .to_string();
+    let issued_at = o
+        .get("issued_at")
+        .and_then(Value::as_i64)
+        .ok_or(Reject::BadField("issued_at"))?;
+    let expires_at = o
+        .get("expires_at")
+        .and_then(Value::as_i64)
+        .filter(|&e| e > issued_at)
+        .ok_or(Reject::BadField("expires_at"))?;
+    let key_id = o
+        .get("key_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .ok_or(Reject::BadField("key_id"))?
+        .to_string();
+    let raw_assets = o
+        .get("assets")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty() && a.len() <= 64)
+        .ok_or(Reject::BadField("assets"))?;
+    let mut assets = Vec::new();
+    for a in raw_assets {
+        let a = a.as_object().ok_or(Reject::BadField("assets[]"))?;
+        let name = a
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 128
+                    && !s.contains('/')
+                    && !s.contains('\\')
+                    && !s.contains("..")
+            })
+            .ok_or(Reject::BadField("assets[].name"))?
+            .to_string();
+        let sha = a
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|s| {
+                s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+            .ok_or(Reject::BadField("assets[].sha256"))?
+            .to_string();
+        let size = a
+            .get("size")
+            .and_then(Value::as_u64)
+            .filter(|&s| s > 0)
+            .ok_or(Reject::BadField("assets[].size"))?;
+        let url = a
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("https://") && s.len() <= 2048)
+            .ok_or(Reject::BadField("assets[].url"))?
+            .to_string();
+        assets.push(Asset {
+            name,
+            sha256_hex: sha,
+            size,
+            url,
+        });
+    }
+    Ok(Manifest {
+        seq,
+        version,
+        issued_at,
+        expires_at,
+        key_id,
+        assets,
+        manifest_sha256_hex: sha256_hex(bytes),
+    })
+}
+
+/// Verify signature + freshness only (no seq/version policy). Split out
+/// so status tooling can inspect a manifest without accepting it.
+pub fn verify_manifest_signature(
+    bytes: &[u8],
+    sig_b64: &str,
+    keyring: &[TrustedKey],
+    revoked_fps: &[String],
+    now_unix: i64,
+) -> Result<Manifest, Reject> {
+    let m = parse_manifest(bytes)?;
+    let key = keyring
+        .iter()
+        .find(|k| k.key_id == m.key_id)
+        .ok_or(Reject::UnknownKey)?;
+    if revoked_fps.contains(&pubkey_fingerprint(&key.pubkey)) {
+        return Err(Reject::RevokedKey);
+    }
+    let sig = b64_decode(sig_b64).ok_or(Reject::BadSignature)?;
+    if sig.len() != 64 {
+        return Err(Reject::BadSignature);
+    }
+    UnparsedPublicKey::new(&ED25519, &key.pubkey)
+        .verify(bytes, &sig)
+        .map_err(|_| Reject::BadSignature)?;
+    if now_unix >= m.expires_at {
+        return Err(Reject::Expired);
+    }
+    if m.issued_at > now_unix + CLOCK_SKEW_SECS {
+        return Err(Reject::IssuedInFuture);
+    }
+    Ok(m)
+}
+
+/// Persisted anti-rollback state: highest accepted seq + its manifest
+/// hash. Missing file = nothing accepted yet (seq 0). Corrupt file =
+/// fail-closed `StateCorrupt`, never a silent reset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeqState {
+    pub accepted_seq: u64,
+    pub manifest_sha256_hex: String,
+}
+
+pub fn load_seq_state(path: &Path) -> Result<Option<SeqState>, Reject> {
+    let raw = match fs::read(path) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(Reject::StateIo(e.to_string())),
+    };
+    if raw.len() > 64 * 1024 {
+        return Err(Reject::StateCorrupt);
+    }
+    let v: Value = serde_json::from_slice(&raw).map_err(|_| Reject::StateCorrupt)?;
+    let seq = v
+        .get("accepted_seq")
+        .and_then(Value::as_u64)
+        .ok_or(Reject::StateCorrupt)?;
+    let hash = v
+        .get("manifest_sha256")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() == 64)
+        .ok_or(Reject::StateCorrupt)?
+        .to_string();
+    Ok(Some(SeqState {
+        accepted_seq: seq,
+        manifest_sha256_hex: hash,
+    }))
+}
+
+/// Atomic save: tmp in same dir + fsync + rename + dir fsync (unix).
+pub fn save_seq_state(path: &Path, state: &SeqState) -> Result<(), Reject> {
+    let dir = path.parent().ok_or(Reject::StateCorrupt)?;
+    fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
+    // Random O_EXCL temp (never follow a pre-planted symlink).
+    let mut tmp = PathBuf::new();
+    let mut tmp_file = None;
+    for _ in 0..64 {
+        let mut buf = [0u8; 12];
+        if getrandom::getrandom(&mut buf).is_err() {
+            return Err(Reject::StateIo("no strong randomness".into()));
+        }
+        let suffix: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+        tmp = dir.join(format!(".update-state-{suffix}.tmp"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => {
+                tmp_file = Some(f);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(Reject::StateIo(e.to_string())),
+        }
+    }
+    let tmp_file = match tmp_file {
+        Some(f) => f,
+        None => return Err(Reject::StateIo("temp collisions".into())),
+    };
+    let body = serde_json::json!({
+        "accepted_seq": state.accepted_seq,
+        "manifest_sha256": state.manifest_sha256_hex,
+    })
+    .to_string();
+    let mut tmp_file = Some(tmp_file);
+    let write = (|| -> std::io::Result<()> {
+        let mut f = tmp_file.take().expect("tmp file present");
+        f.write_all(body.as_bytes())?;
+        f.write_all(b"\n")?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if write.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write.map_err(|e| Reject::StateIo(e.to_string()))
+}
+
+/// Full acceptance policy. On success the caller must persist the new
+/// seq (via `accept_and_persist`) before trusting/downloading assets;
+/// this function alone does not mutate state.
+pub fn check_acceptance(
+    m: &Manifest,
+    current_version: &str,
+    state: Option<&SeqState>,
+) -> Result<(), Reject> {
+    if let Some(s) = state {
+        if m.seq < s.accepted_seq {
+            return Err(Reject::Rollback {
+                offered: m.seq,
+                accepted: s.accepted_seq,
+            });
+        }
+        if m.seq == s.accepted_seq && m.manifest_sha256_hex != s.manifest_sha256_hex {
+            return Err(Reject::SeqReuse { seq: m.seq });
+        }
+    }
+    let offered = parse_version(&m.version).ok_or(Reject::BadField("version"))?;
+    let current = parse_version(current_version).ok_or(Reject::BadField("current"))?;
+    if cmp_version(&offered, &current) != std::cmp::Ordering::Greater {
+        return Err(Reject::NotNewer {
+            offered: m.version.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Verify + accept + persist seq, in that order. Persisting before the
+/// download is deliberate: a crash mid-download must not reopen the
+/// rollback window for an older signed manifest.
+pub fn accept_and_persist(
+    bytes: &[u8],
+    sig_b64: &str,
+    keyring: &[TrustedKey],
+    revoked_fps: &[String],
+    now_unix: i64,
+    current_version: &str,
+    state_path: &Path,
+) -> Result<Manifest, Reject> {
+    let m = verify_manifest_signature(bytes, sig_b64, keyring, revoked_fps, now_unix)?;
+    let state = load_seq_state(state_path)?;
+    check_acceptance(&m, current_version, state.as_ref())?;
+    save_seq_state(
+        state_path,
+        &SeqState {
+            accepted_seq: m.seq,
+            manifest_sha256_hex: m.manifest_sha256_hex.clone(),
+        },
+    )?;
+    Ok(m)
+}
+
+/// Asset bytes must match manifest size+sha256 before any use.
+pub fn verify_asset(asset: &Asset, bytes: &[u8]) -> bool {
+    bytes.len() as u64 == asset.size && sha256_hex(bytes) == asset.sha256_hex
+}

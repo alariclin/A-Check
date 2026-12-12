@@ -1,0 +1,395 @@
+//! Value-cleaning helpers ported from acheck.py L1572-L1761.
+//!
+//! Sources arrive as JSON (`serde_json::Value`), which preserves the exact
+//! type distinctions the Python code relies on: bool vs number vs string vs
+//! null vs missing key. Every helper below mirrors the Python original's
+//! accept/reject semantics, including its deliberate strictness (numeric
+//! strings are NOT scores, `"false"` is NOT a bool, bool is NOT 1).
+
+use serde_json::Value;
+use std::net::IpAddr;
+
+/// Python truthiness for JSON-shaped values: `bool(v)` / `if d.get("ok")`.
+/// False only for null, false, numeric zero, "", [] and {}.
+pub fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+
+/// `_BIDI_CTRL` (L1572): bidi embedding/override/isolate + ALM. ZWNJ/ZWJ and
+/// LRM/RLM are deliberately kept.
+fn is_bidi_ctrl(ch: char) -> bool {
+    matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{061c}')
+}
+
+/// `_strip_cc` (L1580): strip complete CSI sequences, Cc controls and the
+/// bidi subset above. CSI regex: `(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]`.
+pub fn strip_cc(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let csi_start = if chars[i] == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == '[' {
+            Some(i + 2)
+        } else if chars[i] == '\u{9b}' {
+            Some(i + 1)
+        } else {
+            None
+        };
+        if let Some(mut j) = csi_start {
+            let param_start = j;
+            while j < chars.len() && ('\u{30}'..='\u{3f}').contains(&chars[j]) {
+                j += 1;
+            }
+            while j < chars.len() && ('\u{20}'..='\u{2f}').contains(&chars[j]) {
+                j += 1;
+            }
+            if j < chars.len() && ('\u{40}'..='\u{7e}').contains(&chars[j]) {
+                i = j + 1; // complete CSI: drop it
+                continue;
+            }
+            // Incomplete CSI: regex does not match; fall through and let the
+            // Cc filter remove ESC/\x9b while keeping the rest, as Python.
+            let _ = param_start;
+        }
+        let ch = chars[i];
+        if !ch.is_control() && !is_bidi_ctrl(ch) {
+            out.push(ch);
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `_clean_str` (L1591): only strings survive, control-stripped and trimmed.
+/// Python `str.strip()` trims Unicode whitespace; `char::is_whitespace`
+/// covers the same set for practical inputs (plus \x1c-\x1f in Python,
+/// already removed as Cc above).
+pub fn clean_str(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => strip_cc(s).trim().to_string(),
+        _ => String::new(),
+    }
+}
+
+/// `_strict_bool` (L1600): only a real JSON bool; anything else is unknown.
+pub fn strict_bool(v: Option<&Value>) -> Option<bool> {
+    match v {
+        Some(Value::Bool(b)) => Some(*b),
+        _ => None,
+    }
+}
+
+/// A score value keeping Python's int/float distinction (evidence strings
+/// print `85` vs `85.5` vs `43.0` differently).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Score {
+    Int(i64),
+    Float(f64),
+}
+
+impl Score {
+    pub fn as_f64(self) -> f64 {
+        match self {
+            Score::Int(i) => i as f64,
+            Score::Float(f) => f,
+        }
+    }
+    /// Python `min(pts, 100)` where pts may be int or float.
+    pub fn min100(self) -> Score {
+        match self {
+            Score::Int(i) => Score::Int(i.min(100)),
+            Score::Float(f) => {
+                if f > 100.0 {
+                    Score::Int(100)
+                } else {
+                    Score::Float(f)
+                }
+            }
+        }
+    }
+    /// Python f-string formatting of an int/float (`f"{pts}"`).
+    pub fn py_format(self) -> String {
+        match self {
+            Score::Int(i) => i.to_string(),
+            Score::Float(f) => py_format_float(f),
+        }
+    }
+}
+
+/// Python `str(float)`: shortest round-trip, always with `.0` for integral
+/// values, `inf`/`-inf`/`nan` spelled lowercase. Rust `{}` gives shortest
+/// round-trip but prints `43` for 43.0; patch that case. Exponent form:
+/// Python switches at 1e16 / 1e-5 with `e+16`/`e-05` style; scores are
+/// clamped to [0,100] and ages to [0,100] before formatting in this leg, so
+/// only the plain form is reachable here.
+pub fn py_format_float(f: f64) -> String {
+    if f.is_nan() {
+        return "nan".to_string();
+    }
+    if f.is_infinite() {
+        return if f > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    let s = format!("{}", f);
+    if s.contains('.') || s.contains('e') {
+        s
+    } else {
+        format!("{}.0", s)
+    }
+}
+
+/// `_clamp_score` (L1608): finite numbers clamp to [0,100] (integral float
+/// becomes int); bool/string/null/non-finite -> None.
+pub fn clamp_score(v: Option<&Value>) -> Option<Score> {
+    match v {
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                return Some(Score::Int(i.clamp(0, 100)));
+            }
+            if let Some(u) = n.as_u64() {
+                return Some(Score::Int(u.min(100) as i64));
+            }
+            let f = n.as_f64()?;
+            if !f.is_finite() {
+                return None;
+            }
+            let f = f.clamp(0.0, 100.0);
+            if f == f.trunc() {
+                Some(Score::Int(f as i64))
+            } else {
+                Some(Score::Float(f))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `_coerce_score` (L1632): like clamp but keeps float-ness (`85.0` stays
+/// float, prints `85.0`). Used by fraud/reputation.
+pub fn coerce_score(v: Option<&Value>) -> Option<Score> {
+    match v {
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                return Some(Score::Int(i.clamp(0, 100)));
+            }
+            if let Some(u) = n.as_u64() {
+                return Some(Score::Int(u.min(100) as i64));
+            }
+            let f = n.as_f64()?;
+            if !f.is_finite() {
+                return None;
+            }
+            Some(Score::Float(f.clamp(0.0, 100.0)))
+        }
+        _ => None,
+    }
+}
+
+/// `_opt_score` (L1648): coerce, never panics.
+pub fn opt_score(v: Option<&Value>) -> Option<Score> {
+    coerce_score(v)
+}
+
+/// `_clean_coord` (L1659): finite number within [lo,hi]. Note Python
+/// `float(v)` accepts numeric strings here (unlike scores) — mirrored.
+pub fn clean_coord(v: Option<&Value>, lo: f64, hi: f64) -> Option<f64> {
+    let f = match v {
+        Some(Value::Number(n)) => n.as_f64()?,
+        Some(Value::String(s)) => parse_py_float(s)?,
+        _ => return None,
+    };
+    if !f.is_finite() || !(lo <= f && f <= hi) {
+        return None;
+    }
+    Some(f)
+}
+
+/// Python `float(str)`: trims whitespace, accepts inf/nan spellings and
+/// underscores between digits. Enough for coordinate strings.
+fn parse_py_float(s: &str) -> Option<f64> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    match lower.as_str() {
+        "inf" | "+inf" | "infinity" | "+infinity" => return Some(f64::INFINITY),
+        "-inf" | "-infinity" => return Some(f64::NEG_INFINITY),
+        "nan" | "+nan" | "-nan" => return Some(f64::NAN),
+        _ => {}
+    }
+    // Underscores only between digits in Python literals via float().
+    if t.contains('_') {
+        let bytes: Vec<char> = t.chars().collect();
+        for (i, c) in bytes.iter().enumerate() {
+            if *c == '_'
+                && !(i > 0
+                    && i + 1 < bytes.len()
+                    && bytes[i - 1].is_ascii_digit()
+                    && bytes[i + 1].is_ascii_digit())
+            {
+                return None;
+            }
+        }
+    }
+    t.replace('_', "").parse::<f64>().ok()
+}
+
+/// `_safe_nonneg_int` (L1681): int, integral float, or pure digit string
+/// (surrounding whitespace ok). Bool/negative/fraction/other -> None.
+/// Python digit strings may be Unicode digits (`"٣".isdigit()` and int()
+/// both accept); serde JSON sources in practice carry ASCII — we accept
+/// ASCII digits only and note it in progress.md. Oversized digit strings
+/// (>4300 digits Python int() limit, or > i64 here) -> None.
+pub fn safe_nonneg_int(v: Option<&Value>) -> Option<i64> {
+    match v {
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                return if i >= 0 { Some(i) } else { None };
+            }
+            if let Some(u) = n.as_u64() {
+                return i64::try_from(u).ok();
+            }
+            let f = n.as_f64()?;
+            if f.is_finite() && f.fract() == 0.0 && f >= 0.0 && f <= i64::MAX as f64 {
+                Some(f as i64)
+            } else {
+                None
+            }
+        }
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            t.parse::<i64>().ok()
+        }
+        _ => None,
+    }
+}
+
+/// `_as_dict` (L1675) + `_source_dicts` (L7195): non-object source values
+/// behave as `{}`; non-object `s` behaves as empty. Accessor form: returns
+/// the sub-object or None (treat as empty).
+pub fn source<'a>(s: &'a Value, key: &str) -> Option<&'a serde_json::Map<String, Value>> {
+    s.as_object()?.get(key)?.as_object()
+}
+
+/// Field access on a possibly-absent source object.
+pub fn field<'a>(src: Option<&'a serde_json::Map<String, Value>>, key: &str) -> Option<&'a Value> {
+    src.and_then(|m| m.get(key))
+}
+
+/// `src.get("ok")` truthiness — the gate every scoring source uses.
+pub fn src_ok(src: Option<&serde_json::Map<String, Value>>) -> bool {
+    truthy(field(src, "ok"))
+}
+
+/// `_resp_ip_ok` (L1721): missing `ip` key passes; explicit null fails;
+/// otherwise compare by address value, falling back to string equality.
+pub fn resp_ip_ok(d: &Value, ip: &str) -> bool {
+    let obj = match d.as_object() {
+        Some(o) => o,
+        None => return true, // Python would raise on non-dict; callers pass dicts
+    };
+    let rip = match obj.get("ip") {
+        None => return true,
+        Some(Value::Null) => return false,
+        Some(v) => v,
+    };
+    let rip_s = py_str(rip);
+    match (rip_s.parse::<IpAddr>(), ip.parse::<IpAddr>()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => rip_s == ip,
+    }
+}
+
+/// Python `str(v)` for JSON scalars (used in a few defensive paths).
+pub fn py_str(v: &Value) -> String {
+    match v {
+        Value::Null => "None".to_string(),
+        Value::Bool(true) => "True".to_string(),
+        Value::Bool(false) => "False".to_string(),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
+            } else {
+                py_format_float(n.as_f64().unwrap_or(f64::NAN))
+            }
+        }
+        Value::String(s) => s.clone(),
+        Value::Array(_) | Value::Object(_) => v.to_string(),
+    }
+}
+
+/// `_valid_country` (L1737).
+pub fn valid_country(v: Option<&Value>) -> bool {
+    matches!(v, Some(Value::String(s)) if !s.trim().is_empty())
+}
+
+/// `_lucene_escape` (L1743): backslash then quote.
+pub fn lucene_escape(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// `_json_safe` (L1749): non-finite floats -> null, recursively. serde_json
+/// Numbers cannot hold NaN/Inf (they become null at construction), so this
+/// is identity on Value; kept for API parity with the Python boundary.
+pub fn json_safe(v: &Value) -> Value {
+    v.clone()
+}
+
+/// `_parse_asn` (L2648): int / integral float / `[AS ]digits` string,
+/// range 0..=0xFFFFFFFF. Bool rejected.
+pub fn parse_asn(v: Option<&Value>) -> Option<u32> {
+    match v {
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                return u32::try_from(i).ok();
+            }
+            if let Some(u) = n.as_u64() {
+                return u32::try_from(u).ok();
+            }
+            let f = n.as_f64()?;
+            if (0.0..=4294967295.0).contains(&f) && f.fract() == 0.0 {
+                Some(f as u32)
+            } else {
+                None
+            }
+        }
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            let digits = strip_as_prefix(t)?;
+            if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            let n: u64 = digits.parse().ok()?;
+            u32::try_from(n).ok()
+        }
+        _ => None,
+    }
+}
+
+fn strip_as_prefix(t: &str) -> Option<&str> {
+    let b = t.as_bytes();
+    if b.len() >= 2 && (b[0] == b'A' || b[0] == b'a') && (b[1] == b'S' || b[1] == b's') {
+        // regex: (?:[Aa][Ss][ \t]*)? — spaces/tabs only, not other ws
+        Some(t[2..].trim_start_matches([' ', '\t']))
+    } else {
+        Some(t)
+    }
+}
+
+/// Python `round()` — banker's rounding (ties to even) on f64.
+pub fn py_round(x: f64) -> i64 {
+    x.round_ties_even() as i64
+}

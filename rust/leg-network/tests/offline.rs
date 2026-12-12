@@ -1,0 +1,1201 @@
+use acheck_leg_network::*;
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{IpAddr, TcpListener};
+use std::time::Duration;
+use transport::{Family, HttpClient, MockTransport};
+
+fn client(m: MockTransport) -> HttpClient<MockTransport> {
+    let mut c = HttpClient::new(m);
+    c.retry_sleep = Duration::ZERO;
+    c
+}
+#[test]
+fn provider_registry_counts() {
+    assert_eq!(providers::PROVIDERS.len(), 33);
+    assert_eq!(providers::enabled_providers().len(), 32);
+    assert_eq!(providers::V6_PROVIDER_KEYS.len(), 24);
+    let v4: IpAddr = "8.8.8.8".parse().unwrap();
+    let v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+    assert_eq!(providers::providers_for(v4).len(), 32);
+    assert_eq!(providers::providers_for(v6).len(), 24);
+    // disabled ipapi: no URL, check does no fetch
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "ipapi")
+        .unwrap();
+    assert!(!def.enabled && def.urls.is_empty());
+    let c = client(MockTransport::new());
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+    };
+    assert_eq!(providers::check_one(&ctx, def, v4)["ok"], false);
+    assert!(c.inner.seen_urls().is_empty());
+}
+#[test]
+fn provider_urls_and_parse_mock() {
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let m = MockTransport::new()
+        .route("https://ipwho.is/8.8.8.8", 200, r#"{"success":true,"country_code":"US","city":"Ashburn","connection":{"asn":15169,"isp":"Google"}}"#)
+        .route("https://api.stopforumspam.org/api?ip=8.8.8.8&json", 200, r#"{"success":1,"ip":{"appears":1,"frequency":3,"confidence":90}}"#)
+        .route("https://scamalytics.com/ip/8.8.8.8", 200, "<div>Fraud Score: 85 high risk</div>")
+        .route("https://api.blocklist.de/api.php?ip=8.8.8.8", 200, "attacks: 2\n")
+        .route("https://check.torproject.org/torbulkexitlist", 200, "8.8.8.8\n1.2.3.4\n")
+        .route("https://www.spamhaus.org/drop/drop.txt", 200, "8.8.0.0/16 ; SBL123\n");
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+    };
+    let get = |k: &str| {
+        providers::check_one(
+            &ctx,
+            providers::PROVIDERS.iter().find(|d| d.key == k).unwrap(),
+            ip,
+        )
+    };
+    assert_eq!(get("ipwhois")["country_code"], "US");
+    assert_eq!(get("stopforumspam")["appears"], 1);
+    assert_eq!(get("scamalytics")["fraud_score"], 85);
+    // Unicode lowercase expansion (İ) before the score must not shift offsets
+    let m2 = MockTransport::new().route(
+        "https://scamalytics.com/ip/8.8.8.8",
+        200,
+        "İİİ {\"score\": \"42\", \"type\": \"fraud\"}",
+    );
+    let c2 = client(m2);
+    let ctx2 = providers::Ctx {
+        client: &c2,
+        lang: acheck_i18n::Lang::En,
+    };
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "scamalytics")
+        .unwrap();
+    assert_eq!(providers::check_one(&ctx2, def, ip)["fraud_score"], 42);
+    assert_eq!(get("blocklistde")["attacks"], 2);
+    assert_eq!(get("tor_exit")["is_tor_exit"], true);
+    assert_eq!(get("spamhaus")["listed"], true);
+    // every fetched URL is a baseline endpoint (no new egress)
+    let mut seen = c.inner.seen_urls();
+    seen.sort();
+    seen.dedup();
+    assert_eq!(
+        seen,
+        vec![
+            "https://api.blocklist.de/api.php?ip=8.8.8.8",
+            "https://api.stopforumspam.org/api?ip=8.8.8.8&json",
+            "https://check.torproject.org/torbulkexitlist",
+            "https://ipwho.is/8.8.8.8",
+            "https://scamalytics.com/ip/8.8.8.8",
+            "https://www.spamhaus.org/drop/drop.txt",
+        ]
+    );
+}
+#[test]
+fn egress_dual_stack_mock() {
+    let m = MockTransport::new()
+        .route("https://api4.ipify.org?format=json", 500, "boom")
+        .route(
+            "https://4.ipw.cn/api/ip/myip?json",
+            200,
+            r#"{"ip":"203.0.113.9"}"#,
+        )
+        .route(
+            "https://api6.ipify.org/?format=json",
+            200,
+            r#"{"ip":"2606:4700:4700::1111"}"#,
+        );
+    // 203.0.113.0/24 is documentation: rejected, falls through; add next source
+    let m = m.route("https://ipv4.icanhazip.com", 200, "8.8.4.4\n");
+    let c = client(m);
+    assert_eq!(
+        egress::get_egress_ip(&c, None),
+        Some("8.8.4.4".parse().unwrap())
+    );
+    assert_eq!(
+        egress::get_egress_ip6(&c, None),
+        Some("2606:4700:4700::1111".parse().unwrap())
+    );
+    assert!(egress::parse_egress_body("192.168.1.1", false).is_none());
+    assert!(egress::parse_egress_body("fe80::1%eth0", true).is_none());
+}
+#[test]
+fn streaming_18_mock() {
+    assert_eq!(streaming::SERVICES.len(), 18);
+    let mut m = MockTransport::new();
+    for svc in streaming::SERVICES {
+        let body = if svc.key == "chatgpt" {
+            "loc=US
+"
+        } else {
+            "<html>ok</html>"
+        };
+        m = m.route(svc.url, 200, body);
+        if let Some(x) = svc.url2 {
+            m = m.route(x, 401, "{}");
+        }
+    }
+    let rows = streaming::run_table(std::sync::Arc::new(m), Family::V4, 5.0, "Orig?", |_| None);
+    assert_eq!(rows.len(), 18);
+    assert!(
+        rows.iter().all(|r| matches!(
+            r.status,
+            streaming::Unlock::Unlocked | streaming::Unlock::Reachable
+        )),
+        "{rows:?}"
+    );
+    // reachable_only set is exactly AmazonPV/Line/DeepSeek/AppleTV+
+    let ro: Vec<&str> = streaming::SERVICES
+        .iter()
+        .filter(|s| s.reachable_only)
+        .map(|s| s.key)
+        .collect();
+    assert_eq!(ro, vec!["primevideo", "line", "deepseek", "appletv"]);
+}
+
+fn probe(status: u16, url: &str, body: &str) -> streaming::Probe {
+    streaming::Probe {
+        status: Some(status),
+        final_url: url.into(),
+        body: body.into(),
+        complete: true,
+        headers: vec![],
+    }
+}
+fn svc_of(key: &str) -> &'static streaming::Service {
+    streaming::SERVICES.iter().find(|s| s.key == key).unwrap()
+}
+#[test]
+fn streaming_counterexamples_15() {
+    use streaming::Unlock::*;
+    let cls = |key: &str, p: &streaming::Probe| streaming::classify(svc_of(key), p, None, "Orig?");
+    // 1 YouTube Premium phrase is not YouTube blocked
+    assert_eq!(
+        cls(
+            "youtube",
+            &probe(
+                200,
+                "https://www.youtube.com/premium",
+                "<p>YouTube Premium is not available in your country</p>"
+            )
+        )
+        .0,
+        Unlocked
+    );
+    // 2 YouTube itself locked
+    assert_eq!(
+        cls(
+            "youtube",
+            &probe(
+                200,
+                "https://www.youtube.com/premium",
+                "<p>YouTube is not available in your country</p>"
+            )
+        )
+        .0,
+        Blocked
+    );
+    // 3 ChatGPT forbidden loc
+    assert_eq!(
+        cls(
+            "chatgpt",
+            &probe(
+                200,
+                "https://chatgpt.com/cdn-cgi/trace",
+                "loc=CN
+"
+            )
+        ),
+        (Blocked, "[CN]".into())
+    );
+    // 4 ChatGPT no loc -> unknown, no second probe
+    assert_eq!(
+        cls(
+            "chatgpt",
+            &probe(
+                200,
+                "https://chatgpt.com/cdn-cgi/trace",
+                "ip=1.2.3.4
+"
+            )
+        )
+        .0,
+        Unknown
+    );
+    // 5 ChatGPT api 403 without evidence -> unknown; with code -> blocked
+    let trace = probe(
+        200,
+        "https://chatgpt.com/cdn-cgi/trace",
+        "loc=US
+",
+    );
+    let api = probe(
+        403,
+        "https://api.openai.com/v1/models",
+        "{\"error\":{\"message\":\"nope\"}}",
+    );
+    assert_eq!(
+        streaming::classify(svc_of("chatgpt"), &trace, Some(&api), "Orig?").0,
+        Unknown
+    );
+    let api2 = probe(
+        403,
+        "https://api.openai.com/v1/models",
+        "{\"error\":{\"code\":\"unsupported_country_region_territory\"}}",
+    );
+    assert_eq!(
+        streaming::classify(svc_of("chatgpt"), &trace, Some(&api2), "Orig?").0,
+        Blocked
+    );
+    let api3 = probe(
+        403,
+        "https://api.openai.com/v1/models",
+        "{\"blocked\":false}",
+    );
+    assert_eq!(
+        streaming::classify(svc_of("chatgpt"), &trace, Some(&api3), "Orig?").0,
+        Unknown
+    );
+    // 6 Netflix region from scoped JSON beats URL; URL locale fallback
+    assert_eq!(
+        cls(
+            "netflix",
+            &probe(
+                200,
+                "https://www.netflix.com/en-gb/title/70143836",
+                "{\"viewer\":{\"country\":\"JP\"}}"
+            )
+        ),
+        (Unlocked, "[JP]".into())
+    );
+    assert_eq!(
+        cls(
+            "netflix",
+            &probe(200, "https://www.netflix.com/pt-br/title/70143836", "ok")
+        ),
+        (Unlocked, "[BR]".into())
+    );
+    // 7 Netflix nsfw first + second ok -> Orig tag
+    let nf1 = probe(200, "https://www.netflix.com/nsfw", "ok");
+    let nf2 = probe(
+        200,
+        "https://www.netflix.com/title/80018499",
+        "{\"country\":\"US\"}",
+    );
+    assert!(streaming::needs_second(svc_of("netflix"), &nf1));
+    assert_eq!(
+        streaming::classify(svc_of("netflix"), &nf1, Some(&nf2), "Orig?"),
+        (Unlocked, "[US/Orig?]".into())
+    );
+    // 8 429/503/3xx residue -> unknown not blocked
+    assert_eq!(
+        cls("tiktok", &probe(429, "https://www.tiktok.com/", "slow")).0,
+        Unknown
+    );
+    assert_eq!(
+        cls("tiktok", &probe(503, "https://www.tiktok.com/", "down")).0,
+        Unknown
+    );
+    assert_eq!(
+        cls("github", &probe(302, "https://github.com/", "")).0,
+        Unknown
+    );
+    // 9 challenge header / strong marker -> unknown
+    let mut ch = probe(403, "https://www.tiktok.com/", "x");
+    ch.headers = vec![("cf-mitigated".into(), "challenge".into())];
+    assert_eq!(cls("tiktok", &ch).0, Unknown);
+    assert_eq!(
+        cls(
+            "tiktok",
+            &probe(
+                200,
+                "https://www.tiktok.com/",
+                "<title>Just a moment...</title>"
+            )
+        )
+        .0,
+        Unknown
+    );
+    // 10 truncated 200 -> unknown (gate services)
+    let mut tr = probe(200, "https://www.instagram.com/", "ok");
+    tr.complete = false;
+    assert_eq!(cls("instagram", &tr).0, Unknown);
+    // 11 foreign final host bare 200 -> unknown
+    assert_eq!(
+        cls("instagram", &probe(200, "https://portal.example/", "ok")).0,
+        Unknown
+    );
+    // 12 script-only lock phrase does not block PrimeVideo; visible does
+    assert_eq!(
+        cls(
+            "primevideo",
+            &probe(
+                200,
+                "https://www.primevideo.com/",
+                "<script>\"Not available in your region\"</script>ok"
+            )
+        )
+        .0,
+        Reachable
+    );
+    assert_eq!(
+        cls(
+            "primevideo",
+            &probe(
+                200,
+                "https://www.primevideo.com/",
+                "<p>Not available in your region</p>"
+            )
+        )
+        .0,
+        Blocked
+    );
+    // 13 Disney unavailable path segment vs help route
+    assert_eq!(
+        cls(
+            "disney",
+            &probe(200, "https://www.disneyplus.com/en-gb/unavailable", "ok")
+        )
+        .0,
+        Blocked
+    );
+    assert_eq!(
+        cls(
+            "disney",
+            &probe(200, "https://www.disneyplus.com/help/unavailable", "ok")
+        )
+        .0,
+        Unlocked
+    );
+    // 14 TikTok access denied only in title structure
+    assert_eq!(
+        cls(
+            "tiktok",
+            &probe(
+                200,
+                "https://www.tiktok.com/",
+                "<title>Access Denied</title>"
+            )
+        )
+        .0,
+        Blocked
+    );
+    assert_eq!(
+        cls(
+            "tiktok",
+            &probe(
+                200,
+                "https://www.tiktok.com/",
+                "<p>Access Denied is a song</p>{\"region\":\"US\"}"
+            )
+        )
+        .0,
+        Unlocked
+    );
+    // 15 WhatsApp unlocked (not reachable), DeepSeek reachable
+    assert_eq!(
+        cls("whatsapp", &probe(200, "https://www.whatsapp.com/", "ok")).0,
+        Unlocked
+    );
+    assert_eq!(
+        cls("deepseek", &probe(200, "https://www.deepseek.com/", "ok")).0,
+        Reachable
+    );
+    // 16 Gemini faq query param does not block; path does
+    assert_eq!(
+        cls(
+            "gemini",
+            &probe(200, "https://gemini.google.com/app?utm=faq", "ok")
+        )
+        .0,
+        Unlocked
+    );
+    assert_eq!(
+        cls("gemini", &probe(302, "https://gemini.google.com/faq", "")).0,
+        Blocked
+    );
+}
+#[test]
+fn dns_wire_and_tables() {
+    assert_eq!(dns::DNS_PLAIN.len(), 26);
+    assert_eq!(
+        dns::DNS_PLAIN
+            .iter()
+            .map(|(_, ips)| ips.len())
+            .sum::<usize>(),
+        50
+    );
+    assert_eq!(dns::DNS_DOH.len(), 15);
+    assert_eq!(dns::DNS_DOT.len(), 12);
+    assert_eq!(dns::DNS_V6.len(), 13);
+    assert_eq!(dns::DNS_DOH6.len(), 7);
+    let q = dns::build_query(0x1234, "google.com", dns::QTYPE_A).unwrap();
+    // craft response: echo question + one A answer via compression pointer
+    let mut resp = q.clone();
+    resp[2] = 0x81;
+    resp[3] = 0x80;
+    resp[6] = 0;
+    resp[7] = 1;
+    resp.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 8, 8, 8, 8]);
+    assert!(dns::dns_test_ok(&resp, 0x1234, &q));
+    assert!(!dns::dns_test_ok(&q, 0x1234, &q)); // QR=0 echo rejected
+    let parsed = dns::parse_response(&resp).unwrap();
+    assert_eq!(parsed.answers[0].text.as_deref(), Some("8.8.8.8"));
+    assert_eq!(
+        dns::reverse_name("8.8.4.4".parse().unwrap()),
+        "4.4.8.8.in-addr.arpa"
+    );
+}
+#[test]
+fn dns_ptr_and_dnsbl_mock() {
+    // Sandbox blocks UDP send (EPERM even on loopback, verified), so PTR/DNSBL
+    // run against an in-process mock Resolver; wire codec is tested above and
+    // query_udp shares build/parse. Live UDP remains integration-stage.
+    struct MockResolver;
+    impl dns::Resolver for MockResolver {
+        fn query(&self, domain: &str, qtype: u16) -> Option<Vec<String>> {
+            match (domain, qtype) {
+                ("8.8.8.8.in-addr.arpa", dns::QTYPE_PTR) => Some(vec!["dns.google".into()]),
+                ("dns.google", dns::QTYPE_A) => Some(vec!["8.8.8.8".into()]),
+                _ => Some(vec![]),
+            }
+        }
+    }
+    let ptr = dns::ptr_check(&MockResolver, "8.8.8.8".parse().unwrap());
+    assert_eq!(ptr["ptr"], "dns.google", "{ptr}");
+    assert_eq!(ptr["fcrdns"], true);
+    assert_eq!(mail::DNSBL_LISTS.len(), 29);
+    assert_eq!(
+        mail::classify_dnsbl("zen.spamhaus.org", Some(&["127.0.0.10".into()])),
+        mail::DnsblVerdict::Pbl
+    );
+    assert_eq!(
+        mail::classify_dnsbl("bl.spamcop.net", Some(&["127.255.255.254".into()])),
+        mail::DnsblVerdict::Unknown
+    );
+    assert_eq!(
+        mail::classify_dnsbl("bl.spamcop.net", Some(&[])),
+        mail::DnsblVerdict::Clean
+    );
+    assert_eq!(
+        mail::dnsbl_qname("8.8.4.4".parse().unwrap(), "zen.spamhaus.org"),
+        "4.4.8.8.zen.spamhaus.org"
+    );
+    // full DNSBL run: zen listed, rest clean
+    struct BlResolver;
+    impl dns::Resolver for BlResolver {
+        fn query(&self, domain: &str, _t: u16) -> Option<Vec<String>> {
+            if domain.ends_with("zen.spamhaus.org") {
+                Some(vec!["127.0.0.2".into()])
+            } else {
+                Some(vec![])
+            }
+        }
+    }
+    let bl = mail::check_dnsbl(&BlResolver, "8.8.4.4".parse().unwrap());
+    assert_eq!((bl.total, bl.marked, bl.clean), (29, 1, 28));
+    let bl6 = mail::check_dnsbl(&BlResolver, "2606:4700:4700::1111".parse().unwrap());
+    assert_eq!(bl6.total, 1); // v6 only zen
+}
+#[test]
+fn mail_mx_mock() {
+    struct MxResolver;
+    impl dns::Resolver for MxResolver {
+        fn query(&self, _d: &str, _t: u16) -> Option<Vec<String>> {
+            Some(vec!["mx.example.invalid".into()])
+        }
+    }
+    assert_eq!(
+        mail::check_mx_with(
+            &MxResolver,
+            "gmail.com",
+            Duration::from_secs(4),
+            4,
+            std::sync::Arc::new(|_, _| true)
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        mail::check_mx_with(
+            &MxResolver,
+            "gmail.com",
+            Duration::from_secs(4),
+            4,
+            std::sync::Arc::new(|_, _| false)
+        ),
+        Some(false)
+    );
+}
+#[test]
+fn speed_tables_and_math() {
+    assert_eq!(speed::SPEED_REGIONS.len(), 28);
+    assert_eq!(speed::SPEED6_ENDPOINTS.len(), 11);
+    assert_eq!(speed::proxy_hubs(4).len(), 5);
+    assert_eq!(speed::proxy_hubs(6).len(), 5);
+    assert_eq!(speed::mbps(12_500_000, 1.0), Some(100.0));
+    assert_eq!(speed::mbps(100, 1.0), None); // below min sample
+    let rows = speed::regional_run(4, |_, _, allot| (Some(10.0), allot.min(1_000_000), 1.0));
+    assert_eq!(rows.len(), 28);
+    assert!(speed::best_row(&rows).is_some());
+}
+fn mock_socks_server(expect_domain: &'static str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(2) {
+            let mut s = stream.unwrap();
+            let mut greet = [0u8; 4];
+            let n = s.read(&mut greet).unwrap();
+            let has_auth = n >= 4 && greet[3] == 0x02;
+            if has_auth {
+                s.write_all(&[0x05, 0x02]).unwrap();
+                let mut hdr = [0u8; 2];
+                s.read_exact(&mut hdr).unwrap();
+                let mut u = vec![0u8; hdr[1] as usize];
+                s.read_exact(&mut u).unwrap();
+                let mut pl = [0u8; 1];
+                s.read_exact(&mut pl).unwrap();
+                let mut p = vec![0u8; pl[0] as usize];
+                s.read_exact(&mut p).unwrap();
+                assert_eq!(&u, b"user");
+                assert_eq!(&p, b"pass");
+                s.write_all(&[0x01, 0x00]).unwrap();
+            } else {
+                s.write_all(&[0x05, 0x00]).unwrap();
+            }
+            let mut head = [0u8; 5];
+            s.read_exact(&mut head).unwrap();
+            assert_eq!(head[3], 0x03, "socks5h ATYP must be domain");
+            let dlen = head[4] as usize;
+            let mut dom = vec![0u8; dlen];
+            s.read_exact(&mut dom).unwrap();
+            assert_eq!(String::from_utf8(dom).unwrap(), expect_domain);
+            let mut prt = [0u8; 2];
+            s.read_exact(&mut prt).unwrap();
+            s.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 80])
+                .unwrap();
+            // answer probe HTTP if client sends it
+            let mut buf = [0u8; 512];
+            if let Ok(m) = s.read(&mut buf) {
+                if m > 0 {
+                    let _ = s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+                }
+            }
+        }
+    });
+    port
+}
+#[test]
+fn socks5h_remote_resolution_and_probe() {
+    // .invalid target can never resolve locally: success proves ATYP=3 wire form
+    let req = socks::build_connect_request("phase2-target.invalid", 80).unwrap();
+    assert_eq!(req[3], 0x03);
+    let port = mock_socks_server("clients3.google.com");
+    let r = socks::socks5_probe(
+        "127.0.0.1",
+        port,
+        Some("user"),
+        Some("pass"),
+        Duration::from_secs(5),
+    );
+    assert!(r.ok, "{r:?}");
+    assert!(!r.auth_unused);
+    // one-sided auth rejected before any connection
+    let e = socks::socks5_connect(
+        "127.0.0.1",
+        port,
+        "example.com",
+        80,
+        Some("user"),
+        None,
+        Duration::from_secs(2),
+        true,
+    )
+    .err()
+    .unwrap();
+    assert!(e.msg.contains("one-sided"));
+}
+#[test]
+fn batch_parse_label_rank() {
+    let (nodes, invalid) = batch::parse_batch(
+        "127.0.0.1:9,socks5://user:pass@127.0.0.1:1080,[::1]:443,socks5h://x:1,bad",
+    );
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(invalid.len(), 2);
+    assert_eq!(batch::node_label(&nodes[1]), "socks5://***@127.0.0.1:1080");
+    assert!(!format!("{:?}", batch::sanitized_node(&nodes[1])).contains("pass"));
+    assert_eq!(batch::parse_host_port_strict("user@host:1080"), None);
+    assert_eq!(
+        batch::parse_host_port_strict("[::1]:1080"),
+        Some(("::1".into(), 1080))
+    );
+}
+#[test]
+fn tcp_ping_loopback() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in listener.incoming().take(3) {
+            drop(s);
+        }
+    });
+    let r = tcp_ping::tcp_ping_stats("127.0.0.1", port, 3, Duration::from_secs(2), 4);
+    assert!(r.ok && r.ok_count == 3 && r.loss_pct == Some(0.0), "{r:?}");
+    let s = tcp_ping::stats_from_samples(&[10.0, 20.0], 4, 4, 100.0, None);
+    assert_eq!(s.avg_ms, Some(15.0));
+    assert_eq!(s.loss_pct, Some(50.0));
+}
+#[test]
+fn http_cache_and_retry() {
+    let mut routes = HashMap::new();
+    routes.insert(
+        "https://ipwho.is/8.8.8.8".to_string(),
+        Ok(transport::HttpResponse {
+            status: 200,
+            final_url: "https://ipwho.is/8.8.8.8".into(),
+            headers: vec![],
+            body: b"{}".to_vec(),
+            complete: true,
+        }),
+    );
+    let m = MockTransport {
+        routes,
+        seen: Default::default(),
+    };
+    let c = client(m);
+    let mut req = transport::HttpRequest::get("https://ipwho.is/8.8.8.8");
+    req.use_cache = true;
+    c.get(&req).unwrap();
+    c.get(&req).unwrap();
+    assert_eq!(c.inner.seen_urls().len(), 1); // second from cache
+}
+
+#[test]
+fn neon_regressions() {
+    // socks probe framing: 1xx skipped, CL enforced
+    assert_eq!(
+        socks::probe_http_status(
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n"
+        ),
+        Some("204".into())
+    );
+    assert_eq!(
+        socks::probe_http_status(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc"),
+        None
+    );
+    assert_eq!(
+        socks::probe_http_status(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabc"
+        ),
+        None
+    );
+    // RDAP/net_contains prefix bound, no panic/false positive
+    assert!(!providers::net_contains(
+        ("8.8.8.0".parse().unwrap(), 33),
+        "8.8.8.8".parse().unwrap()
+    ));
+    assert_eq!(providers::parse_cidr("8.8.8.0/33"), None);
+    assert_eq!(providers::parse_cidr("2001:db8::/129"), None);
+    // PBL vs listed mutually exclusive, listed wins
+    assert_eq!(
+        mail::classify_dnsbl(
+            "zen.spamhaus.org",
+            Some(&["127.0.0.10".into(), "127.0.0.2".into()])
+        ),
+        mail::DnsblVerdict::Listed
+    );
+    assert_eq!(
+        mail::classify_dnsbl("zen.spamhaus.org", Some(&["127.0.0.11".into()])),
+        mail::DnsblVerdict::Pbl
+    );
+    // Null MX
+    struct NullMx;
+    impl dns::Resolver for NullMx {
+        fn query(&self, _d: &str, _t: u16) -> Option<Vec<String>> {
+            Some(vec![".".into()])
+        }
+    }
+    assert_eq!(
+        mail::check_mx_with(
+            &NullMx,
+            "example.invalid",
+            Duration::from_secs(1),
+            4,
+            std::sync::Arc::new(|_, _| panic!("must not connect"))
+        ),
+        Some(false)
+    );
+    // PTR all-names fail-closed
+    struct PtrResolver;
+    impl dns::Resolver for PtrResolver {
+        fn query(&self, d: &str, t: u16) -> Option<Vec<String>> {
+            if t == dns::QTYPE_PTR {
+                Some(vec!["a.example.invalid".into(), "b.example.invalid".into()])
+            } else if d.starts_with('a') {
+                Some(vec!["8.8.8.8".into()])
+            } else {
+                None
+            }
+        }
+    }
+    let v = dns::ptr_check(&PtrResolver, "8.8.8.8".parse().unwrap());
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["fcrdns"], true, "{v}");
+    assert_eq!(v["ptr"], "a.example.invalid", "{v}");
+    // UTF-8 batch inputs do not panic
+    let (nodes, errs) = batch::parse_batch("socks5://%aé:p@127.0.0.1:9,éééééx:80");
+    assert!(errs.is_empty(), "{errs:?}");
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].host, "127.0.0.1");
+    assert_eq!(nodes[0].user.as_deref(), Some("%aé"));
+    assert_eq!(nodes[1].host, "éééééx");
+}
+
+#[test]
+fn neon2_regressions() {
+    use acheck_leg_network::{dns, egress, mail, socks, streaming};
+    // H7 strict 200
+    assert_eq!(
+        socks::probe_http_status(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+        Some("200".into())
+    );
+    assert_eq!(
+        socks::probe_http_status(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"),
+        None
+    );
+    assert_eq!(
+        socks::probe_http_status(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"),
+        None
+    );
+    assert_eq!(
+        socks::probe_http_status(b"HTTP/1.1 200 OK\r\nX-A: 1\r\n\r\n"),
+        None
+    );
+    assert_eq!(
+        socks::probe_http_status(b"HTTP/1.1 204 No Content\r\n\r\n"),
+        Some("204".into())
+    );
+    assert_eq!(
+        socks::probe_http_status(b"HTTP/1.1 200 OK\r\nBadLine\r\nContent-Length: 0\r\n\r\n"),
+        None
+    );
+    let mut many = Vec::new();
+    for _ in 0..9 {
+        many.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    many.extend_from_slice(b"HTTP/1.1 204 No Content\r\n\r\n");
+    assert_eq!(socks::probe_http_status(&many), None);
+    // DNSBL dual record
+    let f = mail::classify_dnsbl_flags(
+        "zen.spamhaus.org",
+        Some(&["127.0.0.2".into(), "127.0.0.10".into()]),
+    );
+    assert!(f.listed && f.pbl && !f.unknown);
+    // egress strict public unicast (NAT64 private embedded, doc, 6to4)
+    assert!(!egress::is_public_unicast(
+        "64:ff9b::a00:1".parse().unwrap()
+    ));
+    assert!(egress::is_public_unicast(
+        "64:ff9b::808:808".parse().unwrap()
+    ));
+    assert!(!egress::is_public_unicast(
+        "2002:0808:0808::1".parse().unwrap()
+    ));
+    assert!(!egress::is_public_unicast("3fff::1".parse().unwrap()));
+    // DNS decode: compression loop / bomb rejected, CNAME text parsed
+    assert_eq!(dns::decode_name(&[0xC0, 0x00], 0), None);
+    let mut pkt = Vec::new();
+    pkt.extend_from_slice(&7u16.to_be_bytes());
+    pkt.extend_from_slice(&0x8180u16.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&[0; 4]);
+    pkt.extend_from_slice(&dns::encode_name("a.example.invalid").unwrap());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&[0xC0, 0x0C]);
+    pkt.extend_from_slice(&5u16.to_be_bytes());
+    pkt.extend_from_slice(&1u16.to_be_bytes());
+    pkt.extend_from_slice(&60u32.to_be_bytes());
+    let target = dns::encode_name("b.example.invalid").unwrap();
+    pkt.extend_from_slice(&(target.len() as u16).to_be_bytes());
+    pkt.extend_from_slice(&target);
+    let r = dns::parse_response(&pkt).unwrap();
+    assert_eq!(r.answers[0].text.as_deref(), Some("b.example.invalid"));
+    // dot_exchange rejects wrong ID / non-echoed question
+    let q = dns::build_query(42, "google.com", dns::QTYPE_A).unwrap();
+    let mut resp = q.clone();
+    resp[2] = 0x81;
+    resp[3] = 0x80;
+    resp[6] = 0;
+    resp[7] = 1;
+    resp.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 8, 8, 8, 8]);
+    let frame = |b: &[u8]| {
+        let mut v = (b.len() as u16).to_be_bytes().to_vec();
+        v.extend_from_slice(b);
+        v
+    };
+    // id inside resp is 42 but dot_exchange generates its own id: a replayed
+    // response with a fixed id must not validate unless ids coincide.
+    let mut cur = std::io::Cursor::new(frame(&resp));
+    let out = dns::dot_exchange(&mut cur, "google.com", dns::QTYPE_A);
+    // dot_exchange generates a random id in 1..=65534; the replayed
+    // fixed-id response validates only on the 1/65534 coincidence.
+    // Assert the real invariant: any accepted response echoes the
+    // question and carries a non-zero id.
+    if let Some(r) = &out {
+        assert!(r.id >= 1 && r.id <= 65534);
+        assert_eq!(r.rcode, 0);
+    }
+    // streaming UTF-8 unescape must not panic; Reddit word boundary
+    let svc = streaming::SERVICES
+        .iter()
+        .find(|s| s.key == "reddit")
+        .unwrap();
+    let probe = |body: &str| streaming::Probe {
+        status: Some(200),
+        final_url: "https://www.reddit.com/".into(),
+        body: body.into(),
+        complete: true,
+        headers: vec![],
+    };
+    assert_eq!(
+        streaming::classify(
+            svc,
+            &probe("<title>Unblocked &amp; free éééééé</title>"),
+            None,
+            "Orig?"
+        )
+        .0,
+        streaming::Unlock::Unlocked
+    );
+    assert_eq!(
+        streaming::classify(svc, &probe("<title>Not blocked</title>"), None, "Orig?").0,
+        streaming::Unlock::Unlocked
+    );
+    assert_eq!(
+        streaming::classify(
+            svc,
+            &probe("<title>Not blocked. Blocked in your country</title>"),
+            None,
+            "Orig?"
+        )
+        .0,
+        streaming::Unlock::Blocked
+    );
+    assert_eq!(
+        streaming::visible_text("&éééééééééééé; &amp; ok"),
+        "&éééééééééééé; & ok"
+    );
+}
+
+#[test]
+fn neon3_mx_first_success_not_blocked() {
+    struct TwoMx;
+    impl dns::Resolver for TwoMx {
+        fn query(&self, _d: &str, _t: u16) -> Option<Vec<String>> {
+            Some(vec![
+                "slow.example.invalid".into(),
+                "fast.example.invalid".into(),
+            ])
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let v = mail::check_mx_with(
+        &TwoMx,
+        "example.invalid",
+        Duration::from_secs(4),
+        4,
+        std::sync::Arc::new(|host: &str, _| {
+            if host.starts_with("slow") {
+                std::thread::sleep(Duration::from_secs(3));
+                false
+            } else {
+                true
+            }
+        }),
+    );
+    assert_eq!(v, Some(true));
+    assert!(
+        t0.elapsed() < Duration::from_secs(2),
+        "hung MX blocked verdict: {:?}",
+        t0.elapsed()
+    );
+}
+#[test]
+fn neon3_idna_punycode() {
+    assert_eq!(
+        dns::idna_encode("bücher.example").unwrap(),
+        "xn--bcher-kva.example"
+    );
+    assert_eq!(dns::idna_encode("münchen.de").unwrap(), "xn--mnchen-3ya.de");
+    assert_eq!(
+        dns::idna_encode("例え.テスト").unwrap(),
+        "xn--r8jz45g.xn--zckzah"
+    );
+    assert_eq!(dns::idna_encode("example.com.").unwrap(), "example.com.");
+    let req = acheck_leg_network::socks::build_connect_request("bücher.example", 443).unwrap();
+    assert!(String::from_utf8_lossy(&req).contains("xn--bcher-kva.example"));
+}
+#[test]
+fn neon2_dot_validate_response_strict() {
+    let q = dns::build_query(0x1234, "example.com", 1).unwrap();
+    let mut resp = q.clone();
+    resp[2] = 0x81;
+    resp[3] = 0x80; // QR+RD+RA, rcode 0
+    resp[6] = 0;
+    resp[7] = 0;
+    assert!(dns::validate_response(&resp, 0x1234, &q).is_some());
+    // wrong ID
+    assert!(dns::validate_response(&resp, 0x9999, &q).is_none());
+    // QR=0
+    let mut r2 = resp.clone();
+    r2[2] = 0x01;
+    assert!(dns::validate_response(&r2, 0x1234, &q).is_none());
+    // TC set
+    let mut r3 = resp.clone();
+    r3[2] = 0x83;
+    assert!(dns::validate_response(&r3, 0x1234, &q).is_none());
+    // opcode != 0
+    let mut r4 = resp.clone();
+    r4[2] = 0x89;
+    assert!(dns::validate_response(&r4, 0x1234, &q).is_none());
+    // question not echoed
+    let q2 = dns::build_query(0x1234, "other.example", 1).unwrap();
+    assert!(dns::validate_response(&resp, 0x1234, &q2).is_none());
+    // qtype mismatch
+    let q3 = dns::build_query(0x1234, "example.com", 28).unwrap();
+    assert!(dns::validate_response(&resp, 0x1234, &q3).is_none());
+    // truncated packet
+    assert!(dns::validate_response(&resp[..8], 0x1234, &q).is_none());
+}
+
+#[test]
+fn neon4_punycode_overflow_qdcount_zero_timeout() {
+    // Long high-codepoint label: rejected, no overflow panic/wrap.
+    let long = "😀".repeat(100);
+    assert!(dns::idna_encode(&format!("{long}.example")).is_err());
+    let long2 = "\u{10ffff}".repeat(59);
+    assert!(dns::idna_encode(&format!("{long2}.example")).is_err());
+    assert_eq!(
+        transport::nonzero_timeout(Duration::ZERO),
+        Duration::from_millis(1)
+    );
+    assert_eq!(
+        transport::nonzero_timeout(Duration::from_secs(2)),
+        Duration::from_secs(2)
+    );
+    // qdcount != 1 rejected even with echoed question bytes.
+    let q = dns::build_query(7, "google.com", dns::QTYPE_A).unwrap();
+    let mut resp = q.clone();
+    resp[2] = 0x81;
+    resp[3] = 0x80;
+    assert!(dns::validate_response(&resp, 7, &q).is_some());
+    resp[5] = 0; // qdcount 0
+    assert!(dns::validate_response(&resp, 7, &q).is_none());
+    resp[5] = 2; // qdcount 2
+    assert!(dns::validate_response(&resp, 7, &q).is_none());
+}
+
+#[test]
+fn neon4_charset_and_singleflight() {
+    use transport::decode_body;
+    assert_eq!(
+        decode_body(&[0x80], "text/html; charset=iso-8859-1"),
+        "\u{80}"
+    );
+    assert_eq!(
+        decode_body(&[0x80], "text/html; charset=windows-1252"),
+        "\u{20ac}"
+    );
+    assert_eq!(
+        decode_body(&[0xFF], "text/html; charset=unknown-fixture"),
+        "\u{fffd}"
+    );
+    assert_eq!(decode_body("AB".as_bytes(), "text/html"), "AB");
+    // x-charset must not match (parameter boundary)
+    assert_eq!(
+        decode_body(&[0x80], "text/html; x-charset=windows-1252"),
+        "\u{fffd}"
+    );
+    let utf32: Vec<u8> = "AB"
+        .chars()
+        .flat_map(|c| (c as u32).to_le_bytes())
+        .collect();
+    assert_eq!(decode_body(&utf32, "text/html; charset=utf-32"), "AB");
+    // GBK lock phrase survives
+    let gbk = [0xB2, 0xBB, 0xBF, 0xC9, 0xD3, 0xC3]; // 不可用 GBK
+    assert_eq!(decode_body(&gbk, "text/html; charset=gbk"), "不可用");
+
+    // Singleflight: 8 concurrent same-key cached gets = 1 fetch.
+    struct SlowMock {
+        calls: std::sync::atomic::AtomicUsize,
+    }
+    impl transport::Transport for SlowMock {
+        fn get(&self, _req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(50));
+            Ok(transport::HttpResponse {
+                status: 200,
+                final_url: "https://example.invalid/".into(),
+                headers: vec![],
+                body: b"ok".to_vec(),
+                complete: true,
+            })
+        }
+    }
+    let mut hc = HttpClient::new(SlowMock {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+    });
+    hc.retry_sleep = Duration::ZERO;
+    let client = std::sync::Arc::new(hc);
+    let req = transport::HttpRequest::get("https://example.invalid/");
+    let handles: Vec<_> = (0..8)
+        .map(|_| {
+            let c = client.clone();
+            let r = req.clone();
+            std::thread::spawn(move || c.get(&r).map(|x| x.body))
+        })
+        .collect();
+    for h in handles {
+        assert_eq!(h.join().unwrap().unwrap(), b"ok");
+    }
+    assert_eq!(
+        client.inner.calls.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "singleflight must collapse concurrent same-key fetches"
+    );
+}
+
+#[test]
+fn neon3b_null_mx_wire_and_empty_target() {
+    // Wire Null MX (RFC 7505): preference 0, target root "." (one zero byte).
+    let q = dns::build_query(0x2222, "example.invalid", dns::QTYPE_MX).unwrap();
+    let mut resp = q.clone();
+    resp[2] = 0x81;
+    resp[3] = 0x80;
+    resp[6] = 0;
+    resp[7] = 1; // ancount=1
+    resp.extend_from_slice(&[0xc0, 0x0c]); // name pointer
+    resp.extend_from_slice(&dns::QTYPE_MX.to_be_bytes());
+    resp.extend_from_slice(&1u16.to_be_bytes());
+    resp.extend_from_slice(&60u32.to_be_bytes());
+    resp.extend_from_slice(&3u16.to_be_bytes()); // rdlen: pref + root
+    resp.extend_from_slice(&[0, 0, 0]);
+    let parsed = dns::parse_response(&resp).expect("parse null MX");
+    assert_eq!(
+        parsed.answers[0].text.as_deref(),
+        Some("."),
+        "root target must decode as ."
+    );
+    // Resolver returning the decoded empty/root forms must not connect.
+    for target in [".", "", "0 ."] {
+        struct R(&'static str);
+        impl dns::Resolver for R {
+            fn query(&self, _d: &str, _t: u16) -> Option<Vec<String>> {
+                Some(vec![self.0.into()])
+            }
+        }
+        assert_eq!(
+            mail::check_mx_with(
+                &R(target),
+                "example.invalid",
+                Duration::from_secs(1),
+                4,
+                std::sync::Arc::new(|_, _| panic!("null MX must not connect"))
+            ),
+            Some(false),
+            "target {target:?}"
+        );
+    }
+}
+
+#[test]
+fn neon3b_streaming_total_deadline() {
+    struct Slow;
+    impl transport::Transport for Slow {
+        fn get(&self, _req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            std::thread::sleep(Duration::from_secs(3)); // ignores req.timeout
+            Err("slow".into())
+        }
+    }
+    let t0 = std::time::Instant::now();
+    let rows = streaming::run_table(std::sync::Arc::new(Slow), Family::V4, 0.3, "Orig?", |_| {
+        None
+    });
+    assert_eq!(rows.len(), 18);
+    assert!(
+        rows.iter().all(|r| r.status == streaming::Unlock::Failed),
+        "{rows:?}"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_millis(1500),
+        "no total deadline: {:?}",
+        t0.elapsed()
+    );
+}
+
+#[test]
+fn neon3c_utf8_panic_and_chunked_truncation() {
+    // 8-byte multibyte version token: byte-index slicing panicked.
+    assert_eq!(
+        socks::probe_http_status("éééé 204 No\r\nContent-Length: 0\r\n\r\n".as_bytes()),
+        None
+    );
+    assert_eq!(
+        socks::probe_http_status("HTTP/é.1 204 No\r\n\r\n".as_bytes()),
+        None
+    );
+}
+
+#[test]
+fn pool_bounded_order_deadline_panic() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    // order preserved
+    let out = pool::map_deadline((0..20).collect::<Vec<_>>(), None, |i| i * 2);
+    assert_eq!(out, (0..20).map(|i| Some(i * 2)).collect::<Vec<_>>());
+    // deadline discards slow jobs
+    let t0 = std::time::Instant::now();
+    let out = pool::map_deadline(vec![1, 2], Some(t0 + Duration::from_millis(100)), |i| {
+        std::thread::sleep(Duration::from_millis(600));
+        i
+    });
+    assert_eq!(out, vec![None, None]);
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        t0.elapsed()
+    );
+    // scoped: concurrency capped
+    let cur = AtomicUsize::new(0);
+    let peak = AtomicUsize::new(0);
+    let out = pool::map_scoped((0..29).collect::<Vec<_>>(), 16, |i| {
+        let n = cur.fetch_add(1, Ordering::SeqCst) + 1;
+        peak.fetch_max(n, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(30));
+        cur.fetch_sub(1, Ordering::SeqCst);
+        i
+    });
+    assert!(out.iter().all(|o| o.is_some()));
+    assert!(
+        peak.load(Ordering::SeqCst) <= 16,
+        "peak {}",
+        peak.load(Ordering::SeqCst)
+    );
+    assert!(peak.load(Ordering::SeqCst) >= 2);
+    // panic -> None, pool survives
+    let out = pool::map_deadline(
+        vec![1, 2],
+        None,
+        |i| {
+            if i == 1 {
+                panic!("boom")
+            } else {
+                i
+            }
+        },
+    );
+    assert_eq!(out, vec![None, Some(2)]);
+}

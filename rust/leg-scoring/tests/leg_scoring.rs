@@ -1,0 +1,871 @@
+//! Boundary tests. Expected values were produced by running the Python
+//! baseline (acheck.py v4.15.2) on the same inputs (differential oracle),
+//! not hand-derived.
+
+use acheck_leg_scoring::cache::*;
+use acheck_leg_scoring::geo::*;
+use acheck_leg_scoring::ip::*;
+use acheck_leg_scoring::profile::build_unified_profile;
+use acheck_leg_scoring::scoring::*;
+use acheck_leg_scoring::value::*;
+use serde_json::json;
+use std::collections::BTreeSet;
+use std::net::{IpAddr, Ipv4Addr};
+
+// ------------------------------------------------------------ value helpers
+
+#[test]
+fn clean_str_strips_controls_and_non_strings() {
+    assert_eq!(clean_str(Some(&json!("  hi\u{202e}there \n"))), "hithere");
+    assert_eq!(clean_str(Some(&json!("\u{1b}[31mred\u{1b}[0m"))), "red");
+    assert_eq!(clean_str(Some(&json!(42))), "");
+    assert_eq!(clean_str(Some(&json!(null))), "");
+    assert_eq!(clean_str(None), "");
+    // ZWNJ kept (legitimate), bidi override stripped
+    assert_eq!(strip_cc("a\u{200c}b"), "a\u{200c}b");
+    // incomplete CSI: ESC removed as Cc, rest kept (regex does not match)
+    assert_eq!(strip_cc("\u{1b}[31"), "[31");
+}
+
+#[test]
+fn strict_bool_and_score_cleaning() {
+    assert_eq!(strict_bool(Some(&json!(true))), Some(true));
+    assert_eq!(strict_bool(Some(&json!("false"))), None);
+    assert_eq!(strict_bool(Some(&json!(0))), None);
+    assert_eq!(clamp_score(Some(&json!(150))), Some(Score::Int(100)));
+    assert_eq!(clamp_score(Some(&json!(-5))), Some(Score::Int(0)));
+    assert_eq!(clamp_score(Some(&json!(85.0))), Some(Score::Int(85)));
+    assert_eq!(clamp_score(Some(&json!("85"))), None);
+    assert_eq!(clamp_score(Some(&json!(true))), None);
+    // coerce keeps float-ness
+    assert_eq!(coerce_score(Some(&json!(85.0))), Some(Score::Float(85.0)));
+    assert_eq!(coerce_score(Some(&json!(85))), Some(Score::Int(85)));
+    assert_eq!(Score::Float(43.0).py_format(), "43.0");
+    assert_eq!(Score::Float(85.5).py_format(), "85.5");
+}
+
+#[test]
+fn safe_nonneg_int_boundaries() {
+    assert_eq!(safe_nonneg_int(Some(&json!(7))), Some(7));
+    assert_eq!(safe_nonneg_int(Some(&json!(7.0))), Some(7));
+    assert_eq!(safe_nonneg_int(Some(&json!(7.5))), None);
+    assert_eq!(safe_nonneg_int(Some(&json!(-1))), None);
+    assert_eq!(safe_nonneg_int(Some(&json!(true))), None);
+    assert_eq!(safe_nonneg_int(Some(&json!(" 42 "))), Some(42));
+    assert_eq!(safe_nonneg_int(Some(&json!("4.2"))), None);
+    assert_eq!(safe_nonneg_int(Some(&json!(""))), None);
+}
+
+#[test]
+fn coord_and_asn_and_misc() {
+    assert_eq!(clean_coord(Some(&json!(34.5)), -90.0, 90.0), Some(34.5));
+    assert_eq!(clean_coord(Some(&json!("34.5")), -90.0, 90.0), Some(34.5));
+    assert_eq!(clean_coord(Some(&json!(91)), -90.0, 90.0), None);
+    assert_eq!(clean_coord(Some(&json!(true)), -90.0, 90.0), None);
+    assert_eq!(clean_coord(Some(&json!("Sign up")), -90.0, 90.0), None);
+    assert_eq!(parse_asn(Some(&json!("AS15169"))), Some(15169));
+    assert_eq!(parse_asn(Some(&json!("as 15169"))), Some(15169));
+    assert_eq!(parse_asn(Some(&json!(15169.0))), Some(15169));
+    assert_eq!(parse_asn(Some(&json!(4294967296u64))), None);
+    assert_eq!(parse_asn(Some(&json!(true))), None);
+    assert_eq!(parse_asn(Some(&json!("AS15169x"))), None);
+    assert!(resp_ip_ok(&json!({}), "8.8.8.8"));
+    assert!(!resp_ip_ok(&json!({"ip": null}), "8.8.8.8"));
+    assert!(resp_ip_ok(
+        &json!({"ip": "2606:4700:0:0::1111"}),
+        "2606:4700::1111"
+    ));
+    assert_eq!(lucene_escape("a\\b\"c"), "a\\\\b\\\"c");
+    assert!(valid_country(Some(&json!(" US "))));
+    assert!(!valid_country(Some(&json!("  "))));
+}
+
+// ------------------------------------------------------------ ip
+
+#[test]
+fn validate_ip_public_v4_only() {
+    assert_eq!(validate_ip("8.8.8.8"), Some(Ipv4Addr::new(8, 8, 8, 8)));
+    assert_eq!(validate_ip(" 8.8.8.8 "), Some(Ipv4Addr::new(8, 8, 8, 8)));
+    for bad in [
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "127.0.0.1",
+        "169.254.1.1",
+        "100.64.0.1",
+        "198.18.0.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "192.0.2.1",
+        "240.0.0.1",
+        "255.255.255.255",
+        "224.0.0.1",
+        "0.0.0.0",
+        "192.0.0.8",
+        "192.0.0.170",
+        "01.2.3.4",
+        "1.2.3",
+        "2606:4700::1111",
+        "not-an-ip",
+        "",
+    ] {
+        assert_eq!(validate_ip(bad), None, "{}", bad);
+    }
+    // IANA exceptions that ARE global
+    assert!(validate_ip("192.0.0.9").is_some());
+    assert!(validate_ip("192.0.0.10").is_some());
+    assert!(validate_ip("192.31.196.1").is_some());
+}
+
+#[test]
+fn parse_any_ip_v4_v6_mapped() {
+    assert_eq!(parse_any_ip("2606:4700:4700::1111").unwrap().1, 6);
+    assert_eq!(
+        parse_any_ip("::ffff:8.8.8.8").unwrap(),
+        (IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 4)
+    );
+    assert_eq!(parse_any_ip("::ffff:10.0.0.1"), Err("private_ip"));
+    assert_eq!(parse_any_ip("fe80::1%en0"), Err("invalid_ip"));
+    assert_eq!(parse_any_ip("8.8.8.8%00&ip=1"), Err("invalid_ip"));
+    for bad in [
+        "::1",
+        "fe80::1",
+        "fc00::1",
+        "fd00::1",
+        "ff02::1",
+        "2001:db8::1",
+        "::",
+        "64:ff9b::8.8.8.8",
+        "2001::1",
+        "2001:2::1",
+        "100::1",
+        "fec0::1",
+    ] {
+        assert_eq!(parse_any_ip(bad), Err("private_ip"), "{}", bad);
+    }
+    // 2001:20::/28 ORCHIDv2 exception is global in CPython registry
+    assert_eq!(parse_any_ip("2001:20::1").unwrap().1, 6);
+    assert_eq!(q_ip("2606:4700::1111"), "2606:4700::1111");
+    assert_eq!(
+        q_ip("::ffff:8.8.8.8%en0&x=1#y/z"),
+        "::ffff:8.8.8.8%25en0%26x%3D1%23y%2Fz"
+    );
+}
+
+#[test]
+fn public_unicast_nat64_and_transition() {
+    let p = |s: &str| is_public_unicast(s.parse().unwrap());
+    assert!(p("8.8.8.8"));
+    assert!(!p("10.0.0.1"));
+    assert!(p("64:ff9b::8.8.8.8")); // NAT64 embedded public passes here
+    assert!(!p("64:ff9b::10.0.0.1"));
+    assert!(!p("64:ff9b:1::8.8.8.8"));
+    assert!(!p("2002:0808:0808::1")); // 6to4
+    assert!(!p("2001:0:4136:e378:8000:63bf:3fff:fdd2")); // Teredo 2001::/32
+    assert!(!p("3fff::1")); // documentation
+    assert!(p("::ffff:8.8.8.8"));
+    assert!(!p("::ffff:127.0.0.1"));
+    assert!(!p("ff02::1"));
+    assert!(!p("fec0::1"));
+    assert!(p("2606:4700::1111"));
+}
+
+// ------------------------------------------------------------ scoring
+
+#[test]
+fn threat_full_and_caps() {
+    let s = json!({
+        "stopforumspam": {"ok": true, "frequency": 10},
+        "sansisc": {"ok": true, "attack_count": 100},
+        "shodan_idb": {"ok": true, "vulns": ["a","b","c","d","e"], "tags": ["Malware","c2","x"]},
+        "feodo": {"ok": true, "listed": true},
+        "et_compromised": {"ok": true, "listed": true},
+        "spamhaus": {"ok": true, "listed": true},
+        "tor_exit": {"ok": true, "is_tor_exit": true}
+    });
+    let (pts, ev) = score_threat(&s);
+    assert_eq!(pts, 100);
+    assert_eq!(
+        ev,
+        vec![
+            "SFS 10 hits +25",
+            "SANS 100 attacks +25",
+            "Shodan 5 vulns +20",
+            "Shodan tags(c2,malware) +15",
+            "Feodo C2 listed +30",
+            "EmergingThreats listed +25",
+            "Spamhaus DROP listed +25",
+            "Tor exit +15",
+        ]
+    );
+}
+
+#[test]
+fn threat_sfs_semantics() {
+    let one = |v: serde_json::Value| score_threat(&json!({"stopforumspam": v})).0;
+    assert_eq!(one(json!({"ok": true, "appears": 1})), 3);
+    assert_eq!(one(json!({"ok": true, "appears": 1, "frequency": -1})), 0);
+    assert_eq!(one(json!({"ok": true, "frequency": "7"})), 21);
+    assert_eq!(one(json!({"ok": true, "frequency": 0, "appears": 1})), 3);
+    assert_eq!(one(json!({"ok": false, "frequency": 100})), 0);
+    assert_eq!(one(json!({"ok": true, "appears": true})), 3);
+    // not-ok / missing sources contribute nothing
+    assert_eq!(
+        score_threat(&json!({"feodo": {"ok": false, "listed": true}})).0,
+        0
+    );
+    assert_eq!(score_threat(&json!({"spamhaus": {"listed": true}})).0, 0);
+    assert_eq!(score_threat(&json!(null)).0, 0);
+    assert_eq!(score_threat(&json!({"feodo": "junk"})).0, 0);
+}
+
+#[test]
+fn fraud_fusion() {
+    let (pts, ev) = score_fraud(&json!({
+        "scamalytics": {"ok": true, "fraud_score": 40},
+        "proxycheck": {"ok": true, "risk": 90, "type": "VPN"}
+    }));
+    assert_eq!(pts, Score::Int(45));
+    assert_eq!(
+        ev,
+        vec!["Scamalytics 40/100", "proxycheck risk 90/100 (halved 45)"]
+    );
+
+    let (pts, ev) = score_fraud(&json!({"proxycheck": {"ok": true, "risk": 90, "type": "tor"}}));
+    assert_eq!(pts, Score::Int(90));
+    assert_eq!(ev, vec!["proxycheck risk 90/100 (Tor)"]);
+
+    // float halving keeps float-ness: (85.5+1)//2 = 43.0
+    let (pts, ev) = score_fraud(&json!({"proxycheck": {"ok": true, "risk": 85.5, "type": "VPN"}}));
+    assert_eq!(pts, Score::Float(43.0));
+    assert_eq!(ev[0], "proxycheck risk 85.5/100 (halved 43.0)");
+
+    assert_eq!(
+        score_fraud(&json!({"scamalytics": {"ok": true, "fraud_score": "85"}})).0,
+        Score::Int(0)
+    );
+    assert_eq!(
+        score_fraud(&json!({"proxycheck": {"ok": true, "risk": 0, "type": "TOR"}}))
+            .1
+            .len(),
+        0
+    );
+    // scamalytics wins when higher, both evidence lines still present
+    let (pts, ev) = score_fraud(&json!({
+        "scamalytics": {"ok": true, "fraud_score": 80},
+        "proxycheck": {"ok": true, "risk": 90, "type": "VPN"}
+    }));
+    assert_eq!(pts, Score::Int(80));
+    assert_eq!(ev.len(), 2);
+}
+
+#[test]
+fn reputation_dims() {
+    let (pts, ev) = score_reputation(&json!({
+        "urlscan": {"ok": true, "total": 10},
+        "ripestat": {"ok": true, "age_years": 0.99},
+        "ptr": {"ok": true, "ptr": null}
+    }));
+    assert_eq!(pts, 30);
+    assert_eq!(
+        ev,
+        vec![
+            "urlscan malicious 10 +15",
+            "BGP 0.99yr (<1yr) +10",
+            "No PTR +5"
+        ]
+    );
+    assert_eq!(
+        score_reputation(&json!({"ripestat": {"ok": true, "age_years": 1.0}})).0,
+        0
+    );
+    assert_eq!(
+        score_reputation(&json!({"ripestat": {"ok": true, "age_years": 0}})).0,
+        10
+    );
+    assert_eq!(
+        score_reputation(&json!({"ptr": {"ok": true, "ptr": "host.example"}})).0,
+        0
+    );
+}
+
+#[test]
+fn combined_cap_floor_precedence() {
+    assert_eq!(combined_score(15.0, 100.0, 30.0, 100.0, true), 49); // cap beats floor
+    assert_eq!(combined_score(16.0, 0.0, 0.0, 0.0, false), 6);
+    assert_eq!(combined_score(25.0, 85.0, 0.0, 0.0, true), 50);
+    assert_eq!(combined_score(24.0, 100.0, 0.0, 0.0, true), 40);
+    assert_eq!(combined_score(50.0, 0.0, 0.0, 0.0, true), 50);
+    assert_eq!(combined_score(49.0, 0.0, 0.0, 0.0, true), 20);
+    assert_eq!(combined_score(20.0, 90.0, 25.0, 30.0, false), 50);
+    assert_eq!(combined_score(20.0, 90.0, 24.0, 30.0, false), 43);
+    assert_eq!(combined_score(100.0, 100.0, 100.0, 100.0, true), 100);
+    // banker's rounding: 2.5 -> 2 via threat-only 6.25*0.4=2.5
+    assert_eq!(combined_score(6.25, 0.0, 0.0, 0.0, false), 2);
+}
+
+#[test]
+fn confidence_and_calibration() {
+    assert_eq!(confidence(100, 4, 4, 7, 7), 100);
+    assert_eq!(confidence(100, 4, 4, 0, 7), 60);
+    assert_eq!(confidence(100, 4, 4, 3, 7), 77);
+    assert_eq!(confidence(50, 2, 4, 7, 7), 50);
+    assert_eq!(confidence(0, 0, 4, 0, 7), 0);
+    assert_eq!(confidence(33, 1, 4, 1, 2), 31);
+    assert_eq!(confidence(100, 4, 4, 0, 0), 100); // no threat sources: q=1
+    assert_eq!(calibrate_v6_dims(60, 15), (100, 30));
+    assert_eq!(calibrate_v6_dims(1, 1), (2, 2));
+    assert_eq!(calibrate_v6_dims(-5, -1), (0, 0));
+    assert_eq!(calibrate_v6_dims(30, 0), (50, 0));
+}
+
+#[test]
+fn verdict_thresholds() {
+    assert_eq!(verdict_label(0, 0, 100, false), Verdict::Insufficient);
+    assert_eq!(verdict_label(0, 4, 49, false), Verdict::Insufficient);
+    assert_eq!(verdict_label(24, 4, 50, false), Verdict::Clean);
+    assert_eq!(verdict_label(24, 4, 50, true), Verdict::Low);
+    assert_eq!(verdict_label(25, 4, 50, false), Verdict::Low);
+    assert_eq!(verdict_label(49, 4, 100, false), Verdict::Low);
+    assert_eq!(verdict_label(50, 4, 100, false), Verdict::Medium);
+    assert_eq!(verdict_label(74, 4, 100, false), Verdict::Medium);
+    assert_eq!(verdict_label(75, 4, 100, false), Verdict::High);
+    assert_eq!(Verdict::Clean.label("zh"), "● 未发现明确风险信号");
+    assert_eq!(Verdict::High.label("en"), "● High risk");
+}
+
+#[test]
+fn datacenter_heuristic_boundaries() {
+    assert_eq!(is_datacenter_heuristic("Amazon AWS", ""), (true, "amazon"));
+    assert_eq!(
+        is_datacenter_heuristic("China Telecom Cloud Computing", ""),
+        (true, "cloud computing")
+    );
+    assert_eq!(
+        is_datacenter_heuristic("Comcast Cable", "Amazon"),
+        (false, "")
+    ); // residential beats weak DC
+    assert_eq!(is_datacenter_heuristic("Société Générale", ""), (false, "")); // oci substring no match
+    assert_eq!(is_datacenter_heuristic("Colorado State", ""), (false, "")); // colo substring no match
+    assert_eq!(is_datacenter_heuristic("OCI", ""), (true, "oci"));
+    assert_eq!(is_datacenter_heuristic("Oracle Cloud", ""), (true, "cloud"));
+    assert_eq!(is_datacenter_heuristic("天翼云", ""), (true, "天翼云"));
+    assert!(is_residential_isp("LG U+", ""));
+    assert!(!is_residential_isp("xlg u+", ""));
+}
+
+#[test]
+fn platform_consensus() {
+    let plat = |s: serde_json::Value| score_platform(&s);
+    assert_eq!(
+        plat(json!({"ipwhois": {"ok": true, "isp": "Amazon AWS", "country": "United States"}})),
+        (30, vec!["DC keyword 'amazon' +30".to_string()])
+    );
+    let (pts, ev) = plat(json!({
+        "proxycheck": {"ok": true, "proxy": true, "vpn": true},
+        "ipwhois": {"ok": true, "proxy": false, "vpn": false},
+        "freeipapi": {"ok": true, "proxy": true},
+        "iplocate": {"ok": true, "vpn": true}
+    }));
+    assert_eq!(pts, 80);
+    assert_eq!(ev, vec!["Proxy detected +40", "VPN detected +40"]);
+    // tie 1-1 hosting: not established
+    assert_eq!(
+        plat(json!({
+            "ipwhois": {"ok": true, "hosting": true, "isp": "Foo", "org": "Bar"},
+            "ipquery": {"ok": true, "datacenter": false}
+        }))
+        .0,
+        0
+    );
+    // string bools abstain
+    assert_eq!(
+        plat(json!({"proxycheck": {"ok": true, "proxy": "false", "vpn": "true"}})).0,
+        0
+    );
+    // tor consensus 2-1
+    assert_eq!(
+        plat(json!({
+            "ipwhois": {"ok": true, "tor": true},
+            "iplocate": {"ok": true, "tor": false},
+            "ipquery": {"ok": true, "tor": true}
+        }))
+        .0,
+        30
+    );
+    // hosting via asn_type / usage_type fallbacks
+    assert_eq!(
+        plat(json!({"iplocate": {"ok": true, "asn_type": "hosting"}})).0,
+        30
+    );
+    assert_eq!(
+        plat(json!({"iplocate": {"ok": true, "asn_type": "unknown-thing"}})).0,
+        0
+    );
+    assert_eq!(
+        plat(json!({"proxycheck": {"ok": true, "usage_type": "residential"}})).0,
+        0
+    );
+}
+
+#[test]
+fn profile_fusion() {
+    let p = build_unified_profile(
+        &json!({
+            "ipwhois": {"ok": true, "isp": "ISP1", "org": "ORG1", "asn": "AS12345",
+                        "country": "United States", "country_code": "", "region": "California",
+                        "city": "LA", "latitude": 34.0, "longitude": -118.0,
+                        "timezone": "America/Los_Angeles"},
+            "ipinfo": {"ok": true, "org": "ORG2", "country": "Germany", "region": "Bavaria", "city": "Munich"}
+        }),
+        None,
+        None,
+    );
+    assert!(p.ok);
+    assert_eq!(
+        (p.isp.as_str(), p.org.as_str(), p.asn),
+        ("ISP1", "ORG1", Some(12345))
+    );
+    assert_eq!(
+        (p.country.as_str(), p.country_code.as_str()),
+        ("United States", "US")
+    );
+    assert_eq!((p.region.as_str(), p.city.as_str()), ("California", "LA"));
+    assert_eq!(p.latitude, Some(34.0));
+
+    // same-name code borrowing; region/city only from same-country sources
+    let p = build_unified_profile(
+        &json!({
+            "dbip": {"ok": true, "country": "Deutschland", "country_code": "DE", "state": "Bavaria", "city": "Munich"},
+            "geojs": {"ok": true, "country": "Deutschland", "country_code": "", "city": "Berlin"}
+        }),
+        None,
+        None,
+    );
+    assert_eq!(
+        (p.country.as_str(), p.country_code.as_str(), p.city.as_str()),
+        ("Deutschland", "DE", "Munich")
+    );
+
+    // code-only source
+    let p = build_unified_profile(
+        &json!({"countryis": {"ok": true, "country_code": "JP"}}),
+        None,
+        None,
+    );
+    assert_eq!(p.country_code, "JP");
+    assert!(p.ok);
+    // invalid online code ZZ dropped
+    let p = build_unified_profile(
+        &json!({"ipwhois": {"ok": true, "country": "", "country_code": "ZZ", "isp": "X"}}),
+        None,
+        None,
+    );
+    assert_eq!(p.country_code, "");
+}
+
+#[test]
+fn score_all_v4_aggregation() {
+    let avail = [
+        ProviderRef {
+            key: "ipwhois",
+            name: "ipwho.is",
+        },
+        ProviderRef {
+            key: "scamalytics",
+            name: "Scamalytics",
+        },
+        ProviderRef {
+            key: "proxycheck",
+            name: "proxycheck",
+        },
+        ProviderRef {
+            key: "ripestat",
+            name: "RIPEstat",
+        },
+        ProviderRef {
+            key: "greynoise",
+            name: "GreyNoise",
+        },
+        ProviderRef {
+            key: "feodo",
+            name: "Feodo",
+        },
+    ];
+    let s = json!({
+        "ipwhois": {"ok": true, "isp": "Comcast", "country": "United States"},
+        "scamalytics": {"ok": true, "fraud_score": 10},
+        "proxycheck": {"ok": false, "err": "HTTP 429: slow down"},
+        "ripestat": {"ok": true, "age_years": 5},
+        "greynoise": {"ok": false, "err": "HTTP 429: quota"},
+        "feodo": {"ok": true, "listed": false}
+    });
+    let r = score_all_v4(&s, &avail, &BTreeSet::new());
+    // greynoise suppressed from denominator: 4 ok / 5 total = 80
+    assert_eq!(
+        (r.completeness.ok, r.completeness.total, r.completeness.pct),
+        (4, 5, 80)
+    );
+    assert_eq!(r.completeness.failed, vec!["proxycheck", "GreyNoise"]);
+    assert_eq!(r.completeness.rate_limited, vec!["proxycheck", "GreyNoise"]);
+    assert_eq!(r.completeness.core_ok, 3);
+    assert_eq!(r.verdict, Verdict::Clean);
+}
+
+#[test]
+fn score_all_v6_calibration_evidence() {
+    let avail = [
+        ProviderRef {
+            key: "spamhaus",
+            name: "Spamhaus",
+        },
+        ProviderRef {
+            key: "shodan_idb",
+            name: "Shodan",
+        },
+    ];
+    let s = json!({
+        "spamhaus": {"ok": true, "listed": true},
+        "shodan_idb": {"ok": true, "vulns": [], "tags": ["malware"]},
+        "urlscan": {"ok": true, "total": 1}
+    });
+    let r = score_all_v6(&s, &avail, &BTreeSet::new());
+    // raw threat 25+15=40 -> calibrated round(40*5/3)=67; rep 5 -> 10
+    assert_eq!(r.threat.0, 67);
+    assert!(r
+        .threat
+        .1
+        .iter()
+        .any(|e| e.contains("IPv6 calibration: threat")));
+    assert_eq!(r.reputation.0, 10);
+    assert!(r.malicious_listed);
+}
+
+// ------------------------------------------------------------ cache
+
+#[test]
+fn cache_ttl_and_key_shape() {
+    let mut c = HttpCache::new();
+    let k = cache_key("https://x.example/", None, None);
+    c.put(k.clone(), "body".into(), 1000.0);
+    assert_eq!(c.get(&k, 1000.0).as_deref(), Some("body"));
+    assert_eq!(c.get(&k, 1299.9).as_deref(), Some("body"));
+    assert_eq!(c.get(&k, 1300.0), None); // now == expires: miss + delete
+    assert_eq!(c.len(), 0);
+    // cap is part of the key
+    let k2 = cache_key("https://x.example/", None, Some(THREAT_LIST_CAP));
+    assert_ne!(k, k2);
+    // header override + sorting
+    let h = merge_headers(Some(&[
+        ("User-Agent".into(), "custom".into()),
+        ("Accept".into(), "*/*".into()),
+    ]));
+    assert_eq!(
+        h,
+        vec![
+            ("Accept".into(), "*/*".into()),
+            ("User-Agent".into(), "custom".into())
+        ]
+    );
+}
+
+#[test]
+fn cache_fifo_eviction_exact() {
+    let mut c = HttpCache::new();
+    for i in 0..CACHE_MAX_ENTRIES {
+        c.put(
+            cache_key(&format!("https://x/{i}"), None, None),
+            format!("{i}"),
+            0.0,
+        );
+    }
+    assert_eq!(c.len(), 256);
+    // 257th insert evicts oldest only
+    c.put(cache_key("https://x/new", None, None), "new".into(), 1.0);
+    assert_eq!(c.len(), 256);
+    assert_eq!(c.get(&cache_key("https://x/0", None, None), 1.0), None);
+    assert_eq!(
+        c.get(&cache_key("https://x/1", None, None), 1.0).as_deref(),
+        Some("1")
+    );
+    // expired head entries are swept on insert even when not full
+    let mut c2 = HttpCache::new();
+    c2.put(cache_key("https://a/", None, None), "a".into(), 0.0);
+    c2.put(cache_key("https://b/", None, None), "b".into(), 100.0);
+    c2.put(cache_key("https://c/", None, None), "c".into(), 350.0);
+    // a expired at 300 and was head -> evicted; b (expires 400) kept
+    assert_eq!(c2.len(), 2);
+    assert_eq!(
+        c2.get(&cache_key("https://b/", None, None), 350.0)
+            .as_deref(),
+        Some("b")
+    );
+    // evict() clears all cap variants
+    c2.put(
+        cache_key("https://b/", None, Some(1024)),
+        "b2".into(),
+        350.0,
+    );
+    c2.evict("https://b/", None);
+    assert_eq!(c2.get(&cache_key("https://b/", None, None), 350.0), None);
+    assert_eq!(
+        c2.get(&cache_key("https://b/", None, Some(1024)), 350.0),
+        None
+    );
+}
+
+#[test]
+fn threat_list_and_net_index() {
+    let mut cache = HttpCache::new();
+    let url = "https://lists.example/x.txt";
+    cache.put(
+        cache_key(url, None, Some(THREAT_LIST_CAP)),
+        "raw".into(),
+        0.0,
+    );
+    let mut lists: ThreatLists<BTreeSet<u32>> = ThreatLists::new();
+    // parse failure evicts raw entry, caches nothing
+    let r = lists.get_or_fetch("x", &mut cache, url, || ThreatFetch::ParseFailed);
+    assert!(r.is_none());
+    assert_eq!(cache.len(), 0);
+    // empty set is a valid cached value
+    let r = lists.get_or_fetch(
+        "x",
+        &mut cache,
+        url,
+        || ThreatFetch::Parsed(BTreeSet::new()),
+    );
+    assert_eq!(r, Some(BTreeSet::new()));
+    let r = lists.get_or_fetch("x", &mut cache, url, || panic!("must not refetch"));
+    assert_eq!(r, Some(BTreeSet::new()));
+
+    // collapse: overlap + adjacency merge
+    let idx = build_net_index(vec![
+        (0, 255),
+        (256, 511),
+        (1000, 2000),
+        (1500, 3000),
+        (5000, 4000),
+    ]);
+    assert_eq!(idx.starts, vec![0, 1000]);
+    assert_eq!(idx.ends, vec![511, 3000]);
+    assert!(net_index_lookup(&idx, 511));
+    assert!(!net_index_lookup(&idx, 512));
+    assert!(net_index_lookup(&idx, 3000));
+    assert!(!net_index_lookup(&idx, 3001));
+}
+
+// ------------------------------------------------------------ geo
+
+fn gz(data: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(data).unwrap();
+    e.finish().unwrap()
+}
+
+#[test]
+fn norm_cc_and_ip_ints() {
+    assert_eq!(norm_cc(" us ").as_deref(), Some("US"));
+    assert_eq!(norm_cc("ß"), None); // upper() would make "SS"
+    assert_eq!(norm_cc("ZZ"), None);
+    assert_eq!(norm_cc("EU"), None);
+    assert_eq!(norm_cc("XK").as_deref(), Some("XK"));
+    assert_eq!(norm_cc("USA"), None);
+    assert_eq!(ipv4int("8.8.8.8").unwrap(), 0x0808_0808);
+    assert!(ipv4int("01.2.3.4").is_err());
+    assert!(ipv4int("1_0.2.3.4").is_err());
+    assert!(ipv4int("256.1.1.1").is_err());
+    assert_eq!(ym(1, 2026, 1), "2025-12");
+    assert_eq!(ym(0, 2026, 12), "2026-12");
+    assert_eq!(ym(13, 2026, 1), "2024-12");
+}
+
+#[test]
+fn merge_first_wins() {
+    let out = merge(vec![
+        (0, 10, "US".to_string()),
+        (5, 20, "DE".to_string()),
+        (21, 30, "DE".to_string()),
+        (31, 40, "FR".to_string()),
+        (50, 40, "US".to_string()),
+    ]);
+    assert_eq!(
+        out,
+        vec![
+            (0, 10, "US".to_string()),
+            (11, 30, "DE".to_string()),
+            (31, 40, "FR".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn parse_dbip_and_rir() {
+    let csv = "8.8.8.0,8.8.8.255,US\n8.8.9.0,8.8.9.255,US\n1.1.1.0,1.1.1.255,AU\n\
+               bad,row,XX\n\"2.2.2.0\",\"2.2.2.255\",\"DE\"\n\
+               2606:4700::,2606:4700:ffff:ffff:ffff:ffff:ffff:ffff,US\n";
+    let (v4, v6) = parse_dbip_country(&gz(csv.as_bytes())).unwrap();
+    assert_eq!(
+        v4,
+        vec![
+            (16843008, 16843263, "AU".to_string()),
+            (33686016, 33686271, "DE".to_string()),
+            (134744064, 134744575, "US".to_string()),
+        ]
+    );
+    assert_eq!(v6.len(), 1);
+
+    let csv2 = "8.8.8.0,8.8.8.255,15169,Google\n1.1.1.0,1.1.1.255,13335\nx,y,99999999999\n";
+    let (v4a, v6a) = parse_dbip_asn(&gz(csv2.as_bytes())).unwrap();
+    assert_eq!(
+        v4a,
+        vec![(16843008, 16843263, 13335), (134744064, 134744319, 15169)]
+    );
+    assert!(v6a.is_empty());
+
+    let rir = "# comment\n\
+               apnic|AU|ipv4|1.1.1.0|256|20200101|allocated\n\
+               apnic|AU|ipv4|1.1.2.0|256|20200101|assigned\n\
+               apnic|CN|ipv4|1.2.0.0|65536|20200101|available\n\
+               ripencc|DE|ipv6|2001:db8::|32|20200101|allocated\n\
+               ripencc|DE|ipv6|2001:db9::1|32|20200101|allocated\n\
+               arin|US|asn|15169|1|20200101|allocated\n\
+               arin|*|ipv4|3.0.0.0|256|20200101|allocated\n";
+    let (v4, v6, asn) = parse_rir(rir);
+    assert_eq!(v4, vec![(16843008, 16843519, "AU".to_string())]);
+    assert_eq!(v6.len(), 1); // misaligned 2001:db9::1 dropped
+    assert_eq!(asn, vec![(15169, 15169, "US".to_string())]);
+    // /0 at :: is the full range
+    let (_, v6, _) = parse_rir("lacnic|BR|ipv6|::|0|20200101|allocated\n");
+    assert_eq!(v6, vec![(0, u128::MAX, "BR".to_string())]);
+}
+
+#[test]
+fn geo_build_unpack_roundtrip_byte_compatible() {
+    let v4c = vec![
+        (0x0101_0100u128, 0x0101_01ff, "AU".to_string()),
+        (0x0808_0800, 0x0808_08ff, "US".to_string()),
+    ];
+    let v6c = vec![(
+        0x2606_4700_0000_0000_0000_0000_0000_0000u128,
+        0x2606_4700_ffff_ffff_ffff_ffff_ffff_ffff,
+        "US".to_string(),
+    )];
+    let v4a = vec![(0x0808_0800u128, 0x0808_08ff, 15169u32)];
+    let raw = build_geo_bytes(
+        &v4c,
+        &v6c,
+        &v4a,
+        &[],
+        "dbip",
+        Some(1700000000),
+        Some(1690000000),
+        None,
+    )
+    .unwrap();
+    // Python oracle: len 158, sha256 e5ef48dc... (same inputs)
+    assert_eq!(raw.len(), 158);
+    assert_eq!(&raw[..14], b"ACHKGEO1\x00\x01\x00\x00\x00>");
+    let db = GeoDb::from_bytes(&raw).unwrap();
+    assert_eq!(db.meta["source"], "dbip");
+    assert_eq!(db.country("8.8.8.8").as_deref(), Some("US"));
+    assert_eq!(db.country("1.1.1.1").as_deref(), Some("AU"));
+    assert_eq!(db.country("9.9.9.9"), None);
+    assert_eq!(db.asn("8.8.8.8"), Some(15169));
+    assert_eq!(db.country("2606:4700::1111").as_deref(), Some("US"));
+    assert_eq!(db.country("not-an-ip"), None);
+    // gzipped form loads too
+    let db2 = GeoDb::from_gzip(&gz(&raw)).unwrap();
+    assert_eq!(db, db2);
+}
+
+#[test]
+fn geo_corruption_rejected() {
+    let raw = build_geo_bytes(
+        &[(0, 255, "US".to_string())],
+        &[],
+        &[],
+        &[],
+        "dbip",
+        Some(1),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(GeoDb::from_bytes(b"XXXXGEO1").is_err());
+    let mut trailing = raw.clone();
+    trailing.push(0);
+    assert!(GeoDb::from_bytes(&trailing).is_err());
+    let truncated = &raw[..raw.len() - 1];
+    assert!(GeoDb::from_bytes(truncated).is_err());
+    // ZZ sentinel payload loads but reads as miss
+    let zz = build_geo_bytes(
+        &[(0, 255, "ZZ".to_string())],
+        &[],
+        &[],
+        &[],
+        "dbip",
+        Some(1),
+        None,
+        None,
+    )
+    .unwrap();
+    assert_eq!(GeoDb::from_bytes(&zz).unwrap().country("0.0.0.1"), None);
+    // invalid CC payload rejected at load
+    let bad = build_geo_bytes(
+        &[(0, 255, "XX".to_string())],
+        &[],
+        &[],
+        &[],
+        "dbip",
+        Some(1),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(GeoDb::from_bytes(&bad).is_err());
+    // gunzip cap
+    assert!(gunzip_limited(&gz(&vec![b'a'; 1000]), 100).is_err());
+    assert_eq!(gunzip_limited(&gz(b"hello"), 100).unwrap(), b"hello");
+}
+
+#[test]
+fn geodb_streaming_reader_equivalence() {
+    struct Drip<'a>(&'a [u8]);
+    impl std::io::Read for Drip<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf.len().min(1).min(self.0.len());
+            buf[..n].copy_from_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Ok(n)
+        }
+    }
+    let v4c: Vec<_> = (0..5000u128)
+        .map(|i| (i * 512, i * 512 + 255, "US".to_string()))
+        .collect();
+    let raw = build_geo_bytes(
+        &v4c,
+        &[],
+        &[(0x0808_0800, 0x0808_08ff, 15169)],
+        &[],
+        "dbip",
+        Some(1700000000),
+        None,
+        None,
+    )
+    .unwrap();
+    let want = GeoDb::from_bytes(&raw).unwrap();
+    assert_eq!(GeoDb::from_reader(Drip(&raw)).unwrap(), want);
+    assert_eq!(GeoDb::from_gzip_reader(Drip(&gz(&raw))).unwrap(), want);
+    let mut trailing = raw.clone();
+    trailing.push(0);
+    assert!(GeoDb::from_reader(&trailing[..]).is_err());
+    assert!(GeoDb::from_reader(&raw[..raw.len() - 1]).is_err());
+    assert!(GeoDb::from_reader(&b"XXXXGEO1xxxxxx"[..]).is_err());
+    // huge section count rejected before allocation
+    let mut evil = raw.clone();
+    let off = 14 + u32::from_be_bytes(raw[10..14].try_into().unwrap()) as usize;
+    evil[off..off + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    assert!(GeoDb::from_reader(&evil[..]).is_err());
+}

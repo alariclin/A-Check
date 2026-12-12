@@ -1,0 +1,258 @@
+use acheck_i18n::*;
+use std::collections::BTreeSet;
+
+const PROTOCOL_TOKENS: &[&str] = &[
+    "Trojan-Reality",
+    "SOCKS5",
+    "CDN",
+    "Reality",
+    "REALITY",
+    "Vision",
+    "Hysteria",
+    "Shadowsocks",
+    "VLESS",
+    "XHTTP",
+    "TUIC",
+    "AnyTLS",
+    "ShadowTLS",
+    "WARP",
+    "Trojan",
+    "DNSBL",
+    "IPv4",
+    "IPv6",
+    "TCP",
+    "UDP",
+];
+
+#[test]
+fn embedded_resource_matches_asset_and_is_compressed() {
+    let asset = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/i18n.json"))
+        .expect("read assets/i18n.json");
+    assert_eq!(resource_json_text(), asset);
+    assert!(
+        EMBEDDED_ZST_LEN < asset.len() / 2,
+        "zst {EMBEDDED_ZST_LEN} vs raw {}",
+        asset.len()
+    );
+    assert_eq!(resource()["source"]["version"].as_str(), Some("4.15.2"));
+    assert_eq!(
+        resource()["source"]["sha256"].as_str(),
+        Some("cee76548a049ff0b1b2f19a2261de68a8b9abfb809f8e7c9d53d8991a9282499")
+    );
+}
+
+#[test]
+fn str_key_sets_equal_across_six_languages() {
+    let keys = str_keys();
+    assert_eq!(keys.len(), 219);
+    let want: BTreeSet<&str> = keys.iter().copied().collect();
+    for lang in Lang::ALL {
+        let table = resource()["strings"][lang.code()].as_object().unwrap();
+        let got: BTreeSet<&str> = table.keys().map(|k| k.as_str()).collect();
+        assert_eq!(got, want, "key set drift in {}", lang.code());
+        assert!(table
+            .values()
+            .all(|v| v.as_str().is_some_and(|s| !s.is_empty())));
+    }
+}
+
+#[test]
+fn t_call_coverage() {
+    let t_calls = resource()["t_calls"].as_object().unwrap();
+    assert_eq!(t_calls.len(), 218, "literal T() keys");
+    let unused: Vec<&str> = str_keys()
+        .into_iter()
+        .filter(|k| !t_calls.contains_key(*k))
+        .collect();
+    assert_eq!(unused, vec!["private_ip"]);
+    assert_eq!(resource()["dynamic_t_calls"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn placeholders_consistent_across_languages() {
+    for key in str_keys() {
+        let en = t(Lang::En, key);
+        let (en_fields, en_pct) = (fields_of(en), pct_conversions_of(en));
+        for lang in Lang::ALL {
+            let tmpl = t(lang, key);
+            let mut want_fields = en_fields.clone();
+            if key == "speed_ask" && lang == Lang::Ru {
+                // documented asymmetry: Russian plural units {u4}/{u6}
+                want_fields.extend(["u4".to_string(), "u6".to_string()]);
+                want_fields.sort();
+            }
+            assert_eq!(fields_of(tmpl), want_fields, "{key}/{} fields", lang.code());
+            assert_eq!(
+                pct_conversions_of(tmpl),
+                en_pct,
+                "{key}/{} pct",
+                lang.code()
+            );
+        }
+    }
+    // inline _L placeholders
+    for e in resource()["inline"].as_array().unwrap() {
+        let mut sigs = Vec::new();
+        for lang in Lang::ALL {
+            let t = &e["templates"][lang.code()];
+            let texts: Vec<&str> = match (t.as_str(), t["then"].as_str(), t["else"].as_str()) {
+                (Some(s), _, _) => vec![s],
+                (_, Some(a), Some(b)) => vec![a, b],
+                _ => panic!("bad template in {}", e["id"]),
+            };
+            let mut f: Vec<String> = texts.iter().flat_map(|x| fields_of(x)).collect();
+            f.sort();
+            f.dedup();
+            let p: Vec<String> = texts.iter().flat_map(|x| pct_conversions_of(x)).collect();
+            sigs.push((f, p));
+        }
+        assert!(
+            sigs.windows(2).all(|w| w[0] == w[1]),
+            "{} placeholder drift",
+            e["id"]
+        );
+    }
+}
+
+#[test]
+fn inline_entries_complete() {
+    let inline = resource()["inline"].as_array().unwrap();
+    assert_eq!(inline.len(), 177);
+    let fallback = inline
+        .iter()
+        .filter(|e| e["zhtw_fallback_zh"].as_bool() == Some(true))
+        .count();
+    assert_eq!(fallback, 10);
+    for e in inline {
+        for lang in Lang::ALL {
+            assert!(
+                e["templates"].get(lang.code()).is_some(),
+                "{} missing {}",
+                e["id"],
+                lang.code()
+            );
+        }
+        if e["zhtw_fallback_zh"].as_bool() == Some(true) {
+            assert_eq!(e["templates"]["zh-TW"], e["templates"]["zh"], "{}", e["id"]);
+        }
+    }
+    // the single conditional entry
+    let cond: Vec<_> = inline
+        .iter()
+        .filter(|e| e["kind"].as_str() == Some("conditional"))
+        .collect();
+    assert_eq!(cond.len(), 1);
+    let id = cond[0]["id"].as_str().unwrap();
+    let (condition, then, els) = inline_conditional(Lang::En, id).unwrap();
+    assert_eq!(condition, "risk_unconfirmed");
+    assert!(then.contains("[1/2/3/4]") && els.contains("[1/2/3]"));
+    assert!(inline_template(Lang::En, id).is_none());
+}
+
+#[test]
+fn help_and_explain_six_languages() {
+    for lang in Lang::ALL {
+        assert_eq!(fields_of(help_template(lang)), vec!["title", "version"]);
+        let rendered = help(lang, "4.15.2");
+        assert!(rendered.contains("v4.15.2"), "help {} version", lang.code());
+        assert!(
+            rendered.contains(t(lang, "title")),
+            "help {} title",
+            lang.code()
+        );
+        assert!(!rendered.contains("{title}") && !rendered.contains("{version}"));
+        assert!(explain(lang).len() > 1000, "explain {}", lang.code());
+    }
+    assert!(help(Lang::En, "4.15.2").contains("Usage: python3 acheck.py"));
+    // baseline SCORING_RULES texts start with a leading newline, kept verbatim
+    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.15.2"));
+}
+
+#[test]
+fn protocol_names_never_translated() {
+    // baseline exception: zh/zh-TW render DNSBL descriptively in two _L entries
+    let exceptions: BTreeSet<(&str, &str, &str)> = [
+        ("L0015", "DNSBL", "zh"),
+        ("L0015", "DNSBL", "zh-TW"),
+        ("L0021", "DNSBL", "zh"),
+        ("L0021", "DNSBL", "zh-TW"),
+    ]
+    .into_iter()
+    .collect();
+    let check = |label: &str, texts: &dyn Fn(Lang) -> String| {
+        let en = texts(Lang::En);
+        for tok in PROTOCOL_TOKENS {
+            if en.contains(tok) {
+                for lang in Lang::ALL {
+                    if exceptions.contains(&(label, tok, lang.code())) {
+                        continue;
+                    }
+                    assert!(
+                        texts(lang).contains(tok),
+                        "{tok} in en {label} missing in {}",
+                        lang.code()
+                    );
+                }
+            }
+        }
+    };
+    for key in str_keys() {
+        check(key, &|lang| t(lang, key).to_string());
+    }
+    for e in resource()["inline"].as_array().unwrap() {
+        let id = e["id"].as_str().unwrap().to_string();
+        check(&id, &|lang| {
+            let t = &e["templates"][lang.code()];
+            match t.as_str() {
+                Some(s) => s.to_string(),
+                None => format!(
+                    "{}{}",
+                    t["then"].as_str().unwrap_or(""),
+                    t["else"].as_str().unwrap_or("")
+                ),
+            }
+        });
+    }
+    check("help", &|lang| help_template(lang).to_string());
+    check("explain", &|lang| explain(lang).to_string());
+}
+
+#[test]
+fn t_semantics_fallback_and_format() {
+    assert_eq!(t(Lang::Zh, "title"), "IP 信誉检测");
+    assert_eq!(t(Lang::Zh, "no_such_key"), "no_such_key");
+    assert_eq!(Lang::from_flag("--zh-tw"), Some(Lang::ZhTw));
+    assert_eq!(Lang::from_code("zh-TW"), Some(Lang::ZhTw));
+    // speed_ask: ru needs u4/u6, en ignores them
+    let args = [
+        ("n4", "28"),
+        ("n6", "6"),
+        ("cap", "1024"),
+        ("cap2", "2048"),
+        ("u4", "узлов"),
+        ("u6", "узлов"),
+    ];
+    let ru = t_format(Lang::Ru, "speed_ask", &args);
+    assert!(ru.contains("28 узлов IPv4") && !ru.contains("{u4}"), "{ru}");
+    let en = t_format(Lang::En, "speed_ask", &args);
+    assert!(en.contains("28 IPv4 nodes"), "{en}");
+    // missing field -> en fallback if en fields covered, else <?>
+    let partial = t_format(Lang::Zh, "v6_same_exit", &[("wrong", "x")]);
+    assert!(partial.contains("<?>"), "{partial}");
+    // pct templates: caller pre-formats numbers
+    assert_eq!(
+        pct_format("最快线路: %s · 下载 %.1f Mbps", &["Tokyo", "123.4"]),
+        "最快线路: Tokyo · 下载 123.4 Mbps"
+    );
+    assert_eq!(pct_format("100%% %r", &["'x'"]), "100% 'x'");
+}
+
+#[test]
+fn ru_plural_matches_baseline_rules() {
+    assert_eq!(ru_plural(1, "узел", "узла", "узлов"), "узел");
+    assert_eq!(ru_plural(3, "узел", "узла", "узлов"), "узла");
+    assert_eq!(ru_plural(28, "узел", "узла", "узлов"), "узлов");
+    assert_eq!(ru_plural(11, "узел", "узла", "узлов"), "узлов");
+    assert_eq!(ru_plural(21, "узел", "узла", "узлов"), "узел");
+    assert_eq!(ru_plural(-2, "узел", "узла", "узлов"), "узла");
+}

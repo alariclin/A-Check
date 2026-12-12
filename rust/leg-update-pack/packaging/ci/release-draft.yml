@@ -1,0 +1,159 @@
+# Desktop packaging draft (not installed as a workflow; rust-ci.yml
+# is the installed CI). Paths assume the repo layout: this file lives
+# at rust/leg-update-pack/packaging/ci/, cargo workspace at rust/.
+# Signing/notarization run ONLY on tag/manual with secrets present;
+# PR/push builds are unsigned and never publish. No secret values here.
+name: desktop-packaging
+
+on:
+  push:
+    branches: [main, "fix/**"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: "Sign + notarize macOS bundle"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: rust
+
+env:
+  CARGO_TERM_COLOR: always
+  MACOSX_DEPLOYMENT_TARGET: "10.15"
+
+jobs:
+  macos-universal:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: macos-universal
+      - name: Build both arches
+        run: |
+          cargo build --release --locked -p acheck-rs --target aarch64-apple-darwin
+          cargo build --release --locked -p acheck-rs --target x86_64-apple-darwin
+      - name: Assemble .app (unsigned)
+        if: ${{ !inputs.sign }}
+        run: |
+          VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="acheck-rs"))')
+          VERSION=$VERSION \
+          BIN_ARM64=target/aarch64-apple-darwin/release/acheck-rs \
+          BIN_X86_64=target/x86_64-apple-darwin/release/acheck-rs \
+          leg-update-pack/packaging/macos/build-macos.sh
+      - name: Import signing certificate
+        if: ${{ inputs.sign }}
+        env:
+          CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_B64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          # Fail closed: signing requested without secrets aborts.
+          test -n "$CERT_P12_B64" && test -n "$CERT_PASSWORD"
+          echo "$CERT_P12_B64" | base64 --decode > /tmp/cert.p12
+          security create-keychain -p ci build.keychain
+          security set-keychain-settings -lut 21600 build.keychain
+          security unlock-keychain -p ci build.keychain
+          security import /tmp/cert.p12 -k build.keychain -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
+          # codesign only searches keychains on the user search list:
+          # prepend build.keychain, preserving existing entries.
+          security list-keychains -d user -s build.keychain $(security list-keychains -d user | sed 's/"//g')
+          security find-identity -v -p codesigning build.keychain
+          rm /tmp/cert.p12
+      - name: Sign + notarize + staple
+        if: ${{ inputs.sign }}
+        env:
+          SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
+          NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
+        run: |
+          test -n "$SIGN_IDENTITY" && test -n "$NOTARY_PASSWORD"
+          xcrun notarytool store-credentials ci-notary \
+            --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" \
+            --password "$NOTARY_PASSWORD"
+          VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="acheck-rs"))')
+          SIGN=1 VERSION=$VERSION \
+          BIN_ARM64=target/aarch64-apple-darwin/release/acheck-rs \
+          BIN_X86_64=target/x86_64-apple-darwin/release/acheck-rs \
+          NOTARY_PROFILE=ci-notary \
+          leg-update-pack/packaging/macos/build-macos.sh
+      - name: Cleanup keychain
+        if: ${{ always() && inputs.sign }}
+        run: security delete-keychain build.keychain || true
+      - name: Smoke (arm64 native slice)
+        run: target/aarch64-apple-darwin/release/acheck-rs --help
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-universal
+          path: rust/leg-update-pack/packaging/macos/dist/*.zip
+          if-no-files-found: error
+
+  windows-msvc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: windows-msvc
+      - name: Build + static-CRT gate + bundle
+        shell: pwsh
+        run: |
+          $v = ((cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages | Where-Object { $_.name -eq "acheck-rs" }).version
+          leg-update-pack/packaging/windows/build-windows.ps1 -Version $v -CrateDir .
+      - name: Smoke + run.bat + shortcut refusal
+        shell: pwsh
+        run: |
+          target/x86_64-pc-windows-msvc/release/acheck-rs.exe --help
+          # shortcut is POSIX-only: must refuse rc=2, create nothing
+          target/x86_64-pc-windows-msvc/release/acheck-rs.exe --shortcut status --json
+          if ($LASTEXITCODE -ne 2) { throw "shortcut on Windows must exit 2" }
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-x86_64
+          path: rust/leg-update-pack/packaging/windows/dist/*.zip
+          if-no-files-found: error
+
+  windows-arm64:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: windows-arm64
+      - name: Build aarch64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          $env:RUSTFLAGS = "-C target-feature=+crt-static"
+          cargo build --release --locked -p acheck-rs --target aarch64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-arm64
+          path: rust/target/aarch64-pc-windows-msvc/release/acheck-rs.exe
+          if-no-files-found: error

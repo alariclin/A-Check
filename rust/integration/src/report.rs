@@ -1,0 +1,2689 @@
+//! Text report rendering — baseline print_report/print_report6 port
+//! (sections, bars, factor matrix, streaming inference, completeness).
+//! Golden-checked against baseline replay fixtures (see replay/run_text_golden.py).
+#![allow(clippy::type_complexity, clippy::if_same_then_else)]
+use crate::geo_l10n;
+use acheck_i18n::{inline_template, t, t_format, Lang};
+use acheck_leg_scoring::scoring::{
+    is_datacenter_heuristic, is_residential_isp, sfs_hit, sfs_vote, term_in,
+};
+use acheck_leg_scoring::value::{opt_score, strict_bool, Score};
+use serde_json::Value;
+use std::cell::Cell;
+
+pub fn color_enabled() -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    if std::env::var_os("FORCE_COLOR").is_some_and(|v| !v.is_empty()) {
+        return true;
+    }
+    std::io::IsTerminal::is_terminal(&std::io::stdout())
+}
+pub fn strip_cc(s: &str) -> String {
+    // Single implementation in leg-scoring (baseline _strip_cc);
+    // a local copy swallowed text after incomplete CSI sequences.
+    acheck_leg_scoring::value::strip_cc(s)
+}
+pub fn c(code: &str, s: &str) -> String {
+    let s = strip_cc(s);
+    if color_enabled() {
+        format!("\x1b[{code}m{s}\x1b[0m")
+    } else {
+        s
+    }
+}
+pub fn cyan(s: &str) -> String {
+    c("38;5;39", s)
+}
+pub fn yellow(s: &str) -> String {
+    c("33", s)
+}
+pub fn green(s: &str) -> String {
+    c("32", s)
+}
+pub fn red(s: &str) -> String {
+    c("31", s)
+}
+pub fn dim(s: &str) -> String {
+    c("2", s)
+}
+pub fn bold(s: &str) -> String {
+    c("1", s)
+}
+fn col(name: &str, s: &str) -> String {
+    match name {
+        "green" => green(s),
+        "red" => red(s),
+        "yellow" => yellow(s),
+        "cyan" => cyan(s),
+        "bold" => bold(s),
+        _ => dim(s),
+    }
+}
+fn inline(lang: Lang, id: &str) -> String {
+    inline_template(lang, id).unwrap_or("").to_string()
+}
+
+// ---- display width (baseline _disp_width/_pad/_truncate_disp) ----
+fn is_zero_width(ch: char) -> bool {
+    let cp = ch as u32;
+    // combining marks (approx Mn/Me) + Cf subset
+    (0x300..=0x36f).contains(&cp)
+        || (0x483..=0x489).contains(&cp)
+        || (0x591..=0x5bd).contains(&cp)
+        || cp == 0x5bf
+        || (0x5c1..=0x5c2).contains(&cp)
+        || (0x5c4..=0x5c7).contains(&cp)
+        || (0x610..=0x61a).contains(&cp)
+        || (0x64b..=0x65f).contains(&cp)
+        || cp == 0x670
+        || (0x6d6..=0x6dc).contains(&cp)
+        || (0x200b..=0x200f).contains(&cp)
+        || (0x202a..=0x202e).contains(&cp)
+        || (0x2060..=0x2064).contains(&cp)
+        || cp == 0xfeff
+        || (0xfe00..=0xfe0f).contains(&cp)
+        || (0xfe20..=0xfe2f).contains(&cp)
+}
+fn char_w(ch: char) -> usize {
+    if is_zero_width(ch) {
+        return 0;
+    }
+    let cp = ch as u32;
+    let wide = (0x1100..=0x115f).contains(&cp)
+        || (0x2e80..=0x303e).contains(&cp)
+        || (0x3040..=0xa4cf).contains(&cp)
+        || (0xac00..=0xd7a3).contains(&cp)
+        || (0xf900..=0xfaff).contains(&cp)
+        || (0xfe10..=0xfe19).contains(&cp)
+        || (0xfe30..=0xfe6f).contains(&cp)
+        || (0xff00..=0xff60).contains(&cp)
+        || (0xffe0..=0xffe6).contains(&cp)
+        || (0x1f300..=0x1f64f).contains(&cp)
+        || (0x1f900..=0x1f9ff).contains(&cp)
+        || (0x20000..=0x2fffd).contains(&cp)
+        || (0x30000..=0x3fffd).contains(&cp);
+    if wide {
+        2
+    } else {
+        1
+    }
+}
+pub fn disp_width(s: &str) -> usize {
+    // strip CSI like baseline _WIDTH_CSI_RE
+    let mut w = 0;
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) || c == '\x18' || c == '\x1a' {
+                    break;
+                }
+            }
+            continue;
+        }
+        w += char_w(ch);
+    }
+    w
+}
+pub fn pad(s: &str, width: usize) -> String {
+    format!("{}{}", s, " ".repeat(width.saturating_sub(disp_width(s))))
+}
+pub fn truncate_disp(s: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if disp_width(s) <= max_width {
+        return s.to_string();
+    }
+    let budget = if max_width <= 3 {
+        max_width
+    } else {
+        max_width - 3
+    };
+    let mut out = String::new();
+    let mut w = 0usize;
+    let mut chars = s.chars().peekable();
+    let mut sgr_open = false;
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            let mut seq = String::from("\x1b[");
+            chars.next();
+            for c in chars.by_ref() {
+                seq.push(c);
+                if ('@'..='~').contains(&c) || c == '\x18' || c == '\x1a' {
+                    break;
+                }
+            }
+            if seq.ends_with('m') {
+                let inner = &seq[2..seq.len() - 1];
+                let reset = inner
+                    .split(';')
+                    .all(|p| p.is_empty() || p.parse::<i64>() == Ok(0));
+                sgr_open = !reset;
+            }
+            out.push_str(&seq);
+            continue;
+        }
+        let cw = char_w(ch);
+        if w + cw > budget {
+            if max_width > 3 {
+                if budget > w {
+                    out.push_str(&" ".repeat(budget - w));
+                }
+                out.push_str("...");
+            }
+            if sgr_open {
+                out.push_str("\x1b[0m");
+            }
+            return out;
+        }
+        out.push(ch);
+        w += cw;
+    }
+    out
+}
+
+// ---- section numbering (baseline _SEC) ----
+thread_local! {
+    static SEC_ON: Cell<bool> = const { Cell::new(false) };
+    static SEC_N: Cell<u32> = const { Cell::new(0) };
+}
+pub fn sec_begin() {
+    SEC_ON.with(|v| v.set(true));
+    SEC_N.with(|v| v.set(0));
+}
+pub fn sec_end() {
+    SEC_ON.with(|v| v.set(false));
+}
+#[allow(dead_code)]
+pub fn sec_resume() {
+    SEC_ON.with(|v| v.set(true));
+}
+pub fn section(title: &str) {
+    section_sub(title, false);
+}
+pub fn section_sub(title: &str, sub: bool) {
+    let mut title = title.to_string();
+    if SEC_ON.with(|v| v.get()) && !sub {
+        let n = SEC_N.with(|v| {
+            v.set(v.get() + 1);
+            v.get()
+        });
+        title = format!("[{n}] {title}");
+    }
+    println!("\n{}", cyan(&bold(&title)));
+}
+
+// ---- value helpers ----
+fn src<'a>(res: &'a Value, key: &str) -> &'a Value {
+    static EMPTY: Value = Value::Null;
+    res.get("sources")
+        .and_then(|s| s.get(key))
+        .filter(|v| v.is_object())
+        .unwrap_or(&EMPTY)
+}
+fn ok(v: &Value) -> bool {
+    v.get("ok").and_then(|x| x.as_bool()) == Some(true)
+}
+fn gs(v: &Value, k: &str) -> String {
+    match v.get(k) {
+        Some(Value::String(s)) => strip_cc(s).trim().to_string(),
+        _ => String::new(),
+    }
+}
+fn truthy(v: Option<&Value>) -> bool {
+    match v {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().map(|f| f != 0.0).unwrap_or(false),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    }
+}
+fn py_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Bool(b) => {
+            if *b {
+                "True".into()
+            } else {
+                "False".into()
+            }
+        }
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
+            } else {
+                let f = n.as_f64().unwrap_or(0.0);
+                if f == f.trunc() && f.abs() < 1e16 {
+                    format!("{f:.1}")
+                } else {
+                    format!("{f}")
+                }
+            }
+        }
+        Value::Null => "None".into(),
+        other => other.to_string(),
+    }
+}
+fn score_str(v: Score) -> String {
+    match v {
+        Score::Int(i) => i.to_string(),
+        Score::Float(f) => {
+            if f == f.trunc() {
+                format!("{f:.1}")
+            } else {
+                format!("{f}")
+            }
+        }
+    }
+}
+fn bar_cells(v: f64, width: usize) -> usize {
+    // baseline exact floor for int/float
+    let v = v.clamp(0.0, 100.0);
+    ((v * width as f64) / 100.0).floor() as usize
+}
+fn risk_bar(lang: Lang, v: f64) -> (String, String) {
+    let v = if v.is_finite() {
+        v.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let filled = bar_cells(v, 30);
+    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(30 - filled));
+    let (lvl, colr) = if v < 25.0 {
+        (t(lang, "risk_low"), "green")
+    } else if v < 50.0 {
+        (t(lang, "risk_minor"), "yellow")
+    } else if v < 75.0 {
+        (t(lang, "risk_medium"), "yellow")
+    } else {
+        (t(lang, "risk_high"), "red")
+    };
+    (col(colr, &bar), col(colr, lvl))
+}
+fn good_bar(v: f64) -> String {
+    let v = if v.is_finite() {
+        v.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    let filled = bar_cells(v, 30);
+    let bar = format!("{}{}", "█".repeat(filled), "░".repeat(30 - filled));
+    col(
+        if v >= 70.0 {
+            "green"
+        } else if v >= 40.0 {
+            "yellow"
+        } else {
+            "red"
+        },
+        &bar,
+    )
+}
+fn bar_label_width(lang: Lang) -> usize {
+    [
+        t(lang, "f_proxy"),
+        t(lang, "f_vpn"),
+        t(lang, "f_tor"),
+        t(lang, "f_server"),
+        t(lang, "f_blacklist"),
+        t(lang, "f_malicious"),
+        "Scamalytics",
+        t(lang, "dim_threat"),
+        t(lang, "dim_fraud"),
+        t(lang, "dim_reputation"),
+        t(lang, "dim_platform"),
+        t(lang, "combined"),
+        t(lang, "purity"),
+    ]
+    .iter()
+    .map(|x| disp_width(x))
+    .max()
+    .unwrap_or(0)
+        + 2
+}
+fn type_block(lang: Lang, ty: &str) -> String {
+    if ty.is_empty() {
+        return dim(&format!(" {} ", t(lang, "unknown")));
+    }
+    let low = ty.to_lowercase();
+    let dc = [
+        "hosting",
+        "datacenter",
+        "data center",
+        "idc",
+        "dch",
+        "business",
+        "数据中心",
+        "虚拟主机",
+        "數據中心",
+        "虛擬主機",
+        "dc",
+        "ホスティング",
+        "дц",
+        "хостинг",
+        "دیتاسنتر",
+        "میزبانی",
+    ];
+    let res = ["residential", "isp", "fixed", "住宅", "жилой", "مسکونی"];
+    let mob = [
+        "mobile",
+        "wireless",
+        "cellular",
+        "移动",
+        "无线",
+        "移動",
+        "モバイル",
+        "мобильный",
+        "موبایل",
+    ];
+    let prx = [
+        "vpn",
+        "proxy",
+        "tor",
+        "代理",
+        "プロキシ",
+        "прокси",
+        "پروکسی",
+    ];
+    if dc.iter().any(|k| term_in(k, &low)) {
+        let lbl = if low.contains("hosting") {
+            t(lang, "hosting")
+        } else {
+            t(lang, "dc")
+        };
+        return yellow(&format!(" {lbl} "));
+    }
+    if mob.iter().any(|k| term_in(k, &low)) {
+        return cyan(&format!(" {} ", t(lang, "mobile")));
+    }
+    if prx.iter().any(|k| term_in(k, &low)) {
+        return red(&format!(" {} ", t(lang, "proxy")));
+    }
+    if res.iter().any(|k| term_in(k, &low)) {
+        return green(&format!(" {} ", t(lang, "residential")));
+    }
+    dim(&format!(" {ty} "))
+}
+
+// ---- basic block ----
+fn print_basic_block(
+    lang: Lang,
+    res: &Value,
+    prof: &Value,
+    fetch: Option<&(dyn Fn(&str) -> Option<String> + Sync)>,
+) {
+    section(t(lang, "sec_basic"));
+    let wi = src(res, "ipwhois").clone();
+    let ii = src(res, "ipinfo").clone();
+    let db = src(res, "dbip").clone();
+    if truthy(prof.get("ok")) {
+        let isp = {
+            let v = gs(prof, "isp");
+            if v.is_empty() {
+                "?".into()
+            } else {
+                v
+            }
+        };
+        let org = gs(prof, "org");
+        let asn = prof.get("asn").filter(|v| truthy(Some(v)));
+        let sfx = asn
+            .map(|a| format!(" (AS{})", py_str(a)))
+            .unwrap_or_default();
+        let mut disp = isp.clone();
+        if !org.is_empty() && org != isp {
+            disp = format!("{isp} / {org}");
+        }
+        let budget = 80usize
+            .saturating_sub(2 + disp_width(&format!("{}:", t(lang, "isp"))) + 1 + disp_width(&sfx));
+        let disp = truncate_disp(&disp, budget);
+        println!(
+            "  {} {}{}",
+            dim(&format!("{}:", t(lang, "isp"))),
+            bold(&disp),
+            if sfx.is_empty() {
+                String::new()
+            } else {
+                cyan(&sfx)
+            }
+        );
+    }
+    let rs = src(res, "ripestat").clone();
+    if ok(&rs) {
+        let age = match rs.get("age_years") {
+            Some(v) if !v.is_null() => {
+                let a = py_str(v);
+                if lang == Lang::Ru {
+                    let n = v.as_f64().unwrap_or(0.0);
+                    format!(
+                        "{a} {}",
+                        acheck_i18n::ru_plural_f64(n, "год", "года", "лет")
+                    )
+                } else {
+                    format!("{a} {}", t(lang, "years"))
+                }
+            }
+            _ => t(lang, "unverifiable").to_string(),
+        };
+        let vis = {
+            let v = gs(&rs, "visibility");
+            if v.is_empty() {
+                "?".into()
+            } else {
+                v
+            }
+        };
+        let first = {
+            let v = gs(&rs, "first_seen");
+            if v.is_empty() {
+                "?".into()
+            } else {
+                v
+            }
+        };
+        println!(
+            "  {} {} {} {} {} {} {} {}",
+            dim("BGP:"),
+            bold(&age),
+            dim("|"),
+            dim(&format!("{}:", t(lang, "bgp_visibility"))),
+            vis,
+            dim("|"),
+            dim(&format!("{}:", t(lang, "bgp_first"))),
+            first
+        );
+    }
+    let pt = src(res, "ptr").clone();
+    if ok(&pt) {
+        let ptr = gs(&pt, "ptr");
+        if !ptr.is_empty() {
+            let (mark, colr) = match strict_bool(pt.get("fcrdns")) {
+                Some(true) => ("✓", "green"),
+                Some(false) => ("✗", "red"),
+                None => ("?", "yellow"),
+            };
+            println!("  {} [{}]: {}", dim("PTR"), col(colr, mark), bold(&ptr));
+        } else {
+            println!("  {} {}", dim("PTR:"), yellow(t(lang, "ptr_none")));
+        }
+    } else {
+        println!("  {} {}", dim("PTR:"), yellow(t(lang, "unverifiable")));
+    }
+    let pc = src(res, "proxycheck").clone();
+    if ok(&pc) && !gs(&pc, "range").is_empty() {
+        println!(
+            "  {} {}",
+            dim(&format!("{}:", t(lang, "ip_range"))),
+            bold(&gs(&pc, "range"))
+        );
+    } else {
+        let rd = src(res, "rdap").clone();
+        if ok(&rd) && !gs(&rd, "cidr").is_empty() {
+            println!(
+                "  {} {}",
+                dim(&format!("{}:", t(lang, "ip_range"))),
+                bold(&gs(&rd, "cidr"))
+            );
+        }
+    }
+    // multi-source locations: (name, loc, country, city)
+    let mut locs: Vec<(String, String, String, String)> = Vec::new();
+    let mut add_loc = |name: &str, d: &Value, fields: &[&str]| {
+        if !ok(d) {
+            return;
+        }
+        let vals: Vec<String> = fields.iter().map(|f| gs(d, f)).collect();
+        if vals.iter().all(|v| v.is_empty()) {
+            return;
+        }
+        let loc = vals
+            .iter()
+            .filter(|v| !v.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        locs.push((
+            name.into(),
+            loc,
+            vals[0].clone(),
+            vals[vals.len() - 1].clone(),
+        ));
+    };
+    add_loc("ipwho.is", &wi, &["country", "region", "city"]);
+    add_loc("ipinfo.io", &ii, &["country", "region", "city"]);
+    add_loc("DB-IP", &db, &["country", "state", "city"]);
+    add_loc("proxycheck", &pc, &["country", "city"]);
+    add_loc(
+        "freeipapi",
+        &src(res, "freeipapi").clone(),
+        &["country", "city"],
+    );
+    add_loc(
+        "ipwhois.app",
+        &src(res, "ipwhoisapp").clone(),
+        &["country", "region", "city"],
+    );
+    add_loc(
+        "ipapi.is",
+        &src(res, "ipapiis").clone(),
+        &["country", "region", "city"],
+    );
+    add_loc(
+        "ip.guide",
+        &src(res, "ipguide").clone(),
+        &["country", "city"],
+    );
+    add_loc(
+        "iplocate.io",
+        &src(res, "iplocate").clone(),
+        &["country", "region", "city"],
+    );
+    add_loc(
+        "ipquery.io",
+        &src(res, "ipquery").clone(),
+        &["country", "region", "city"],
+    );
+    add_loc(
+        "ipapi.co",
+        &src(res, "ipapico").clone(),
+        &["country", "region", "city"],
+    );
+    add_loc(
+        "2ip.io",
+        &src(res, "twoip").clone(),
+        &["country", "region", "city"],
+    );
+    add_loc(
+        "GeoJS",
+        &src(res, "geojs").clone(),
+        &["country", "region", "city"],
+    );
+
+    // online geo jobs (baseline _gjobs) when a fetch leg is supplied
+    if let Some(fetch) = fetch {
+        let city = gs(prof, "city");
+        let region = gs(prof, "region");
+        let country = gs(prof, "country");
+        let mut jobs: Vec<(String, String, String)> = Vec::new();
+        if !city.is_empty() {
+            jobs.push(("city".into(), city.clone(), format!("{city}, {region}")));
+        }
+        if !region.is_empty() {
+            jobs.push((
+                "region".into(),
+                region.clone(),
+                format!("{region}, {country}"),
+            ));
+        }
+        for (_, loc, co, ci) in &locs {
+            let mut mid = loc.clone();
+            if !co.is_empty() && mid.starts_with(co.as_str()) {
+                mid = mid[co.len()..].trim().to_string();
+            }
+            if !ci.is_empty() && mid.ends_with(ci.as_str()) {
+                mid = mid[..mid.len() - ci.len()].trim().to_string();
+            }
+            if !ci.is_empty() {
+                jobs.push(("city".into(), ci.clone(), format!("{ci}, {mid}")));
+            }
+            if !mid.is_empty() {
+                jobs.push(("region".into(), mid, loc.clone()));
+            }
+        }
+        let refs: Vec<(&str, &str, &str)> = jobs
+            .iter()
+            .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
+            .collect();
+        geo_l10n::resolve_geo_online(lang, &refs, fetch);
+    }
+
+    // group identical (country, mid, city) normalized
+    fn norm(txt: &str, country: bool) -> String {
+        let t0 = txt.trim();
+        if country {
+            if let Some(code) = geo_l10n::country_code_of(t0) {
+                return code.to_lowercase();
+            }
+        }
+        if let Some(en) = geo_l10n::any2en_lookup(t0) {
+            return en.to_lowercase();
+        }
+        let mut low = t0.to_lowercase();
+        for w in ["sheng", "province", "shi"] {
+            low = low
+                .replace(&format!(" {w} "), " ")
+                .replace(&format!(" {w}"), "")
+                .replace(&format!("{w} "), "");
+        }
+        low.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+    struct Group {
+        #[allow(dead_code)]
+        loc: String,
+        names: Vec<String>,
+        co: String,
+        mid: String,
+        ci: String,
+        key: (String, String, String),
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for (name, loc, co, ci) in &locs {
+        let mut mid = loc.clone();
+        if !co.is_empty() && mid.starts_with(co.as_str()) {
+            mid = mid[co.len()..].trim().to_string();
+        }
+        if !ci.is_empty() && mid.ends_with(ci.as_str()) {
+            mid = mid[..mid.len() - ci.len()].trim().to_string();
+        }
+        let key = (norm(co, true), norm(&mid, false), norm(ci, false));
+        if let Some(g) = groups.iter_mut().find(|g| g.key == key) {
+            g.names.push(name.clone());
+        } else {
+            groups.push(Group {
+                loc: loc.clone(),
+                names: vec![name.clone()],
+                co: co.clone(),
+                mid,
+                ci: ci.clone(),
+                key,
+            });
+        }
+    }
+    groups.sort_by_key(|g| std::cmp::Reverse(g.names.len()));
+
+    let cg = src(res, "coordgeo").clone();
+    let mut pcc = gs(prof, "country_code");
+    if pcc.is_empty() && !groups.is_empty() {
+        let k0 = groups[0].key.0.clone();
+        let prof_cc = norm(&gs(prof, "country"), true);
+        if !prof_cc.is_empty() && k0 == prof_cc && k0.len() == 2 {
+            pcc = k0.to_uppercase();
+        }
+    }
+    if pcc.is_empty() && ok(&cg) {
+        pcc = gs(&cg, "cc");
+    }
+    let fl = |cc: &str| -> String {
+        let mut cc = cc.trim().to_uppercase();
+        if cc == "UK" {
+            cc = "GB".into();
+        }
+        if !(cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic())) {
+            return "     ".into();
+        }
+        if color_enabled() {
+            format!("\x1b[44m\x1b[97m\x1b[1m {cc} \x1b[0m ")
+        } else {
+            format!("[{cc}] ")
+        }
+    };
+    let loc_str = if truthy(prof.get("ok")) {
+        format!(
+            "{} {} {}",
+            geo_l10n::loc_country_name(lang, &gs(prof, "country")),
+            geo_l10n::loc_region(lang, &gs(prof, "region"), Some(&gs(prof, "country"))),
+            geo_l10n::loc_city(lang, &gs(prof, "city"), Some(&gs(prof, "country")))
+        )
+        .trim()
+        .to_string()
+    } else {
+        String::new()
+    };
+    let has_geo = !loc_str.is_empty()
+        || !locs.is_empty()
+        || ok(&cg)
+        || !gs(prof, "timezone").is_empty()
+        || prof.get("latitude").map(|v| !v.is_null()).unwrap_or(false);
+    if has_geo {
+        println!("  {}", bold(&cyan(t(lang, "geo_group"))));
+        if !loc_str.is_empty() {
+            let budget = 80usize
+                .saturating_sub(2 + 5 + disp_width(&format!("{}:", t(lang, "location"))) + 1);
+            println!(
+                "  {}{} {}",
+                fl(&pcc),
+                dim(&format!("{}:", t(lang, "location"))),
+                truncate_disp(&loc_str, budget)
+            );
+        }
+        if !gs(prof, "timezone").is_empty() {
+            println!(
+                "  {}{} {}",
+                fl(&pcc),
+                dim(&format!("{}:", t(lang, "timezone"))),
+                geo_l10n::loc_tz(lang, &gs(prof, "timezone"))
+            );
+        }
+        if prof.get("latitude").map(|v| !v.is_null()).unwrap_or(false)
+            && prof.get("longitude").map(|v| !v.is_null()).unwrap_or(false)
+        {
+            let badge_cc = if ok(&cg) { gs(&cg, "cc") } else { pcc.clone() };
+            let badge = fl(&badge_cc);
+            let lat = py_str(prof.get("latitude").unwrap());
+            let lon = py_str(prof.get("longitude").unwrap());
+            println!(
+                "  {}{} {}, {}",
+                badge,
+                dim(&format!("{}:", t(lang, "coords"))),
+                strip_cc(&lat),
+                strip_cc(&lon)
+            );
+            println!(
+                "  {}{} {}",
+                badge,
+                dim(&format!("{}:", t(lang, "map"))),
+                cyan(&format!("https://www.google.com/maps?q={lat},{lon}"))
+            );
+        }
+        if ok(&cg) {
+            println!(
+                "  {}{} {}",
+                fl(&gs(&cg, "cc")),
+                dim(&format!("{}:", t(lang, "coord_country"))),
+                geo_l10n::loc_country_name(lang, &gs(&cg, "country"))
+            );
+        }
+        if !locs.is_empty() {
+            let lbl = t(lang, "sec_loc");
+            for g in &groups {
+                let gf = fl(if g.key.0.len() == 2 { &g.key.0 } else { "" });
+                let disp = [
+                    geo_l10n::loc_country_name(lang, &g.co),
+                    geo_l10n::loc_region(lang, &g.mid, Some(&g.co)),
+                    geo_l10n::loc_city(lang, &g.ci, Some(&g.co)),
+                ]
+                .iter()
+                .filter(|x| !x.trim().is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(" ");
+                let mut sfx = if g.names.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", g.names.join(", "))
+                };
+                let mut budget = 80i64
+                    - 2
+                    - disp_width(&gf) as i64
+                    - disp_width(&format!("{lbl}:")) as i64
+                    - 1
+                    - disp_width(&sfx) as i64;
+                if budget < 20 && !sfx.is_empty() {
+                    let sb = (80i64
+                        - 2
+                        - disp_width(&gf) as i64
+                        - disp_width(&format!("{lbl}:")) as i64
+                        - 1
+                        - 20)
+                        .max(0) as usize;
+                    sfx = truncate_disp(&sfx, sb);
+                    budget = 80i64
+                        - 2
+                        - disp_width(&gf) as i64
+                        - disp_width(&format!("{lbl}:")) as i64
+                        - 1
+                        - disp_width(&sfx) as i64;
+                }
+                let disp_t = truncate_disp(&disp, budget.max(0) as usize);
+                println!(
+                    "  {}{} {}{}",
+                    gf,
+                    dim(&format!("{lbl}:")),
+                    disp_t,
+                    dim(&sfx)
+                );
+            }
+        } else {
+            println!("  {}", t(lang, "no_loc_data"));
+        }
+    } else if locs.is_empty() {
+        println!("  {}", t(lang, "no_loc_data"));
+    }
+}
+
+// ---- type block section ----
+fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
+    section_sub(t(lang, "sec_type"), true);
+    let wi = src(res, "ipwhois").clone();
+    let mut rows: Vec<(String, String)> = Vec::new();
+    let pc = src(res, "proxycheck").clone();
+    if ok(&pc) && !gs(&pc, "type").is_empty() {
+        rows.push(("proxycheck".into(), gs(&pc, "type")));
+    }
+    if ok(&wi) {
+        if strict_bool(wi.get("hosting")) == Some(true) {
+            rows.push(("ipwho.is".into(), t(lang, "dc").into()));
+        } else if is_datacenter_heuristic(&gs(&wi, "isp"), &gs(&wi, "org")).0 {
+            rows.push((t(lang, "heuristic").into(), t(lang, "dc").into()));
+        } else if is_residential_isp(&gs(&wi, "isp"), &gs(&wi, "org")) {
+            rows.push((t(lang, "heuristic").into(), t(lang, "residential").into()));
+        } else {
+            rows.push((t(lang, "heuristic").into(), t(lang, "unknown").into()));
+        }
+    }
+    let il = src(res, "iplocate").clone();
+    if ok(&il) {
+        if strict_bool(il.get("hosting")) == Some(true) || gs(&il, "asn_type") == "hosting" {
+            rows.push(("iplocate.io".into(), t(lang, "dc").into()));
+        } else if gs(&il, "asn_type") == "isp" {
+            rows.push((t(lang, "heuristic").into(), t(lang, "residential").into()));
+        } else {
+            rows.push(("iplocate.io".into(), t(lang, "unknown").into()));
+        }
+    }
+    let iq = src(res, "ipquery").clone();
+    if ok(&iq) {
+        if strict_bool(iq.get("datacenter")) == Some(true) {
+            rows.push(("ipquery.io".into(), t(lang, "dc").into()));
+        } else if strict_bool(iq.get("mobile")) == Some(true) {
+            rows.push(("ipquery.io".into(), t(lang, "mobile").into()));
+        } else {
+            rows.push((
+                t(lang, "heuristic").into(),
+                if is_residential_isp(&gs(&iq, "isp"), &gs(&iq, "org")) {
+                    t(lang, "residential").into()
+                } else {
+                    t(lang, "unknown").into()
+                },
+            ));
+        }
+    }
+    if !ok(&wi) && truthy(prof.get("ok")) {
+        if is_datacenter_heuristic(&gs(prof, "isp"), &gs(prof, "org")).0 {
+            rows.push((t(lang, "heuristic").into(), t(lang, "dc").into()));
+        } else if is_residential_isp(&gs(prof, "isp"), &gs(prof, "org")) {
+            rows.push((t(lang, "heuristic").into(), t(lang, "residential").into()));
+        }
+    }
+    if rows.is_empty() {
+        println!("  {}", t(lang, "no_type_data"));
+        return;
+    }
+    println!(
+        "  {}{}",
+        pad(&truncate_disp(t(lang, "database"), 12), 12),
+        rows.iter()
+            .map(|(n, _)| pad(&truncate_disp(n, 16), 16))
+            .collect::<String>()
+    );
+    println!(
+        "  {}{}",
+        pad(&truncate_disp(t(lang, "usage_type"), 12), 12),
+        rows.iter()
+            .map(|(_, ty)| pad(&truncate_disp(&type_block(lang, ty), 16), 16))
+            .collect::<String>()
+    );
+}
+
+// ---- factor rows ----
+type Cell6 = [Option<bool>; 6];
+fn hb(d: &Value, v: Option<&Value>) -> Option<bool> {
+    if !ok(d) {
+        return None;
+    }
+    strict_bool(v)
+}
+fn h(d: &Value, cond: Option<bool>) -> Option<bool> {
+    if !ok(d) {
+        return None;
+    }
+    cond
+}
+fn num(v: Option<&Value>) -> Option<f64> {
+    match v {
+        Some(Value::Number(n)) => n.as_f64().filter(|f| f.is_finite()),
+        Some(Value::String(s)) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+        _ => None,
+    }
+}
+fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, Cell6)> {
+    let g = |k: &str| src(res, k).clone();
+    let (sf, us, sa, gn, fe, et, sp, te, pc, wi, fp, il, iq, ti, xv, isum, bd, ox) = (
+        g("stopforumspam"),
+        g("urlscan"),
+        g("sansisc"),
+        g("greynoise"),
+        g("feodo"),
+        g("et_compromised"),
+        g("spamhaus"),
+        g("tor_exit"),
+        g("proxycheck"),
+        g("ipwhois"),
+        g("freeipapi"),
+        g("iplocate"),
+        g("ipquery"),
+        g("twoip"),
+        g("x4bvpn"),
+        g("ipsum"),
+        g("blocklistde"),
+        g("otx"),
+    );
+    let n = None;
+    let il_server = {
+        let mut votes: Vec<Option<bool>> = Vec::new();
+        if il.get("hosting").map(|v| !v.is_null()).unwrap_or(false) {
+            votes.push(strict_bool(il.get("hosting")));
+        }
+        if let Some(a) = il.get("asn_type") {
+            if !a.is_null() {
+                votes.push(a.as_str().map(|s| s == "hosting"));
+            }
+        }
+        if votes.contains(&Some(true)) {
+            Some(true)
+        } else if votes.is_empty() || votes.iter().any(|v| v.is_none()) {
+            None
+        } else {
+            Some(false)
+        }
+    };
+    let any_pos = |a: Option<&Value>, b: Option<&Value>| -> Option<bool> {
+        let ns: Vec<Option<f64>> = [a, b]
+            .iter()
+            .filter(|v| v.map(|x| !x.is_null()).unwrap_or(false))
+            .map(|v| num(*v))
+            .collect();
+        if ns.iter().any(|x| x.map(|f| f > 0.0).unwrap_or(false)) {
+            Some(true)
+        } else if ns.iter().any(|x| x.is_none()) {
+            None
+        } else {
+            Some(false)
+        }
+    };
+    let mut rows: Vec<(String, Cell6)> = vec![
+        (
+            "StopForumSpam".into(),
+            [n, n, n, n, h(&sf, sfs_vote(sf.as_object())), n],
+        ),
+        (
+            "urlscan.io".into(),
+            [
+                n,
+                n,
+                n,
+                n,
+                n,
+                h(
+                    &us,
+                    us.get("total")
+                        .filter(|v| !v.is_null())
+                        .and_then(|_| num(us.get("total")).map(|f| f > 0.0)),
+                ),
+            ],
+        ),
+        (
+            "SANS ISC".into(),
+            [
+                n,
+                n,
+                n,
+                n,
+                n,
+                h(&sa, num(sa.get("attack_count")).map(|f| f > 0.0)),
+            ],
+        ),
+        ("Shodan".into(), [n, n, n, n, n, n]),
+        (
+            "GreyNoise".into(),
+            [
+                n,
+                n,
+                n,
+                n,
+                n,
+                h(
+                    &gn,
+                    gn.get("classification")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s == "malicious"),
+                ),
+            ],
+        ),
+        ("Feodo".into(), [n, n, n, n, hb(&fe, fe.get("listed")), n]),
+        (
+            "EmergingThreats".into(),
+            [n, n, n, n, hb(&et, et.get("listed")), n],
+        ),
+        (
+            "Spamhaus DROP".into(),
+            [n, n, n, n, hb(&sp, sp.get("listed")), n],
+        ),
+        (
+            "Tor Exit".into(),
+            [n, n, hb(&te, te.get("is_tor_exit")), n, n, n],
+        ),
+        (
+            "proxycheck".into(),
+            [
+                hb(&pc, pc.get("proxy")),
+                hb(&pc, pc.get("vpn")),
+                h(
+                    &pc,
+                    pc.get("type")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_uppercase() == "TOR"),
+                ),
+                h(
+                    &pc,
+                    pc.get("type")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_lowercase().contains("hosting")),
+                ),
+                n,
+                n,
+            ],
+        ),
+        (
+            "ipwho.is".into(),
+            [
+                hb(&wi, wi.get("proxy")),
+                hb(&wi, wi.get("vpn")),
+                hb(&wi, wi.get("tor")),
+                if ok(&wi) { wi_server } else { None },
+                n,
+                n,
+            ],
+        ),
+        (
+            "freeipapi".into(),
+            [hb(&fp, fp.get("proxy")), n, n, n, n, n],
+        ),
+        (
+            "iplocate.io".into(),
+            [
+                hb(&il, il.get("proxy")),
+                hb(&il, il.get("vpn")),
+                hb(&il, il.get("tor")),
+                h(&il, il_server),
+                n,
+                hb(&il, il.get("is_abuser")),
+            ],
+        ),
+        (
+            "ipquery.io".into(),
+            [
+                hb(&iq, iq.get("proxy")),
+                hb(&iq, iq.get("vpn")),
+                hb(&iq, iq.get("tor")),
+                hb(&iq, iq.get("datacenter")),
+                n,
+                n,
+            ],
+        ),
+        ("2ip.io".into(), [n, n, n, hb(&ti, ti.get("hosting")), n, n]),
+        (
+            "X4BNet VPN".into(),
+            [n, hb(&xv, xv.get("listed")), n, n, n, n],
+        ),
+        (
+            "IPsum".into(),
+            [
+                n,
+                n,
+                n,
+                n,
+                h(
+                    &isum,
+                    isum.get("level")
+                        .filter(|v| !v.is_null())
+                        .and_then(|_| num(isum.get("level")).map(|f| f >= 2.0)),
+                ),
+                n,
+            ],
+        ),
+        (
+            "blocklist.de".into(),
+            [
+                n,
+                n,
+                n,
+                n,
+                h(
+                    &bd,
+                    if bd.get("attacks").map(|v| v.is_null()).unwrap_or(true)
+                        && bd.get("reports").map(|v| v.is_null()).unwrap_or(true)
+                    {
+                        None
+                    } else {
+                        any_pos(bd.get("attacks"), bd.get("reports"))
+                    },
+                ),
+                n,
+            ],
+        ),
+        (
+            "OTX".into(),
+            [
+                n,
+                n,
+                n,
+                n,
+                n,
+                h(
+                    &ox,
+                    if ox.get("reputation").map(|v| v.is_null()).unwrap_or(true)
+                        && ox.get("pulses").map(|v| v.is_null()).unwrap_or(true)
+                    {
+                        None
+                    } else {
+                        any_pos(ox.get("reputation"), ox.get("pulses"))
+                    },
+                ),
+            ],
+        ),
+    ];
+    if v6 {
+        let v4only = [
+            "StopForumSpam",
+            "urlscan.io",
+            "SANS ISC",
+            "GreyNoise",
+            "Feodo",
+            "EmergingThreats",
+            "Tor Exit",
+            "IPsum",
+        ];
+        rows.retain(|(name, _)| !v4only.contains(&name.as_str()));
+    }
+    rows
+}
+fn wi_server_of(res: &Value) -> Option<bool> {
+    let wi = src(res, "ipwhois").clone();
+    if !ok(&wi) {
+        return None;
+    }
+    if let Some(b) = strict_bool(wi.get("hosting")) {
+        return Some(b);
+    }
+    Some(is_datacenter_heuristic(&gs(&wi, "isp"), &gs(&wi, "org")).0)
+}
+fn print_matrix(lang: Lang, res: &Value, v6: bool) {
+    section(t(lang, "sec_matrix"));
+    if v6 {
+        println!("  {}", dim(t(lang, "v6_prefix_note")));
+    }
+    let rows = factor_rows(res, wi_server_of(res), v6);
+    let factors = [
+        t(lang, "f_proxy"),
+        t(lang, "f_vpn"),
+        t(lang, "f_tor"),
+        t(lang, "f_server"),
+        t(lang, "f_blacklist"),
+        t(lang, "f_malicious"),
+    ];
+    let lw = bar_label_width(lang);
+    for (ci, fname) in factors.iter().enumerate() {
+        let decided: Vec<bool> = rows.iter().filter_map(|(_, c)| c[ci]).collect();
+        if decided.is_empty() {
+            println!(
+                "  {}[{}] {}",
+                pad(fname, lw),
+                risk_bar(lang, 0.0).0,
+                dim("—")
+            );
+        } else {
+            // Python round() is banker's rounding
+            let pct = 100.0 * decided.iter().filter(|v| **v).count() as f64 / decided.len() as f64;
+            let pct = {
+                let f = pct.floor();
+                let d = pct - f;
+                if d > 0.5 {
+                    f + 1.0
+                } else if d < 0.5 {
+                    f
+                } else if (f as i64) % 2 == 0 {
+                    f
+                } else {
+                    f + 1.0
+                }
+            } as i64;
+            println!(
+                "  {}[{}] {}%",
+                pad(fname, lw),
+                risk_bar(lang, pct as f64).0,
+                pct
+            );
+        }
+    }
+}
+
+// ---- scores section ----
+fn dim_score(res: &Value, key: &str) -> Option<Score> {
+    let dv = res.get("scores")?.get(key)?;
+    let first = dv.as_array()?.first()?;
+    opt_score(Some(first))
+}
+fn print_scores(lang: Lang, res: &Value, v6: bool) {
+    section(t(lang, "sec_fraud"));
+    let sc = src(res, "scamalytics").clone();
+    let mut rows: Vec<(String, Option<Score>, String)> = vec![(
+        "Scamalytics".into(),
+        if ok(&sc) {
+            opt_score(sc.get("fraud_score"))
+        } else {
+            None
+        },
+        String::new(),
+    )];
+    for (label, key) in [
+        (t(lang, "dim_threat"), "threat"),
+        (t(lang, "dim_fraud"), "fraud"),
+        (t(lang, "dim_reputation"), "reputation"),
+        (t(lang, "dim_platform"), "platform"),
+    ] {
+        rows.push((label.into(), dim_score(res, key), String::new()));
+    }
+    let insufficient =
+        res.get("verdict").and_then(|v| v.as_str()) == Some(t(lang, "verdict_insufficient"));
+    let combined = if insufficient {
+        None
+    } else {
+        res.get("scores")
+            .and_then(|s| s.get("combined"))
+            .and_then(|v| opt_score(Some(v)))
+    };
+    let mut purity_col = "green";
+    match combined {
+        Some(c) => {
+            let cv = match c {
+                Score::Int(i) => i as f64,
+                Score::Float(f) => f,
+            };
+            let purity = 100.0 - cv;
+            let (pl, pc) = if purity >= 85.0 {
+                (t(lang, "purity_best"), "green")
+            } else if purity >= 70.0 {
+                (t(lang, "purity_good"), "green")
+            } else if purity >= 50.0 {
+                (t(lang, "purity_fair"), "yellow")
+            } else if purity >= 30.0 {
+                (t(lang, "purity_poor"), "yellow")
+            } else {
+                (t(lang, "purity_bad"), "red")
+            };
+            purity_col = pc;
+            rows.push((t(lang, "combined").into(), Some(c), risk_bar(lang, cv).1));
+            let purity_score = if purity == purity.trunc() {
+                Score::Int(purity as i64)
+            } else {
+                Score::Float(purity)
+            };
+            rows.push((t(lang, "purity").into(), Some(purity_score), pl.into()));
+        }
+        None => {
+            rows.push((t(lang, "combined").into(), None, String::new()));
+            rows.push((t(lang, "purity").into(), None, String::new()));
+        }
+    }
+    let lw = bar_label_width(lang);
+    for (name, v, extra) in &rows {
+        match v {
+            None => println!(
+                "  {}[{}] {}",
+                pad(name, lw),
+                risk_bar(lang, 0.0).0,
+                dim("—")
+            ),
+            Some(sv) => {
+                let fv = match sv {
+                    Score::Int(i) => *i as f64,
+                    Score::Float(f) => *f,
+                };
+                if name == t(lang, "purity") {
+                    println!(
+                        "  {}[{}] {}% {}",
+                        pad(name, lw),
+                        good_bar(fv),
+                        score_str(*sv),
+                        col(purity_col, extra)
+                    );
+                } else if !extra.is_empty() {
+                    println!(
+                        "  {}[{}] {}% {}",
+                        pad(name, lw),
+                        risk_bar(lang, fv).0,
+                        score_str(*sv),
+                        extra
+                    );
+                } else {
+                    println!(
+                        "  {}[{}] {}%",
+                        pad(name, lw),
+                        risk_bar(lang, fv).0,
+                        score_str(*sv)
+                    );
+                }
+            }
+        }
+    }
+    if let Some(verdict) = res.get("verdict").and_then(|v| v.as_str()) {
+        if !verdict.is_empty() {
+            println!("  {}{}", pad(t(lang, "verdict"), lw), bold(verdict));
+        }
+    }
+    if v6 {
+        println!("  {}", dim(t(lang, "v6_score_note")));
+    }
+    println!("  {}", dim(t(lang, "purity_note")));
+    if let Some(p) = dim_score(res, "platform") {
+        let fv = match p {
+            Score::Int(i) => i as f64,
+            Score::Float(f) => f,
+        };
+        if fv >= 30.0 {
+            println!("  {}", dim(t(lang, "platform_note")));
+        }
+    }
+}
+
+// ---- streaming inference ----
+fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
+    section(t(lang, "sec_stream_passive"));
+    let country = gs(prof, "country");
+    let isp = gs(prof, "isp");
+    let org = gs(prof, "org");
+    let mut is_dc = is_datacenter_heuristic(&isp, &org).0;
+    let is_res = is_residential_isp(&isp, &org);
+    let g = |k: &str| src(res, k).clone();
+    let (pc, wi, il, iq, xv, fp, ti) = (
+        g("proxycheck"),
+        g("ipwhois"),
+        g("iplocate"),
+        g("ipquery"),
+        g("x4bvpn"),
+        g("freeipapi"),
+        g("twoip"),
+    );
+    if ok(&pc)
+        && (strict_bool(pc.get("hosting")) == Some(true)
+            || gs(&pc, "type").to_lowercase() == "hosting")
+    {
+        is_dc = true;
+    }
+    if ok(&wi) && strict_bool(wi.get("hosting")) == Some(true) {
+        is_dc = true;
+    }
+    if ok(&il) && (strict_bool(il.get("hosting")) == Some(true) || gs(&il, "asn_type") == "hosting")
+    {
+        is_dc = true;
+    }
+    if ok(&iq) && strict_bool(iq.get("datacenter")) == Some(true) {
+        is_dc = true;
+    }
+    if ok(&ti) && strict_bool(ti.get("hosting")) == Some(true) {
+        is_dc = true;
+    }
+    let consensus = |vals: &[Option<bool>]| -> Option<bool> {
+        let tt = vals.iter().filter(|v| **v == Some(true)).count();
+        let ff = vals.iter().filter(|v| **v == Some(false)).count();
+        if tt == 0 && ff == 0 {
+            None
+        } else {
+            Some(tt > ff)
+        }
+    };
+    let vote = |d: &Value, k: &str| if ok(d) { strict_bool(d.get(k)) } else { None };
+    let is_proxy = consensus(&[
+        vote(&pc, "proxy"),
+        vote(&wi, "proxy"),
+        vote(&fp, "proxy"),
+        vote(&il, "proxy"),
+        vote(&iq, "proxy"),
+    ]);
+    let is_vpn = consensus(&[
+        vote(&pc, "vpn"),
+        vote(&wi, "vpn"),
+        vote(&il, "vpn"),
+        vote(&iq, "vpn"),
+        vote(&xv, "listed"),
+    ]);
+    let te = g("tor_exit");
+    let is_tor_exit = ok(&te) && truthy(te.get("is_tor_exit"));
+    let is_tor = (ok(&pc) && gs(&pc, "type").to_uppercase() == "TOR")
+        || vote(&pc, "tor") == Some(true)
+        || vote(&wi, "tor") == Some(true)
+        || vote(&il, "tor") == Some(true)
+        || vote(&iq, "tor") == Some(true)
+        || is_tor_exit;
+    let sc = g("scamalytics");
+    let sc_score = if ok(&sc) {
+        opt_score(sc.get("fraud_score"))
+    } else {
+        None
+    };
+    let high_fraud = sc_score
+        .map(|s| match s {
+            Score::Int(i) => i >= 50,
+            Score::Float(f) => f >= 50.0,
+        })
+        .unwrap_or(false);
+    let sf = g("stopforumspam");
+    let has_abuse = ok(&sf) && sfs_hit(sf.as_object());
+    println!("  {}: {}", t(lang, "location"), {
+        let v = geo_l10n::loc_country_name(lang, &country);
+        if v.is_empty() {
+            "?".into()
+        } else {
+            v
+        }
+    });
+    let ip_type = if is_proxy == Some(true) || is_vpn == Some(true) {
+        format!("{}/{}", t(lang, "proxy"), t(lang, "vpn"))
+    } else if is_tor {
+        "Tor".into()
+    } else if is_dc {
+        t(lang, "dc").into()
+    } else if is_res {
+        t(lang, "residential").into()
+    } else {
+        t(lang, "unknown").into()
+    };
+    println!("  {}: {}", t(lang, "usage"), ip_type);
+
+    let cc = country.to_lowercase();
+    let cc_code = gs(prof, "country_code").to_lowercase();
+    let geo_known = !country.trim().is_empty() || !cc_code.trim().is_empty();
+    let cc_match = |tokens: &[&str]| -> bool {
+        for tk in tokens {
+            let tk_l = tk.to_lowercase();
+            if tk_l.len() == 2 && tk_l.is_ascii() {
+                if tk_l == cc_code {
+                    return true;
+                }
+                if !cc_code.is_empty() {
+                    continue;
+                }
+            }
+            if tk_l.len() <= 3 && tk_l.is_ascii() {
+                // (?<![a-z])tk(?![a-z])
+                let bytes = cc.as_bytes();
+                let tb = tk_l.as_bytes();
+                if tb.len() <= bytes.len() {
+                    for i in 0..=bytes.len() - tb.len() {
+                        if &bytes[i..i + tb.len()] == tb
+                            && (i == 0 || !bytes[i - 1].is_ascii_lowercase())
+                            && (i + tb.len() >= bytes.len()
+                                || !bytes[i + tb.len()].is_ascii_lowercase())
+                        {
+                            return true;
+                        }
+                    }
+                }
+            } else if term_in(&tk_l, &cc) {
+                return true;
+            }
+        }
+        false
+    };
+    let is_china = cc_match(&["china", "cn", "中国"])
+        && !cc_match(&[
+            "hong kong",
+            "hk",
+            "macau",
+            "mo",
+            "taiwan",
+            "tw",
+            "香港",
+            "澳门",
+            "澳門",
+            "台湾",
+            "台灣",
+        ]);
+    let is_russia = cc_match(&["russia", "ru", "俄罗斯", "俄羅斯"]);
+    let is_iran = cc_match(&["iran", "ir", "伊朗"]);
+    let is_turkmenistan = cc_match(&["turkmenistan", "tm", "土库曼", "土庫曼"]);
+    let is_myanmar = cc_match(&["myanmar", "mm", "burma", "缅甸", "緬甸"]);
+    let is_cuba = cc_match(&["cuba", "cu", "古巴"]);
+    let is_syria = cc_match(&["syria", "sy", "叙利亚", "敘利亞"]);
+    let is_korea = cc_match(&["north korea", "kp", "dprk", "朝鲜", "朝鮮"]);
+    let is_india = cc_match(&["india", "in", "印度"]);
+    let is_hk = cc_match(&["hong kong", "hk", "香港"]);
+    let is_macau = cc_match(&["macau", "mo", "澳门", "澳門"]);
+    let is_belarus = cc_match(&["belarus", "by", "白俄罗斯", "白俄羅斯"]);
+    let is_afghanistan = cc_match(&["afghanistan", "af", "阿富汗"]);
+    let is_somalia = cc_match(&["somalia", "so", "索马里", "索馬里"]);
+    let is_uzbekistan = cc_match(&["uzbekistan", "uz", "乌兹别克斯坦", "烏茲別克斯坦"]);
+    let is_kyrgyzstan = cc_match(&["kyrgyzstan", "kg", "吉尔吉斯斯坦", "吉爾吉斯斯坦"]);
+    let is_gabon = cc_match(&["gabon", "ga", "加蓬"]);
+    let is_jordan = cc_match(&["jordan", "jo", "约旦", "約旦"]);
+    let (fe, et, sp, sh) = (
+        g("feodo"),
+        g("et_compromised"),
+        g("spamhaus"),
+        g("shodan_idb"),
+    );
+    let is_threat = (ok(&fe) && truthy(fe.get("listed")))
+        || (ok(&et) && truthy(et.get("listed")))
+        || (ok(&sp) && truthy(sp.get("listed")))
+        || (ok(&sh) && acheck_leg_scoring::scoring::shodan_vuln_count(sh.as_object()) > 0);
+    let fw = |svc: &str| -> bool {
+        if svc == "ChatGPT" && (is_hk || is_macau || is_belarus) {
+            return true;
+        }
+        let gfw = [
+            "TikTok",
+            "Disney+",
+            "Netflix",
+            "YouTube",
+            "AmazonPV",
+            "AppleTV+",
+            "ChatGPT",
+            "Gemini",
+            "Claude",
+            "Grok",
+            "Reddit",
+            "Instagram",
+            "Facebook",
+            "X",
+            "Line",
+            "WhatsApp",
+        ];
+        if is_china || is_iran || is_turkmenistan {
+            return gfw.contains(&svc);
+        }
+        if is_russia {
+            return [
+                "Disney+",
+                "Netflix",
+                "YouTube",
+                "AmazonPV",
+                "AppleTV+",
+                "ChatGPT",
+                "Gemini",
+                "Claude",
+                "Grok",
+                "Instagram",
+                "Facebook",
+                "X",
+            ]
+            .contains(&svc);
+        }
+        if is_myanmar {
+            return ["Instagram", "Facebook", "X", "WhatsApp"].contains(&svc);
+        }
+        if is_syria || is_cuba {
+            return [
+                "Disney+", "Netflix", "AmazonPV", "AppleTV+", "ChatGPT", "Gemini", "Claude", "Grok",
+            ]
+            .contains(&svc);
+        }
+        if is_korea {
+            return svc != "DeepSeek";
+        }
+        if is_india && svc == "TikTok" {
+            return true;
+        }
+        if is_hk && svc == "TikTok" {
+            return true;
+        }
+        if svc == "TikTok"
+            && (is_afghanistan
+                || is_somalia
+                || is_uzbekistan
+                || is_kyrgyzstan
+                || is_gabon
+                || is_jordan)
+        {
+            return true;
+        }
+        false
+    };
+    let fw_limit = |svc: &str| -> bool {
+        if is_russia && ["TikTok", "WhatsApp"].contains(&svc) {
+            return true;
+        }
+        if (is_syria || is_cuba)
+            && [
+                "YouTube",
+                "Reddit",
+                "Instagram",
+                "Facebook",
+                "X",
+                "Line",
+                "WhatsApp",
+            ]
+            .contains(&svc)
+        {
+            return true;
+        }
+        false
+    };
+    let risk_srcs = [
+        &pc, &wi, &il, &iq, &fp, &xv, &sc, &fe, &et, &sp, &sh, &te, &sf,
+    ];
+    let risk_ok = risk_srcs.iter().filter(|d| ok(d)).count();
+    let fraud_ok = sc_score.is_some();
+    let proxy_vote_ok = [&pc, &wi, &fp, &il, &iq].iter().any(|d| {
+        ok(d) && (strict_bool(d.get("proxy")).is_some() || strict_bool(d.get("vpn")).is_some())
+    }) || (ok(&xv) && strict_bool(xv.get("listed")).is_some());
+    let threat_ok = [&fe, &et, &sp, &sh, &sf].iter().any(|d| ok(d));
+    let infer_avail = |cap_mid: bool| -> (String, &'static str) {
+        if risk_ok == 0 {
+            return (t(lang, "unknown").into(), "mid");
+        }
+        if geo_known && proxy_vote_ok && fraud_ok && threat_ok {
+            return (
+                t(lang, "infer_avail").into(),
+                if cap_mid { "mid" } else { "high" },
+            );
+        }
+        (t(lang, "infer_avail").into(), "mid")
+    };
+    let infer = |svc: &str, kind: &str| -> (String, &'static str) {
+        if fw(svc) {
+            return (t(lang, "infer_block").into(), "high");
+        }
+        let ip: (String, &'static str) = match kind {
+            "strict" => {
+                if is_threat || high_fraud || has_abuse {
+                    (t(lang, "infer_block").into(), "low")
+                } else if is_tor || is_tor_exit || is_proxy == Some(true) || is_vpn == Some(true) {
+                    (t(lang, "infer_block").into(), "low")
+                } else if is_dc {
+                    if svc == "Reddit" {
+                        (t(lang, "infer_block").into(), "mid")
+                    } else {
+                        infer_avail(true)
+                    }
+                } else if is_res {
+                    infer_avail(false)
+                } else {
+                    (t(lang, "unknown").into(), "mid")
+                }
+            }
+            "lenient" => {
+                if is_threat {
+                    (t(lang, "infer_limit").into(), "mid")
+                } else if is_tor || is_tor_exit || is_proxy == Some(true) || is_vpn == Some(true) {
+                    (t(lang, "infer_limit").into(), "mid")
+                } else if is_dc {
+                    infer_avail(true)
+                } else if is_res {
+                    infer_avail(false)
+                } else {
+                    (t(lang, "unknown").into(), "mid")
+                }
+            }
+            _ => {
+                // moderate / ai (identical bodies in baseline)
+                if is_threat || high_fraud || has_abuse || is_tor || is_tor_exit {
+                    (t(lang, "infer_block").into(), "mid")
+                } else if is_proxy == Some(true) || is_vpn == Some(true) {
+                    (t(lang, "infer_limit").into(), "mid")
+                } else if is_dc {
+                    infer_avail(true)
+                } else if is_res {
+                    infer_avail(false)
+                } else {
+                    (t(lang, "unknown").into(), "mid")
+                }
+            }
+        };
+        if fw_limit(svc) && ip.0 != t(lang, "infer_block") {
+            return (t(lang, "infer_limit").into(), "high");
+        }
+        ip
+    };
+    let svc_map: Vec<(&str, (String, &'static str))> = vec![
+        ("TikTok", infer("TikTok", "moderate")),
+        ("Disney+", infer("Disney+", "strict")),
+        ("Netflix", infer("Netflix", "moderate")),
+        ("YouTube", infer("YouTube", "lenient")),
+        ("AmazonPV", infer("AmazonPV", "moderate")),
+        ("AppleTV+", infer("AppleTV+", "strict")),
+        ("ChatGPT", infer("ChatGPT", "ai")),
+        ("Gemini", infer("Gemini", "ai")),
+        ("Claude", infer("Claude", "ai")),
+        ("Grok", infer("Grok", "ai")),
+        ("DeepSeek", infer("DeepSeek", "lenient")),
+        ("GitHub", infer("GitHub", "lenient")),
+        ("Reddit", infer("Reddit", "strict")),
+        ("Instagram", infer("Instagram", "lenient")),
+        ("Facebook", infer("Facebook", "lenient")),
+        ("X", infer("X", "lenient")),
+        ("Line", infer("Line", "lenient")),
+        ("WhatsApp", infer("WhatsApp", "lenient")),
+    ];
+    println!("  {}", yellow(&inline(lang, "L0001")));
+    println!("  {}", dim(&inline(lang, "L0002")));
+    let cats: Vec<(&str, Vec<&str>)> = vec![
+        (
+            t(lang, "cat_video"),
+            vec![
+                "TikTok", "Disney+", "Netflix", "YouTube", "AmazonPV", "AppleTV+",
+            ],
+        ),
+        (
+            t(lang, "cat_ai"),
+            vec!["ChatGPT", "Gemini", "Claude", "Grok", "DeepSeek", "GitHub"],
+        ),
+        (
+            t(lang, "cat_social"),
+            vec!["Reddit", "Instagram", "Facebook", "X", "Line", "WhatsApp"],
+        ),
+    ];
+    for (cat, svcs) in cats {
+        let mut w = 14usize;
+        for sv in &svcs {
+            let v = &svc_map.iter().find(|(n, _)| n == sv).unwrap().1 .0;
+            w = w.max(disp_width(sv) + 1).max(disp_width(v) + 1);
+        }
+        println!("  {}:", bold(cat));
+        println!("    {}", svcs.iter().map(|n| pad(n, w)).collect::<String>());
+        println!(
+            "    {}",
+            svcs.iter()
+                .map(|sv| {
+                    let v = &svc_map.iter().find(|(n, _)| n == sv).unwrap().1 .0;
+                    let padded = pad(v, w);
+                    if v == t(lang, "infer_avail") {
+                        green(&padded)
+                    } else if v == t(lang, "infer_block") {
+                        red(&padded)
+                    } else if v == t(lang, "infer_limit") {
+                        yellow(&padded)
+                    } else {
+                        dim(&padded)
+                    }
+                })
+                .collect::<String>()
+        );
+        println!(
+            "    {}",
+            svcs.iter()
+                .map(|sv| {
+                    let conf = svc_map.iter().find(|(n, _)| n == sv).unwrap().1 .1;
+                    let colr = match conf {
+                        "high" => "green",
+                        "mid" => "yellow",
+                        _ => "red",
+                    };
+                    pad(&col(colr, "●"), w)
+                })
+                .collect::<String>()
+        );
+        println!();
+    }
+}
+
+// ---- completeness ----
+fn failed_display(comp: &Value) -> Vec<String> {
+    let names = |k: &str| -> Vec<String> {
+        match comp.get(k) {
+            Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(|x| x.as_str().filter(|s| !s.is_empty()).map(|s| s.to_string()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let rl = names("rate_limited");
+    let sk = names("skipped");
+    names("failed")
+        .iter()
+        .map(|n| {
+            if rl.contains(n) {
+                format!("{n} (429)")
+            } else if sk.contains(n) {
+                format!("{n} (skipped)")
+            } else {
+                n.clone()
+            }
+        })
+        .collect()
+}
+fn q(comp: &Value, k: &str) -> String {
+    match comp.get(k) {
+        None | Some(Value::Null) => "?".into(),
+        Some(v) => py_str(v),
+    }
+}
+pub fn print_completeness(lang: Lang, res: &Value, v6: bool) {
+    section(t(lang, if v6 { "sec_complete6" } else { "sec_complete" }));
+    let comp = res.get("completeness").cloned().unwrap_or(Value::Null);
+    println!(
+        "  {}: {}/{} ({}%)",
+        t(lang, "success_query"),
+        q(&comp, "ok"),
+        q(&comp, "total"),
+        q(&comp, "pct")
+    );
+    let failed = failed_display(&comp);
+    if !failed.is_empty() {
+        println!("  {}: {}", t(lang, "failed_sources"), failed.join(", "));
+    }
+    println!("  {}", dim(t(lang, "fail_note")));
+    let rl_count = comp
+        .get("rate_limited")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if rl_count >= 2 {
+        println!("  {}", dim(t(lang, "rate_limit_hint")));
+    }
+    println!(
+        "  {}: {}/100",
+        t(lang, "confidence"),
+        q(&comp, "confidence")
+    );
+    if v6 {
+        println!("  {}", dim(t(lang, "v6_stream_note")));
+    }
+    println!();
+    for line in t(lang, "disclaimer").split('\n') {
+        println!("{}", dim(line));
+    }
+}
+fn geo_attribution(prof: &Value) -> Option<String> {
+    if gs(prof, "geo_source") != "offline-geo" {
+        return None;
+    }
+    if gs(prof, "geo_source_detail").starts_with("rir-") {
+        Some("IP Geolocation data: RIR delegated statistics (APNIC, RIPE NCC, ARIN, AFRINIC, LACNIC)".into())
+    } else {
+        Some("IP Geolocation by DB-IP (https://db-ip.com)".into())
+    }
+}
+
+// ---- main passive report ----
+pub struct ReportOpts<'a> {
+    pub include_inference: bool,
+    pub tail_completeness: bool,
+    pub footnote_proxy_diag: bool,
+    pub embedded: bool,
+    pub dns_rec: bool,
+    pub sysinfo: Option<(&'a Value, &'a Value)>,
+    pub fetch: Option<&'a (dyn Fn(&str) -> Option<String> + Sync)>,
+}
+impl Default for ReportOpts<'_> {
+    fn default() -> Self {
+        Self {
+            include_inference: true,
+            tail_completeness: true,
+            footnote_proxy_diag: false,
+            embedded: false,
+            dns_rec: true,
+            sysinfo: None,
+            fetch: None,
+        }
+    }
+}
+pub fn print_passive(
+    lang: Lang,
+    res: &Value,
+    v6: bool,
+    fetch: Option<&(dyn Fn(&str) -> Option<String> + Sync)>,
+) {
+    print_passive_opts(
+        lang,
+        res,
+        v6,
+        &ReportOpts {
+            fetch,
+            ..Default::default()
+        },
+    );
+}
+pub fn print_passive_opts(lang: Lang, res: &Value, v6: bool, opts: &ReportOpts) {
+    if !opts.embedded {
+        sec_begin();
+    }
+    let prof = res.get("profile").cloned().unwrap_or(Value::Null);
+    if !opts.embedded {
+        println!(
+            "\n{}",
+            bold(&format!(
+                "{} v{}",
+                t(lang, "title"),
+                acheck_leg_network::transport::VERSION
+            ))
+        );
+        println!(
+            "  {}  |  {}",
+            bold(&cyan(&gs(res, "ip"))),
+            res.get("ts").map(py_str).unwrap_or_else(|| "?".into())
+        );
+    }
+    print_basic_block(lang, res, &prof, opts.fetch);
+    if let Some((si, io)) = opts.sysinfo {
+        print_system(lang, si, io);
+    }
+    print_type_section(lang, res, &prof);
+    print_matrix(lang, res, v6);
+    if v6 {
+        // [3] signals
+        section(t(lang, "sec_signals6"));
+        let lw = bar_label_width(lang);
+        let sc = src(res, "scamalytics").clone();
+        let sc_v = if ok(&sc) {
+            opt_score(sc.get("fraud_score"))
+        } else {
+            None
+        };
+        match sc_v {
+            Some(v) => {
+                let fv = match v {
+                    Score::Int(i) => i as f64,
+                    Score::Float(f) => f,
+                };
+                println!(
+                    "  {}[{}] {} {}",
+                    pad("Scamalytics", lw),
+                    risk_bar(lang, fv).0,
+                    score_str(v),
+                    dim(&format!("({})", t(lang, "v6_op_est")))
+                );
+            }
+            None => println!(
+                "  {}[{}] {}",
+                pad("Scamalytics", lw),
+                risk_bar(lang, 0.0).0,
+                dim("—")
+            ),
+        }
+        let pc = src(res, "proxycheck").clone();
+        match if ok(&pc) {
+            opt_score(pc.get("risk"))
+        } else {
+            None
+        } {
+            Some(v) => {
+                let fv = match v {
+                    Score::Int(i) => i as f64,
+                    Score::Float(f) => f,
+                };
+                println!(
+                    "  {}[{}] {}",
+                    pad("proxycheck", lw),
+                    risk_bar(lang, fv).0,
+                    score_str(v)
+                );
+            }
+            None => println!(
+                "  {}[{}] {}",
+                pad("proxycheck", lw),
+                risk_bar(lang, 0.0).0,
+                dim("—")
+            ),
+        }
+        let iq = src(res, "ipquery").clone();
+        if ok(&iq) && iq.get("risk_score").map(|v| !v.is_null()).unwrap_or(false) {
+            match opt_score(iq.get("risk_score")) {
+                Some(v) => {
+                    let fv = match v {
+                        Score::Int(i) => i as f64,
+                        Score::Float(f) => f,
+                    };
+                    println!(
+                        "  {}[{}] {}",
+                        pad("ipquery", lw),
+                        risk_bar(lang, fv).0,
+                        score_str(v)
+                    );
+                }
+                None => println!(
+                    "  {}[{}] {}",
+                    pad("ipquery", lw),
+                    risk_bar(lang, 0.0).0,
+                    dim("—")
+                ),
+            }
+        }
+        let sp = src(res, "spamhaus").clone();
+        if ok(&sp) {
+            let lst = match strict_bool(sp.get("listed")) {
+                Some(true) => red(t(lang, "v6_listed")),
+                Some(false) => green(t(lang, "v6_not_listed")),
+                None => dim("—"),
+            };
+            println!(
+                "  {}{}",
+                pad("Spamhaus DROPv6", lw.max(disp_width("Spamhaus DROPv6") + 2)),
+                lst
+            );
+        }
+        let sh = src(res, "shodan_idb").clone();
+        if ok(&sh) {
+            let ptxt = match sh.get("ports") {
+                None | Some(Value::Null) => dim("—"),
+                Some(Value::Array(a)) if !a.is_empty() => a
+                    .iter()
+                    .map(|p| strip_cc(&py_str(p)))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                _ => t(lang, "none").to_string(),
+            };
+            println!("  {}{}", pad("Shodan", lw), ptxt);
+        }
+    }
+    print_scores(lang, res, v6);
+    if !v6 && opts.include_inference {
+        print_streaming_inference(lang, res, &prof);
+    }
+    if !v6 && opts.dns_rec {
+        print_dns_rec(lang, &gs(&prof, "country"));
+    }
+    if opts.tail_completeness {
+        print_completeness(lang, res, v6);
+    }
+    if !v6 && opts.include_inference {
+        println!("\n{}", bold(&green(&format!("✓ {}", t(lang, "done")))));
+        if opts.footnote_proxy_diag {
+            println!("  {}", yellow(&inline(lang, "L0003")));
+        } else {
+            println!("  {}", yellow(&inline(lang, "L0004")));
+            println!("  {}", cyan(&inline(lang, "L0005")));
+        }
+    }
+    if let Some(attr) = geo_attribution(&prof) {
+        println!("  {}", dim(&attr));
+    }
+    sec_end();
+}
+
+// ---- streaming table (active) ----
+pub fn print_streaming(lang: Lang, streaming: &Value) {
+    // baseline _run_streaming_table_impl text: per category bold name,
+    // name/status/region/native rows padded 11 (widened as needed by pad)
+    for (cat, label) in [
+        ("video", "cat_video"),
+        ("ai", "cat_ai"),
+        ("social", "cat_social"),
+    ] {
+        let Some(obj) = streaming.get(cat).and_then(|v| v.as_object()) else {
+            continue;
+        };
+        let entries: Vec<(&String, &Value)> = obj.iter().collect();
+        println!("  {}:", bold(t(lang, label)));
+        println!(
+            "    {}",
+            entries.iter().map(|(n, _)| pad(n, 11)).collect::<String>()
+        );
+        println!(
+            "    {}",
+            entries
+                .iter()
+                .map(|(_, r)| {
+                    let status = gs(r, "status");
+                    let padded = pad(&status, 11);
+                    if status == t(lang, "unlocked") {
+                        green(&padded)
+                    } else if status == t(lang, "reachable") {
+                        cyan(&padded)
+                    } else if status == t(lang, "blocked") {
+                        red(&padded)
+                    } else {
+                        dim(&padded)
+                    }
+                })
+                .collect::<String>()
+        );
+        let regions: Vec<String> = entries
+            .iter()
+            .map(|(_, r)| {
+                let rg = gs(r, "region");
+                if rg.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{rg}]")
+                }
+            })
+            .collect();
+        if regions.iter().any(|r| !r.is_empty()) {
+            println!(
+                "    {}",
+                regions.iter().map(|r| pad(r, 11)).collect::<String>()
+            );
+        }
+        println!(
+            "    {}",
+            entries
+                .iter()
+                .map(|(_, r)| {
+                    let native = gs(r, "method") == "native";
+                    let lbl = if native {
+                        t(lang, "native")
+                    } else {
+                        t(lang, "unknown")
+                    };
+                    let padded = pad(lbl, 11);
+                    if native {
+                        green(&padded)
+                    } else {
+                        dim(&padded)
+                    }
+                })
+                .collect::<String>()
+        );
+        println!();
+    }
+}
+
+// ---- DNS ----
+pub fn print_dns(lang: Lang, dns: &Value) {
+    let v6 = dns.get("plain6").is_some();
+    let keys: Vec<(&str, &str)> = if v6 {
+        vec![
+            ("plain6", "IPv6 DNS (UDP 53)"),
+            ("doh6", "IPv6 DNS over HTTPS"),
+            ("dot6", "IPv6 DNS over TLS (853)"),
+        ]
+    } else {
+        vec![
+            ("plain", "IPv4 DNS (UDP 53)"),
+            ("doh", "IPv4 DNS over HTTPS"),
+            ("dot", "IPv4 DNS over TLS (853)"),
+        ]
+    };
+    let ipw = if v6 { 40 } else { 30 };
+    let mut all_ok: Vec<Value> = Vec::new();
+    for (key, title) in keys {
+        let rows = dns
+            .get(key)
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let ok_rows: Vec<&Value> = rows.iter().filter(|r| ok(r)).collect();
+        let fail_rows: Vec<&Value> = rows.iter().filter(|r| !ok(r)).collect();
+        all_ok.extend(ok_rows.iter().map(|r| (*r).clone()));
+        println!("\n  {} ({}/{})", bold(title), ok_rows.len(), rows.len());
+        for r in &ok_rows {
+            let ip: String = gs(r, "ip").chars().take(ipw).collect();
+            println!(
+                "    {} {:<18} {:<width$} {:6.1}ms",
+                green("✓"),
+                gs(r, "name"),
+                ip,
+                r.get("rtt_ms").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                width = ipw
+            );
+        }
+        for r in &fail_rows {
+            let ip: String = gs(r, "ip").chars().take(ipw).collect();
+            println!(
+                "    {} {:<18} {:<width$}",
+                red("✗"),
+                gs(r, "name"),
+                ip,
+                width = ipw
+            );
+        }
+    }
+    if let Some(best) = all_ok.iter().min_by(|a, b| {
+        a.get("rtt_ms")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1e9)
+            .partial_cmp(&b.get("rtt_ms").and_then(|v| v.as_f64()).unwrap_or(1e9))
+            .unwrap()
+    }) {
+        println!(
+            "\n  {}{} [{}] {} - {:.1}ms",
+            cyan(&inline(lang, if v6 { "L0009" } else { "L0008" })),
+            gs(best, "name"),
+            gs(best, "proto"),
+            gs(best, "ip"),
+            best.get("rtt_ms").and_then(|v| v.as_f64()).unwrap_or(0.0)
+        );
+    }
+    println!();
+}
+
+// ---- mail ----
+pub fn print_mail(lang: Lang, mail: &Value) {
+    print_mail_v(lang, mail, false);
+}
+pub fn print_mail_v(lang: Lang, mail: &Value, v6: bool) {
+    let p25 = mail
+        .get("outbound_port25")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if p25 {
+        println!("  {}: {}", t(lang, "port25"), green(t(lang, "normal")));
+    } else {
+        println!("  {}: {}", t(lang, "port25"), red(t(lang, "abnormal")));
+    }
+    let mx = mail.get("mx_port25").and_then(|v| v.as_object());
+    let domains = ["Gmail", "Outlook", "QQ"];
+    let results: Vec<Option<bool>> = domains
+        .iter()
+        .map(|d| mx.and_then(|m| m.get(*d)).and_then(|v| v.as_bool()))
+        .collect();
+    let mx_ok = results.iter().filter(|r| **r == Some(true)).count();
+    if mx_ok == domains.len() {
+        println!("  {}: {}", t(lang, "mx_port25"), green(t(lang, "normal")));
+    } else if results.iter().all(|r| r.is_none()) {
+        println!(
+            "  {}: {}",
+            t(lang, "mx_port25"),
+            yellow(t(lang, "unverifiable"))
+        );
+    } else if mx_ok == 0 && !results.iter().any(|r| r.is_none()) {
+        println!("  {}: {}", t(lang, "mx_port25"), red(t(lang, "abnormal")));
+    } else {
+        println!(
+            "  {}: {}",
+            t(lang, "mx_port25"),
+            yellow(&format!("{mx_ok}/{}", domains.len()))
+        );
+    }
+    if let Some(bl) = mail.get("dnsbl") {
+        let total = bl.get("valid").and_then(|v| v.as_u64()).unwrap_or(0);
+        let clean_n = bl.get("clean").and_then(|v| v.as_u64()).unwrap_or(0);
+        let listed = bl.get("listed").and_then(|v| v.as_u64()).unwrap_or(0);
+        let pbl = bl
+            .get("policy_lists")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let hits = bl
+            .get("hit_lists")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        println!(
+            "  {}{}: {} {}  {} {}  {} {}  {} {}",
+            inline(lang, "L0021"),
+            if v6 { " (IPv6)" } else { "" },
+            dim(&inline(lang, "L0022")),
+            cyan(&total.to_string()),
+            dim(&inline(lang, "L0023")),
+            green(&clean_n.to_string()),
+            dim(&inline(lang, "L0024")),
+            col(
+                if listed > 0 { "red" } else { "green" },
+                &listed.to_string()
+            ),
+            dim(&inline(lang, "L0025")),
+            yellow(&pbl.len().to_string())
+        );
+        for h in hits.iter().take(10).filter_map(|x| x.as_str()) {
+            println!("    {}", red(&format!("- {h}")));
+        }
+        if !pbl.is_empty() {
+            for h in pbl.iter().take(10).filter_map(|x| x.as_str()) {
+                println!("    {}", yellow(&format!("- {h}")));
+            }
+            println!("    {}", dim(&inline(lang, "L0026")));
+        }
+    }
+}
+
+// ---- speed ----
+pub fn print_speed(lang: Lang, rows: &[Value]) {
+    print_speed_family(lang, rows, 0);
+}
+pub fn print_speed_family(lang: Lang, rows: &[Value], family: u8) {
+    section(t(lang, "sec_speed"));
+    if rows.is_empty() {
+        println!("  {}", dim(t(lang, "speed_skipped")));
+        return;
+    }
+    println!("  {}", yellow(&inline(lang, "L0012")));
+    let n = rows.len().to_string();
+    println!("  {}", dim(&t_format(lang, "speed_max_note", &[("n", &n)])));
+    println!(
+        "  {}",
+        dim(&t_format(lang, "speed_budget_note", &[("cap", "1024")]))
+    );
+    let hdr = format!(
+        "  {} {} {}",
+        pad(t(lang, "speed_col_region"), 22),
+        pad(t(lang, "speed_col_latency"), 10),
+        t(lang, "speed_col_down")
+    );
+    println!("{}", cyan(&hdr));
+    if family == 6 {
+        println!("  {}", dim(t(lang, "speed6_note")));
+    }
+    for r in rows {
+        let lat = r
+            .get("latency_ms")
+            .and_then(|v| v.as_f64())
+            .map(|x| format!("{x:.0}ms"))
+            .unwrap_or_else(|| "-".into());
+        let down = r.get("down_mbps").and_then(|v| v.as_f64());
+        let dl = down
+            .map(|x| format!("{x:.1} Mbps"))
+            .unwrap_or_else(|| "-".into());
+        let line = format!(
+            "  {} {} {}",
+            pad(&geo_l10n::loc_hub_name(lang, &gs(r, "region")), 22),
+            pad(&lat, 10),
+            dl
+        );
+        println!(
+            "{}",
+            if down.is_some() {
+                green(&line)
+            } else {
+                dim(&line)
+            }
+        );
+    }
+    println!("  {}", yellow(t(lang, "speed_note")));
+    let total_bytes: u64 = rows
+        .iter()
+        .map(|r| r.get("dl_bytes").and_then(|v| v.as_u64()).unwrap_or(0))
+        .sum();
+    let total_mib = total_bytes as f64 / 1048576.0;
+    if total_mib >= 0.5 {
+        let mb = format!("{}", total_mib.round() as i64);
+        println!(
+            "  {}",
+            yellow(&t_format(lang, "speed_traffic", &[("mb", &mb)]))
+        );
+    }
+    if total_bytes > 1024 * 1024 * 1024 - 8192 {
+        println!("  {}", yellow(t(lang, "speed_budget_hit")));
+    }
+}
+
+// ---- system ----
+pub fn print_system(lang: Lang, sys: &Value, disk_io: &Value) {
+    section_sub(t(lang, "sec_sys"), true);
+    println!(
+        "  {}: {}",
+        dim(&pad("CPU", 10)),
+        gs(sys, "cpu").chars().take(60).collect::<String>()
+    );
+    println!(
+        "  {}: {}",
+        dim(&pad(t(lang, "sys_mem"), 10)),
+        gs(sys, "mem")
+    );
+    println!(
+        "  {}: {}",
+        dim(&pad(t(lang, "sys_disk"), 10)),
+        gs(sys, "disk")
+    );
+    println!(
+        "  {}: {} [{}]",
+        dim(&pad(t(lang, "sys_os"), 10)),
+        gs(sys, "os"),
+        gs(sys, "arch")
+    );
+    println!(
+        "  {}: {}",
+        dim(&pad(t(lang, "sys_virt"), 10)),
+        gs(sys, "virt")
+    );
+    if let (Some(w), Some(r)) = (
+        disk_io.get("write_mbs").and_then(|v| v.as_f64()),
+        disk_io.get("read_mbs").and_then(|v| v.as_f64()),
+    ) {
+        println!(
+            "  {}: {} {} / {} {}",
+            dim(&pad(t(lang, "sys_io"), 10)),
+            t(lang, "sys_write"),
+            green(&format!("{w:.0} MiB/s")),
+            t(lang, "sys_read"),
+            green(&format!("{r:.0} MiB/s"))
+        );
+    }
+    println!();
+}
+
+// ---- batch ----
+pub fn print_batch(lang: Lang, results: &[Value]) {
+    // baseline _print_batch_results
+    println!();
+    let hdr = format!(
+        "  {} {} {} {} {} {}",
+        pad("#", 2),
+        pad(&truncate_disp(t(lang, "batch_col_node"), 38), 38),
+        pad(&truncate_disp(t(lang, "batch_col_avg"), 9), 9),
+        pad(&truncate_disp(t(lang, "batch_col_jitter"), 9), 9),
+        pad(&truncate_disp(t(lang, "batch_col_loss"), 7), 7),
+        t(lang, "batch_col_proto")
+    );
+    println!("{}", cyan(&hdr));
+    let mut best_marked = false;
+    let mut auth_unused_any = false;
+    for (i, r) in results.iter().enumerate() {
+        let node = r.get("node").cloned().unwrap_or(Value::Null);
+        if !node.is_object() {
+            continue;
+        }
+        let label = {
+            let l = gs(&node, "label");
+            if l.is_empty() {
+                format!(
+                    "{}:{}",
+                    gs(&node, "host"),
+                    node.get("port").and_then(|v| v.as_u64()).unwrap_or(0)
+                )
+            } else {
+                l
+            }
+        };
+        let tcp = r.get("tcp").cloned().unwrap_or(Value::Null);
+        let tcp_ok = tcp.get("ok").and_then(|v| v.as_bool()) == Some(true);
+        let fmt = |k: &str| {
+            if tcp_ok {
+                tcp.get(k)
+                    .and_then(|v| v.as_f64())
+                    .map(|x| format!("{x:.1}ms"))
+                    .unwrap_or_else(|| "-".into())
+            } else {
+                "-".into()
+            }
+        };
+        let loss = if tcp_ok {
+            tcp.get("loss_pct")
+                .and_then(|v| v.as_f64())
+                .map(|x| format!("{x:.0}%"))
+                .unwrap_or_else(|| "-".into())
+        } else {
+            "-".into()
+        };
+        let proto = gs(&node, "proto");
+        let socks = r.get("socks5").cloned().unwrap_or(Value::Null);
+        let hs = if proto == "socks5" {
+            let mut h = if socks.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+                t(lang, "bn_ok").to_string()
+            } else {
+                "✗".to_string()
+            };
+            if socks.get("auth_unused").and_then(|v| v.as_bool()) == Some(true) {
+                h += " [no-auth]";
+                auth_unused_any = true;
+            }
+            h
+        } else {
+            "-".into()
+        };
+        let usable = tcp_ok
+            && (proto != "socks5" || socks.get("ok").and_then(|v| v.as_bool()) == Some(true));
+        let line = format!(
+            "  {} {} {} {} {} {}",
+            pad(&(i + 1).to_string(), 2),
+            pad(&label, 38),
+            pad(&fmt("avg_ms"), 9),
+            pad(&fmt("jitter_ms"), 9),
+            pad(&loss, 7),
+            hs
+        );
+        if usable && !best_marked {
+            println!("{}", green(&format!("{line}  ★ {}", t(lang, "batch_best"))));
+            best_marked = true;
+        } else if !usable {
+            println!("{}", dim(&format!("{line}  {}", t(lang, "batch_dead"))));
+        } else {
+            println!("{line}");
+        }
+    }
+    if auth_unused_any {
+        println!(
+            "{}",
+            yellow(&format!("  {}", t(lang, "diag_socks5_auth_unused")))
+        );
+    }
+    println!();
+}
+
+// DNS recommendation table (baseline DNS_COUNTRY_DB).
+struct DnsRec {
+    rec: &'static [(&'static str, &'static str, &'static str)],
+    blocked: &'static [(&'static str, &'static str)],
+    note: [&'static str; 6],
+}
+fn dns_rec_db(key: &str) -> DnsRec {
+    match key {
+  "cn" => DnsRec{rec:&[("AliDNS","223.5.5.5","UDP53/DoH/DoT"),("DNSPod","119.29.29.29","UDP53/DoH"),("114DNS","114.114.114.114","UDP53"),("Baidu","180.76.76.76","UDP53")],blocked:&[("Google 8.8.8.8","DNS 污染/阻断"),("Cloudflare 1.1.1.1","不稳定/部分阻断"),("Quad9 9.9.9.9","阻断"),("foreign_doh","SNI 阻断")],note:["国外公共 DNS 在中国大陆多被污染或阻断，优先用国内 DNS；DoH/DoT 走国外会被 SNI 阻断","Foreign public DNS is often polluted or blocked in mainland China; prefer domestic DNS. Overseas DoH/DoT is SNI-blocked","中国大陸では国外の公共DNSは汚染・遮断されがちです。国内DNSを優先してください。国外への DoH/DoT は SNI で遮断されます","Зарубежные публичные DNS в материковом Китае часто отравляются или блокируются; предпочитайте местные DNS. Зарубежный DoH/DoT блокируется по SNI","DNSهای عمومی خارجی در سرزمین اصلی چین اغلب آلوده یا مسدودند؛ DNS داخلی را ترجیح دهید. DoH/DoT خارجی با SNI مسدود می‌شود","國外公共 DNS 在中國大陸多被污染或阻斷，優先用國內 DNS；DoH/DoT 走國外會被 SNI 阻斷"]},
+  "ru" => DnsRec{rec:&[("Yandex","77.88.8.8","UDP53"),("Cloudflare","1.1.1.1","UDP53/DoH/DoT"),("Google","8.8.8.8","UDP53/DoH")],blocked:&[],note:["Yandex 本土最快；国际 DNS 基本可用，偶发限速","Yandex is fastest locally; international DNS mostly works, with occasional throttling","Yandex が現地最速；国際DNSは概ね利用可、時折スロットリングあり","Yandex — самый быстрый местный; международные DNS в целом работают, иногда встречается троттлинг","Yandex سریع‌ترین گزینه بومی است؛ DNSهای بین‌المللی عموماً کار می‌کنند، گاه محدودسازی سرعت رخ می‌دهد","Yandex 本土最快；國際 DNS 基本可用，偶發限速"]},
+  "ir" => DnsRec{rec:&[("Shecan","178.22.122.100","UDP53"),("Electro","78.157.42.100","UDP53"),("Cloudflare","1.1.1.1","DoH")],blocked:&[("Google 8.8.8.8","Blocked"),("Quad9","Blocked"),("OpenDNS","Blocked")],note:["伊朗屏蔽多数国外 DNS，Shecan/Electro 为本土反制裁 DNS；DoH 可尝试绕过","Iran blocks most foreign DNS; Shecan/Electro are local anti-sanctions DNS; DoH may get through","イランは国外DNSの大半を遮断。Shecan/Electro は現地の制裁対策DNS。DoH で通る場合あり","Иран блокирует большинство зарубежных DNS; Shecan/Electro — местные антисанкционные DNS; DoH может помочь","ایران بیشتر DNSهای خارجی را مسدود می‌کند؛ Shecan/Electro DNSهای بومی ضدتحریم‌اند؛ DoH شاید کار کند","伊朗屏蔽多數國外 DNS，Shecan/Electro 為本土反制裁 DNS；DoH 可嘗試繞過"]},
+  "tr" => DnsRec{rec:&[("Cloudflare","1.1.1.1","UDP53/DoH"),("Google","8.8.8.8","UDP53/DoH"),("Quad9","9.9.9.9","UDP53")],blocked:&[],note:["土耳其偶发 DNS 污染，DoH 最稳","Occasional DNS poisoning in Turkey; DoH is the most stable","トルコでは散発的なDNS汚染あり；DoH が最も安定","В Турции эпизодически встречается отравление DNS; DoH наиболее стабилен","در ترکیه گاه آلودگی DNS رخ می‌دهد؛ DoH پایدارترین گزینه است","土耳其偶發 DNS 污染，DoH 最穩"]},
+  "default" => DnsRec{rec:&[("Cloudflare","1.1.1.1","UDP53/DoH/DoT"),("Google","8.8.8.8","UDP53/DoH/DoT"),("Quad9","9.9.9.9","UDP53/DoH/DoT")],blocked:&[],note:["无已知系统性阻断，三选一即可；隐私优先选 Quad9，速度优先选 Cloudflare","No known systematic blocking; any of the three works — Quad9 for privacy, Cloudflare for speed","既知の体系的な遮断はありません。3つのいずれでも可。プライバシー重視なら Quad9、速度重視なら Cloudflare","Известных систематических блокировок нет; подойдёт любой из трёх — Quad9 для приватности, Cloudflare для скорости","مسدودسازی سیستماتیک شناخته‌شده‌ای وجود ندارد؛ هر سه مناسب‌اند — Quad9 برای حریم خصوصی، Cloudflare برای سرعت","無已知系統性阻斷，三選一即可；隱私優先選 Quad9，速度優先選 Cloudflare"]},
+  _ => dns_rec_db("default"), }
+}
+
+fn lang_idx(lang: Lang) -> usize {
+    match lang {
+        Lang::Zh => 0,
+        Lang::En => 1,
+        Lang::Ja => 2,
+        Lang::Ru => 3,
+        Lang::Fa => 4,
+        Lang::ZhTw => 5,
+    }
+}
+
+pub fn print_dns_rec(lang: Lang, country: &str) {
+    let key = {
+        let c = country.trim().to_lowercase();
+        let mut found = "default";
+        for (name, code) in crate::geo_tables::DNS_COUNTRY_MAP {
+            if *name == c {
+                found = code;
+                break;
+            }
+        }
+        if found == "default" && ["cn", "ru", "ir", "tr"].contains(&c.as_str()) {
+            found = match c.as_str() {
+                "cn" => "cn",
+                "ru" => "ru",
+                "ir" => "ir",
+                _ => "tr",
+            };
+        }
+        found
+    };
+    let db = dns_rec_db(key);
+    section(t(lang, "sec_dns_rec"));
+    let loc_owned = if country.is_empty() {
+        "?".to_string()
+    } else {
+        geo_l10n::loc_country_name(lang, country)
+    };
+    let loc = loc_owned.as_str();
+    println!("  {}", dim(&format!("{}: {}", t(lang, "location"), loc)));
+    let rec_label = [
+        "✓ 推荐:",
+        "✓ Recommended:",
+        "✓ おすすめ:",
+        "✓ Рекомендуется:",
+        "✓ توصیه‌شده:",
+        "✓ 推薦：",
+    ][lang_idx(lang)];
+    println!("\n  {}", green(rec_label));
+    for (name, ip, proto) in db.rec {
+        println!("    {:<14} {:<22} [{}]", name, ip, proto);
+    }
+    if !db.blocked.is_empty() {
+        let blk_label = [
+            "✗ 已知不可用/被阻断:",
+            "✗ Known blocked:",
+            "✗ 利用不可/ブロック済み:",
+            "✗ Заблокировано/недоступно:",
+            "✗ مسدود/غیرقابل استفاده:",
+            "✗ 已知不可用/被阻斷：",
+        ][lang_idx(lang)];
+        println!("\n  {}", red(blk_label));
+        for (name, reason) in db.blocked {
+            let name_l = if *name == "foreign_doh" {
+                [
+                    "国外 DoH",
+                    "Foreign DoH",
+                    "国外の DoH",
+                    "Зарубежный DoH",
+                    "DoH خارجی",
+                    "國外 DoH",
+                ][lang_idx(lang)]
+            } else {
+                name
+            };
+            println!("    {:<24} {}", name_l, dns_reason_l(lang, reason));
+        }
+    }
+    let note = db.note[lang_idx(lang)];
+    if !note.is_empty() {
+        println!("\n  {}", dim(&format!("※ {note}")));
+    }
+    println!();
+}
+
+fn dns_reason_l(lang: Lang, reason: &str) -> &str {
+    let row: [&str; 6] = match reason {
+        "DNS 污染/阻断" => [
+            "DNS 污染/阻断",
+            "DNS poisoning/blocking",
+            "DNS汚染/遮断",
+            "Отравление/блокировка DNS",
+            "آلودگی/مسدودسازی DNS",
+            "DNS 污染/阻斷",
+        ],
+        "不稳定/部分阻断" => [
+            "不稳定/部分阻断",
+            "Unstable/partially blocked",
+            "不安定/一部遮断",
+            "Нестабильно/частичная блокировка",
+            "ناپایدار/مسدودسازی جزئی",
+            "不穩定/部分阻斷",
+        ],
+        "阻断" | "Blocked" => ["阻断", "Blocked", "遮断", "Заблокировано", "مسدود", "阻斷"],
+        "SNI 阻断" => [
+            "SNI 阻断",
+            "SNI blocking",
+            "SNI遮断",
+            "Блокировка по SNI",
+            "مسدودسازی SNI",
+            "SNI 阻斷",
+        ],
+        _ => return reason,
+    };
+    row[lang_idx(lang)]
+}
+
+pub fn speed_ask_text(lang: Lang, n4: usize, n6: usize) -> String {
+    let cap = (1024u64 * 1024 * 1024) / 1048576;
+    let (n4s, n6s, caps, cap2s) = (
+        n4.to_string(),
+        n6.to_string(),
+        cap.to_string(),
+        (2 * cap).to_string(),
+    );
+    let u4 = acheck_i18n::ru_plural(n4 as i64, "узел", "узла", "узлов");
+    let u6 = acheck_i18n::ru_plural(n6 as i64, "узел", "узла", "узлов");
+    t_format(
+        lang,
+        "speed_ask",
+        &[
+            ("n4", &n4s),
+            ("n6", &n6s),
+            ("cap", &caps),
+            ("cap2", &cap2s),
+            ("u4", &u4),
+            ("u6", &u6),
+        ],
+    )
+}

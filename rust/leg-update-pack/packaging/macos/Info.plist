@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Baseline identity preserved: com.alariclin.ipcheck, min macOS 10.15.
+     __VERSION__ is substituted by build-macos.sh from the crate version;
+     never hand-edit a built bundle. -->
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>IP 信誉检测</string>
+	<key>CFBundleExecutable</key>
+	<string>A-Check</string>
+	<key>CFBundleIconFile</key>
+	<string>A-Check</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.alariclin.ipcheck</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>A-Check</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>__VERSION__</string>
+	<key>CFBundleVersion</key>
+	<string>__VERSION__</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>10.15</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>A-Check needs to open Terminal to show its interactive menu. / A-Check 需要打开 Terminal 显示交互菜单。</string>
+</dict>
+</plist>

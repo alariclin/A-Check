@@ -1,0 +1,257 @@
+//! Batch node test: parse host:port / [v6]:port / socks5://[user:pass@]host:port,
+//! TCP ping (count 5, timeout 2s) + SOCKS5 probe, rank usable-then-avg.
+//! Labels/sanitised JSON never echo credentials (baseline G-026).
+use crate::socks::{socks5_probe, ProbeResult};
+use crate::tcp_ping::{tcp_ping_stats, TcpPing};
+use std::time::Duration;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub host: String,
+    pub port: u16,
+    pub proto: &'static str,
+    pub user: Option<String>,
+    pub pass: Option<String>,
+}
+fn pct_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            // Byte-slice only: i+1..i+3 may split a multibyte char.
+            let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
+            if let Ok(v) = u8::from_str_radix(hex, 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+fn host_bad(host: &str) -> bool {
+    host.is_empty()
+        || host.contains('@')
+        || host.contains('/')
+        || host.chars().any(|c| {
+            c.is_whitespace()
+                || (c as u32) < 32
+                || (c as u32) == 127
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{feff}')
+        })
+}
+fn split_host_port(rest: &str) -> Option<(String, u16)> {
+    let (host, port_s) = if let Some(stripped) = rest.strip_prefix('[') {
+        let end = stripped.find(']')?;
+        let after = &stripped[end + 1..];
+        (
+            stripped[..end].to_string(),
+            after.strip_prefix(':')?.to_string(),
+        )
+    } else {
+        let (h, p) = rest.rsplit_once(':')?;
+        if h.contains(':') {
+            return None;
+        } // bare IPv6 must be [v6]:port
+        (h.to_string(), p.to_string())
+    };
+    if port_s.is_empty() || !port_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port: u32 = port_s.parse().ok()?;
+    if port == 0 || port >= 65536 || host_bad(&host) {
+        return None;
+    }
+    Some((host, port as u16))
+}
+/// Strict host:port for --proxy (rejects @, /, whitespace, control).
+pub fn parse_host_port_strict(spec: &str) -> Option<(String, u16)> {
+    split_host_port(spec.trim())
+}
+pub fn parse_node_line(line: &str) -> Option<Node> {
+    let s = line.trim();
+    if s.is_empty() || s.starts_with('#') {
+        return None;
+    }
+    let (proto, mut user, mut pass, rest) = if s
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("socks5://"))
+    {
+        let rest = &s[9..];
+        if let Some(at) = rest.rfind('@') {
+            let (auth, hostpart) = (&rest[..at], &rest[at + 1..]);
+            let (u, p) = match auth.split_once(':') {
+                Some((u, p)) => (Some(pct_decode(u)), Some(pct_decode(p))),
+                None => (Some(pct_decode(auth)), None),
+            };
+            ("socks5", u, p, hostpart.to_string())
+        } else {
+            ("socks5", None, None, rest.to_string())
+        }
+    } else {
+        ("tcp", None, None, s.to_string())
+    };
+    if rest.contains("://") {
+        return None;
+    } // socks5h:// etc rejected
+    let (host, port) = split_host_port(&rest)?;
+    if proto == "tcp" {
+        user = None;
+        pass = None;
+    }
+    Some(Node {
+        host,
+        port,
+        proto,
+        user,
+        pass,
+    })
+}
+/// Sanitised failure reason — fixed text only, never the raw line.
+pub fn node_line_reason(line: &str) -> &'static str {
+    let s = line.trim();
+    if s.contains("://")
+        && !(s
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case("socks5://")))
+    {
+        return "unsupported scheme";
+    }
+    let rest = if s
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case("socks5://"))
+    {
+        &s[9..]
+    } else {
+        s
+    };
+    let rest = match rest.rfind('@') {
+        Some(at) => &rest[at + 1..],
+        None => rest,
+    };
+    let port_s: &str = if let Some(stripped) = rest.strip_prefix('[') {
+        match stripped.find(']') {
+            Some(end) if stripped[end + 1..].starts_with(':') => &stripped[end + 2..],
+            _ => return "invalid node format",
+        }
+    } else if let Some((_, p)) = rest.rsplit_once(':') {
+        p
+    } else {
+        return "missing port";
+    };
+    if port_s.is_empty() || !port_s.bytes().all(|b| b.is_ascii_digit()) {
+        return "invalid port";
+    }
+    match port_s.parse::<u32>() {
+        Ok(p) if p == 0 || p >= 65536 => "port out of range",
+        Ok(_) => "invalid node format",
+        Err(_) => "invalid port",
+    }
+}
+pub fn node_label(nd: &Node) -> String {
+    let raw_host = nd.host.rsplit('@').next().unwrap_or(&nd.host);
+    let raw_host = raw_host.split("://").last().unwrap_or(raw_host);
+    let host: String = raw_host
+        .chars()
+        .filter(|c| (*c as u32) >= 32 && (*c as u32) != 127)
+        .collect();
+    let (open, close, addr) = if host.contains(':') && !host.starts_with('[') {
+        ("[", "]", host.as_str())
+    } else {
+        ("", "", host.as_str())
+    };
+    let pre = if nd.proto == "socks5" && (nd.user.is_some() || nd.pass.is_some()) {
+        "socks5://***@"
+    } else if nd.proto == "socks5" {
+        "socks5://"
+    } else {
+        ""
+    };
+    let suf = format!(":{}", nd.port);
+    let budget = 38usize.saturating_sub(pre.len() + suf.len() + open.len() + close.len());
+    let truncated: String = addr.chars().take(budget).collect();
+    format!("{pre}{open}{truncated}{close}{suf}")
+}
+pub fn sanitized_node(nd: &Node) -> serde_json::Value {
+    let host = if nd.host.contains('@') || nd.host.contains("://") {
+        "***"
+    } else {
+        &nd.host
+    };
+    serde_json::json!({"host": host, "port": nd.port, "proto": nd.proto, "label": node_label(nd)})
+}
+#[derive(Clone, Debug)]
+pub struct BatchResult {
+    pub node: Node,
+    pub tcp: TcpPing,
+    pub socks5: Option<ProbeResult>,
+}
+impl BatchResult {
+    pub fn usable(&self) -> bool {
+        self.tcp.ok
+            && (self.node.proto != "socks5" || self.socks5.as_ref().map(|s| s.ok).unwrap_or(false))
+    }
+}
+pub fn batch_node_test(nodes: &[Node], ping_count: usize) -> Vec<BatchResult> {
+    // Baseline pool=8; sequential here keeps ordering deterministic for replay,
+    // integration may parallelise. Probe skipped when TCP refused/dns.
+    let mut results: Vec<BatchResult> = nodes
+        .iter()
+        .map(|nd| {
+            let tcp = tcp_ping_stats(&nd.host, nd.port, ping_count, Duration::from_secs(2), 0);
+            let socks5 = if nd.proto != "socks5" {
+                None
+            } else if !tcp.ok && matches!(tcp.error_kind, Some("refused") | Some("dns")) {
+                Some(ProbeResult {
+                    ok: false,
+                    error: Some("tcp unreachable (probe skipped)".into()),
+                    auth_unused: false,
+                    latency_ms: None,
+                    handshake_ms: None,
+                    total_ms: 0.0,
+                })
+            } else {
+                Some(socks5_probe(
+                    &nd.host,
+                    nd.port,
+                    nd.user.as_deref(),
+                    nd.pass.as_deref(),
+                    Duration::from_secs(8),
+                ))
+            };
+            BatchResult {
+                node: nd.clone(),
+                tcp,
+                socks5,
+            }
+        })
+        .collect();
+    results.sort_by(|a, b| {
+        b.usable().cmp(&a.usable()).then(
+            a.tcp
+                .avg_ms
+                .unwrap_or(1e9)
+                .partial_cmp(&b.tcp.avg_ms.unwrap_or(1e9))
+                .unwrap(),
+        )
+    });
+    results
+}
+/// Parse a --batch comma list; returns (nodes, invalid (line_no, reason)).
+pub fn parse_batch(spec: &str) -> (Vec<Node>, Vec<(usize, &'static str)>) {
+    let mut nodes = Vec::new();
+    let mut invalid = Vec::new();
+    for (i, part) in spec.split(',').enumerate() {
+        if part.trim().is_empty() {
+            continue;
+        }
+        match parse_node_line(part) {
+            Some(n) => nodes.push(n),
+            None => invalid.push((i + 1, node_line_reason(part))),
+        }
+    }
+    (nodes, invalid)
+}

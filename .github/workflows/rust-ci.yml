@@ -1,0 +1,77 @@
+name: Rust CI
+
+# A-Check Rust 版 CI（2026-12-11 入仓）：五腿 ubuntu / MSRV 1.88 /
+# macos / windows-x64 / windows-11-arm。仅 rust/** 变更触发，
+# Python CI 不受影响。未切默认、未发 Release。
+
+on:
+  push:
+    branches: ["main", "fix/**"]
+    paths: ["rust/**"]
+  pull_request:
+    paths: ["rust/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: rust
+
+jobs:
+  ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --component clippy --component rustfmt && rustup default stable
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo clippy -p acheck-rs --features replay --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.88 && rustup default 1.88
+      - run: cargo check --workspace --all-targets --locked
+      - run: cargo test --workspace --locked
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable && rustup default stable
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p acheck-rs
+
+  windows-x64:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable && rustup default stable
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p acheck-rs
+
+  windows-11-arm:
+    runs-on: windows-11-arm
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable && rustup default stable
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p acheck-rs
