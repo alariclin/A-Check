@@ -91,6 +91,7 @@ jobs:
         with:
           persist-credentials: false
       - run: echo "commit ${{ github.sha }}"
+      - run: python3 --version
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo build --release --locked -p acheck-rs --features replay
       - name: i18n drift vs acheck.py
