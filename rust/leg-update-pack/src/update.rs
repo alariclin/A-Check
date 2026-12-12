@@ -467,6 +467,17 @@ pub fn save_seq_state(path: &Path, state: &SeqState) -> Result<(), Reject> {
 }
 
 fn save_seq_state_locked(path: &Path, state: &SeqState) -> Result<(), Reject> {
+    // Never write a state load_seq_state would refuse (seq 0 or a
+    // non-lowercase-hex hash): that bricks future updates fail-closed.
+    if state.accepted_seq == 0
+        || state.manifest_sha256_hex.len() != 64
+        || !state
+            .manifest_sha256_hex
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(Reject::StateCorrupt);
+    }
     let dir = path.parent().ok_or(Reject::StateCorrupt)?;
     fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
     // Random O_EXCL temp (never follow a pre-planted symlink).
@@ -798,7 +809,7 @@ mod seq_lock_tests {
         // final state is one writer's complete record (no torn mix).
         let state = tmp_state("conc");
         let mut handles = Vec::new();
-        for i in 0..8u64 {
+        for i in 1..=8u64 {
             let p = state.clone();
             handles.push(std::thread::spawn(move || {
                 save_seq_state(

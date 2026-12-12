@@ -222,7 +222,11 @@ jobs:
           persist-credentials: false
       - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable --target x86_64-unknown-linux-musl --target aarch64-unknown-linux-musl && rustup default stable
-      - run: sudo apt-get update && sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # aarch64 musl C deps (ring/zstd/mimalloc) need a real musl
+      # cross compiler: glibc gcc-aarch64-linux-gnu emits fortify/
+      # isoc23 symbols musl cannot resolve. zig cc provides one.
+      - run: python3 -m pip install --user ziglang==0.15.1
       - run: cargo build --release --locked -p acheck-rs
       - run: ./target/release/acheck-rs --help > /dev/null
       - run: cargo build --release --locked -p acheck-rs --target x86_64-unknown-linux-musl
@@ -233,7 +237,28 @@ jobs:
           if ldd ./target/x86_64-unknown-linux-musl/release/acheck-rs 2>&1 | grep -q "=>"; then
             echo "musl binary is dynamically linked" >&2; exit 1
           fi
-      - name: aarch64 musl cross-build
-        env:
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
-        run: cargo build --release --locked -p acheck-rs --target aarch64-unknown-linux-musl
+      - name: aarch64 musl cross-build (zig cc)
+        run: |
+          cat > /tmp/aarch64-musl-cc <<'EOF'
+          #!/usr/bin/env python3
+          # ring passes clang-style --target=<rust-triple> (zig cc
+          # rejects the OS name) and rustc passes a cortex-a53
+          # linker flag zig does not know; drop both.
+          import subprocess, sys
+          args = [a for a in sys.argv[1:]
+                  if not (a.startswith("--target=")
+                          and "unknown-linux-musl" in a)
+                  and a != "-Wl,--fix-cortex-a53-843419"
+                  # rustc passes self-contained crt*.o; zig cc
+                  # supplies its own, duplicates _start.
+                  and not a.endswith(("/crt1.o", "/crti.o", "/crtn.o",
+                                      "/crtbegin.o", "/crtend.o"))]
+          sys.exit(subprocess.run(
+              [sys.executable, "-m", "ziglang", "cc",
+               "-target", "aarch64-linux-musl", *args]).returncode)
+          EOF
+          chmod +x /tmp/aarch64-musl-cc
+          CC_aarch64_unknown_linux_musl=/tmp/aarch64-musl-cc \
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/tmp/aarch64-musl-cc \
+            cargo build --release --locked -p acheck-rs --target aarch64-unknown-linux-musl
+          file ./target/aarch64-unknown-linux-musl/release/acheck-rs
