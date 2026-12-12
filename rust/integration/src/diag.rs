@@ -225,7 +225,7 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
         let tx = tx.clone();
         handles.push(std::thread::spawn(move || loop {
             let node = {
-                let mut q = queue.lock().unwrap();
+                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                 if q.is_empty() {
                     None
                 } else {

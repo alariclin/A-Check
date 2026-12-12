@@ -1901,7 +1901,9 @@ fn threat_index(key: &str, text: &str) -> Option<std::sync::Arc<Vec<(u128, u128,
             (start, end, v6)
         })
         .collect();
-    ranges.sort();
+    // Sort key must match threat_listed's binary-search key (family, start):
+    // tuple order (start,end,family) interleaves v4/v6 and breaks lookup.
+    ranges.sort_by_key(|r| (r.2, r.0, r.1));
     // merge overlaps per family for correct binary search
     let mut merged: Vec<(u128, u128, bool)> = Vec::new();
     for r in ranges {
@@ -2331,5 +2333,39 @@ pub fn net_contains(net: (IpAddr, u8), ip: IpAddr) -> bool {
             u128::from(n) & mask == u128::from(a) & mask
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod self_audit_tests {
+    use super::*;
+    #[test]
+    fn threat_mixed_family_lookup() {
+        // Mixed v4+v6 list: index sort key must match binary-search key.
+        let text = "2001:db8::/32\n10.0.0.0/8\n192.168.0.0/16\n::1/128\n";
+        assert_eq!(
+            threat_listed("et_compromised", text, "10.1.2.3".parse().unwrap()),
+            Some(true)
+        );
+        assert_eq!(
+            threat_listed("et_compromised", text, "192.168.1.1".parse().unwrap()),
+            Some(true)
+        );
+        assert_eq!(
+            threat_listed("et_compromised", text, "2001:db8::1".parse().unwrap()),
+            Some(true)
+        );
+        assert_eq!(
+            threat_listed("et_compromised", text, "::1".parse().unwrap()),
+            Some(true)
+        );
+        assert_eq!(
+            threat_listed("et_compromised", text, "8.8.8.8".parse().unwrap()),
+            Some(false)
+        );
+        assert_eq!(
+            threat_listed("et_compromised", text, "2001:db9::1".parse().unwrap()),
+            Some(false)
+        );
     }
 }

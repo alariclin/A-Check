@@ -39,12 +39,13 @@ PNGS = [f"docs/showcase-{kind}-{lang}.png"
         for kind in ("report", "ipv6")
         for lang in ("en", "zh", "zh-TW", "ja", "ru", "fa")]
 VER_RE = re.compile(r'^VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', re.M)
-TAG_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)$")
+TAG_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)\Z")
 ZERO_SHA = "0" * 40
 
 
 def git(*args):
-    return subprocess.run(["git"] + list(args), capture_output=True, text=True)
+    return subprocess.run(["git"] + list(args), capture_output=True,
+                          text=True, timeout=120)
 
 
 def version_at(ref):

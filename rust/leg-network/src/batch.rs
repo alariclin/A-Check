@@ -13,7 +13,7 @@ pub struct Node {
     pub user: Option<String>,
     pub pass: Option<String>,
 }
-fn pct_decode(s: &str) -> String {
+fn pct_decode_bytes(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -30,12 +30,14 @@ fn pct_decode(s: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 fn host_bad(host: &str) -> bool {
     host.is_empty()
         || host.contains('@')
         || host.contains('/')
+        || host.contains('?')
+        || host.contains('#')
         || host.chars().any(|c| {
             c.is_whitespace()
                 || (c as u32) < 32
@@ -83,9 +85,16 @@ pub fn parse_node_line(line: &str) -> Option<Node> {
         let rest = &s[9..];
         if let Some(at) = rest.rfind('@') {
             let (auth, hostpart) = (&rest[..at], &rest[at + 1..]);
+            // One-sided auth is rejected here (batch has no prompt);
+            // both-empty (:@) stays no-credentials. Invalid UTF-8
+            // after pct-decode is rejected, never lossy-mangled.
+            let pct_try = |s: &str| String::from_utf8(pct_decode_bytes(s)).ok();
             let (u, p) = match auth.split_once(':') {
-                Some((u, p)) => (Some(pct_decode(u)), Some(pct_decode(p))),
-                None => (Some(pct_decode(auth)), None),
+                Some(("", "")) => (None, None),
+                Some((u, p)) if !u.is_empty() && !p.is_empty() => {
+                    (Some(pct_try(u)?), Some(pct_try(p)?))
+                }
+                _ => return None,
             };
             ("socks5", u, p, hostpart.to_string())
         } else {

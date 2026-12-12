@@ -27,7 +27,13 @@ pub fn stats_from_samples(
     total_ms: f64,
     err: Option<&'static str>,
 ) -> TcpPing {
+    // Drop non-finite samples: NaN/inf would poison avg/jitter and
+    // serialize as null while ok=true.
+    let samples: Vec<f64> = samples.iter().copied().filter(|x| x.is_finite()).collect();
+    let samples = &samples[..];
     let ok_n = samples.len();
+    let count = count.max(ok_n);
+    let total_ms = if total_ms.is_finite() { total_ms } else { 0.0 };
     let loss = if count > 0 {
         round1((count - ok_n) as f64 / count as f64 * 100.0)
     } else {

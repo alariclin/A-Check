@@ -454,6 +454,7 @@ impl ReqwestTransport {
                     if origin(&next) != origin(&url) {
                         headers.retain(|(k, _)| {
                             !k.eq_ignore_ascii_case("authorization")
+                                && !k.eq_ignore_ascii_case("proxy-authorization")
                                 && !k.eq_ignore_ascii_case("cookie")
                         });
                     }
@@ -1722,5 +1723,33 @@ mod tests {
         let (n, ok) = loopback_transport().download_count_shared(&loopback_req(port, "/"), &budget);
         assert!(ok);
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn self_audit_redirect_strips_proxy_authorization() {
+        let (port2, rx2) = serve_once(http_resp("200 OK", &[("Content-Length", "2")], b"ok"));
+        let loc = format!("http://127.0.0.1:{port2}/next");
+        let (port, _rx) = serve_once(http_resp(
+            "302 Found",
+            &[("Location", &loc), ("Content-Length", "0")],
+            b"",
+        ));
+        let mut req = loopback_req(port, "/start");
+        req.headers
+            .push(("Proxy-Authorization".into(), "Basic secret".into()));
+        req.headers
+            .push(("Authorization".into(), "Bearer secret".into()));
+        req.headers.push(("Cookie".into(), "a=b".into()));
+        let o = loopback_transport().fetch(&req, Sink::Collect).unwrap();
+        assert_eq!(o.status, 200);
+        let _first = rx2.recv_timeout(Duration::from_secs(5)).unwrap();
+        // rx2 only receives the target request head
+        let head = _first.to_ascii_lowercase();
+        assert!(
+            !head.contains("proxy-authorization"),
+            "proxy-auth leaked cross-origin: {head}"
+        );
+        assert!(!head.contains("authorization"), "auth leaked: {head}");
+        assert!(!head.contains("cookie"), "cookie leaked: {head}");
     }
 }
