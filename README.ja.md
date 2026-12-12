@@ -87,13 +87,14 @@ A-Check は単一ファイルの Python スクリプト（`acheck.py`、標準�
 | 13 | コマンドショートカットの管理 | `acheck` / `ac` コマンド入口のインストール / 状態確認 / 改名 / 削除（`--shortcut`、`--names` / `--old-name` / `--new-name`） |
 
 ストリーミング実測は 18 プラットフォームに対応：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、動画（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、SNS その他（Facebook / Instagram / Reddit / X / WhatsApp / Line）。プラットフォームが出口 IP を直接認めた場合のみネイティブ解除と報告し、DNS 解除と正規のマルチ PoP GeoDNS を区別できない場合は不明と報告します（DNS 解除とは結論しません）。
+
 - Debian 10 は Python 版ではサポートされません（同梱 Python 3.7 が 3.8+ の下限未満で、公式の新しいパッケージもありません）。Debian 10 では Rust musl 静的ビルドを使ってください。
 
 ## クイックスタート
 
 [Releases](https://github.com/alariclin/A-Check/releases) からお使いのシステム向けパッケージをダウンロードし、解凍してランチャーを実行：
 
-- **macOS**：`run.command` をダブルクリック（または `bash run.command`）。mac-app パッケージをダウンロードし、解凍して `A-Check.app` をダブルクリックしても起動できますアプリは未署名です。代わりにターミナルで隔離属性を除去する方法もあります： `xattr -dr com.apple.quarantine A-Check.app` を実行してから開いてください。
+- **macOS**：`run.command` をダブルクリック（または `bash run.command`）。mac-app パッケージをダウンロードし、解凍して `A-Check.app` をダブルクリックしても起動できます。アプリは未署名です。代わりにターミナルで隔離属性を除去する方法もあります： `xattr -dr com.apple.quarantine A-Check.app` を実行してから開いてください。
 - **Windows**：`run.bat` をダブルクリック
 - **Linux / VPS**：`bash run.sh`
 

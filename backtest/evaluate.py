@@ -4,14 +4,52 @@
 Reads backtest/samples.jsonl (labelled rows only; placeholders are
 skipped and counted) and a results JSONL produced by the build under
 test, then reports verdict accuracy overall and per kind plus a
-confusion summary. Exit 0 always on well-formed input; the numbers are
-the gate, judged by the human comparing runs.
+confusion summary, plus false-positive rate / recall for the flagged
+(medium|high) class. Gate (Neon audit2): exit 3 when FPR > --max-fpr,
+recall < --min-recall, accuracy < --min-accuracy, or results are
+missing for labelled samples. Rows with expected_verdict=null are
+type-only labels and are compared on type, excluded from FPR/recall.
 """
 import argparse
 import collections
 import json
 import pathlib
 import sys
+
+
+# acheck.py emits localized verdict labels (STR verdict_* in six
+# languages), not the clean/low/medium/high/insufficient codes used in
+# samples.jsonl; map them (and common type synonyms) before comparing.
+VERDICT_MAP = {
+    "● 未发现明确风险信号": "clean", "● 轻微风险": "low",
+    "● 中等风险": "medium", "● 高风险": "high", "● 证据不足": "insufficient",
+    "● No clear risk signals": "clean", "● Minor risk": "low",
+    "● Moderate risk": "medium", "● High risk": "high",
+    "● Insufficient evidence": "insufficient",
+    "● 未發現明確風險信號": "clean", "● 輕微風險": "low",
+    "● 中等風險": "medium", "● 高風險": "high", "● 證據不足": "insufficient",
+    "● 明確なリスクシグナルなし": "clean", "● 軽微なリスク": "low",
+    "● 中程度のリスク": "medium", "● 高リスク": "high",
+    "● 証拠不十分": "insufficient",
+    "● Явных признаков риска нет": "clean", "● Незначительный риск": "low",
+    "● Средний риск": "medium", "● Высокий риск": "high",
+    "● Недостаточно данных": "insufficient",
+    "● سیگنال خطر مشخصی یافت نشد": "clean", "● ریسک جزئی": "low",
+    "● ریسک متوسط": "medium", "● ریسک بالا": "high",
+    "● شواهد ناکافی": "insufficient",
+}
+TYPE_MAP = {"hosting": "datacenter", "dc": "datacenter",
+            "data_center": "datacenter", "isp": "residential",
+            "cellular": "mobile"}
+
+
+def norm_verdict(v):
+    return VERDICT_MAP.get(v, v)
+
+
+def norm_type(t):
+    t = str(t).strip().lower() if t is not None else None
+    return TYPE_MAP.get(t, t)
 
 
 def load_jsonl(path):
@@ -28,6 +66,9 @@ def main():
     ap.add_argument("--samples", default=str(
         pathlib.Path(__file__).with_name("samples.jsonl")))
     ap.add_argument("--results", help="results JSONL from the build under test")
+    ap.add_argument("--max-fpr", type=float, default=0.10)
+    ap.add_argument("--min-recall", type=float, default=0.80)
+    ap.add_argument("--min-accuracy", type=float, default=0.0)
     args = ap.parse_args()
 
     samples = load_jsonl(args.samples)
@@ -51,11 +92,14 @@ def main():
         if r is None:
             missing += 1
             continue
-        ok = r.get("verdict") == s.get("expected_verdict")
+        if s.get("expected_verdict") is None:
+            ok = norm_type(r.get("type")) == norm_type(s.get("expected_type"))
+        else:
+            ok = norm_verdict(r.get("verdict")) == s.get("expected_verdict")
         per_kind[s["kind"]][0] += 1 if ok else 0
         per_kind[s["kind"]][1] += 1
         if not ok:
-            confusion[(s.get("expected_verdict"), r.get("verdict"))] += 1
+            confusion[(str(s.get("expected_verdict")), str(norm_verdict(r.get("verdict"))))] += 1
     total_ok = sum(v[0] for v in per_kind.values())
     total = sum(v[1] for v in per_kind.values())
     for kind in sorted(per_kind):
@@ -65,6 +109,35 @@ def main():
           % (total_ok, total, 100 * total_ok / total if total else 0, missing))
     for (want, got), n in sorted(confusion.items()):
         print("confusion: expected %s, got %s x%d" % (want, got, n))
+    flagged = {"medium", "high"}
+    tp = fp = fn = tn = 0
+    for s in labelled:
+        r = results.get(s["id"])
+        if r is None or s.get("expected_verdict") is None:
+            continue
+        want_pos = s["expected_verdict"] in flagged
+        got_pos = norm_verdict(r.get("verdict")) in flagged
+        tp += want_pos and got_pos; fp += got_pos and not want_pos
+        fn += want_pos and not got_pos; tn += not want_pos and not got_pos
+    false_positive_rate = fp / (fp + tn) if (fp + tn) else 0.0
+    recall = tp / (tp + fn) if (tp + fn) else 1.0
+    accuracy = total_ok / total if total else 0.0
+    print("flagged-class: TP=%d FP=%d FN=%d TN=%d "
+          "false_positive_rate=%.3f recall=%.3f accuracy=%.3f"
+          % (tp, fp, fn, tn, false_positive_rate, recall, accuracy))
+    breaches = []
+    if missing:
+        breaches.append("missing results: %d" % missing)
+    if false_positive_rate > args.max_fpr:
+        breaches.append("FPR %.3f > %.3f" % (false_positive_rate, args.max_fpr))
+    if recall < args.min_recall:
+        breaches.append("recall %.3f < %.3f" % (recall, args.min_recall))
+    if accuracy < args.min_accuracy:
+        breaches.append("accuracy %.3f < %.3f" % (accuracy, args.min_accuracy))
+    if breaches:
+        print("GATE FAIL: " + "; ".join(breaches))
+        return 3
+    print("GATE PASS")
     return 0
 
 

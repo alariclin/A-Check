@@ -87,13 +87,14 @@ A-Check یک اسکریپت تک‌فایل پایتون است (`acheck.py`، �
 | 13 | مدیریت میانبرهای فرمان | نصب / وضعیت / تغییر نام / حذف میانبرهای فرمان `acheck` / `ac` (`--shortcut`، `--names` / `--old-name` / `--new-name`) |
 
 تست واقعی استریم ۱۸ پلتفرم را پوشش می‌دهد: هوش مصنوعی (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub)، ویدیو (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+)، اجتماعی و دیگر (Facebook / Instagram / Reddit / X / WhatsApp / Line)، رفع مسدودیت بومی فقط وقتی گزارش می‌شود که پلتفرم IP خروجی را مستقیم بپذیرد؛ وقتی رفع مسدودیت DNS از GeoDNS چند PoP مشروع قابل تمایز نیست، نتیجه نامشخص گزارش می‌شود، هرگز به‌عنوان رفع مسدودیت DNS نتیجه‌گیری نمی‌شود.
+
 - Debian 10 در نسخهٔ Python پشتیبانی نمی‌شود (Python 3.7 دارد، پایین‌تر از حداقل 3.8+ و بستهٔ رسمی جدیدتری نیست)؛ روی Debian 10 از نسخهٔ ایستای Rust musl استفاده کنید.
 
 ## شروع سریع
 
 بسته سیستم خود را از [Releases](https://github.com/alariclin/A-Check/releases) بگیرید، از حالت فشرده خارج کنید و اجراکننده را اجرا کنید:
 
-- **macOS**: روی `run.command` دوبار کلیک کنید (یا `bash run.command`)؛ یا بسته mac-app را بگیرید، از حالت فشرده خارج کنید و روی `A-Check.app` دوبار کلیک کنید برنامه امضا نشده است؛ به‌جای آن می‌توانید ویژگی قرنطینه را در Terminal حذف کنید: `xattr -dr com.apple.quarantine A-Check.app` و سپس آن را باز کنید.
+- **macOS**: روی `run.command` دوبار کلیک کنید (یا `bash run.command`)؛ یا بسته mac-app را بگیرید، از حالت فشرده خارج کنید و روی `A-Check.app` دوبار کلیک کنید. برنامه امضا نشده است؛ به‌جای آن می‌توانید ویژگی قرنطینه را در Terminal حذف کنید: `xattr -dr com.apple.quarantine A-Check.app` و سپس آن را باز کنید.
 - **Windows**: روی `run.bat` دوبار کلیک کنید
 - **Linux / VPS**: ‎`bash run.sh`
 

@@ -1,9 +1,13 @@
 name: Source liveness probe
 
-# Daily probe of the 32 data sources (Neon strategy, 2026-12-11).
-# HTTP 429 is classified rate_limited, not down; the job only fails
-# (alerts) when a source is down >= 3 consecutive days. Consecutive-day
-# state is carried between runs via the Actions cache.
+# Daily probe of the data sources (Neon audit2, 2026-12-11).
+# Real public representative IPs rotate daily (recheck on a second IP
+# after a failure); outcomes are ok / rate_limited / waf_or_transient /
+# structural_down. Only structural_down counts toward the alert, at
+# >= 3 consecutive days, and then a single deduplicated Issue per
+# source is opened/updated. Low-quota sources are probed Mon/Thu only
+# (enforced in source_probe.py). Consecutive-day state is carried
+# between runs via the Actions cache.
 
 on:
   schedule:
@@ -12,6 +16,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   probe:
@@ -25,19 +30,53 @@ jobs:
         with:
           python-version: "3.13"
       - name: Restore probe state
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # actions/cache v4
         with:
           path: .source-probe-state.json
           key: source-probe-state-${{ github.run_id }}
           restore-keys: |
             source-probe-state-
-      - name: Probe self-test (classification + 3-day rule)
+      - name: Probe self-test (4-state classification + 3-day rule)
         run: python3 .github/scripts/source_probe.py --self-test
-      - name: Probe 32 sources
-        run: python3 .github/scripts/source_probe.py --state .source-probe-state.json
+      - name: Probe sources
+        id: probe
+        run: |
+          set +e
+          python3 .github/scripts/source_probe.py --state .source-probe-state.json | tee probe.log
+          rc=${PIPESTATUS[0]}
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+          keys=$(grep '^ALERT_KEYS=' probe.log | tail -1 | cut -d= -f2-)
+          echo "alert_keys=$keys" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Open or update deduplicated alert Issue
+        if: steps.probe.outputs.rc == '2'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ALERT_KEYS: ${{ steps.probe.outputs.alert_keys }}
+        run: |
+          IFS=',' read -ra keys <<< "$ALERT_KEYS"
+          for key in "${keys[@]}"; do
+            [ -n "$key" ] || continue
+            title="[source-probe] $key structural_down >= 3 days"
+            existing=$(gh issue list --state open --search "in:title $title" \
+              --json number,title --jq \
+              ".[] | select(.title == \"$title\") | .number" | head -1)
+            body="Source \`$key\` classified structural_down for >= 3 consecutive probe days. Latest run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --body "$body"
+            else
+              gh issue create --title "$title" --body "$body"
+            fi
+          done
       - name: Save probe state
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # actions/cache v4
         with:
           path: .source-probe-state.json
           key: source-probe-state-${{ github.run_id }}
+      - name: Fail the run on alert
+        if: steps.probe.outputs.rc == '2'
+        run: exit 2
+      - name: Fail the run on probe error
+        if: steps.probe.outputs.rc != '0' && steps.probe.outputs.rc != '2'
+        run: exit 1

@@ -22,6 +22,6 @@ class ACheck < Formula
   end
 
   test do
-    assert_match "A-Check", shell_output("#{bin}/a-check --help")
+    assert_match "IP Reputation Check v#{version}", shell_output("#{bin}/a-check --en --help")
   end
 end

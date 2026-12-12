@@ -1,51 +1,133 @@
 #!/usr/bin/env python3
-"""Daily liveness probe for the 32 data sources (Neon strategy, 2026-12-11).
+"""Daily liveness probe for the data sources (Neon audit2, 2026-12-11).
 
-Runs each available provider's check() once against a documentation-range
-IP and classifies the result:
+Probes each available provider against a real public representative IP
+(rotating daily through PROBE_IPS; a documentation-range IP made many
+sources answer "invalid/reserved" and was misread as downtime). A
+failed first probe (except HTTP 429, to spare quota) is rechecked once
+against the next IP in the rotation before classifying.
 
-  ok            provider answered (ok=True)
-  rate_limited  HTTP 429 — the source is alive but throttling; this is
-                NOT counted as down (shared CI egress exhausts free
-                quotas routinely, and 429 must not page anyone)
-  down          any other failure (connection, parse, other HTTP status)
+Four-state classification:
+  ok               provider answered (ok=True)
+  rate_limited     HTTP 429 — alive but throttling; never counts down
+  waf_or_transient WAF/challenge (401/403/408/425, CF challenge text),
+                   5xx, timeout/connection/DNS errors — retry tomorrow
+  structural_down  other 4xx (404/410/...), schema/parse breakage
+                   (missing/invalid fields) — the integration is broken
 
-State (consecutive down-days per source) is kept in a JSON file the
-workflow caches between runs. The probe only fails (exit 2, the alert)
-when a source has been down for >= 3 consecutive daily runs; a single
-bad day or a 429 never alerts. A rate_limited or ok day resets the
-counter.
+Only structural_down increments the consecutive-day counter (kept in a
+JSON file the workflow caches); ok/rate_limited reset it,
+waf_or_transient holds it. At >= 3 consecutive structural_down days the
+probe exits 2 and the workflow opens/updates a single deduplicated
+Issue per source (issues:write is the only write permission).
 
-Usage: source_probe.py [--state PATH] [--self-test]
-Exit: 0 = no alert, 2 = alert (source down >= 3 days), 1 = probe error.
+Low-quota sources (unauthenticated free tier <= ~50/day from a shared
+CI egress: greynoise 10/day, ipapiis 30/day, iplocate 50/day) are
+probed twice a week (Mon/Thu UTC) instead of daily, so the probe does
+not burn the quota it is trying to watch.
+
+Usage: source_probe.py [--state PATH] [--self-test] [--date YYYY-MM-DD]
+Exit: 0 = no alert, 2 = alert (structural_down >= 3 days), 1 = error.
 """
 import argparse
+import datetime
 import importlib.util
 import json
 import pathlib
+import re
 import sys
 
 ALERT_AFTER_DAYS = 3
-PROBE_IP = "203.0.113.10"  # RFC 5737 documentation range
+PROBE_IPS = ["1.1.1.1", "8.8.8.8", "9.9.9.9", "208.67.222.222", "223.5.5.5"]
+LOW_QUOTA_KEYS = {"greynoise", "ipapiis", "iplocate"}
+LOW_QUOTA_WEEKDAYS = {0, 3}  # Mon, Thu (UTC)
+
+_WAF_HTTP = {401, 403, 408, 425}
+_TRANSIENT_HINTS = (
+    "timeout", "timed out", "connection", "temporarily", "dns",
+    "name resolution", "eof occurred", "reset by peer", "unreachable",
+    "cf challenge", "challenge or layout", "too many requests",
+    "list download failed", "partial forward query failure",
+    "forward query timeout", "ptr query timeout",
+)
 
 
 def classify(result):
     if isinstance(result, dict) and result.get("ok"):
         return "ok"
     err = result.get("err") if isinstance(result, dict) else None
-    if isinstance(err, str) and err.startswith("HTTP 429"):
-        return "rate_limited"
-    return "down"
+    if not isinstance(err, str) or not err:
+        return "structural_down"
+    m = re.match(r"HTTP (\d{3})\b", err)
+    if m:
+        code = int(m.group(1))
+        if code == 429:
+            return "rate_limited"
+        if code in _WAF_HTTP or code >= 500:
+            return "waf_or_transient"
+        return "structural_down"
+    low = err.lower()
+    if any(h in low for h in _TRANSIENT_HINTS):
+        return "waf_or_transient"
+    return "structural_down"
 
 
-def update_state(state, outcomes):
-    """Pure state transition; returns (new_state, alerting_keys)."""
-    new = {}
+def daily_ips(day):
+    """(primary, recheck) IPs for a date: rotate daily, recheck is next."""
+    i = day.toordinal() % len(PROBE_IPS)
+    return PROBE_IPS[i], PROBE_IPS[(i + 1) % len(PROBE_IPS)]
+
+
+def due_today(key, day):
+    if key in LOW_QUOTA_KEYS:
+        return day.weekday() in LOW_QUOTA_WEEKDAYS
+    return True
+
+
+def probe_one(provider, ips):
+    """Probe with ips[0]; on failure (not 429) recheck once with ips[1]."""
+    def attempt(ip):
+        try:
+            return classify(provider.check(ip))
+        except Exception as exc:
+            return classify({"ok": False, "err": "exception: %s" % exc})
+    outcome = attempt(ips[0])
+    if outcome in ("ok", "rate_limited") or len(ips) < 2:
+        return outcome
+    second = attempt(ips[1])
+    # A source alive for either representative IP is alive; prefer the
+    # less severe verdict so one IP-specific rejection cannot page.
+    order = {"ok": 0, "rate_limited": 1, "waf_or_transient": 2,
+             "structural_down": 3}
+    return min((outcome, second), key=lambda o: order[o])
+
+
+def update_state(state, outcomes, day=None):
+    """Pure state transition; returns (new_state, alerting_keys).
+
+    With day given, state is {"days": {...}, "last_date": "YYYY-MM-DD"}
+    (legacy flat {key: days} is accepted) and a same-day rerun does not
+    recount: consecutive *days*, not consecutive runs, are what alert.
+    Without day, the flat legacy shape is kept (self-test/fixtures)."""
+    if day is not None:
+        days_in = state.get("days", {}) if isinstance(state, dict) else {}
+        if not days_in and state and "last_date" not in state:
+            days_in = {k: v for k, v in state.items()
+                       if isinstance(v, int)}
+        if isinstance(state, dict) and state.get("last_date") == day.isoformat():
+            return {"days": dict(days_in), "last_date": day.isoformat()}, []
+        new_days, alerts = update_state(days_in, outcomes)
+        return {"days": new_days, "last_date": day.isoformat()}, alerts
+    new = dict(state)
     alerts = []
     for key, outcome in outcomes.items():
-        days = state.get(key, 0) + 1 if outcome == "down" else 0
-        new[key] = days
-        if days >= ALERT_AFTER_DAYS:
+        if outcome == "structural_down":
+            new[key] = state.get(key, 0) + 1
+        elif outcome in ("ok", "rate_limited"):
+            new[key] = 0
+        else:  # waf_or_transient: hold, neither count nor reset
+            new.setdefault(key, state.get(key, 0))
+        if new.get(key, 0) >= ALERT_AFTER_DAYS and outcome == "structural_down":
             alerts.append(key)
     return new, alerts
 
@@ -64,21 +146,55 @@ def self_test():
     cases = [
         ({"ok": True}, "ok"),
         ({"ok": False, "err": "HTTP 429: too many"}, "rate_limited"),
-        ({"ok": False, "err": "HTTP 503: down"}, "down"),
-        ({"ok": False, "err": "timeout"}, "down"),
-        (None, "down"),
+        ({"ok": False, "err": "HTTP 403: forbidden"}, "waf_or_transient"),
+        ({"ok": False, "err": "HTTP 503: down"}, "waf_or_transient"),
+        ({"ok": False, "err": "timeout"}, "waf_or_transient"),
+        ({"ok": False, "err": "HTTP 404: gone"}, "structural_down"),
+        ({"ok": False, "err": "missing ip field"}, "structural_down"),
+        (None, "structural_down"),
     ]
     for result, want in cases:
         got = classify(result)
         assert got == want, (result, got, want)
     state, alerts = {}, []
     for day in range(1, 5):
-        state, alerts = update_state(state, {"a": "down", "b": "rate_limited"})
-        assert state["b"] == 0
+        state, alerts = update_state(state, {
+            "a": "structural_down", "b": "waf_or_transient",
+            "c": "rate_limited"})
+        assert state["b"] == 0 and state["c"] == 0
         assert alerts == (["a"] if day >= 3 else []), (day, alerts)
-    state, alerts = update_state(state, {"a": "ok", "b": "down"})
-    assert state == {"a": 0, "b": 1} and not alerts
-    print("self-test OK: classify + 3-day alert + 429 reset")
+    state, alerts = update_state(state, {"a": "ok"})
+    assert state["a"] == 0 and not alerts
+    # rotation: consecutive days differ, recheck is the next IP
+    d0 = datetime.date(2026, 12, 11)
+    p0, r0 = daily_ips(d0)
+    p1, _ = daily_ips(d0 + datetime.timedelta(days=1))
+    assert p0 != p1 and r0 == p1 and p0 in PROBE_IPS
+    # low-quota: exactly 2 days in any Mon-Sun week; others daily
+    mon = datetime.date(2026, 12, 7)
+    week = [mon + datetime.timedelta(days=i) for i in range(7)]
+    assert sum(due_today("greynoise", d) for d in week) == 2
+    assert all(due_today("geojs", d) for d in week)
+
+    class Fake:
+        key = "fake"
+        def __init__(self, results):
+            self.results, self.seen = list(results), []
+        def check(self, ip):
+            self.seen.append(ip)
+            return self.results.pop(0)
+    f = Fake([{"ok": False, "err": "HTTP 404"}, {"ok": True}])
+    assert probe_one(f, ["1.1.1.1", "8.8.8.8"]) == "ok" and len(f.seen) == 2
+    f = Fake([{"ok": False, "err": "HTTP 429"}])
+    assert probe_one(f, ["1.1.1.1", "8.8.8.8"]) == "rate_limited" \
+        and len(f.seen) == 1
+    st, _ = update_state({}, {"a": "structural_down"},
+                         day=datetime.date(2026, 12, 11))
+    st, al = update_state(st, {"a": "structural_down"},
+                          day=datetime.date(2026, 12, 11))
+    assert st["days"]["a"] == 1 and not al, st
+    print("self-test OK: 4-state classify + rotation/recheck + "
+          "low-quota 2x/week + structural 3-day alert")
     return 0
 
 
@@ -86,18 +202,24 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--state", default=".source-probe-state.json")
     ap.add_argument("--self-test", action="store_true")
+    ap.add_argument("--date", help="probe date YYYY-MM-DD (default: today UTC)")
     args = ap.parse_args()
     if args.self_test:
         return self_test()
-    providers = load_providers()
-    print("probing %d sources with %s" % (len(providers), PROBE_IP))
+    if args.date:
+        try:
+            day = datetime.date.fromisoformat(args.date)
+        except ValueError:
+            ap.error("invalid --date %r (want YYYY-MM-DD)" % args.date)
+    else:
+        day = datetime.datetime.now(datetime.timezone.utc).date()
+    ips = daily_ips(day)
+    providers = [p for p in load_providers() if due_today(p.key, day)]
+    print("probing %d sources on %s with %s (recheck %s)"
+          % (len(providers), day, ips[0], ips[1]))
     outcomes = {}
     for p in providers:
-        try:
-            result = p.check(PROBE_IP)
-        except Exception as exc:  # provider blew up: counts as down
-            result = {"ok": False, "err": "exception: %s" % exc}
-        outcomes[p.key] = classify(result)
+        outcomes[p.key] = probe_one(p, ips)
         print("%-16s %s" % (p.key, outcomes[p.key]))
     state_path = pathlib.Path(args.state)
     state = {}
@@ -106,17 +228,17 @@ def main():
             state = json.loads(state_path.read_text(encoding="utf-8"))
         except Exception:
             state = {}
-    state, alerts = update_state(state, outcomes)
+    state, alerts = update_state(state, outcomes, day=day)
     state_path.write_text(json.dumps(state, indent=1, sort_keys=True),
                           encoding="utf-8")
-    down = [k for k, v in outcomes.items() if v == "down"]
-    limited = [k for k, v in outcomes.items() if v == "rate_limited"]
-    print("summary: %d ok, %d rate_limited, %d down; state=%s"
-          % (len(outcomes) - len(down) - len(limited),
-             len(limited), len(down), state))
+    counts = {k: list(outcomes.values()).count(k) for k in
+              ("ok", "rate_limited", "waf_or_transient", "structural_down")}
+    print("summary: %s; state=%s" % (counts, state))
     if alerts:
-        print("ALERT: down >= %d consecutive days: %s"
+        print("ALERT: structural_down >= %d consecutive days: %s"
               % (ALERT_AFTER_DAYS, ", ".join(alerts)))
+        # Machine-readable line for the workflow's deduplicated Issue step.
+        print("ALERT_KEYS=" + ",".join(alerts))
         return 2
     return 0
 

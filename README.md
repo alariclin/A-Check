@@ -87,13 +87,14 @@ Self-check mode numbers its sections too. IPv4 runs **[1]–[7]**: measured stre
 | 13 | Manage command shortcuts | Install / check / rename / remove the `acheck` / `ac` command shortcuts (`--shortcut`, `--names` / `--old-name` / `--new-name`) |
 
 Measured streaming coverage spans 18 platforms: AI (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub), video (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+), social & more (Facebook / Instagram / Reddit / X / WhatsApp / Line), reporting a native unlock only when the platform accepts the egress IP directly; when DNS unlocking cannot be distinguished from legitimate multi-PoP GeoDNS the result is reported as unknown, never as a DNS unlock.
+
 - Debian 10 is not supported by the Python build (it ships Python 3.7, below the 3.8+ floor, with no official newer package); on Debian 10 use the Rust musl static build instead.
 
 ## Quick start
 
 Download the package for your system from [Releases](https://github.com/alariclin/A-Check/releases), unzip, and run the launcher:
 
-- **macOS**: double-click `run.command` (or `bash run.command`); alternatively download the mac-app package, unzip and double-click `A-Check.app` The app is unsigned; alternatively remove the quarantine attribute in Terminal: `xattr -dr com.apple.quarantine A-Check.app` and then open it.
+- **macOS**: double-click `run.command` (or `bash run.command`); alternatively download the mac-app package, unzip and double-click `A-Check.app`. The app is unsigned; alternatively remove the quarantine attribute in Terminal: `xattr -dr com.apple.quarantine A-Check.app` and then open it.
 - **Windows**: double-click `run.bat`
 - **Linux / VPS**: `bash run.sh`
 
