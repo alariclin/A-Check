@@ -102,7 +102,13 @@ fn signed_manifest_accept_then_rollback_rejected() {
     let ring = vec![s.key.clone()];
     let now = 1_800_000_000;
 
-    let m2 = manifest(2, &format!("4.{}.0", 16), now - 60, now + 86400, "release-2026");
+    let m2 = manifest(
+        2,
+        &format!("4.{}.0", 16),
+        now - 60,
+        now + 86400,
+        "release-2026",
+    );
     let sig2 = b64_encode(s.kp.sign(&m2).as_ref());
     let accepted = accept_and_persist(&m2, &sig2, &ring, &[], now, "4.15.2", &state).unwrap();
     assert_eq!(accepted.seq, 2);
@@ -121,7 +127,13 @@ fn signed_manifest_accept_then_rollback_rejected() {
         })
     );
     // Same seq, different bytes: seq reuse.
-    let m2b = manifest(2, &format!("4.{}.1", 16), now - 60, now + 86400, "release-2026");
+    let m2b = manifest(
+        2,
+        &format!("4.{}.1", 16),
+        now - 60,
+        now + 86400,
+        "release-2026",
+    );
     let sig2b = b64_encode(s.kp.sign(&m2b).as_ref());
     assert_eq!(
         accept_and_persist(&m2b, &sig2b, &ring, &[], now, "4.15.2", &state),
@@ -136,9 +148,17 @@ fn signed_manifest_accept_then_rollback_rejected() {
         })
     );
     // Newer seq advances.
-    let m3 = manifest(3, &format!("4.{}.0", 17), now - 60, now + 86400, "release-2026");
+    let m3 = manifest(
+        3,
+        &format!("4.{}.0", 17),
+        now - 60,
+        now + 86400,
+        "release-2026",
+    );
     let sig3 = b64_encode(s.kp.sign(&m3).as_ref());
-    assert!(accept_and_persist(&m3, &sig3, &ring, &[], now, &format!("4.{}.0", 16), &state).is_ok());
+    assert!(
+        accept_and_persist(&m3, &sig3, &ring, &[], now, &format!("4.{}.0", 16), &state).is_ok()
+    );
     assert_eq!(load_seq_state(&state).unwrap().unwrap().accepted_seq, 3);
 }
 
