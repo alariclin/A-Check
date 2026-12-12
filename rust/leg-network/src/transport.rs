@@ -268,10 +268,6 @@ impl<T: Transport> HttpClient<T> {
         c.len()
     }
 }
-/// Socket timeouts must never be ZERO: set_read_timeout(ZERO) errors
-/// (ignored at most call sites) and leaves the previous/blocking
-/// timeout in place, hanging past the deadline. Clamp to 1ms; the
-/// caller's deadline check then fires.
 /// _decode_body: charset parameter must start at a parameter
 /// boundary (x-charset must not match); quoted values allowed.
 /// encoding_rs (WHATWG) covers the common labels; iso-8859-1 and
@@ -298,40 +294,120 @@ pub fn decode_body(raw: &[u8], content_type: &str) -> String {
             }
         }
     }
-    match charset.as_deref() {
-        None | Some("") | Some("utf-8") | Some("utf8") => String::from_utf8_lossy(raw).into_owned(),
-        Some("iso-8859-1") | Some("iso8859-1") | Some("latin1") | Some("latin-1") => {
+    // Python codec semantics (baseline raw.decode(cs, "replace")):
+    // WHATWG/encoding_rs diverges for ascii (->windows-1252),
+    // iso-8859-1 (->windows-1252), utf-16/32 BOM handling, and lacks
+    // utf-32, so those families are decoded manually. Alias matching
+    // is separator-insensitive like Python's codec lookup.
+    let norm: String = charset
+        .as_deref()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    match norm.as_str() {
+        "" | "utf8" => String::from_utf8_lossy(raw).into_owned(),
+        "ascii" | "usascii" | "646" | "isoir6" => raw
+            .iter()
+            .map(|b| if *b < 0x80 { *b as char } else { '\u{fffd}' })
+            .collect(),
+        "iso88591" | "iso8859" | "latin1" | "l1" | "8859" | "cp819" => {
             raw.iter().map(|b| *b as char).collect()
         }
-        Some(cs @ ("utf-32" | "utf-32le" | "utf-32be")) => {
-            let (le, body) = if cs == "utf-32be" {
-                (false, raw)
-            } else if raw.starts_with(&[0xFF, 0xFE, 0, 0]) {
-                (true, &raw[4..])
-            } else if raw.starts_with(&[0, 0, 0xFE, 0xFF]) {
-                (false, &raw[4..])
-            } else {
-                (true, raw)
-            };
-            body.as_chunks::<4>()
-                .0
-                .iter()
-                .map(|c| {
-                    let v = if le {
-                        u32::from_le_bytes([c[0], c[1], c[2], c[3]])
-                    } else {
-                        u32::from_be_bytes([c[0], c[1], c[2], c[3]])
-                    };
-                    char::from_u32(v).unwrap_or('\u{fffd}')
-                })
-                .collect()
-        }
-        Some(cs) => match encoding_rs::Encoding::for_label(cs.as_bytes()) {
-            Some(enc) => enc.decode(raw).0.into_owned(),
+        "utf32" | "u32" => decode_utf32(raw, None),
+        "utf32le" => decode_utf32(raw, Some(true)),
+        "utf32be" => decode_utf32(raw, Some(false)),
+        "utf16" | "u16" => decode_utf16(raw, None),
+        "utf16le" => decode_utf16(raw, Some(true)),
+        "utf16be" => decode_utf16(raw, Some(false)),
+        _ => match charset
+            .as_deref()
+            .and_then(|cs| encoding_rs::Encoding::for_label(cs.as_bytes()))
+        {
+            // decode_without_bom_handling: Python keeps a BOM as
+            // U+FEFF for explicit encodings; encoding_rs decode()
+            // would strip it and hide lock-region text differences.
+            Some(enc) => enc.decode_without_bom_handling(raw).0.into_owned(),
             None => String::from_utf8_lossy(raw).into_owned(),
         },
     }
 }
+
+/// Python utf-32/utf-32le/utf-32be with errors="replace": generic
+/// form sniffs+strips BOM (default LE), explicit endian keeps BOM as
+/// U+FEFF; residual partial unit and invalid scalars -> one U+FFFD.
+fn decode_utf32(raw: &[u8], endian: Option<bool>) -> String {
+    let (le, body) = match endian {
+        Some(le) => (le, raw),
+        None if raw.starts_with(&[0xFF, 0xFE, 0, 0]) => (true, &raw[4..]),
+        None if raw.starts_with(&[0, 0, 0xFE, 0xFF]) => (false, &raw[4..]),
+        None => (true, raw),
+    };
+    let mut out = String::new();
+    let (chunks, residual) = body.as_chunks::<4>();
+    for c in chunks {
+        let v = if le {
+            u32::from_le_bytes(*c)
+        } else {
+            u32::from_be_bytes(*c)
+        };
+        out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+    }
+    if !residual.is_empty() {
+        out.push('\u{fffd}');
+    }
+    out
+}
+
+/// Python utf-16/utf-16le/utf-16be with errors="replace" (same BOM
+/// rules as utf-32; surrogate pairs combine, lone surrogates and a
+/// residual byte become U+FFFD).
+fn decode_utf16(raw: &[u8], endian: Option<bool>) -> String {
+    let (le, body) = match endian {
+        Some(le) => (le, raw),
+        None if raw.starts_with(&[0xFF, 0xFE]) => (true, &raw[2..]),
+        None if raw.starts_with(&[0xFE, 0xFF]) => (false, &raw[2..]),
+        None => (true, raw),
+    };
+    let unit = |c: &[u8; 2]| {
+        if le {
+            u16::from_le_bytes(*c)
+        } else {
+            u16::from_be_bytes(*c)
+        }
+    };
+    let (chunks, residual) = body.as_chunks::<2>();
+    let units: Vec<u16> = chunks.iter().map(unit).collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < units.len() {
+        let u = units[i];
+        if (0xD800..0xDC00).contains(&u) {
+            if i + 1 < units.len() && (0xDC00..0xE000).contains(&units[i + 1]) {
+                let v = 0x10000 + (((u as u32 - 0xD800) << 10) | (units[i + 1] as u32 - 0xDC00));
+                out.push(char::from_u32(v).unwrap_or('\u{fffd}'));
+                i += 2;
+            } else {
+                out.push('\u{fffd}');
+                i += 1;
+            }
+        } else if (0xDC00..0xE000).contains(&u) {
+            out.push('\u{fffd}');
+            i += 1;
+        } else {
+            out.push(char::from_u32(u as u32).unwrap_or('\u{fffd}'));
+            i += 1;
+        }
+    }
+    if !residual.is_empty() {
+        out.push('\u{fffd}');
+    }
+    out
+}
+/// Socket timeouts must never be ZERO: set_read_timeout(ZERO) errors
+/// (ignored at most call sites) and leaves the previous/blocking
+/// timeout in place, hanging past the deadline. Clamp to 1ms; the
+/// caller's deadline check then fires.
 pub fn nonzero_timeout(d: Duration) -> Duration {
     d.max(Duration::from_millis(1))
 }
@@ -447,5 +523,101 @@ pub fn parse_asn(v: &serde_json::Value) -> Option<u32> {
                 .map(|x| x as u32)
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod decode_neon4_tests {
+    use super::decode_body;
+    fn ct(cs: &str) -> String {
+        format!("text/html; charset={cs}")
+    }
+    #[test]
+    fn ascii_and_latin1_aliases_match_python() {
+        for cs in ["ascii", "us-ascii", "US-ASCII", "iso-ir-6"] {
+            assert_eq!(
+                decode_body(&[0x41, 0x80, 0xFF], &ct(cs)),
+                "A\u{fffd}\u{fffd}",
+                "{cs}"
+            );
+        }
+        for cs in [
+            "iso-8859-1",
+            "iso8859-1",
+            "iso8859",
+            "iso_8859-1",
+            "iso_8859_1",
+            "latin1",
+            "latin-1",
+            "l1",
+            "8859",
+            "cp819",
+        ] {
+            assert_eq!(decode_body(&[0x80, 0xE9], &ct(cs)), "\u{80}\u{e9}", "{cs}");
+        }
+    }
+    #[test]
+    fn utf32_bom_residual_aliases_match_python() {
+        let a_le = [0x41, 0, 0, 0];
+        assert_eq!(decode_body(&a_le, &ct("utf-32")), "A");
+        assert_eq!(decode_body(&a_le, &ct("utf32")), "A");
+        assert_eq!(decode_body(&a_le, &ct("utf_32")), "A");
+        // generic utf-32: BOM selects endian and is stripped
+        assert_eq!(
+            decode_body(&[0xFF, 0xFE, 0, 0, 0x41, 0, 0, 0], &ct("utf-32")),
+            "A"
+        );
+        assert_eq!(
+            decode_body(&[0, 0, 0xFE, 0xFF, 0, 0, 0, 0x41], &ct("utf-32")),
+            "A"
+        );
+        // explicit endian: BOM is a real U+FEFF (Python semantics)
+        assert_eq!(
+            decode_body(&[0xFF, 0xFE, 0, 0, 0x41, 0, 0, 0], &ct("utf-32le")),
+            "\u{feff}A"
+        );
+        assert_eq!(
+            decode_body(&[0, 0, 0xFE, 0xFF, 0, 0, 0, 0x41], &ct("utf-32be")),
+            "\u{feff}A"
+        );
+        // residual partial unit -> one replacement char
+        assert_eq!(
+            decode_body(&[0x41, 0, 0, 0, 0x42], &ct("utf-32")),
+            "A\u{fffd}"
+        );
+        assert_eq!(decode_body(&[0x41, 0, 0], &ct("utf-32")), "\u{fffd}");
+        // invalid scalar (surrogate / >10FFFF) -> replacement
+        assert_eq!(
+            decode_body(&[0x00, 0xD8, 0, 0], &ct("utf-32le")),
+            "\u{fffd}"
+        );
+        assert_eq!(
+            decode_body(&[0xFF, 0xFF, 0x11, 0x00], &ct("utf-32le")),
+            "\u{fffd}"
+        );
+    }
+    #[test]
+    fn bom_handling_matches_python() {
+        // utf-8 BOM preserved; utf-16 generic BOM stripped+endian;
+        // explicit utf-16le BOM preserved; residual/surrogates replaced.
+        assert_eq!(
+            decode_body(&[0xEF, 0xBB, 0xBF, 0x41], &ct("utf-8")),
+            "\u{feff}A"
+        );
+        assert_eq!(decode_body(&[0xFF, 0xFE, 0x41, 0], &ct("utf-16")), "A");
+        assert_eq!(decode_body(&[0xFE, 0xFF, 0, 0x41], &ct("utf-16")), "A");
+        assert_eq!(
+            decode_body(&[0xFF, 0xFE, 0x41, 0], &ct("utf-16le")),
+            "\u{feff}A"
+        );
+        assert_eq!(decode_body(&[0x41, 0, 0x42], &ct("utf-16")), "A\u{fffd}");
+        assert_eq!(
+            decode_body(&[0x3D, 0xD8, 0x00, 0xDE], &ct("utf-16le")),
+            "\u{1f600}"
+        );
+        assert_eq!(
+            decode_body(&[0x3D, 0xD8, 0x41, 0], &ct("utf-16le")),
+            "\u{fffd}A"
+        );
     }
 }

@@ -421,8 +421,30 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
     }
 }
 
+/// 200 + complete body only may classify; a truncated 200 is a
+/// response failure, never "latest"/"available" from partial JSON.
+pub(crate) fn classify_update_resp(
+    status: u16,
+    complete: bool,
+    body: &[u8],
+    version: &str,
+) -> leg_update_pack::update::UpdateStatus {
+    use leg_update_pack::update::{classify_github_latest, Cause, UpdateStatus};
+    if status == 200 && !complete {
+        return UpdateStatus::Failed {
+            cause: Cause::Response,
+        };
+    }
+    if status == 200 {
+        classify_github_latest(body, version)
+    } else {
+        UpdateStatus::Failed {
+            cause: Cause::Http(status),
+        }
+    }
+}
 pub(crate) fn check_update(app: &App) {
-    use leg_update_pack::update::{classify_github_latest, user_agent, Cause, UpdateStatus};
+    use leg_update_pack::update::{user_agent, Cause, UpdateStatus};
     let mut req = HttpRequest::get(
         "https://api.github.com/repos/alariclin/A-Check/releases/latest".to_string(),
     )
@@ -431,7 +453,9 @@ pub(crate) fn check_update(app: &App) {
     req.attempts = 1;
     req.use_cache = false;
     let status = match app.client.get_raw(&req) {
-        Ok(resp) if resp.status == 200 => classify_github_latest(&resp.body, VERSION),
+        Ok(resp) if resp.status == 200 => {
+            classify_update_resp(resp.status, resp.complete, &resp.body, VERSION)
+        }
         Ok(resp) => UpdateStatus::Failed {
             cause: Cause::Http(resp.status),
         },
@@ -649,5 +673,21 @@ mod tests {
                 "Permission denied (os error 13)"
             );
         }
+    }
+
+    #[test]
+    fn neon4_check_update_requires_complete_body() {
+        use leg_update_pack::update::{Cause, UpdateStatus};
+        let body = br#"{"tag_name":"v99.0.0"}"#;
+        assert!(matches!(
+            classify_update_resp(200, true, body, VERSION),
+            UpdateStatus::Available { .. }
+        ));
+        assert!(matches!(
+            classify_update_resp(200, false, body, VERSION),
+            UpdateStatus::Failed {
+                cause: Cause::Response
+            }
+        ));
     }
 }

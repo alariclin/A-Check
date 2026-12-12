@@ -49,26 +49,46 @@ _TRANSIENT_HINTS = (
     "cf challenge", "challenge or layout", "too many requests",
     "list download failed", "partial forward query failure",
     "forward query timeout", "ptr query timeout",
+    "deadline exceeded",  # acheck http_get open/read deadline
 )
+
+
+# Neon4 A2: only a status at the head of the error (after a known
+# wrapper prefix) is the provider's HTTP status. A free search also
+# matched codes quoted inside a structural error body/hint, e.g.
+# "json decode failed: body='see HTTP 429 docs'" -> rate_limited and
+# "missing ip field (upstream hint: HTTP 503)" -> waf_or_transient,
+# silently suppressing the structural_down alert. Known prefixes:
+# probe_one's "exception:", a "provider <key>:" wrapper, and
+# acheck.py's "rdap lookup failed:" (the only in-tree raw wrapper).
+_HTTP_HEAD = re.compile(
+    r"^(?:exception:\s*|provider(?:\s+[\w.-]+)?:\s*"
+    r"|rdap lookup failed:\s*)?HTTP (?:Error )?(\d{3})\b")
+
+
+def _classify_code(code):
+    if code == 429:
+        return "rate_limited"
+    if code in _WAF_HTTP or code >= 500:
+        return "waf_or_transient"
+    return "structural_down"
 
 
 def classify(result):
     if isinstance(result, dict) and result.get("ok"):
         return "ok"
+    # Structured status wins over any code quoted in the error text.
+    if isinstance(result, dict):
+        code = result.get("http_status")
+        if isinstance(code, int) and not isinstance(code, bool) \
+                and 100 <= code <= 599:
+            return _classify_code(code)
     err = result.get("err") if isinstance(result, dict) else None
     if not isinstance(err, str) or not err:
         return "structural_down"
-    # Neon4 M-09: search, not match — providers prefix errors
-    # ("exception: HTTP 429 ..."), and a start-anchored match
-    # misread those as structural_down.
-    m = re.search(r"\bHTTP (?:Error )?(\d{3})\b", err)
+    m = _HTTP_HEAD.match(err)
     if m:
-        code = int(m.group(1))
-        if code == 429:
-            return "rate_limited"
-        if code in _WAF_HTTP or code >= 500:
-            return "waf_or_transient"
-        return "structural_down"
+        return _classify_code(int(m.group(1)))
     low = err.lower()
     if any(h in low for h in _TRANSIENT_HINTS):
         return "waf_or_transient"
@@ -152,11 +172,29 @@ def self_test():
         ({"ok": False, "err": "HTTP 403: forbidden"}, "waf_or_transient"),
         ({"ok": False, "err": "HTTP 503: down"}, "waf_or_transient"),
         ({"ok": False, "err": "timeout"}, "waf_or_transient"),
+        ({"ok": False, "err": "open deadline exceeded"},
+         "waf_or_transient"),
         ({"ok": False, "err": "HTTP 404: gone"}, "structural_down"),
         ({"ok": False, "err": "missing ip field"}, "structural_down"),
         ({"ok": False, "err": "exception: HTTP 429 slow"}, "rate_limited"),
         ({"ok": False, "err": "provider: HTTP 503 down"}, "waf_or_transient"),
         ({"ok": False, "err": "exception: HTTP Error 429: Too Many"}, "rate_limited"),
+        # A2 counterexamples: a code quoted inside a structural error
+        # is not the provider status and must not suppress the alert.
+        ({"ok": False, "err": "json decode failed: body='see HTTP 429 docs'"},
+         "structural_down"),
+        ({"ok": False, "err": "missing ip field (upstream hint: HTTP 503)"},
+         "structural_down"),
+        ({"ok": False, "err": "provider geojs: HTTP 503 down"},
+         "waf_or_transient"),
+        ({"ok": False, "err": "rdap lookup failed: HTTP 503: x"},
+         "waf_or_transient"),
+        # Structured http_status beats a contradictory quoted code.
+        ({"ok": False, "http_status": 404,
+          "err": "json decode failed: body='see HTTP 429 docs'"},
+         "structural_down"),
+        ({"ok": False, "http_status": 429, "err": "missing ip field"},
+         "rate_limited"),
         (None, "structural_down"),
     ]
     for result, want in cases:
