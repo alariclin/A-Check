@@ -174,16 +174,28 @@ mod tests {
 
     #[test]
     fn expired_queued_jobs_never_run() {
-        // Saturate all workers past the deadline, then queue a second
-        // round whose jobs must be skipped, not executed late.
+        // Saturate all workers, then queue a second round whose
+        // jobs expire while queued: skipped, not executed late.
+        // Synchronize on blockers actually starting — the pool is
+        // process-wide, so parallel tests may hold workers and a
+        // fixed-sleep version of this test raced (2026-12-13).
         let ran = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(AtomicUsize::new(0));
+        let started2 = started.clone();
         let blockers: Vec<usize> = (0..POOL_WORKERS).collect();
-        let d1 = Instant::now() + Duration::from_millis(100);
-        let out = map_deadline(blockers, Some(d1), |_| {
-            std::thread::sleep(Duration::from_millis(400));
-            1usize
+        let d1 = Instant::now() + Duration::from_secs(10);
+        let handle = std::thread::spawn(move || {
+            map_deadline(blockers, Some(d1), move |_| {
+                started2.fetch_add(1, Ordering::SeqCst);
+                std::thread::sleep(Duration::from_millis(800));
+                1usize
+            })
         });
-        assert!(out.iter().all(|o| o.is_none()));
+        let wait_until = Instant::now() + Duration::from_secs(10);
+        while started.load(Ordering::SeqCst) < POOL_WORKERS {
+            assert!(Instant::now() < wait_until, "blockers never saturated pool");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let ran2 = ran.clone();
         let d2 = Instant::now() + Duration::from_millis(50);
         let out2 = map_deadline(vec![1usize, 2, 3], Some(d2), move |x| {
@@ -191,8 +203,11 @@ mod tests {
             x
         });
         assert!(out2.iter().all(|o| o.is_none()));
-        // Wait for workers to drain the queue; skipped jobs must not run.
-        std::thread::sleep(Duration::from_millis(600));
+        let out = handle.join().unwrap();
+        assert!(out.iter().all(|o| o.is_some()));
+        // Workers drain the queue after blockers; skipped jobs
+        // must not run.
+        std::thread::sleep(Duration::from_millis(300));
         assert_eq!(ran.load(Ordering::SeqCst), 0, "expired queued job ran");
     }
 

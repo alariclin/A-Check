@@ -1566,3 +1566,38 @@ fn self_audit2_download_count_ok_semantics() {
     req0.cap_bytes = 0;
     assert_eq!(m.download_count(&req0), (0, false));
 }
+
+#[test]
+fn audit3_streaming_sample_cap_covers_past_python_cap() {
+    // Python _STREAM_CAP is 512KiB: a lock phrase at 600KiB is
+    // outside its sample and it verdicts Unlocked (measured
+    // 2026-12-13, complete=True, phrase absent). Rust samples
+    // 2MiB, so the same page is Blocked. The residual is only
+    // past 2MiB, where both verdict on absence (baseline
+    // sample semantics, deliberately kept: cap-hit is a complete
+    // sample, not Unknown).
+    use streaming::Unlock::*;
+    let mut body = "x".repeat(600_000);
+    body.push_str("<p>YouTube is not available in your country</p>");
+    let p = probe(200, "https://www.youtube.com/premium", &body);
+    assert_eq!(
+        streaming::classify(svc_of("youtube"), &p, None, "Orig?").0,
+        Blocked
+    );
+    // probe_url must request the 2MiB sample cap.
+    let mock = std::sync::Arc::new(transport::MockTransport::new().route(
+        "https://www.youtube.com/premium",
+        200,
+        "ok",
+    ));
+    let _ = streaming::probe_url(
+        &mock,
+        "https://www.youtube.com/premium",
+        transport::Family::V4,
+        5.0,
+    );
+    let seen = mock.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].cap_bytes, 2 * 1024 * 1024);
+    assert!(seen[0].sample_cap);
+}

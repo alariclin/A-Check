@@ -42,20 +42,33 @@ pub(crate) fn resolve_proxy_auth(app: &App) -> Result<(Option<String>, Option<St
 /// TLS handshake + request write under a hard deadline. rustls
 /// drives the handshake inside write_all with per-read socket
 /// timeouts, so a slow-drip peer can stretch it past the deadline;
-/// running it on a worker with recv_timeout bounds the caller.
-/// The abandoned worker ends on its socket timeout. Error text is
+/// running it on a worker with recv_timeout bounds the caller,
+/// and DeadlineStream bounds the worker itself (each socket op
+/// shrinks to the remaining time, so the drip cannot reset it).
+/// Error text is
 /// normalized to the Python baseline wording (merge of the two
 /// self-audit2 legs: deadline bound + specific error).
 fn tls_write_deadline(
     stream: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
     req: String,
     deadline: std::time::Instant,
-) -> Result<rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>, String> {
+) -> Result<
+    rustls::StreamOwned<rustls::ClientConnection, acheck_leg_network::transport::DeadlineStream>,
+    String,
+> {
     use std::io::Write as _;
     let remain = deadline
         .checked_duration_since(std::time::Instant::now())
         .filter(|d| !d.is_zero())
         .ok_or_else(|| "timed out".to_string())?;
+    // Wrap the socket so the worker itself dies at the deadline:
+    // recv_timeout alone bounds the caller but a slow-drip peer
+    // resets the worker's per-read socket timeout forever.
+    let rustls::StreamOwned { conn, sock } = stream;
+    let stream = rustls::StreamOwned::new(
+        conn,
+        acheck_leg_network::transport::DeadlineStream::new(sock, deadline),
+    );
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut stream = stream;
@@ -193,6 +206,26 @@ pub(crate) fn tls_via_socks(
         ),
     }
 }
+/// Transfer-Encoding token verdict: only identity/chunked are
+/// countable here, and chunked must be the final coding
+/// (RFC 9112) — "chunked, identity" is not a plain body, and a
+/// gzip transfer coding must not be counted as raw body bytes.
+fn te_chunked(tokens: &[String]) -> Option<bool> {
+    if tokens.iter().any(|t| t != "identity" && t != "chunked") {
+        return None;
+    }
+    let chunked_at: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| *t == "chunked")
+        .map(|(i, _)| i)
+        .collect();
+    match chunked_at.as_slice() {
+        [] => Some(false),
+        [i] if *i == tokens.len() - 1 => Some(true),
+        _ => None,
+    }
+}
 /// Validate an HTTP/1.x response (skipping 1xx), require 2xx, decode
 /// chunked transfer-encoding, and verify Content-Length when present.
 /// Returns the decoded body text; any malformed/truncated framing is
@@ -222,7 +255,7 @@ pub(crate) fn parse_http_body(raw: &[u8]) -> Option<String> {
             return None;
         }
         let code: u16 = code_s.parse().ok()?;
-        let mut chunked = false;
+        let mut te_tokens: Vec<String> = Vec::new();
         let mut has_te = false;
         let mut content_length: Option<usize> = None;
         let mut nlines = 0usize;
@@ -242,11 +275,12 @@ pub(crate) fn parse_http_body(raw: &[u8]) -> Option<String> {
             let v = v.trim();
             if k.eq_ignore_ascii_case("transfer-encoding") {
                 has_te = true;
-                // Multiple TE lines combine in order (RFC 9110):
-                // only the final token overall decides chunked.
-                if let Some(last) = v.split(',').map(|x| x.trim()).rfind(|x| !x.is_empty()) {
-                    chunked = last.eq_ignore_ascii_case("chunked");
-                }
+                // Multiple TE lines combine in order (RFC 9110).
+                te_tokens.extend(
+                    v.split(',')
+                        .map(|x| x.trim().to_ascii_lowercase())
+                        .filter(|x| !x.is_empty()),
+                );
             } else if k.eq_ignore_ascii_case("content-length") {
                 for part in v.split(',') {
                     let n: usize = part.trim().parse().ok()?;
@@ -275,6 +309,7 @@ pub(crate) fn parse_http_body(raw: &[u8]) -> Option<String> {
         if has_te && content_length.is_some() {
             return None;
         }
+        let chunked = te_chunked(&te_tokens)?;
         if chunked {
             let mut out = Vec::new();
             let mut cur = body;
@@ -589,7 +624,7 @@ pub(crate) fn parse_dl_head(head: &str) -> Option<(bool, Option<u64>)> {
     if !(200..300).contains(&code) {
         return None;
     }
-    let mut chunked = false;
+    let mut te_tokens: Vec<String> = Vec::new();
     let mut has_te = false;
     let mut cl: Option<u64> = None;
     let mut ce_tokens: Vec<String> = Vec::new();
@@ -610,15 +645,11 @@ pub(crate) fn parse_dl_head(head: &str) -> Option<(bool, Option<u64>)> {
         let v = v.trim();
         if k.eq_ignore_ascii_case("transfer-encoding") {
             has_te = true;
-            for tok in v.split(',').map(|t| t.trim()).filter(|t| !t.is_empty()) {
-                if tok.eq_ignore_ascii_case("chunked") {
-                    chunked = true;
-                } else if tok.eq_ignore_ascii_case("identity") {
-                    chunked = false;
-                } else {
-                    return None;
-                }
-            }
+            te_tokens.extend(
+                v.split(',')
+                    .map(|t| t.trim().to_ascii_lowercase())
+                    .filter(|t| !t.is_empty()),
+            );
         } else if k.eq_ignore_ascii_case("content-encoding") {
             for tok in v.split(',').map(|t| t.trim().to_ascii_lowercase()) {
                 if !tok.is_empty() && tok != "identity" {
@@ -652,7 +683,7 @@ pub(crate) fn parse_dl_head(head: &str) -> Option<(bool, Option<u64>)> {
     {
         return None;
     }
-    Some((chunked, cl))
+    Some((te_chunked(&te_tokens)?, cl))
 }
 fn feed_body(data: &[u8], counter: &mut Option<ChunkCounter>, cl_left: &mut Option<u64>) -> u64 {
     if let Some(c) = counter {
@@ -1075,6 +1106,94 @@ pub(crate) fn run_proxy_diag(
 mod tests {
     use super::*;
     #[test]
+    fn audit3_tls_slow_drip_worker_dies_at_deadline() {
+        // Server drips a TLS record header+payload 1 byte/150ms.
+        // The caller must time out at the deadline AND the
+        // abandoned worker must close its socket then too: with a
+        // fixed per-read socket timeout the drip resets the timer
+        // forever, leaking a thread+socket per probe.
+        use std::io::{Read as _, Write as _};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel::<std::time::Instant>();
+        std::thread::spawn(move || {
+            let Ok((mut sock, _)) = listener.accept() else {
+                return;
+            };
+            let t0 = std::time::Instant::now();
+            sock.set_read_timeout(Some(Duration::from_millis(100))).ok();
+            sock.set_write_timeout(Some(Duration::from_secs(2))).ok();
+            // Drain the ClientHello without blocking the drip.
+            let mut buf = [0u8; 4096];
+            let _ = sock.read(&mut buf);
+            let record: [u8; 69] = {
+                let mut r = [0u8; 69];
+                r[0] = 0x16;
+                r[1] = 0x03;
+                r[2] = 0x03;
+                r[3] = 0x00;
+                r[4] = 64;
+                r
+            };
+            for b in record {
+                if sock.write_all(&[b]).is_err() {
+                    break;
+                }
+                // Peer closed? A non-blocking-ish probe read:
+                // EOF/error means the client socket is gone.
+                match sock.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(_) => {}
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            || e.kind() == std::io::ErrorKind::TimedOut => {}
+                    Err(_) => break,
+                }
+                if t0.elapsed() > Duration::from_secs(4) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            let _ = tx.send(t0);
+        });
+        let sock = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(600))).ok();
+        sock.set_write_timeout(Some(Duration::from_millis(600)))
+            .ok();
+        let server_name =
+            rustls::pki_types::ServerName::try_from("example.com".to_string()).unwrap();
+        let tls =
+            rustls::ClientConnection::new(transport::shared_client_config(), server_name).unwrap();
+        let stream = rustls::StreamOwned::new(tls, sock);
+        let t0 = std::time::Instant::now();
+        let deadline = t0 + Duration::from_millis(600);
+        let r = tls_write_deadline(stream, "GET / HTTP/1.1\r\n\r\n".into(), deadline);
+        // rustls may report the queued write as Ok once the
+        // deadline read times out (handshake still incomplete);
+        // callers re-check their deadline before reading. Either
+        // way no worker may keep the socket afterwards.
+        if let Ok(s) = r {
+            drop(s);
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(1200),
+            "caller blocked past deadline: {:?}",
+            t0.elapsed()
+        );
+        // The worker socket must be closed shortly after the
+        // deadline, not drip-fed indefinitely. Server reports when
+        // its drip loop ended (peer close or 4s cap).
+        let server_t0 = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("server thread must report");
+        let _ = server_t0;
+        assert!(
+            t0.elapsed() < Duration::from_millis(2500),
+            "abandoned TLS worker kept socket open past deadline: {:?}",
+            t0.elapsed()
+        );
+    }
+    #[test]
     fn normalize_proxy_error_matches_baseline() {
         assert_eq!(
             normalize_proxy_error(
@@ -1141,6 +1260,20 @@ mod tests {
             .as_deref(),
             Some("ok")
         );
+        // chunked must be the final transfer coding (RFC 9112):
+        // "chunked, identity" framing is not a plain body.
+        assert!(parse_http_body(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, identity\r\n\r\n2\r\nok\r\n0\r\n\r\n"
+        )
+        .is_none());
+        assert_eq!(
+            parse_dl_head("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked, identity"),
+            None
+        );
+        assert_eq!(
+            parse_dl_head("HTTP/1.1 200 OK\r\nTransfer-Encoding: identity, chunked"),
+            Some((true, None))
+        );
     }
     #[test]
     fn chunked_truncated_and_overflow_rejected() {
@@ -1172,12 +1305,18 @@ mod tests {
 
     #[test]
     fn neon5_te_multiline_last_token_wins() {
-        // RFC 9110: multiple TE field lines combine in order; only
-        // the final token decides chunked (parse_http_body rule).
+        // RFC 9110: multiple TE field lines combine in order.
+        // Audit3 supersedes the old "last token wins" rule:
+        // chunked must be the final coding and non-identity
+        // transfer codings are not countable as raw body, so
+        // both orders below are rejected instead of miscounted.
         let raw = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: gzip\r\n\r\nhello";
-        assert_eq!(parse_http_body(raw).as_deref(), Some("hello"));
+        assert_eq!(parse_http_body(raw), None);
         let raw2 = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
-        assert_eq!(parse_http_body(raw2).as_deref(), Some("hello"));
+        assert_eq!(parse_http_body(raw2), None);
+        // identity is a no-op coding: identity,chunked decodes.
+        let raw3 = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: identity\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        assert_eq!(parse_http_body(raw3).as_deref(), Some("hello"));
         // Download head: chunked framing + CE gate.
         assert_eq!(
             parse_dl_head("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked"),

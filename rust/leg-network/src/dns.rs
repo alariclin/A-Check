@@ -622,13 +622,14 @@ pub struct UdpResolver {
     pub servers: Vec<IpAddr>,
     pub timeout: Duration,
 }
-impl Resolver for UdpResolver {
-    fn query(&self, domain: &str, qtype: u16) -> Option<Vec<String>> {
-        // Total budget across servers and CNAME hops: per-query
-        // timeout x servers x 4, shared. One query() call can no
-        // longer cost 9 hops x N servers x timeout.
-        let servers = self.servers.len().max(1) as u32;
-        let deadline = Instant::now() + self.timeout.saturating_mul(servers.saturating_mul(4));
+impl UdpResolver {
+    fn query_addrs(&self, servers: &[SocketAddr], domain: &str, qtype: u16) -> Option<Vec<String>> {
+        // Total budget across servers and CNAME hops, capped at
+        // 4x per-query timeout regardless of server count: callers
+        // budget around it (DNSBL 20s / MX 12s at timeout 2.5s),
+        // and many silent nameservers must not stretch one call
+        // linearly past those deadlines.
+        let deadline = Instant::now() + self.timeout.saturating_mul(4);
         let mut current = domain.trim_end_matches('.').to_string();
         let mut seen: Vec<String> = Vec::new();
         for _ in 0..=8 {
@@ -637,23 +638,34 @@ impl Resolver for UdpResolver {
             }
             seen.push(current.clone());
             let mut got: Option<DnsResponse> = None;
-            let mut saw_empty = false;
-            for srv in &self.servers {
+            // Empty verdict requires unanimity: every server must
+            // answer NXDOMAIN/NODATA. A silent, SERVFAIL or
+            // malformed server is not agreement — one filtering
+            // resolver plus one dead server must not verdict
+            // DNSBL "clean" (false clean).
+            let mut empty_votes = 0usize;
+            let mut other_votes = 0usize;
+            for srv in servers {
                 let remain = deadline.checked_duration_since(Instant::now())?;
                 if remain.is_zero() {
                     return None;
                 }
-                let Some(r) = query_udp(*srv, &current, qtype, self.timeout.min(remain)) else {
+                let Some(r) = query_udp_port(
+                    srv.ip(),
+                    srv.port(),
+                    &current,
+                    qtype,
+                    self.timeout.min(remain),
+                ) else {
+                    other_votes += 1;
                     continue;
                 };
                 if r.rcode == 3 {
-                    // NXDOMAIN from one server is not proof: a
-                    // filtering resolver fakes it. Ask the rest;
-                    // only unanimous empty is an empty answer.
-                    saw_empty = true;
+                    empty_votes += 1;
                     continue;
                 }
                 if r.rcode != 0 {
+                    other_votes += 1;
                     continue;
                 }
                 // Malformed records of the asked type (or CNAME):
@@ -662,6 +674,7 @@ impl Resolver for UdpResolver {
                     .iter()
                     .any(|a| a.malformed && (a.qtype == qtype || a.qtype == QTYPE_CNAME))
                 {
+                    other_votes += 1;
                     continue;
                 }
                 let has_data = r
@@ -672,15 +685,15 @@ impl Resolver for UdpResolver {
                     .answers
                     .iter()
                     .any(|a| a.qtype == QTYPE_CNAME && a.text.is_some());
-                if has_data || has_cname || qtype == QTYPE_CNAME {
+                if has_data || has_cname {
                     got = Some(r);
                     break;
                 }
-                saw_empty = true; // NODATA: confirm with next server
+                empty_votes += 1; // NODATA
             }
             let r = match got {
                 Some(r) => r,
-                None if saw_empty => return Some(vec![]),
+                None if empty_votes > 0 && other_votes == 0 => return Some(vec![]),
                 None => return None,
             };
             let direct: Vec<String> = r
@@ -706,6 +719,16 @@ impl Resolver for UdpResolver {
             }
         }
         None
+    }
+}
+impl Resolver for UdpResolver {
+    fn query(&self, domain: &str, qtype: u16) -> Option<Vec<String>> {
+        let addrs: Vec<SocketAddr> = self
+            .servers
+            .iter()
+            .map(|ip| SocketAddr::new(*ip, 53))
+            .collect();
+        self.query_addrs(&addrs, domain, qtype)
     }
 }
 pub fn reverse_name(ip: IpAddr) -> String {
@@ -880,8 +903,11 @@ mod neon5_tests {
             let Ok((_, peer)) = sock.recv_from(&mut buf) else {
                 return;
             };
+            // Connected send (unconnected sendto is refused in
+            // some sandboxes, which made this test vacuous there).
+            let _ = sock.connect(peer);
             for _ in 0..6 {
-                let _ = sock.send_to(&[0u8; 12], peer);
+                let _ = sock.send(&[0u8; 12]);
                 std::thread::sleep(Duration::from_millis(300));
             }
         });
@@ -897,6 +923,105 @@ mod neon5_tests {
         assert!(
             t0.elapsed() < Duration::from_millis(580),
             "invalid-packet drip extended timeout: {:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// Mock UDP DNS server answering every query with the given
+    /// rcode and zero answers. Returns its address.
+    fn mock_dns(rcode: u16) -> SocketAddr {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = sock.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            loop {
+                let Ok((n, peer)) = sock.recv_from(&mut buf) else {
+                    return;
+                };
+                let mut resp = buf[..n].to_vec();
+                if resp.len() < 12 {
+                    continue;
+                }
+                // QR+RA, rcode; qd=1, an=ns=ar=0.
+                resp[2] = 0x81;
+                resp[3] = 0x80 | (rcode as u8 & 0x0F);
+                resp[6] = 0;
+                resp[7] = 0;
+                resp[8] = 0;
+                resp[9] = 0;
+                resp[10] = 0;
+                resp[11] = 0;
+                // Connected send: some sandboxes refuse unconnected
+                // UDP sendto even on loopback (measured 2026-12-13).
+                let _ = sock.connect(peer);
+                let _ = sock.send(&resp);
+            }
+        });
+        addr
+    }
+    fn silent_dns() -> SocketAddr {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = sock.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            loop {
+                if sock.recv_from(&mut buf).is_err() {
+                    return;
+                }
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn audit3_empty_plus_silent_server_is_unknown_not_clean() {
+        // One filtering resolver says NXDOMAIN, the other never
+        // answers: that is not unanimous empty. Returning
+        // Some(vec![]) here verdicts DNSBL "clean" on a single
+        // possibly-filtering answer (false clean).
+        let resolver = UdpResolver {
+            servers: vec![],
+            timeout: Duration::from_millis(300),
+        };
+        let addrs = vec![mock_dns(3), silent_dns()];
+        assert_eq!(
+            resolver.query_addrs(&addrs, "example.com", QTYPE_A),
+            None,
+            "NXDOMAIN + silent server must be unknown"
+        );
+        // SERVFAIL + NXDOMAIN is likewise not unanimous empty.
+        let addrs = vec![mock_dns(3), mock_dns(2)];
+        assert_eq!(resolver.query_addrs(&addrs, "example.com", QTYPE_A), None);
+        // Unanimous NXDOMAIN is a real empty answer.
+        let addrs = vec![mock_dns(3), mock_dns(3)];
+        assert_eq!(
+            resolver.query_addrs(&addrs, "example.com", QTYPE_A),
+            Some(vec![])
+        );
+        // Single server NXDOMAIN stays empty (no second opinion
+        // exists to disagree).
+        let addrs = vec![mock_dns(3)];
+        assert_eq!(
+            resolver.query_addrs(&addrs, "example.com", QTYPE_A),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn audit3_resolver_total_budget_bounded() {
+        // Many silent servers must not stretch one query() call
+        // linearly: total budget is capped at 4x per-query timeout
+        // (callers' deadlines: DNSBL 20s, MX 12s at timeout 2.5s).
+        let resolver = UdpResolver {
+            servers: vec![],
+            timeout: Duration::from_millis(200),
+        };
+        let addrs: Vec<SocketAddr> = (0..8).map(|_| silent_dns()).collect();
+        let t0 = Instant::now();
+        assert_eq!(resolver.query_addrs(&addrs, "example.com", QTYPE_A), None);
+        assert!(
+            t0.elapsed() < Duration::from_millis(1100),
+            "8 silent servers stretched query to {:?}",
             t0.elapsed()
         );
     }

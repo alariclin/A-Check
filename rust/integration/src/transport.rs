@@ -1,7 +1,10 @@
 //! reqwest+rustls Transport with SSRF defense (Neon Critical 1):
 //! - Custom dns::Resolve validates EVERY resolved address (incl. hop 0)
-//!   with is_public_unicast; any non-public address fails the request.
-//!   Reqwest connects only to resolver-returned addresses (no TOCTOU).
+//!   with is_public_unicast; any non-public address fails the request,
+//!   except TUN fake-IP ranges (198.18.0.0/15, fdfe:dcba:9876::/64)
+//!   where the proxy core intercepts and maps back to the domain
+//!   (see is_fake_ip threat model). Reqwest connects only to
+//!   resolver-returned addresses (no TOCTOU).
 //! - Redirects are manual (<=5), same-scheme only, cross-origin strips
 //!   Authorization/Cookie; IP-literal hosts validated per hop (resolver
 //!   is bypassed for literals). Shared deadline across hops.
@@ -85,13 +88,43 @@ fn resolve_timed(host: &str, timeout: Duration) -> Result<Vec<SocketAddr>, Strin
         .map_err(|_| "dns resolution timed out".to_string())?
 }
 
+/// TUN fake-IP ranges: 198.18.0.0/15 (RFC 2544 benchmarking;
+/// Clash/Surge/mihomo fake-ip default) and fdfe:dcba:9876::/64
+/// (mihomo fake-ip6 default). In a fake-IP environment the system
+/// resolver answers hostnames from these ranges and the TUN core
+/// intercepts the connection and maps it back to the domain —
+/// refusing them makes every direct measurement fail in exactly
+/// the proxy environment this tool is built for (Python connects
+/// and is intercepted). Threat model: an attacker-controlled DNS
+/// answer or redirect can at most point a connection at the
+/// benchmarking/ULA-fake ranges, never at loopback, LAN, link-
+/// local or cloud-metadata addresses, which stay refused. A
+/// fake-IP *literal* in a URL is still refused by validate_hop:
+/// TUN mappings are allocated per hostname.
+fn is_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            o[0] == 198 && (o[1] & 0xFE) == 18
+        }
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            s[0] == 0xfdfe && s[1] == 0xdcba && s[2] == 0x9876 && s[3] == 0
+        }
+    }
+}
+
 fn validate_addrs(addrs: Vec<SocketAddr>, family: Family) -> Result<Vec<SocketAddr>, String> {
     if addrs.is_empty() {
         return Err("dns resolution returned no addresses".into());
     }
-    // ALL addresses must be public unicast (a single private answer
-    // poisons the name), then family-filter for connection.
-    if let Some(bad) = addrs.iter().find(|a| !is_public_unicast(a.ip())) {
+    // ALL addresses must be public unicast or TUN fake-IP (a
+    // single private answer poisons the name; fake+public is the
+    // dual-stack TUN shape), then family-filter for connection.
+    if let Some(bad) = addrs
+        .iter()
+        .find(|a| !is_public_unicast(a.ip()) && !is_fake_ip(a.ip()))
+    {
         return Err(format!("refusing non-public address {}", bad.ip()));
     }
     let filtered: Vec<SocketAddr> = addrs
@@ -180,7 +213,7 @@ impl ReqwestTransport {
         proxy_url: Option<&str>,
     ) -> Result<reqwest::blocking::Client, String> {
         let key = (family.code(), proxy_url.map(|s| s.to_string()));
-        let mut map = self.clients.lock().unwrap();
+        let mut map = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = map.get(&key) {
             return Ok(c.clone());
         }
@@ -737,6 +770,15 @@ fn read_capped<R: Read>(
         if done >= cap {
             break;
         }
+        if Instant::now() >= deadline {
+            // Do not start another blocking read past the total
+            // deadline (the underlying reqwest timeout is the
+            // backstop, not the primary bound).
+            if !count_only {
+                complete = false;
+            }
+            break;
+        }
         let mut allowance: u64 = 16384;
         if let Some(b) = budget {
             let mut reserved: u64;
@@ -799,11 +841,17 @@ fn read_capped<R: Read>(
     if complete && got >= cap && !sample_cap && !count_only {
         // Hard-cap probe: one byte decides truncation vs exact fit.
         // (Count always runs as sample_cap via download_count.)
-        let mut one = [0u8; 1];
-        match reader.read(&mut one) {
-            Ok(0) => {}
-            Ok(_) => complete = false,
-            Err(_) => complete = false,
+        // Past the deadline the probe read itself would block
+        // beyond it: unverified exact-fit is incomplete.
+        if Instant::now() >= deadline {
+            complete = false;
+        } else {
+            let mut one = [0u8; 1];
+            match reader.read(&mut one) {
+                Ok(0) => {}
+                Ok(_) => complete = false,
+                Err(_) => complete = false,
+            }
         }
     }
     (body, counted, complete, eof)
@@ -937,7 +985,10 @@ impl ReplayTransport {
 #[cfg(feature = "replay")]
 impl Transport for ReplayTransport {
     fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
-        self.seen.lock().unwrap().push(req.url.clone());
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(req.url.clone());
         for (m, status, body, final_url, error, complete, headers) in &self.routes {
             if req.url.contains(m.as_str()) {
                 if let Some(e) = error {
@@ -1182,6 +1233,44 @@ mod tests {
         assert!(validate_hop(&url("http://127.0.0.1/"), false).is_err());
         assert!(validate_hop(&url("http://8.8.8.8/"), false).is_ok());
         assert!(validate_hop(&url("ftp://8.8.8.8/"), false).is_err());
+        // A fake-IP *literal* in a URL stays refused: TUN mappings
+        // are allocated per hostname, a literal is attack-shaped
+        // (Python redirect guard refuses it too).
+        assert!(validate_hop(&url("http://198.18.0.5/"), false).is_err());
+    }
+
+    #[test]
+    fn audit3_fake_ip_pure_answer_allowed_mixed_poison_refused() {
+        let sa = |s: &str| s.parse::<SocketAddr>().unwrap();
+        // TUN fake-IP (Clash/Surge/mihomo): the system resolver
+        // answers every hostname from 198.18.0.0/15 and the TUN
+        // core maps the connection back to the domain. A pure
+        // fake-IP answer must be connectable or the whole tool is
+        // dead in its target environment (Python connects).
+        let out = validate_addrs(vec![sa("198.18.52.204:443")], Family::Any)
+            .expect("pure fake-IP answer must be allowed");
+        assert_eq!(out, vec![sa("198.18.52.204:443")]);
+        // mihomo fake-ip6 default range, same pure-answer rule.
+        assert!(validate_addrs(vec![sa("[fdfe:dcba:9876::1]:443")], Family::Any).is_ok());
+        // Mixed answers are poisoning, never a TUN mapping: any
+        // non-fake non-public address, or fake+public together,
+        // refuses the whole name (SSRF guard does not regress).
+        assert!(
+            validate_addrs(vec![sa("198.18.0.5:443"), sa("127.0.0.1:443")], Family::Any).is_err()
+        );
+        // Fake v4 + real public v6 is a real dual-stack TUN shape
+        // (fake-ip6 off): every address is individually an
+        // acceptable destination class, so it connects.
+        assert!(validate_addrs(
+            vec![sa("198.18.0.5:443"), sa("[2606:4700:4700::1111]:443")],
+            Family::Any
+        )
+        .is_ok());
+        assert!(validate_addrs(vec![sa("10.0.0.5:443")], Family::Any).is_err());
+        assert!(validate_addrs(vec![sa("[fd00::1]:443")], Family::Any).is_err());
+        // Family filter still applies after the fake-IP allowance.
+        assert!(validate_addrs(vec![sa("198.18.0.5:443")], Family::V6).is_err());
+        assert!(validate_addrs(vec![sa("[fdfe:dcba:9876::1]:443")], Family::V4).is_err());
     }
 
     // ---- Neon4 A4/A8 end-to-end loopback fixtures ----

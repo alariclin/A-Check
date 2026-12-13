@@ -178,12 +178,16 @@ fn attempt(
         .map_err(|_| se(format!("DNS resolution failed: {proxy_host}")))?;
     let mut stream = None;
     let mut last = None;
-    for addr in &addrs {
+    for (i, addr) in addrs.iter().enumerate() {
         let remain = deadline.saturating_duration_since(Instant::now());
         if remain.is_zero() {
             break;
         }
-        match TcpStream::connect_timeout(addr, remain) {
+        // Split remaining budget across addresses still to try
+        // (mirrors mail::connect_host): a blackholed first proxy
+        // address must not starve the rest of the deadline.
+        let slice = remain / (addrs.len() - i) as u32;
+        match TcpStream::connect_timeout(addr, nonzero_timeout(slice)) {
             Ok(s) => {
                 stream = Some(s);
                 break;

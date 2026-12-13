@@ -397,7 +397,14 @@ impl<T: Transport> Ctx<'_, T> {
                 .filter(|x| !x.is_zero())
                 .ok_or_else(|| "timeout".to_string())?;
             let attempts = r.attempts.max(1);
-            r.timeout = r.timeout.min(remain / attempts);
+            // Retry sleeps between attempts come out of the same
+            // budget: attempts x timeout + sleeps <= remain.
+            let sleeps = self
+                .client
+                .retry_sleep
+                .saturating_mul(attempts - 1)
+                .min(remain);
+            r.timeout = r.timeout.min((remain - sleeps) / attempts);
             if r.timeout.is_zero() {
                 return Err("timeout".into());
             }
@@ -1860,7 +1867,7 @@ fn ipsum_level(text: &str, ip: IpAddr) -> Option<i64> {
     text.hash(&mut h);
     let key = (h.finish(), text.len());
     let cache = CACHE.get_or_init(|| Mutex::new(Default::default()));
-    if let Some(m) = cache.lock().unwrap().get(&key) {
+    if let Some(m) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Some(m.get(&ip).copied().unwrap_or(0));
     }
     let mut map = std::collections::HashMap::new();
@@ -1888,7 +1895,7 @@ fn ipsum_level(text: &str, ip: IpAddr) -> Option<i64> {
         return None;
     }
     let arc = std::sync::Arc::new(map);
-    let mut c = cache.lock().unwrap();
+    let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     if c.len() > 4 {
         c.clear();
     }
@@ -1910,7 +1917,11 @@ fn threat_index(key: &str, text: &str) -> Option<std::sync::Arc<Vec<(u128, u128,
     text.hash(&mut h);
     let cache_key = (key.to_string(), h.finish(), text.len());
     let cache = CACHE.get_or_init(|| Mutex::new(Default::default()));
-    if let Some(v) = cache.lock().unwrap().get(&cache_key) {
+    if let Some(v) = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&cache_key)
+    {
         return Some(v.clone());
     }
     let nets = parse_threat_list(key, text)?;
@@ -1950,7 +1961,7 @@ fn threat_index(key: &str, text: &str) -> Option<std::sync::Arc<Vec<(u128, u128,
         merged.push(r);
     }
     let arc = std::sync::Arc::new(merged);
-    let mut map = cache.lock().unwrap();
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
     if map.len() > 32 {
         map.clear();
     }
@@ -2389,6 +2400,26 @@ pub fn net_contains(net: (IpAddr, u8), ip: IpAddr) -> bool {
 #[cfg(test)]
 mod self_audit_tests {
     use super::*;
+    #[test]
+    fn audit3_ctx_clamp_accounts_retry_sleep() {
+        // Per-attempt timeout x attempts + retry sleeps must fit
+        // the collect deadline; clamping to remain/attempts alone
+        // overshoots by the sleeps between attempts.
+        let client = HttpClient::new(crate::transport::MockTransport::new());
+        let ctx = Ctx {
+            client: &client,
+            lang: Lang::En,
+            deadline: Some(Instant::now() + Duration::from_secs(1)),
+        };
+        let mut r = HttpRequest::get("https://example.com/");
+        r.attempts = 2;
+        ctx.clamp(&mut r).unwrap();
+        let total = r.timeout * 2 + client.retry_sleep;
+        assert!(
+            total <= Duration::from_secs(1),
+            "clamped total {total:?} exceeds deadline budget"
+        );
+    }
     #[test]
     fn threat_mixed_family_lookup() {
         // Mixed v4+v6 list: index sort key must match binary-search key.
