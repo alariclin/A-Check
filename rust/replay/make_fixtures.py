@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Generate offline replay fixtures (mock provider recordings).
 Bodies are synthetic but shape-faithful to each provider's baseline parser."""
-import json, pathlib
+import json, pathlib, sys
 OUT = pathlib.Path(__file__).parent / "fixtures"
+# Fixtures are frozen (fixture-freeze gate): regenerating overwrites
+# them in place. Refuse unless --force is explicit, so a stray run
+# cannot silently rewrite the frozen baseline.
+if "--force" not in sys.argv[1:] and any(OUT.glob("*.json")):
+    sys.exit("fixtures already exist and are frozen; pass --force to regenerate")
 
 def routes_v4(ip="8.8.8.8"):
     return [

@@ -102,6 +102,9 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
   `rust-version` 与 CI msrv job、记录在本文件；禁止顺手跟随
   stable 漂移。stable job 失败而 MSRV 绿 = 工具链漂移告警，
   每周 schedule 全跑即为此设。
+- release-draft 打包钉版 1.100.1（与 rust-ci stable/MSRV 1.88
+  三口径并存，有意为之）：发版包以钉版工具链构建，升版须随
+  月度 Cargo.lock 更新一并评估并复验签名路径，不得顺手改。
 
 ### Cargo.lock 更新节奏
 

@@ -3,8 +3,8 @@
  "source": {
   "file": "acheck.py",
   "version": "4.15.2",
-  "sha256": "86c572a00cf2a230310cc5cc154d5d57650f6002a6338126928453be4c05b1d5",
-  "lines": 24730
+  "sha256": "b97b26bfc872d361aa028951bb58fb815db5d607324c71341e354fd535ee3dc4",
+  "lines": 24793
  },
  "languages": [
   "zh",
@@ -7568,274 +7568,274 @@
    "count": 2,
    "kwargs": [],
    "lines": [
-    15121,
-    15135
+    15173,
+    15187
    ]
   },
   "active_ip_ignored": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24321
+    24384
    ]
   },
   "active_mode": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15271
+    15323
    ]
   },
   "back": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    21664,
-    24527
+    21727,
+    24590
    ]
   },
   "batch_best": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17150
+    17213
    ]
   },
   "batch_col_avg": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17111
+    17174
    ]
   },
   "batch_col_jitter": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17111
+    17174
    ]
   },
   "batch_col_loss": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17112
+    17175
    ]
   },
   "batch_col_node": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17110
+    17173
    ]
   },
   "batch_col_proto": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17112
+    17175
    ]
   },
   "batch_dead": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17153
+    17216
    ]
   },
   "batch_echo_unavailable": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17334
+    17397
    ]
   },
   "batch_hint": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17324
+    17387
    ]
   },
   "batch_tp_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17211
+    17274
    ]
   },
   "batch_tp_no_usable": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17214
+    17277
    ]
   },
   "batch_tp_ok": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17207
+    17270
    ]
   },
   "batch_tp_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17180
+    17243
    ]
   },
   "bgp_first": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8942
+    8990
    ]
   },
   "bgp_visibility": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8942
+    8990
    ]
   },
   "blocked": {
    "count": 29,
    "kwargs": [],
    "lines": [
-    11976,
-    12056,
-    12062,
-    12068,
-    12254,
-    12258,
-    12288,
-    12296,
-    12318,
-    12337,
-    12358,
-    12388,
-    12458,
-    12467,
-    12498,
-    12502,
-    12529,
-    12533,
-    12557,
-    12594,
-    12615,
-    12640,
-    12661,
-    12682,
-    12703,
-    12724,
-    12744,
+    12024,
+    12104,
+    12110,
+    12116,
+    12302,
+    12306,
+    12336,
+    12344,
+    12366,
+    12385,
+    12406,
+    12436,
+    12506,
+    12515,
+    12546,
+    12550,
+    12577,
+    12581,
+    12605,
+    12642,
+    12663,
+    12688,
+    12709,
+    12730,
     12751,
-    15046
+    12772,
+    12792,
+    12799,
+    15098
    ]
   },
   "bn_cores": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18041
+    18104
    ]
   },
   "bn_fault": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18080
+    18143
    ]
   },
   "bn_hardware": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18044,
-    18053
+    18107,
+    18116
    ]
   },
   "bn_network": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    18060,
-    18064,
-    18075
+    18123,
+    18127,
+    18138
    ]
   },
   "bn_none": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18063,
-    18074
+    18126,
+    18137
    ]
   },
   "bn_ok": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17134,
-    18079
+    17197,
+    18142
    ]
   },
   "bn_status": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18081
+    18144
    ]
   },
   "bn_system": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18039,
-    18040
+    18102,
+    18103
    ]
   },
   "bn_untested": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18072,
-    18080
+    18135,
+    18143
    ]
   },
   "cancelled": {
    "count": 4,
    "kwargs": [],
    "lines": [
-    24630,
-    24715,
-    24724,
-    24728
+    24693,
+    24778,
+    24787,
+    24791
    ]
   },
   "cat_ai": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8877,
-    15017
+    8925,
+    15069
    ]
   },
   "cat_social": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8878,
-    15029
+    8926,
+    15081
    ]
   },
   "cat_video": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8876,
-    15005
+    8924,
+    15057
    ]
   },
   "checking": {
@@ -7849,1609 +7849,1609 @@
    "count": 5,
    "kwargs": [],
    "lines": [
-    7709,
-    9550,
-    9553,
-    10016,
-    10019
+    7757,
+    9598,
+    9601,
+    10064,
+    10067
    ]
   },
   "confidence": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8908,
-    9828
+    8956,
+    9876
    ]
   },
   "coord_country": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9168
+    9216
    ]
   },
   "coords": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9165
+    9213
    ]
   },
   "current_egress": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15314,
-    18284
+    15366,
+    18347
    ]
   },
   "current_egress6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15316
+    15368
    ]
   },
   "database": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9474,
-    9899
+    9522,
+    9947
    ]
   },
   "dc": {
    "count": 13,
    "kwargs": [],
    "lines": [
-    8470,
-    8574,
-    9440,
-    9444,
-    9452,
-    9460,
-    9470,
-    9865,
-    9869,
-    9877,
-    9885,
-    9895,
-    17716
+    8518,
+    8622,
+    9488,
+    9492,
+    9500,
+    9508,
+    9518,
+    9913,
+    9917,
+    9925,
+    9933,
+    9943,
+    17779
    ]
   },
   "detecting_egress": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15273,
-    18271
+    15325,
+    18334
    ]
   },
   "diag_dns_clean": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    16844,
-    18300
+    16896,
+    18363
    ]
   },
   "diag_dns_leaked": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    16837,
-    18292
+    16889,
+    18355
    ]
   },
   "diag_dns_scope": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16833
+    16885
    ]
   },
   "diag_dns_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16829
+    16881
    ]
   },
   "diag_dns_unknown": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    16846,
-    18302
+    16898,
+    18365
    ]
   },
   "diag_egress_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16806
+    16858
    ]
   },
   "diag_egress_ok": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16803
+    16855
    ]
   },
   "diag_egress_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16798
+    16850
    ]
   },
   "diag_reputation_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16826
+    16878
    ]
   },
   "diag_reputation_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16811
+    16863
    ]
   },
   "diag_socks5_auth_unused": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    16793,
-    17157
+    16845,
+    17220
    ]
   },
   "diag_socks5_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16795
+    16847
    ]
   },
   "diag_socks5_ok": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16791
+    16843
    ]
   },
   "diag_socks5_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16786
+    16838
    ]
   },
   "diag_speed_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16887
+    16939
    ]
   },
   "diag_speed_ok": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16884
+    16936
    ]
   },
   "diag_speed_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16859
+    16911
    ]
   },
   "diag_tcp_fail": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    16856,
-    18325
+    16908,
+    18388
    ]
   },
   "diag_tcp_ok": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    16853,
-    18319
+    16905,
+    18382
    ]
   },
   "diag_tcp_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16849
+    16901
    ]
   },
   "dim_fraud": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7708,
-    9529,
-    9995
+    7756,
+    9577,
+    10043
    ]
   },
   "dim_platform": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7709,
-    9531,
-    9997
+    7757,
+    9579,
+    10045
    ]
   },
   "dim_reputation": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7708,
-    9530,
-    9996
+    7756,
+    9578,
+    10044
    ]
   },
   "dim_threat": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7708,
-    9528,
-    9995
+    7756,
+    9576,
+    10043
    ]
   },
   "disclaimer": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8911,
-    9831
+    8959,
+    9879
    ]
   },
   "done": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9581,
-    16892
+    9629,
+    16944
    ]
   },
   "egress6_fail": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15307,
-    15309
+    15359,
+    15361
    ]
   },
   "egress_fail": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    15300,
-    15302,
-    18280
+    15352,
+    15354,
+    18343
    ]
   },
   "egress_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15318
+    15370
    ]
   },
   "f_blacklist": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7707,
-    9504,
-    9926
+    7755,
+    9552,
+    9974
    ]
   },
   "f_malicious": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7707,
-    9504,
-    9926
+    7755,
+    9552,
+    9974
    ]
   },
   "f_proxy": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7706,
-    9503,
-    9925
+    7754,
+    9551,
+    9973
    ]
   },
   "f_server": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7706,
-    9503,
-    9925
+    7754,
+    9551,
+    9973
    ]
   },
   "f_tor": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7706,
-    9503,
-    9925
+    7754,
+    9551,
+    9973
    ]
   },
   "f_vpn": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7706,
-    9503,
-    9925
+    7754,
+    9551,
+    9973
    ]
   },
   "fail_note": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8905,
-    9825
+    8953,
+    9873
    ]
   },
   "failed": {
    "count": 22,
    "kwargs": [],
    "lines": [
-    10975,
-    11962,
-    12048,
-    12207,
-    12238,
-    12264,
-    12302,
-    12343,
-    12366,
-    12395,
-    12482,
-    12517,
-    12539,
-    12579,
-    12600,
-    12621,
-    12646,
-    12667,
-    12688,
-    12709,
-    12730,
-    15066
+    11023,
+    12010,
+    12096,
+    12255,
+    12286,
+    12312,
+    12350,
+    12391,
+    12414,
+    12443,
+    12530,
+    12565,
+    12587,
+    12627,
+    12648,
+    12669,
+    12694,
+    12715,
+    12736,
+    12757,
+    12778,
+    15118
    ]
   },
   "failed_sources": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8904,
-    9821
+    8952,
+    9869
    ]
   },
   "geo_group": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9154
+    9202
    ]
   },
   "grp_ip": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18093
+    18156
    ]
   },
   "grp_net": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18093
+    18156
    ]
   },
   "grp_sys": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18097
+    18160
    ]
   },
   "grp_tools": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18097
+    18160
    ]
   },
   "heuristic": {
    "count": 14,
    "kwargs": [],
    "lines": [
-    9444,
-    9446,
-    9448,
-    9454,
-    9464,
-    9470,
-    9472,
-    9869,
-    9871,
-    9873,
-    9879,
-    9889,
-    9895,
-    9897
+    9492,
+    9494,
+    9496,
+    9502,
+    9512,
+    9518,
+    9520,
+    9917,
+    9919,
+    9921,
+    9927,
+    9937,
+    9943,
+    9945
    ]
   },
   "hosting": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8470
+    8518
    ]
   },
   "infer_avail": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8742,
-    8743,
-    8862
+    8790,
+    8791,
+    8910
    ]
   },
   "infer_block": {
    "count": 14,
    "kwargs": [],
    "lines": [
-    8747,
-    8752,
-    8754,
-    8760,
-    8767,
-    8773,
-    8776,
-    8785,
-    8791,
-    8794,
-    8803,
-    8809,
-    8823,
-    8864
+    8795,
+    8800,
+    8802,
+    8808,
+    8815,
+    8821,
+    8824,
+    8833,
+    8839,
+    8842,
+    8851,
+    8857,
+    8871,
+    8912
    ]
   },
   "infer_limit": {
    "count": 9,
    "kwargs": [],
    "lines": [
-    8768,
-    8778,
-    8786,
-    8796,
-    8804,
-    8812,
-    8814,
-    8824,
-    8866
+    8816,
+    8826,
+    8834,
+    8844,
+    8852,
+    8860,
+    8862,
+    8872,
+    8914
    ]
   },
   "invalid_input": {
    "count": 9,
    "kwargs": [],
    "lines": [
-    15261,
-    17348,
-    18314,
-    19772,
-    21771,
-    24409,
-    24545,
-    24547,
-    24627
+    15313,
+    17411,
+    18377,
+    19835,
+    21834,
+    24472,
+    24608,
+    24610,
+    24690
    ]
   },
   "invalid_ip": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24617
+    24680
    ]
   },
   "invalid_proxy_format": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    24351,
-    24590
+    24414,
+    24653
    ]
   },
   "ip_range": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8962,
-    8966
+    9010,
+    9014
    ]
   },
   "ipv4_ipv6_conflict": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24139
+    24202
    ]
   },
   "isp": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8930,
-    8931
+    8978,
+    8979
    ]
   },
   "location": {
    "count": 4,
    "kwargs": [],
    "lines": [
-    8568,
-    9157,
-    9158,
-    14120
+    8616,
+    9205,
+    9206,
+    14168
    ]
   },
   "m_batch": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18099
+    18162
    ]
   },
   "m_dnsleak": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18095
+    18158
    ]
   },
   "m_explain": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18098
+    18161
    ]
   },
   "m_lang": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18099
+    18162
    ]
   },
   "m_proxy": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18094
+    18157
    ]
   },
   "m_query": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18095
+    18158
    ]
   },
   "m_quit": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18117
+    18180
    ]
   },
   "m_self": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18094
+    18157
    ]
   },
   "m_shortcut": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18101
+    18164
    ]
   },
   "m_speed": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18100
+    18163
    ]
   },
   "m_stream": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18096
+    18159
    ]
   },
   "m_sysinfo": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18098
+    18161
    ]
   },
   "m_tcpping": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18096
+    18159
    ]
   },
   "m_update": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18100
+    18163
    ]
   },
   "map": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9166
+    9214
    ]
   },
   "mobile": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8473,
-    9462,
-    9887
+    8521,
+    9510,
+    9935
    ]
   },
   "mx_port25": {
    "count": 4,
    "kwargs": [],
    "lines": [
-    15128,
-    15131,
-    15135,
-    15137
+    15180,
+    15183,
+    15187,
+    15189
    ]
   },
   "native": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    11625
+    11673
    ]
   },
   "no_loc_data": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9206,
-    9208
+    9254,
+    9256
    ]
   },
   "no_speed_with_speed_conflict": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24154
+    24217
    ]
   },
   "no_tty": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24499
+    24562
    ]
   },
   "no_type_data": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9482,
-    9907
+    9530,
+    9955
    ]
   },
   "no_valid_nodes": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24394
+    24457
    ]
   },
   "none": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9979
+    10027
    ]
   },
   "normal": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15119,
-    15128
+    15171,
+    15180
    ]
   },
   "platform_note": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9572,
-    10039
+    9620,
+    10087
    ]
   },
   "port25": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15119,
-    15121
+    15171,
+    15173
    ]
   },
   "prompt_choice2": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24510
+    24573
    ]
   },
   "prompt_ip": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24608
+    24671
    ]
   },
   "prompt_proxy": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24578
+    24641
    ]
   },
   "prompt_proxy_pass": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    16747,
-    24601
+    16799,
+    24664
    ]
   },
   "prompt_proxy_user": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    16752,
-    24597
+    16804,
+    24660
    ]
   },
   "prompt_tcp": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18308
+    18371
    ]
   },
   "proxy": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8476,
-    8570
+    8524,
+    8618
    ]
   },
   "proxy_auth_one_sided": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    16770,
-    16775,
-    24365
+    16822,
+    16827,
+    24428
    ]
   },
   "ptr_none": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8957
+    9005
    ]
   },
   "purity": {
    "count": 7,
    "kwargs": [],
    "lines": [
-    7709,
-    9551,
-    9554,
-    9559,
-    10017,
-    10020,
-    10025
+    7757,
+    9599,
+    9602,
+    9607,
+    10065,
+    10068,
+    10073
    ]
   },
   "purity_bad": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9549,
-    10015
+    9597,
+    10063
    ]
   },
   "purity_best": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9541,
-    10007
+    9589,
+    10055
    ]
   },
   "purity_fair": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9545,
-    10011
+    9593,
+    10059
    ]
   },
   "purity_good": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9543,
-    10009
+    9591,
+    10057
    ]
   },
   "purity_note": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9568,
-    10035
+    9616,
+    10083
    ]
   },
   "purity_poor": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9547,
-    10013
+    9595,
+    10061
    ]
   },
   "rate_limit_hint": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8907,
-    9827
+    8955,
+    9875
    ]
   },
   "reachable": {
    "count": 5,
    "kwargs": [],
    "lines": [
-    12333,
-    12657,
-    12720,
-    12747,
-    15044
+    12381,
+    12705,
+    12768,
+    12795,
+    15096
    ]
   },
   "residential": {
    "count": 11,
    "kwargs": [],
    "lines": [
-    8479,
-    8576,
-    9446,
-    9454,
-    9464,
-    9472,
-    9871,
-    9879,
-    9889,
-    9897,
-    17718
+    8527,
+    8624,
+    9494,
+    9502,
+    9512,
+    9520,
+    9919,
+    9927,
+    9937,
+    9945,
+    17781
    ]
   },
   "risk_high": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    7738
+    7786
    ]
   },
   "risk_low": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    7732
+    7780
    ]
   },
   "risk_medium": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    7736
+    7784
    ]
   },
   "risk_minor": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    7734
+    7782
    ]
   },
   "sec_basic": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8920
+    8968
    ]
   },
   "sec_complete": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8894
+    8942
    ]
   },
   "sec_complete6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9813
+    9861
    ]
   },
   "sec_dns": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    13656,
-    15155,
-    15402
+    13704,
+    15207,
+    15454
    ]
   },
   "sec_dns_rec": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14119
+    14167
    ]
   },
   "sec_fraud": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9515,
-    9983
+    9563,
+    10031
    ]
   },
   "sec_ipv6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15392
+    15444
    ]
   },
   "sec_loc": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9170
+    9218
    ]
   },
   "sec_mail": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    15174,
-    15359,
-    15419
+    15226,
+    15411,
+    15471
    ]
   },
   "sec_matrix": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9485,
-    9910
+    9533,
+    9958
    ]
   },
   "sec_signals6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9937
+    9985
    ]
   },
   "sec_speed": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    14180,
-    14185
+    14229,
+    14234
    ]
   },
   "sec_stream": {
    "count": 4,
    "kwargs": [],
    "lines": [
-    15157,
-    15331,
-    15404,
-    18282
+    15209,
+    15383,
+    15456,
+    18345
    ]
   },
   "sec_stream_passive": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8488
+    8536
    ]
   },
   "sec_sys": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14845
+    14897
    ]
   },
   "sec_type": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9430,
-    9856
+    9478,
+    9904
    ]
   },
   "speed6_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14219
+    14268
    ]
   },
   "speed_ask": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14156
+    14204
    ]
   },
   "speed_budget_hit": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14231
+    14280
    ]
   },
   "speed_budget_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14201
+    14250
    ]
   },
   "speed_col_down": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14205
+    14254
    ]
   },
   "speed_col_latency": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14205
+    14254
    ]
   },
   "speed_col_region": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14204
+    14253
    ]
   },
   "speed_max_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14197
+    14246
    ]
   },
   "speed_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14221
+    14270
    ]
   },
   "speed_skipped": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    14181,
-    16859,
-    17166
+    14230,
+    16911,
+    17229
    ]
   },
   "speed_traffic": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14225
+    14274
    ]
   },
   "stack_auto": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15247
+    15299
    ]
   },
   "stack_prompt": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15251
+    15303
    ]
   },
   "stack_title": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15246
+    15298
    ]
   },
   "stack_v4": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15248
+    15300
    ]
   },
   "stack_v6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15249
+    15301
    ]
   },
   "success_query": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    8899,
-    9817
+    8947,
+    9865
    ]
   },
   "sys_disk": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    14850,
-    18048
+    14902,
+    18111
    ]
   },
   "sys_io": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14858
+    14910
    ]
   },
   "sys_mem": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    14849,
-    18047
+    14901,
+    18110
    ]
   },
   "sys_os": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14851
+    14903
    ]
   },
   "sys_read": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14858
+    14910
    ]
   },
   "sys_virt": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14852
+    14904
    ]
   },
   "sys_write": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14858
+    14910
    ]
   },
   "timezone": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9160
+    9208
    ]
   },
   "title": {
    "count": 9,
    "kwargs": [],
    "lines": [
-    9418,
-    9846,
-    15271,
-    22049,
-    22098,
-    22148,
-    22197,
-    22246,
-    22295
+    9466,
+    9894,
+    15323,
+    22112,
+    22161,
+    22211,
+    22260,
+    22309,
+    22358
    ]
   },
   "unknown": {
    "count": 91,
    "kwargs": [],
    "lines": [
-    8453,
-    8578,
-    8740,
-    8766,
-    8784,
-    8802,
-    8822,
-    8860,
-    8883,
-    9448,
-    9456,
-    9466,
-    9873,
-    9881,
-    9891,
-    10977,
-    10979,
-    11626,
-    11964,
-    11966,
-    11968,
-    12050,
-    12052,
-    12060,
-    12209,
-    12211,
-    12217,
-    12240,
-    12242,
-    12244,
-    12266,
-    12268,
-    12274,
-    12304,
-    12306,
-    12309,
-    12329,
-    12345,
-    12347,
-    12349,
-    12353,
-    12364,
-    12370,
-    12385,
-    12391,
+    8501,
+    8626,
+    8788,
+    8814,
+    8832,
+    8850,
+    8870,
+    8908,
+    8931,
+    9496,
+    9504,
+    9514,
+    9921,
+    9929,
+    9939,
+    11025,
+    11027,
+    11674,
+    12012,
+    12014,
+    12016,
+    12098,
+    12100,
+    12108,
+    12257,
+    12259,
+    12265,
+    12288,
+    12290,
+    12292,
+    12314,
+    12316,
+    12322,
+    12352,
+    12354,
+    12357,
+    12377,
     12393,
+    12395,
     12397,
-    12463,
-    12484,
-    12486,
-    12493,
-    12519,
-    12521,
-    12523,
+    12401,
+    12412,
+    12418,
+    12433,
+    12439,
+    12441,
+    12445,
+    12511,
+    12532,
+    12534,
     12541,
-    12543,
-    12549,
-    12552,
-    12581,
-    12583,
-    12586,
-    12588,
-    12602,
-    12604,
-    12607,
-    12609,
-    12623,
-    12625,
-    12628,
-    12632,
+    12567,
+    12569,
+    12571,
+    12589,
+    12591,
+    12597,
+    12600,
+    12629,
+    12631,
     12634,
-    12648,
+    12636,
     12650,
-    12653,
-    12656,
-    12669,
+    12652,
+    12655,
+    12657,
     12671,
-    12674,
+    12673,
     12676,
-    12690,
-    12692,
-    12695,
-    12697,
-    12711,
-    12713,
-    12716,
+    12680,
+    12682,
+    12696,
+    12698,
+    12701,
+    12704,
+    12717,
     12719,
-    12732,
-    12734,
-    12737,
-    12746
+    12722,
+    12724,
+    12738,
+    12740,
+    12743,
+    12745,
+    12759,
+    12761,
+    12764,
+    12767,
+    12780,
+    12782,
+    12785,
+    12794
    ]
   },
   "unlocked": {
    "count": 16,
    "kwargs": [],
    "lines": [
-    11972,
-    12064,
-    12222,
-    12250,
-    12292,
-    12354,
-    12399,
-    12495,
-    12525,
-    12553,
-    12590,
-    12611,
-    12636,
-    12678,
-    12699,
-    15042
+    12020,
+    12112,
+    12270,
+    12298,
+    12340,
+    12402,
+    12447,
+    12543,
+    12573,
+    12601,
+    12638,
+    12659,
+    12684,
+    12726,
+    12747,
+    15094
    ]
   },
   "unverifiable": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8937,
-    8959,
-    15131
+    8985,
+    9007,
+    15183
    ]
   },
   "upd_ahead": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18249
+    18312
    ]
   },
   "upd_available": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18245
+    18308
    ]
   },
   "upd_failed": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18231,
-    18238
+    18294,
+    18301
    ]
   },
   "upd_latest": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18247
+    18310
    ]
   },
   "usage": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8579
+    8627
    ]
   },
   "usage_type": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9480,
-    9905
+    9528,
+    9953
    ]
   },
   "v6_leak_warn": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15396
+    15448
    ]
   },
   "v6_listed": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9962
+    10010
    ]
   },
   "v6_not_listed": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9964
+    10012
    ]
   },
   "v6_op_est": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9944
+    9992
    ]
   },
   "v6_prefix_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9911
+    9959
    ]
   },
   "v6_same_exit": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15398
+    15450
    ]
   },
   "v6_score_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10034
+    10082
    ]
   },
   "v6_stream_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9829
+    9877
    ]
   },
   "verdict": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9567,
-    10033
+    9615,
+    10081
    ]
   },
   "verdict_clean": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    7761
+    7809
    ]
   },
   "verdict_high": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    7766
+    7814
    ]
   },
   "verdict_insufficient": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    7759,
-    9536,
-    10001
+    7807,
+    9584,
+    10049
    ]
   },
   "verdict_low": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    7763
+    7811
    ]
   },
   "verdict_medium": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    7765
+    7813
    ]
   },
   "virt_container": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14384
+    14433
    ]
   },
   "virt_phys": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    14460,
-    14472,
-    14526
+    14509,
+    14521,
+    14575
    ]
   },
   "virt_vm": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14383
+    14432
    ]
   },
   "vpn": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8570
+    8618
    ]
   },
   "years": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8935
+    8983
    ]
   }
  },
  "dynamic_t_calls": [
   {
-   "line": 24453,
+   "line": 24516,
    "expr": "T(ver)"
   },
   {
-   "line": 24619,
+   "line": 24682,
    "expr": "T(ver)"
   }
  ],
  "inline": [
   {
    "id": "L0001",
-   "line": 8848,
+   "line": 8896,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9499,7 +9499,7 @@
   },
   {
    "id": "L0002",
-   "line": 8857,
+   "line": 8905,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9547,7 +9547,7 @@
   },
   {
    "id": "L0003",
-   "line": 9586,
+   "line": 9634,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9595,7 +9595,7 @@
   },
   {
    "id": "L0004",
-   "line": 9588,
+   "line": 9636,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9643,7 +9643,7 @@
   },
   {
    "id": "L0005",
-   "line": 9589,
+   "line": 9637,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9691,7 +9691,7 @@
   },
   {
    "id": "L0006",
-   "line": 12248,
+   "line": 12296,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9739,7 +9739,7 @@
   },
   {
    "id": "L0007",
-   "line": 13659,
+   "line": 13707,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9787,7 +9787,7 @@
   },
   {
    "id": "L0008",
-   "line": 13682,
+   "line": 13730,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -9835,7 +9835,7 @@
   },
   {
    "id": "L0009",
-   "line": 13979,
+   "line": 14027,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -9883,7 +9883,7 @@
   },
   {
    "id": "L0010",
-   "line": 14121,
+   "line": 14169,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9931,7 +9931,7 @@
   },
   {
    "id": "L0011",
-   "line": 14125,
+   "line": 14173,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -9979,7 +9979,7 @@
   },
   {
    "id": "L0012",
-   "line": 14186,
+   "line": 14235,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10027,7 +10027,7 @@
   },
   {
    "id": "L0013",
-   "line": 15124,
+   "line": 15176,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10075,7 +10075,7 @@
   },
   {
    "id": "L0014",
-   "line": 15140,
+   "line": 15192,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10123,7 +10123,7 @@
   },
   {
    "id": "L0015",
-   "line": 15176,
+   "line": 15228,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10171,7 +10171,7 @@
   },
   {
    "id": "L0016",
-   "line": 15178,
+   "line": 15230,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10219,7 +10219,7 @@
   },
   {
    "id": "L0017",
-   "line": 15179,
+   "line": 15231,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10267,7 +10267,7 @@
   },
   {
    "id": "L0018",
-   "line": 15180,
+   "line": 15232,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10315,7 +10315,7 @@
   },
   {
    "id": "L0019",
-   "line": 15181,
+   "line": 15233,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10363,7 +10363,7 @@
   },
   {
    "id": "L0020",
-   "line": 15188,
+   "line": 15240,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10411,7 +10411,7 @@
   },
   {
    "id": "L0021",
-   "line": 15362,
+   "line": 15414,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10459,7 +10459,7 @@
   },
   {
    "id": "L0022",
-   "line": 15367,
+   "line": 15419,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10507,7 +10507,7 @@
   },
   {
    "id": "L0023",
-   "line": 15368,
+   "line": 15420,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10555,7 +10555,7 @@
   },
   {
    "id": "L0024",
-   "line": 15369,
+   "line": 15421,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10603,7 +10603,7 @@
   },
   {
    "id": "L0025",
-   "line": 15370,
+   "line": 15422,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10651,7 +10651,7 @@
   },
   {
    "id": "L0026",
-   "line": 15378,
+   "line": 15430,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10699,7 +10699,7 @@
   },
   {
    "id": "L0027",
-   "line": 15425,
+   "line": 15477,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10747,7 +10747,7 @@
   },
   {
    "id": "L0028",
-   "line": 15426,
+   "line": 15478,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10795,7 +10795,7 @@
   },
   {
    "id": "L0029",
-   "line": 15427,
+   "line": 15479,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10843,7 +10843,7 @@
   },
   {
    "id": "L0030",
-   "line": 15428,
+   "line": 15480,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10891,7 +10891,7 @@
   },
   {
    "id": "L0031",
-   "line": 15435,
+   "line": 15487,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10939,7 +10939,7 @@
   },
   {
    "id": "L0032",
-   "line": 18322,
+   "line": 18385,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10987,7 +10987,7 @@
   },
   {
    "id": "L0033",
-   "line": 18323,
+   "line": 18386,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -11035,7 +11035,7 @@
   },
   {
    "id": "L0034",
-   "line": 18415,
+   "line": 18478,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11083,7 +11083,7 @@
   },
   {
    "id": "L0035",
-   "line": 18446,
+   "line": 18509,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11155,7 +11155,7 @@
   },
   {
    "id": "L0036",
-   "line": 18458,
+   "line": 18521,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11239,7 +11239,7 @@
   },
   {
    "id": "L0037",
-   "line": 18468,
+   "line": 18531,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11311,7 +11311,7 @@
   },
   {
    "id": "L0038",
-   "line": 18479,
+   "line": 18542,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11395,7 +11395,7 @@
   },
   {
    "id": "L0039",
-   "line": 18493,
+   "line": 18556,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11479,7 +11479,7 @@
   },
   {
    "id": "L0040",
-   "line": 18503,
+   "line": 18566,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11527,7 +11527,7 @@
   },
   {
    "id": "L0041",
-   "line": 18512,
+   "line": 18575,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11599,7 +11599,7 @@
   },
   {
    "id": "L0042",
-   "line": 18520,
+   "line": 18583,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11671,7 +11671,7 @@
   },
   {
    "id": "L0043",
-   "line": 18534,
+   "line": 18597,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11743,7 +11743,7 @@
   },
   {
    "id": "L0044",
-   "line": 18543,
+   "line": 18606,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11815,7 +11815,7 @@
   },
   {
    "id": "L0045",
-   "line": 18565,
+   "line": 18628,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11887,7 +11887,7 @@
   },
   {
    "id": "L0046",
-   "line": 18621,
+   "line": 18684,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11959,7 +11959,7 @@
   },
   {
    "id": "L0047",
-   "line": 18950,
+   "line": 19013,
    "kind": "starred_tuple",
    "source_expr": "SHORTCUT_AC_RISK",
    "templates": {
@@ -12008,7 +12008,7 @@
   },
   {
    "id": "L0048",
-   "line": 18975,
+   "line": 19038,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12080,7 +12080,7 @@
   },
   {
    "id": "L0049",
-   "line": 19085,
+   "line": 19148,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12164,7 +12164,7 @@
   },
   {
    "id": "L0050",
-   "line": 19106,
+   "line": 19169,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12236,7 +12236,7 @@
   },
   {
    "id": "L0051",
-   "line": 19124,
+   "line": 19187,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12308,7 +12308,7 @@
   },
   {
    "id": "L0052",
-   "line": 19136,
+   "line": 19199,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12392,7 +12392,7 @@
   },
   {
    "id": "L0053",
-   "line": 19149,
+   "line": 19212,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12464,7 +12464,7 @@
   },
   {
    "id": "L0054",
-   "line": 19160,
+   "line": 19223,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12548,7 +12548,7 @@
   },
   {
    "id": "L0055",
-   "line": 19177,
+   "line": 19240,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12632,7 +12632,7 @@
   },
   {
    "id": "L0056",
-   "line": 19225,
+   "line": 19288,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12704,7 +12704,7 @@
   },
   {
    "id": "L0057",
-   "line": 19232,
+   "line": 19295,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12788,7 +12788,7 @@
   },
   {
    "id": "L0058",
-   "line": 19245,
+   "line": 19308,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12872,7 +12872,7 @@
   },
   {
    "id": "L0059",
-   "line": 19259,
+   "line": 19322,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12944,7 +12944,7 @@
   },
   {
    "id": "L0060",
-   "line": 19266,
+   "line": 19329,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13016,7 +13016,7 @@
   },
   {
    "id": "L0061",
-   "line": 19276,
+   "line": 19339,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13088,7 +13088,7 @@
   },
   {
    "id": "L0062",
-   "line": 19324,
+   "line": 19387,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13172,7 +13172,7 @@
   },
   {
    "id": "L0063",
-   "line": 19344,
+   "line": 19407,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13256,7 +13256,7 @@
   },
   {
    "id": "L0064",
-   "line": 19370,
+   "line": 19433,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13340,7 +13340,7 @@
   },
   {
    "id": "L0065",
-   "line": 19475,
+   "line": 19538,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13388,7 +13388,7 @@
   },
   {
    "id": "L0066",
-   "line": 19483,
+   "line": 19546,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13460,7 +13460,7 @@
   },
   {
    "id": "L0067",
-   "line": 19505,
+   "line": 19568,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13532,7 +13532,7 @@
   },
   {
    "id": "L0068",
-   "line": 19517,
+   "line": 19580,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13604,7 +13604,7 @@
   },
   {
    "id": "L0069",
-   "line": 19532,
+   "line": 19595,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13676,7 +13676,7 @@
   },
   {
    "id": "L0070",
-   "line": 19549,
+   "line": 19612,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13748,7 +13748,7 @@
   },
   {
    "id": "L0071",
-   "line": 19565,
+   "line": 19628,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13832,7 +13832,7 @@
   },
   {
    "id": "L0072",
-   "line": 19645,
+   "line": 19708,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13880,7 +13880,7 @@
   },
   {
    "id": "L0073",
-   "line": 19654,
+   "line": 19717,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13964,7 +13964,7 @@
   },
   {
    "id": "L0074",
-   "line": 19665,
+   "line": 19728,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14012,7 +14012,7 @@
   },
   {
    "id": "L0075",
-   "line": 19679,
+   "line": 19742,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14060,7 +14060,7 @@
   },
   {
    "id": "L0076",
-   "line": 19688,
+   "line": 19751,
    "kind": "conditional",
    "condition": "risk_unconfirmed",
    "templates": {
@@ -14127,7 +14127,7 @@
   },
   {
    "id": "L0077",
-   "line": 19701,
+   "line": 19764,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14175,7 +14175,7 @@
   },
   {
    "id": "L0078",
-   "line": 19727,
+   "line": 19790,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14247,7 +14247,7 @@
   },
   {
    "id": "L0079",
-   "line": 19738,
+   "line": 19801,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14295,7 +14295,7 @@
   },
   {
    "id": "L0080",
-   "line": 19748,
+   "line": 19811,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14367,7 +14367,7 @@
   },
   {
    "id": "L0081",
-   "line": 19775,
+   "line": 19838,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14439,7 +14439,7 @@
   },
   {
    "id": "L0082",
-   "line": 19795,
+   "line": 19858,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14511,7 +14511,7 @@
   },
   {
    "id": "L0083",
-   "line": 19811,
+   "line": 19874,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14559,198 +14559,6 @@
   },
   {
    "id": "L0084",
-   "line": 19828,
-   "kind": "pct_format",
-   "zhtw_fallback_zh": false,
-   "templates": {
-    "zh": "无法写入受管理脚本：%s",
-    "zh-TW": "無法寫入受管理指令碼：%s",
-    "en": "Cannot write managed script: %s",
-    "ja": "管理スクリプトに書き込めません：%s",
-    "ru": "Не удаётся записать управляемый скрипт: %s",
-    "fa": "نمی‌توان در اسکریپت مدیریت‌شده نوشت: %s"
-   },
-   "pct_args": {
-    "zh": [
-     "e"
-    ],
-    "zh-TW": [
-     "e"
-    ],
-    "en": [
-     "e"
-    ],
-    "ja": [
-     "e"
-    ],
-    "ru": [
-     "e"
-    ],
-    "fa": [
-     "e"
-    ]
-   },
-   "placeholders": {
-    "zh": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "zh-TW": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "en": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "ja": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "ru": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "fa": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    }
-   }
-  },
-  {
-   "id": "L0085",
-   "line": 19846,
-   "kind": "pct_format",
-   "zhtw_fallback_zh": false,
-   "templates": {
-    "zh": "无法写入受管理脚本：%s",
-    "zh-TW": "無法寫入受管理指令碼：%s",
-    "en": "Cannot write managed script: %s",
-    "ja": "管理スクリプトに書き込めません：%s",
-    "ru": "Не удаётся записать управляемый скрипт: %s",
-    "fa": "نمی‌توان در اسکریپت مدیریت‌شده نوشت: %s"
-   },
-   "pct_args": {
-    "zh": [
-     "e"
-    ],
-    "zh-TW": [
-     "e"
-    ],
-    "en": [
-     "e"
-    ],
-    "ja": [
-     "e"
-    ],
-    "ru": [
-     "e"
-    ],
-    "fa": [
-     "e"
-    ]
-   },
-   "placeholders": {
-    "zh": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "zh-TW": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "en": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "ja": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "ru": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    },
-    "fa": {
-     "fields": [],
-     "pct": [
-      "s"
-     ]
-    }
-   }
-  },
-  {
-   "id": "L0086",
-   "line": 19867,
-   "kind": "const",
-   "zhtw_fallback_zh": false,
-   "templates": {
-    "zh": "受管理脚本未通过最小启动检查 (--help)，已保留已安装副本",
-    "zh-TW": "受管理指令碼未通過最小啟動檢查 (--help)，已保留已安裝副本",
-    "en": "Managed script failed the minimal startup check (--help); the installed copy was kept",
-    "ja": "管理スクリプトは最小起動検査 (--help) に合格しませんでした。インストール済みコピーは保持されました",
-    "ru": "Управляемый скрипт не прошёл минимальную проверку запуска (--help); установленная копия сохранена",
-    "fa": "اسکریپت مدیریت‌شده بررسی حداقلی راه‌اندازی (--help) را نگذراند؛ نسخهٔ نصب‌شده حفظ شد"
-   },
-   "pct_args": {
-    "zh": [],
-    "zh-TW": [],
-    "en": [],
-    "ja": [],
-    "ru": [],
-    "fa": []
-   },
-   "placeholders": {
-    "zh": {
-     "fields": [],
-     "pct": []
-    },
-    "zh-TW": {
-     "fields": [],
-     "pct": []
-    },
-    "en": {
-     "fields": [],
-     "pct": []
-    },
-    "ja": {
-     "fields": [],
-     "pct": []
-    },
-    "ru": {
-     "fields": [],
-     "pct": []
-    },
-    "fa": {
-     "fields": [],
-     "pct": []
-    }
-   }
-  },
-  {
-   "id": "L0087",
    "line": 19891,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
@@ -14822,8 +14630,200 @@
    }
   },
   {
+   "id": "L0085",
+   "line": 19909,
+   "kind": "pct_format",
+   "zhtw_fallback_zh": false,
+   "templates": {
+    "zh": "无法写入受管理脚本：%s",
+    "zh-TW": "無法寫入受管理指令碼：%s",
+    "en": "Cannot write managed script: %s",
+    "ja": "管理スクリプトに書き込めません：%s",
+    "ru": "Не удаётся записать управляемый скрипт: %s",
+    "fa": "نمی‌توان در اسکریپت مدیریت‌شده نوشت: %s"
+   },
+   "pct_args": {
+    "zh": [
+     "e"
+    ],
+    "zh-TW": [
+     "e"
+    ],
+    "en": [
+     "e"
+    ],
+    "ja": [
+     "e"
+    ],
+    "ru": [
+     "e"
+    ],
+    "fa": [
+     "e"
+    ]
+   },
+   "placeholders": {
+    "zh": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "zh-TW": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "en": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "ja": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "ru": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "fa": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    }
+   }
+  },
+  {
+   "id": "L0086",
+   "line": 19930,
+   "kind": "const",
+   "zhtw_fallback_zh": false,
+   "templates": {
+    "zh": "受管理脚本未通过最小启动检查 (--help)，已保留已安装副本",
+    "zh-TW": "受管理指令碼未通過最小啟動檢查 (--help)，已保留已安裝副本",
+    "en": "Managed script failed the minimal startup check (--help); the installed copy was kept",
+    "ja": "管理スクリプトは最小起動検査 (--help) に合格しませんでした。インストール済みコピーは保持されました",
+    "ru": "Управляемый скрипт не прошёл минимальную проверку запуска (--help); установленная копия сохранена",
+    "fa": "اسکریپت مدیریت‌شده بررسی حداقلی راه‌اندازی (--help) را نگذراند؛ نسخهٔ نصب‌شده حفظ شد"
+   },
+   "pct_args": {
+    "zh": [],
+    "zh-TW": [],
+    "en": [],
+    "ja": [],
+    "ru": [],
+    "fa": []
+   },
+   "placeholders": {
+    "zh": {
+     "fields": [],
+     "pct": []
+    },
+    "zh-TW": {
+     "fields": [],
+     "pct": []
+    },
+    "en": {
+     "fields": [],
+     "pct": []
+    },
+    "ja": {
+     "fields": [],
+     "pct": []
+    },
+    "ru": {
+     "fields": [],
+     "pct": []
+    },
+    "fa": {
+     "fields": [],
+     "pct": []
+    }
+   }
+  },
+  {
+   "id": "L0087",
+   "line": 19954,
+   "kind": "pct_format",
+   "zhtw_fallback_zh": false,
+   "templates": {
+    "zh": "无法写入受管理脚本：%s",
+    "zh-TW": "無法寫入受管理指令碼：%s",
+    "en": "Cannot write managed script: %s",
+    "ja": "管理スクリプトに書き込めません：%s",
+    "ru": "Не удаётся записать управляемый скрипт: %s",
+    "fa": "نمی‌توان در اسکریپت مدیریت‌شده نوشت: %s"
+   },
+   "pct_args": {
+    "zh": [
+     "e"
+    ],
+    "zh-TW": [
+     "e"
+    ],
+    "en": [
+     "e"
+    ],
+    "ja": [
+     "e"
+    ],
+    "ru": [
+     "e"
+    ],
+    "fa": [
+     "e"
+    ]
+   },
+   "placeholders": {
+    "zh": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "zh-TW": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "en": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "ja": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "ru": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    },
+    "fa": {
+     "fields": [],
+     "pct": [
+      "s"
+     ]
+    }
+   }
+  },
+  {
    "id": "L0088",
-   "line": 19926,
+   "line": 19989,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14895,7 +14895,7 @@
   },
   {
    "id": "L0089",
-   "line": 19950,
+   "line": 20013,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14967,7 +14967,7 @@
   },
   {
    "id": "L0090",
-   "line": 19970,
+   "line": 20033,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15039,7 +15039,7 @@
   },
   {
    "id": "L0091",
-   "line": 19993,
+   "line": 20056,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15123,7 +15123,7 @@
   },
   {
    "id": "L0092",
-   "line": 20029,
+   "line": 20092,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15195,7 +15195,7 @@
   },
   {
    "id": "L0093",
-   "line": 20041,
+   "line": 20104,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15291,7 +15291,7 @@
   },
   {
    "id": "L0094",
-   "line": 20085,
+   "line": 20148,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15375,7 +15375,7 @@
   },
   {
    "id": "L0095",
-   "line": 20141,
+   "line": 20204,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15447,7 +15447,7 @@
   },
   {
    "id": "L0096",
-   "line": 20148,
+   "line": 20211,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15531,7 +15531,7 @@
   },
   {
    "id": "L0097",
-   "line": 20190,
+   "line": 20253,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15615,7 +15615,7 @@
   },
   {
    "id": "L0098",
-   "line": 20229,
+   "line": 20292,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15687,7 +15687,7 @@
   },
   {
    "id": "L0099",
-   "line": 20319,
+   "line": 20382,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15759,7 +15759,7 @@
   },
   {
    "id": "L0100",
-   "line": 20341,
+   "line": 20404,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15831,7 +15831,7 @@
   },
   {
    "id": "L0101",
-   "line": 20347,
+   "line": 20410,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15879,7 +15879,7 @@
   },
   {
    "id": "L0102",
-   "line": 20350,
+   "line": 20413,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15927,7 +15927,7 @@
   },
   {
    "id": "L0103",
-   "line": 20354,
+   "line": 20417,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15975,7 +15975,7 @@
   },
   {
    "id": "L0104",
-   "line": 20361,
+   "line": 20424,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16047,7 +16047,7 @@
   },
   {
    "id": "L0105",
-   "line": 20393,
+   "line": 20456,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16119,7 +16119,7 @@
   },
   {
    "id": "L0106",
-   "line": 20417,
+   "line": 20480,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16167,7 +16167,7 @@
   },
   {
    "id": "L0107",
-   "line": 20422,
+   "line": 20485,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16215,7 +16215,7 @@
   },
   {
    "id": "L0108",
-   "line": 20426,
+   "line": 20489,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16263,7 +16263,7 @@
   },
   {
    "id": "L0109",
-   "line": 20457,
+   "line": 20520,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16311,7 +16311,7 @@
   },
   {
    "id": "L0110",
-   "line": 20477,
+   "line": 20540,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16383,7 +16383,7 @@
   },
   {
    "id": "L0111",
-   "line": 20495,
+   "line": 20558,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16467,7 +16467,7 @@
   },
   {
    "id": "L0112",
-   "line": 20521,
+   "line": 20584,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16539,7 +16539,7 @@
   },
   {
    "id": "L0113",
-   "line": 20610,
+   "line": 20673,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16611,7 +16611,7 @@
   },
   {
    "id": "L0114",
-   "line": 20622,
+   "line": 20685,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16683,7 +16683,7 @@
   },
   {
    "id": "L0115",
-   "line": 20633,
+   "line": 20696,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16755,7 +16755,7 @@
   },
   {
    "id": "L0116",
-   "line": 20653,
+   "line": 20716,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16803,7 +16803,7 @@
   },
   {
    "id": "L0117",
-   "line": 20660,
+   "line": 20723,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16851,7 +16851,7 @@
   },
   {
    "id": "L0118",
-   "line": 20666,
+   "line": 20729,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16899,7 +16899,7 @@
   },
   {
    "id": "L0119",
-   "line": 20675,
+   "line": 20738,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16947,7 +16947,7 @@
   },
   {
    "id": "L0120",
-   "line": 20683,
+   "line": 20746,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17019,7 +17019,7 @@
   },
   {
    "id": "L0121",
-   "line": 20722,
+   "line": 20785,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17091,7 +17091,7 @@
   },
   {
    "id": "L0122",
-   "line": 20736,
+   "line": 20799,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17139,7 +17139,7 @@
   },
   {
    "id": "L0123",
-   "line": 20746,
+   "line": 20809,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17187,7 +17187,7 @@
   },
   {
    "id": "L0124",
-   "line": 20764,
+   "line": 20827,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17235,7 +17235,7 @@
   },
   {
    "id": "L0125",
-   "line": 20808,
+   "line": 20871,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17283,7 +17283,7 @@
   },
   {
    "id": "L0126",
-   "line": 20816,
+   "line": 20879,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17367,7 +17367,7 @@
   },
   {
    "id": "L0127",
-   "line": 20853,
+   "line": 20916,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17463,7 +17463,7 @@
   },
   {
    "id": "L0128",
-   "line": 20873,
+   "line": 20936,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17559,7 +17559,7 @@
   },
   {
    "id": "L0129",
-   "line": 20900,
+   "line": 20963,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17631,7 +17631,7 @@
   },
   {
    "id": "L0130",
-   "line": 20916,
+   "line": 20979,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17703,7 +17703,7 @@
   },
   {
    "id": "L0131",
-   "line": 20937,
+   "line": 21000,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17787,7 +17787,7 @@
   },
   {
    "id": "L0132",
-   "line": 20974,
+   "line": 21037,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17859,7 +17859,7 @@
   },
   {
    "id": "L0133",
-   "line": 20983,
+   "line": 21046,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17943,7 +17943,7 @@
   },
   {
    "id": "L0134",
-   "line": 21010,
+   "line": 21073,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18063,7 +18063,7 @@
   },
   {
    "id": "L0135",
-   "line": 21171,
+   "line": 21234,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18135,7 +18135,7 @@
   },
   {
    "id": "L0136",
-   "line": 21190,
+   "line": 21253,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18207,7 +18207,7 @@
   },
   {
    "id": "L0137",
-   "line": 21246,
+   "line": 21309,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18279,7 +18279,7 @@
   },
   {
    "id": "L0138",
-   "line": 21258,
+   "line": 21321,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18351,7 +18351,7 @@
   },
   {
    "id": "L0139",
-   "line": 21273,
+   "line": 21336,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18399,7 +18399,7 @@
   },
   {
    "id": "L0140",
-   "line": 21288,
+   "line": 21351,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18483,7 +18483,7 @@
   },
   {
    "id": "L0141",
-   "line": 21316,
+   "line": 21379,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18567,7 +18567,7 @@
   },
   {
    "id": "L0142",
-   "line": 21331,
+   "line": 21394,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18651,7 +18651,7 @@
   },
   {
    "id": "L0143",
-   "line": 21346,
+   "line": 21409,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18735,7 +18735,7 @@
   },
   {
    "id": "L0144",
-   "line": 21404,
+   "line": 21467,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18819,7 +18819,7 @@
   },
   {
    "id": "L0145",
-   "line": 21415,
+   "line": 21478,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18891,7 +18891,7 @@
   },
   {
    "id": "L0146",
-   "line": 21434,
+   "line": 21497,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18963,7 +18963,7 @@
   },
   {
    "id": "L0147",
-   "line": 21503,
+   "line": 21566,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19047,7 +19047,7 @@
   },
   {
    "id": "L0148",
-   "line": 21587,
+   "line": 21650,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19119,7 +19119,7 @@
   },
   {
    "id": "L0149",
-   "line": 21614,
+   "line": 21677,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19167,7 +19167,7 @@
   },
   {
    "id": "L0150",
-   "line": 21646,
+   "line": 21709,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19215,7 +19215,7 @@
   },
   {
    "id": "L0151",
-   "line": 21651,
+   "line": 21714,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19263,7 +19263,7 @@
   },
   {
    "id": "L0152",
-   "line": 21657,
+   "line": 21720,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19311,7 +19311,7 @@
   },
   {
    "id": "L0153",
-   "line": 21659,
+   "line": 21722,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19359,7 +19359,7 @@
   },
   {
    "id": "L0154",
-   "line": 21662,
+   "line": 21725,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19407,7 +19407,7 @@
   },
   {
    "id": "L0155",
-   "line": 21666,
+   "line": 21729,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19455,7 +19455,7 @@
   },
   {
    "id": "L0156",
-   "line": 21680,
+   "line": 21743,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19503,7 +19503,7 @@
   },
   {
    "id": "L0157",
-   "line": 21693,
+   "line": 21756,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19551,7 +19551,7 @@
   },
   {
    "id": "L0158",
-   "line": 21710,
+   "line": 21773,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19599,7 +19599,7 @@
   },
   {
    "id": "L0159",
-   "line": 21722,
+   "line": 21785,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19683,7 +19683,7 @@
   },
   {
    "id": "L0160",
-   "line": 21743,
+   "line": 21806,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19755,7 +19755,7 @@
   },
   {
    "id": "L0161",
-   "line": 21761,
+   "line": 21824,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19803,7 +19803,7 @@
   },
   {
    "id": "L0162",
-   "line": 21777,
+   "line": 21840,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19875,7 +19875,7 @@
   },
   {
    "id": "L0163",
-   "line": 21789,
+   "line": 21852,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19947,7 +19947,7 @@
   },
   {
    "id": "L0164",
-   "line": 21813,
+   "line": 21876,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19995,7 +19995,7 @@
   },
   {
    "id": "L0165",
-   "line": 21830,
+   "line": 21893,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20067,7 +20067,7 @@
   },
   {
    "id": "L0166",
-   "line": 21849,
+   "line": 21912,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20115,7 +20115,7 @@
   },
   {
    "id": "L0167",
-   "line": 21877,
+   "line": 21940,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20187,7 +20187,7 @@
   },
   {
    "id": "L0168",
-   "line": 21910,
+   "line": 21973,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20259,7 +20259,7 @@
   },
   {
    "id": "L0169",
-   "line": 21958,
+   "line": 22021,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20307,7 +20307,7 @@
   },
   {
    "id": "L0170",
-   "line": 21965,
+   "line": 22028,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20355,7 +20355,7 @@
   },
   {
    "id": "L0171",
-   "line": 21972,
+   "line": 22035,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20403,7 +20403,7 @@
   },
   {
    "id": "L0172",
-   "line": 21990,
+   "line": 22053,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20487,7 +20487,7 @@
   },
   {
    "id": "L0173",
-   "line": 22009,
+   "line": 22072,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20559,7 +20559,7 @@
   },
   {
    "id": "L0174",
-   "line": 22012,
+   "line": 22075,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20607,7 +20607,7 @@
   },
   {
    "id": "L0175",
-   "line": 24143,
+   "line": 24206,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20655,7 +20655,7 @@
   },
   {
    "id": "L0176",
-   "line": 24199,
+   "line": 24262,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20721,7 +20721,7 @@
   },
   {
    "id": "L0177",
-   "line": 24301,
+   "line": 24364,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20787,7 +20787,7 @@
   },
   {
    "id": "L0178",
-   "line": 24311,
+   "line": 24374,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20847,7 +20847,7 @@
   },
   {
    "id": "L0179",
-   "line": 24478,
+   "line": 24541,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20919,7 +20919,7 @@
   },
   {
    "id": "L0180",
-   "line": 24486,
+   "line": 24549,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20967,7 +20967,7 @@
   },
   {
    "id": "L0181",
-   "line": 24639,
+   "line": 24702,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21051,7 +21051,7 @@
   },
   {
    "id": "L0182",
-   "line": 24658,
+   "line": 24721,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21111,7 +21111,7 @@
   },
   {
    "id": "L0183",
-   "line": 24673,
+   "line": 24736,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21195,7 +21195,7 @@
   },
   {
    "id": "L0184",
-   "line": 24694,
+   "line": 24757,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {

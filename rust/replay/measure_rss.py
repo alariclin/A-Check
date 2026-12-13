@@ -20,7 +20,7 @@ HELPER = r"""
 import os, resource, subprocess, sys
 cmd = sys.argv[1:]
 env = dict(os.environ)
-p = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, env=env)
+p = subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, env=env, timeout=170)
 assert p.returncode == 0, (cmd, p.returncode, p.stderr[:400])
 print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)
 """

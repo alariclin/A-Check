@@ -111,6 +111,11 @@ def check(base, tip="HEAD", cwd=None):
                 f"this gate explicitly for a new fixture family)")
             continue
         fam, num = m.group(1), int(m.group(2))
+        if name != f"{fam}-var{num:02d}.json":
+            violations.append(
+                f"A {name} (non-canonical numbering; use "
+                f"{fam}-var{num:02d}.json)")
+            continue
         want = next_num.get(fam)
         if want is None:
             violations.append(

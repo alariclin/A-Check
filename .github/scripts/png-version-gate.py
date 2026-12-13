@@ -69,6 +69,7 @@ def version_at(ref):
         head = proc.stdout.read(16384)
         proc.kill()
         proc.wait(timeout=10)
+        proc.stdout.close()
     except (OSError, subprocess.SubprocessError):
         return None
     m = VER_RE.search(head.decode("utf-8", "replace"))

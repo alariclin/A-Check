@@ -35,6 +35,9 @@ TOOL_CTX = re.compile(
 # to a letter (version4.14.0) counts too -- only a digit/dot before
 # it makes it part of a longer number.
 PAT = re.compile(r"(?<![0-9.])([vV]?)([0-9]+(?:\.[0-9]+)+)(?![0-9])")
+# Action SHA-pin comments (uses: x/y@<40hex> # vX.Y.Z) name the
+# action's version, not A-Check's -- same-major pins included.
+ACTION_PIN_CTX = re.compile(r"@[0-9a-f]{40}\s*#\s*$")
 
 
 def main():
@@ -78,6 +81,9 @@ def main():
                 continue
             tok_major = int(parts[0])
             if TOOL_CTX.search(text[max(0, hit.start() - 32):hit.start()]):
+                continue
+            if ACTION_PIN_CTX.search(
+                    text[max(0, hit.start() - 48):hit.start()]):
                 continue
             if tok_major == major or known or (
                     tok_major < major and hit.group(1)):
