@@ -3375,42 +3375,42 @@ class Scamalytics(Provider):
         m = None
         _fraud_pos = [mm.start() for mm in re.finditer(r"fraud", raw, re.I)]
         # fix440g G-001：JSON 分数须闭引号（或词界）——"100th" 不得取 100。
-        # fix440g G-034：位置列表已有序，用二分查找邻近 fraud，不再对每个
-        # 分数从头扫描（O(n·m) -> O(n log m)）。
-        for _sm in re.finditer(r'"score"\s*:\s*"?(\d{1,3})(?:"|\b)', raw):
-            _sp = _sm.start()
-            _i = bisect.bisect_left(_fraud_pos, _sp)
-            # B4-P3：fraud 须出现在 score 之前且在 120 字符内——分数标题
-            # 在前、值在后的页面结构（正常页）恒满足；页脚措辞在后的无关
-            # "score" 不再背书。
-            # fix441 R23 G-R2-1：同一指标对象内关联——fraud 须落在 score
-            # 所在最近 {} 对象内（前后不限，键序不限），不跨对象借用上一
-            # 条记录的 fraud（如 [{"score":85,"type":"fraud"},
-            # {"score":0,"type":"quality"}] 不得把 0 认作欺诈分）；距离
-            # 仍限 120 字符；无花括号包围时退回旧的在前规则。
-            _open = raw.rfind("{", 0, _sp)
-            _close = -1
-            if _open != -1:
-                # 与 _open 配对的闭括号（深度计数，嵌套对象内亦为准）；
-                # 配不上时退回旧的在前规则。
-                _depth = 0
-                for _j in range(_open, len(raw)):
-                    if raw[_j] == "{":
-                        _depth += 1
-                    elif raw[_j] == "}":
-                        _depth -= 1
-                        if _depth == 0:
-                            _close = _j
-                            break
-            if _open != -1 and _close != -1:
-                _ok = any(_open <= _fp <= _close and abs(_fp - _sp) <= 120
-                          for _fp in _fraud_pos)
-            else:
-                _ok = _i > 0 and 0 <= _sp - _fraud_pos[_i - 1] <= 120
-            if not _ok:
-                continue
-            m = _sm
-            break
+        # 自审2 P-2：旧实现对每个 score 都 rfind 最近 { 并向后逐字扫配对
+        # }（未闭合时扫到文末），上游正文可构造 O(n^2)（11KB 无 fraud
+        # 正文实测秒级，1MiB 上限内分钟级占满池线程）。改法保持原语义：
+        # 无 fraud 直接跳过 JSON 路；花括号配对用栈一次 O(n) 预计算；
+        # 每 score 只看 120 字符窗内的 fraud（二分切片），不再全表 any。
+        if _fraud_pos:
+            _brace_close = {}
+            _brace_stack = []
+            _open_pos = []
+            for _bm in re.finditer(r"[{}]", raw):
+                if _bm.group() == "{":
+                    _brace_stack.append(_bm.start())
+                    _open_pos.append(_bm.start())
+                elif _brace_stack:
+                    _brace_close[_brace_stack.pop()] = _bm.start()
+            for _sm in re.finditer(r'"score"\s*:\s*"?(\d{1,3})(?:\"|\b)',
+                                   raw):
+                _sp = _sm.start()
+                _lo = bisect.bisect_left(_fraud_pos, _sp - 120)
+                _hi = bisect.bisect_right(_fraud_pos, _sp + 120)
+                if _lo >= _hi:
+                    continue
+                # B4-P3/fix441 R23：fraud 须在 score 所在最近 {} 对象内
+                # 且距离 <=120；无花括号包围时退回"fraud 在前 120 内"。
+                _oi = bisect.bisect_left(_open_pos, _sp)
+                _open = _open_pos[_oi - 1] if _oi > 0 else -1
+                _close = _brace_close.get(_open, -1)
+                if _open != -1 and _close != -1:
+                    _ok = any(_open <= _fp <= _close
+                              for _fp in _fraud_pos[_lo:_hi])
+                else:
+                    _ok = any(_fp <= _sp for _fp in _fraud_pos[_lo:_hi])
+                if not _ok:
+                    continue
+                m = _sm
+                break
         if not m:
             # fix440g G-033：匹配前用 html.unescape 解码（"&nbsp;" 致
             # \s* 无法消费、分数解析失败）。
@@ -15603,26 +15603,6 @@ class _SockReader(object):
                 self._buf += chunk
 
 
-def _sock_readline(s, limit=512, deadline=None):
-    """Compat wrapper: single line. v4150F: byte-at-a-time recv(1) --
-    a block reader here would over-read past the CRLF and discard the
-    leftover when the temporary _SockReader dies, losing bytes the
-    caller expects to read next from the raw socket. Multi-line
-    internal readers hold a persistent _SockReader instead (O-11)."""
-    buf = b""
-    while len(buf) < limit:
-        if deadline is not None:
-            remain = deadline - time.monotonic()
-            if remain <= 0:
-                raise socket.timeout("read deadline exceeded")
-            s.settimeout(remain)
-        c = s.recv(1)
-        if not c:
-            break
-        buf += c
-        if buf.endswith(b"\r\n"):
-            break
-    return buf
 
 
 def _probe_body_empty(s, deadline=None):
@@ -15639,7 +15619,7 @@ def _probe_body_empty(s, deadline=None):
                 break  # 头块完整：据收集到的 CL/TE 判定
             if ln == b"":
                 return False  # EOF：头块不完整，无法验证
-            # CONF-FIXES-3.1：超限截断的无 CRLF 片段不得参与判定（_sock_readline
+            # CONF-FIXES-3.1：超限截断的无 CRLF 片段不得参与判定（截断片段
             # 要求调用方验完整性；600 空格 TE 头行即借此漏过 chunked 检查）。
             if not ln.endswith(b"\r\n"):
                 return False
@@ -19028,7 +19008,13 @@ def _shortcut_load_state(paths):
                 os.close(fd)
             except OSError:
                 pass
+    # 自审2 P-3：字段级垃圾须判 corrupt——旧版只验 entries 键名与值为
+    # dict，path=123/sha256=null/managed_sha256=123 照样通过，remove
+    # 随后 TypeError 崩溃、status 假正常；format_version=true 因
+    # True == 1 亦通过。逐字段验类型，不合即 corrupt（走既有拒绝
+    # 删除路径，绝不据此删/盖文件）。
     if not isinstance(state, dict) \
+            or type(state.get("format_version")) is not int \
             or state.get("format_version") != SHORTCUT_STATE_VERSION \
             or not isinstance(state.get("entries"), dict) \
             or not state.get("instance_id"):
@@ -19036,9 +19022,31 @@ def _shortcut_load_state(paths):
     if not isinstance(state.get("instance_id"), str) \
             or not SHORTCUT_INSTANCE_ID_RE.match(state["instance_id"]):
         return None, True
+
+    def _is_sha(_x):
+        return isinstance(_x, str) and re.fullmatch(r"[0-9a-fA-F]{64}", _x)
+
+    for _f in ("managed_sha256", "legacy_managed_sha256"):
+        if _f in state and not _is_sha(state[_f]):
+            return None, True
+    # managed_pyc_sha256 在 pyc 编译失败时可为 None/""（写侧口径）。
+    if state.get("managed_pyc_sha256") not in (None, "") \
+            and not _is_sha(state["managed_pyc_sha256"]):
+        return None, True
+    for _f in ("scope", "managed_script", "managed_pyc", "interpreter",
+               "bin_dir", "install_status", "installed_version"):
+        if _f in state and not isinstance(state[_f], str):
+            return None, True
     for _k, _v in state.get("entries", {}).items():
         if not isinstance(_k, str) or not SHORTCUT_NAME_RE.match(_k) \
                 or not isinstance(_v, dict):
+            return None, True
+        if "path" in _v and (not isinstance(_v["path"], str)
+                             or not _v["path"]):
+            return None, True
+        if "sha256" in _v and not _is_sha(_v["sha256"]):
+            return None, True
+        if "marker" in _v and not isinstance(_v["marker"], str):
             return None, True
     return state, False
 
@@ -21457,37 +21465,52 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
             # __pycache__ opened O_DIRECTORY|O_NOFOLLOW via dir_fd:
             # a symlinked cache dir is never followed, so files
             # outside the managed dir cannot be deleted through it.
+            _cache_dir = os.path.join(paths["data_dir"], "__pycache__")
             try:
-                _cache_dir = os.path.join(paths["data_dir"], "__pycache__")
                 _cfd = os.open(_cache_dir,
                                os.O_RDONLY | os.O_DIRECTORY
                                | os.O_NOFOLLOW)
+                _foreign = []
                 try:
                     for _fn in os.listdir(_cfd):
                         if _fn == "acheck.pyc" or (
                                 _fn.startswith("acheck.")
                                 and _fn.endswith(".pyc")):
                             os.unlink(_fn, dir_fd=_cfd)
+                        else:
+                            _foreign.append(_fn)
                 finally:
                     os.close(_cfd)
-                os.rmdir(_cache_dir)
-            except OSError:
-                pass
-            try:
-                os.unlink(paths["state_path"])
+                if _foreign:
+                    # 自审2 P-10：外来文件使 rmdir 失败旧版被吞，
+                    # ok=True 报成功而残留文件在盘。外来文件不删，
+                    # 但须记 errors 且 ok=False（B-17-1 同口径）。
+                    result["errors"].append(_cache_residual_msg(_cache_dir, _foreign))
+                    _cleanup_failed = True
+                else:
+                    os.rmdir(_cache_dir)
+            except FileNotFoundError:
+                pass  # 无缓存目录：本就干净
             except OSError as e:
-                result["errors"].append(
-                    _L("无法删除状态文件 %s：%s" % (paths["state_path"], e),
-                       "Cannot remove state file %s: %s"
-                       % (paths["state_path"], e),
-                       "状態ファイル %s を削除できません：%s"
-                       % (paths["state_path"], e),
-                       "Не удаётся удалить файл состояния %s: %s"
-                       % (paths["state_path"], e),
-                       "نمی‌توان پروندهٔ وضعیت %s را حذف کرد: %s"
-                       % (paths["state_path"], e),
-                       "無法刪除狀態檔案 %s：%s" % (paths["state_path"], e)))
+                result["errors"].append(_cache_clean_fail_msg(_cache_dir, e))
                 _cleanup_failed = True
+            # 缓存残留未清时保留状态文件，人工清理后可重跑 remove 收尾。
+            if not _cleanup_failed:
+                try:
+                    os.unlink(paths["state_path"])
+                except OSError as e:
+                    result["errors"].append(
+                        _L("无法删除状态文件 %s：%s" % (paths["state_path"], e),
+                           "Cannot remove state file %s: %s"
+                           % (paths["state_path"], e),
+                           "状態ファイル %s を削除できません：%s"
+                           % (paths["state_path"], e),
+                           "Не удаётся удалить файл состояния %s: %s"
+                           % (paths["state_path"], e),
+                           "نمی‌توان پروندهٔ وضعیت %s را حذف کرد: %s"
+                           % (paths["state_path"], e),
+                           "無法刪除狀態檔案 %s：%s" % (paths["state_path"], e)))
+                    _cleanup_failed = True
         if not _cleanup_failed:
             # D-1：状态文件已删净时清掉锁文件与受管理目录——0 字节
             # <state>.lock 与空 acheck/ 目录是 remove 的残留。
@@ -21868,6 +21891,21 @@ def _cmd_shortcut(ns):
     action = ns.shortcut
     scope = "system" if getattr(ns, "system", False) else "user"
     as_json = getattr(ns, "json", False)
+    # 自审2 P-1：本操作不消费的旗标不得静默忽略——remove --names x
+    # 旧版忽略 names 删全部入口还报成功（破坏性假成功）。按 action
+    # 校验，非空即 exit 2 明示、什么都不做（与 --json 拒绝同口径）。
+    _allowed = {"install": {"names", "accept_ac_risk"},
+                "status": set(),
+                "change": {"old_name", "new_name", "accept_ac_risk"},
+                "remove": set()}.get(action, set())
+    _given = [(_f, "--" + _f.replace("_", "-"))
+              for _f in ("names", "old_name", "new_name", "accept_ac_risk")
+              if getattr(ns, _f, None) not in (None, False)]
+    _bad = [_flag for _f, _flag in _given if _f not in _allowed]
+    if _bad:
+        print(_shortcut_reject_msg(action, ", ".join(_bad)),
+              file=sys.stderr)
+        return 2
     if action in ("install", "change", "remove") and as_json:
         print(_L("--shortcut %s 不支持 --json（仅 status 支持 --json）"
                  % action,
@@ -24129,6 +24167,8 @@ def _main_impl():
         _func_flags.append("--proxy")
     if ns.batch is not None:
         _func_flags.append("--batch")
+    if ns.geo_update:
+        _func_flags.append("--geo-update")
     if ns.ip:
         _func_flags.append("IP")
     _meta = None
@@ -24137,6 +24177,7 @@ def _main_impl():
         _meta = "--help"
         _ignored = (["--explain"] if ns.explain else []) \
             + (["--shortcut"] if ns.shortcut is not None else []) \
+            + (["--json"] if ns.json else []) \
             + _func_flags
     elif ns.explain:
         _meta = "--explain"
@@ -24145,6 +24186,15 @@ def _main_impl():
     elif ns.shortcut is not None:
         _meta = "--shortcut"
         _ignored = _func_flags
+    if _meta in ("--help", "--explain"):
+        for _f, _flag in (("system", "--system"), ("names", "--names"),
+                          ("old_name", "--old-name"),
+                          ("new_name", "--new-name"),
+                          ("accept_ac_risk", "--accept-ac-risk"),
+                          ("proxy_user", "--proxy-user"),
+                          ("proxy_pass", "--proxy-pass")):
+            if getattr(ns, _f, None) not in (None, False):
+                _ignored.append(_flag)
     if _meta and _ignored:
         print(_L("警告：%s 优先，忽略：%s",
                  "Warning: %s takes precedence, ignoring: %s",
@@ -24175,6 +24225,41 @@ def _main_impl():
             sys.exit(_rc)
         return
 
+    # 自审2 P-5：本模式不消费的旗标不得静默忽略。shortcut 专属旗标
+    # 无 --shortcut 时、proxy 账密无 --proxy 时，旧版照常进菜单/查 IP
+    # 且无任何提示；统一 stderr 告警（不改退出码与主流程）。
+    _irrelevant = []
+    if ns.system:
+        _irrelevant.append("--system")
+    if ns.names is not None:
+        _irrelevant.append("--names")
+    if ns.old_name is not None:
+        _irrelevant.append("--old-name")
+    if ns.new_name is not None:
+        _irrelevant.append("--new-name")
+    if ns.accept_ac_risk:
+        _irrelevant.append("--accept-ac-risk")
+    if ns.proxy is None and ns.proxy_user is not None:
+        _irrelevant.append("--proxy-user")
+    if ns.proxy is None and ns.proxy_pass is not None:
+        _irrelevant.append("--proxy-pass")
+    if _irrelevant:
+        print(_irrelevant_flags_msg(", ".join(_irrelevant)),
+              file=sys.stderr)
+    # --ipv4-only/--ipv6-only 与被动 IP 族冲突直接报错，不再照查。
+    if ns.ip and (ns.ipv4_only or ns.ipv6_only):
+        _pip, _pver = parse_any_ip(ns.ip.strip())
+        if _pip is not None and ((_pver == 6 and ns.ipv4_only)
+                                 or (_pver == 4 and ns.ipv6_only)):
+            _msg = ("--ipv4-only conflicts with an IPv6 address"
+                    if ns.ipv4_only else
+                    "--ipv6-only conflicts with an IPv4 address")
+            if ns.json:
+                print(json.dumps({"error": _msg}, ensure_ascii=False))
+            else:
+                print("[Error] " + _msg, file=sys.stderr)
+            sys.exit(2)
+
     # 04-04：离线 Geo 数据更新——默认允许，后台守护线程执行，绝不 join、
     # 不阻塞检测；--geo-update 强制同步刷新一次再检测（显式命令胜过
     # 环境变量，fix441 G-04）；--no-geo-update 或环境变量
@@ -24191,12 +24276,15 @@ def _main_impl():
 
     def _start_geo(consume=True):
         if _geo_started:
-            return
+            return None
         _geo_started.append(True)
         if ns.geo_update:
-            _get_offline_geo().maybe_update(background=False, force=True)
+            _geo = _get_offline_geo()
+            _geo.maybe_update(background=False, force=True)
+            return _geo
         elif consume and not ns.no_geo_update:
             _geo_init_background()
+        return None
 
     # 模式冲突告警：按既有优先级链（active > speed > proxy > batch），
     # 后者被静默丢弃时告警（--help/--explain 为元选项，不参与）。
@@ -24239,7 +24327,12 @@ def _main_impl():
         _start_geo(consume=False)
         if ns.ip and not ns.json:
             print(_c(C.yellow, _ip_ignored_tpl % "--speed"))
-        run_speed_only(json_mode=ns.json)
+        _rows = run_speed_only(json_mode=ns.json)
+        # 自审2 P-4：全节点失败不得 exit 0（自动化假成功）。
+        if not any(isinstance(_r, dict)
+                   and _r.get("down_mbps") is not None
+                   for _r in (_rows or [])):
+            sys.exit(1)
         return
 
     if ns.proxy is not None:
@@ -24317,11 +24410,29 @@ def _main_impl():
                           file=sys.stderr)
             _print_batch_results(_res)
             _batch_best_throughput(_res)
+        # 自审2 P-4：全节点不可用或有无效行（partial）时 exit 1，
+        # 与 --proxy/--active 失败口径一致；结果表/JSON 照常输出。
+        def _usable(_r):
+            if not (_r.get("tcp") or {}).get("ok"):
+                return False
+            if (_r.get("node") or {}).get("proto") == "socks5":
+                return bool((_r.get("socks5") or {}).get("ok"))
+            return True
+        if _invalid or not any(_usable(_r) for _r in _res):
+            sys.exit(1)
         return
 
     if ns.json:
         ip, ver = parse_any_ip(ns.ip) if ns.ip else (None, None)
         if ip is None:
+            # 自审2 P-5：--geo-update --json 无 IP 时旧版报"invalid IP"
+            # 且 geo 根本没跑；明确指出组合无效（geo 单独跑不用 --json）。
+            if ns.geo_update and not ns.ip:
+                print(json.dumps(
+                    {"error": "--geo-update does not support --json; "
+                              "run --geo-update alone or with an IP"},
+                    ensure_ascii=False))
+                sys.exit(2)
             print(json.dumps({"error": "invalid or non-public IP address"}, ensure_ascii=False))
             sys.exit(1)
         _start_geo()
@@ -24330,6 +24441,9 @@ def _main_impl():
         _res_json["profile"] = _localize_profile_copy(res.get("profile") or {})
         # H-10: 输出边界清洗非有限 float，保证 --json 为标准 JSON。
         print(json.dumps(_json_safe(_res_json), indent=2, default=str, ensure_ascii=False))
+        # 自审2 P-4：全源失败（completeness ok=0）exit 1，JSON 照常。
+        if not ((res.get("completeness") or {}).get("ok")):
+            sys.exit(1)
         return
 
     if ns.ip is not None:
@@ -24345,6 +24459,8 @@ def _main_impl():
         else:
             res = run_passive(ip)
             print_report(res, dns_rec=True)
+        if not ((res.get("completeness") or {}).get("ok")):
+            sys.exit(1)
         return
 
     # Neon 补漏: --geo-update 单独使用时同步刷新后直接退出, 不进交互
@@ -24353,7 +24469,26 @@ def _main_impl():
                        and ns.proxy is None and ns.batch is None
                        and ns.ip is None and not ns.json)
     if _geo_standalone:
-        _start_geo()
+        _geo = _start_geo()
+        # 自审2 P-4：同步刷新失败旧版无输出 rc=0，用户以为刷新成功。
+        _err = getattr(_geo, "last_update_error", None) if _geo else None
+        if not _err and not getattr(_geo, "last_update_attempt", None):
+            _err = "no writable geo cache path"
+        if _err:
+            print(_L("离线 Geo 数据刷新失败：%s" % _err,
+                     "Offline geo data refresh failed: %s" % _err,
+                     "オフライン Geo データの更新に失敗しました：%s" % _err,
+                     "Не удалось обновить офлайн Geo-данные: %s" % _err,
+                     "به‌روزرسانی دادهٔ Geo آفلاین ناموفق بود: %s" % _err,
+                     zhtw="離線 Geo 資料刷新失敗：%s" % _err),
+                  file=sys.stderr)
+            sys.exit(1)
+        print(_L("离线 Geo 数据已刷新。",
+                 "Offline geo data refreshed.",
+                 "オフライン Geo データを更新しました。",
+                 "Офлайн Geo-данные обновлены.",
+                 "دادهٔ Geo آفلاین به‌روزرسانی شد.",
+                 zhtw="離線 Geo 資料已刷新。"))
         return
 
     # 交互菜单 (兼容 curl | python3 - 管道运行)
@@ -24496,6 +24631,77 @@ def _main_impl():
         _banner_net_join()
         sys.exit(130)
     _banner_net_join()
+
+
+def _shortcut_reject_msg(action, _flags):
+    # Defined after every pre-existing _L call so inline i18n ids
+    # append instead of shifting (Rust L-refs stay valid).
+    return _L("--shortcut %s 不接受 %s（该参数对本操作无效，已拒绝，未做任何更改）"
+        % (action, _flags),
+        "--shortcut %s does not accept %s (not valid for this "
+        "action; refused, nothing was changed)"
+        % (action, _flags),
+        "--shortcut %s は %s を受け付けません（この操作では無効"
+        "のため拒否しました。何も変更していません）"
+        % (action, _flags),
+        "--shortcut %s не принимает %s (недопустимо для этого "
+        "действия; отклонено, ничего не изменено)"
+        % (action, _flags),
+        "--shortcut %s %s را نمی‌پذیرد (برای این عملیات معتبر "
+        "نیست؛ رد شد و هیچ تغییری انجام نشد)"
+        % (action, _flags),
+        "--shortcut %s 不接受 %s（該參數對本操作無效，已拒絕，未做任何更改）"
+        % (action, _flags))
+
+
+def _irrelevant_flags_msg(_flags):
+    return (_L("警告：以下参数在本模式下无效，已忽略：%s",
+        "Warning: these options have no effect in this mode "
+        "and were ignored: %s",
+        "警告：次のオプションはこのモードでは無効なため"
+        "無視しました：%s",
+        "Предупреждение: эти параметры не действуют в этом "
+        "режиме и были проигнорированы: %s",
+        "هشدار: این گزینه‌ها در این حالت اثری ندارند و "
+        "نادیده گرفته شدند: %s",
+        zhtw="警告：以下參數在本模式下無效，已忽略：%s")
+        % _flags)
+
+
+def _cache_residual_msg(_cache_dir, _foreign):
+    _names = ", ".join(sorted(_foreign)[:5])
+    return _L(
+        "缓存目录 %s 含非我方文件（%s），已保留，请人工处理"
+        % (_cache_dir, _names),
+        "Cache directory %s contains files not ours "
+        "(%s); kept, handle manually"
+        % (_cache_dir, _names),
+        "キャッシュディレクトリ %s に当方以外のファイル"
+        "（%s）があります。保持します。手動で対処して"
+        "ください"
+        % (_cache_dir, _names),
+        "В каталоге кэша %s есть чужие файлы (%s); "
+        "сохранён, разберитесь вручную"
+        % (_cache_dir, _names),
+        "پوشهٔ حافظهٔ نهان %s پرونده‌های غیرمتعلق به ما "
+        "دارد (%s)؛ حفظ شد، دستی رسیدگی کنید"
+        % (_cache_dir, _names),
+        "快取目錄 %s 含非我方檔案（%s），已保留，請人工處理"
+        % (_cache_dir, _names))
+
+
+def _cache_clean_fail_msg(_cache_dir, e):
+    return _L(
+        "无法清理缓存目录 %s：%s" % (_cache_dir, e),
+        "Cannot clean cache directory %s: %s"
+        % (_cache_dir, e),
+        "キャッシュディレクトリ %s を清掃できません：%s"
+        % (_cache_dir, e),
+        "Не удаётся очистить каталог кэша %s: %s"
+        % (_cache_dir, e),
+        "نمی‌توان پوشهٔ حافظهٔ نهان %s را پاک کرد: %s"
+        % (_cache_dir, e),
+        "無法清理快取目錄 %s：%s" % (_cache_dir, e))
 
 
 def main():

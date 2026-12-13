@@ -1,13 +1,14 @@
 # Prepared Homebrew formula (see docs/homebrew-tap.md).
 # The tap repository does not exist yet; creating it needs a separate
-# user decision. Before publishing, replace the sha256 placeholder with
-# the release tarball digest.
+# user decision. sha256 is the real v4.15.2 release tarball digest
+# (CI fails on an all-zero placeholder -- M5); recompute it on every
+# version bump before copying this file into the tap.
 class ACheck < Formula
   desc "IP reputation and network quality checker (single-file Python)"
   homepage "https://github.com/alariclin/A-Check"
   url "https://github.com/alariclin/A-Check/archive/refs/tags/v4.15.2.tar.gz"
   version "4.15.2"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "ee2820d4474355ac6403a4ecfc3a42be6c40b2c87cbbddd36c0468d7518bb97c"
   license "MIT"
 
   depends_on "python@3.13"

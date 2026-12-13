@@ -37,7 +37,7 @@ fn embedded_resource_matches_asset_and_is_compressed() {
     assert_eq!(resource()["source"]["version"].as_str(), Some("4.15.2"));
     assert_eq!(
         resource()["source"]["sha256"].as_str(),
-        Some("0f24bd22f93cf9ca0d6b2f1a6965690602cc64605018205605cf30d1d1d89bc6")
+        Some("86c572a00cf2a230310cc5cc154d5d57650f6002a6338126928453be4c05b1d5")
     );
 }
 
@@ -117,7 +117,7 @@ fn placeholders_consistent_across_languages() {
 #[test]
 fn inline_entries_complete() {
     let inline = resource()["inline"].as_array().unwrap();
-    assert_eq!(inline.len(), 178);
+    assert_eq!(inline.len(), 184);
     let fallback = inline
         .iter()
         .filter(|e| e["zhtw_fallback_zh"].as_bool() == Some(true))

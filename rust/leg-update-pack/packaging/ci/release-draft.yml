@@ -1,13 +1,19 @@
-# Desktop packaging draft (not installed as a workflow; rust-ci.yml
+# Desktop packaging draft (NOT installed as a workflow; rust-ci.yml
 # is the installed CI). Paths assume the repo layout: this file lives
 # at rust/leg-update-pack/packaging/ci/, cargo workspace at rust/.
-# Signing/notarization run ONLY on tag/manual with secrets present;
-# PR/push builds are unsigned and never publish. No secret values here.
+# To enable: copy to .github/workflows/ (separate user decision).
+# Once installed: signing/notarization run on vX.Y.Z tag pushes and on
+# manual dispatch with sign=true (secrets required, fail-closed);
+# branch/PR builds are unsigned and never publish. No secret values
+# here. Toolchain 1.100.1 is the packaging pin (newer than rust-ci
+# stable/MSRV 1.88 on purpose: release bundles build with the pinned
+# toolchain, bump deliberately and re-verify signing).
 name: desktop-packaging
 
 on:
   push:
     branches: [main, "fix/**"]
+    tags: ["v*.*.*"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -19,6 +25,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: desktop-packaging-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 defaults:
   run:
     working-directory: rust
@@ -29,6 +39,7 @@ env:
 
 jobs:
   macos-universal:
+    timeout-minutes: 45
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -47,15 +58,16 @@ jobs:
           cargo build --release --locked -p acheck-rs --target aarch64-apple-darwin
           cargo build --release --locked -p acheck-rs --target x86_64-apple-darwin
       - name: Assemble .app (unsigned)
-        if: ${{ !inputs.sign }}
+        if: ${{ !inputs.sign && !startsWith(github.ref, 'refs/tags/') }}
         run: |
           VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="acheck-rs"))')
           VERSION=$VERSION \
+          ICON=$GITHUB_WORKSPACE/A-Check.app/Contents/Resources/A-Check.icns \
           BIN_ARM64=target/aarch64-apple-darwin/release/acheck-rs \
           BIN_X86_64=target/x86_64-apple-darwin/release/acheck-rs \
           leg-update-pack/packaging/macos/build-macos.sh
       - name: Import signing certificate
-        if: ${{ inputs.sign }}
+        if: ${{ inputs.sign || startsWith(github.ref, 'refs/tags/') }}
         env:
           CERT_P12_B64: ${{ secrets.MACOS_CERT_P12_B64 }}
           CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -80,25 +92,26 @@ jobs:
           security find-identity -v -p codesigning build.keychain
           rm /tmp/cert.p12
       - name: Sign + notarize + staple
-        if: ${{ inputs.sign }}
+        if: ${{ inputs.sign || startsWith(github.ref, 'refs/tags/') }}
         env:
           SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           NOTARY_APPLE_ID: ${{ secrets.NOTARY_APPLE_ID }}
           NOTARY_TEAM_ID: ${{ secrets.NOTARY_TEAM_ID }}
           NOTARY_PASSWORD: ${{ secrets.NOTARY_PASSWORD }}
         run: |
-          test -n "$SIGN_IDENTITY" && test -n "$NOTARY_PASSWORD"
+          test -n "$SIGN_IDENTITY" && test -n "$NOTARY_PASSWORD" && test -n "$NOTARY_APPLE_ID" && test -n "$NOTARY_TEAM_ID"
           xcrun notarytool store-credentials ci-notary \
             --apple-id "$NOTARY_APPLE_ID" --team-id "$NOTARY_TEAM_ID" \
             --password "$NOTARY_PASSWORD"
           VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="acheck-rs"))')
           SIGN=1 VERSION=$VERSION \
+          ICON=$GITHUB_WORKSPACE/A-Check.app/Contents/Resources/A-Check.icns \
           BIN_ARM64=target/aarch64-apple-darwin/release/acheck-rs \
           BIN_X86_64=target/x86_64-apple-darwin/release/acheck-rs \
           NOTARY_PROFILE=ci-notary \
           leg-update-pack/packaging/macos/build-macos.sh
       - name: Cleanup certificate + keychain
-        if: ${{ always() && inputs.sign }}
+        if: ${{ always() && (inputs.sign || startsWith(github.ref, 'refs/tags/')) }}
         run: |
           rm -f /tmp/cert.p12
           security delete-keychain build.keychain || true
@@ -111,6 +124,7 @@ jobs:
           if-no-files-found: error
 
   windows-msvc:
+    timeout-minutes: 30
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -148,6 +162,7 @@ jobs:
     # Real ARM64 runner: native build + smoke, not cross-compile
     # on x64 (Neon4 A7). Static CRT via rust/.cargo/config.toml,
     # verified by build-windows.ps1 dumpbin gate.
+    timeout-minutes: 30
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -178,4 +193,44 @@ jobs:
         with:
           name: windows-arm64
           path: rust/leg-update-pack/packaging/windows/dist/*.zip
+          if-no-files-found: error
+
+  linux-musl:
+    # Linux bundle (H1: previously no job and no bundle script --
+    # packaging/run.sh expected ./acheck assembled by nobody).
+    # x86_64 musl static build + smoke + tarball/sha256 artifact;
+    # aarch64 musl is cross-built in rust-ci linux-musl leg.
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - run: echo "commit ${{ github.sha }}"
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-10-16
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          key: linux-musl
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Build + smoke + bundle
+        run: |
+          cargo build --release --locked -p acheck-rs --target x86_64-unknown-linux-musl
+          ./target/x86_64-unknown-linux-musl/release/acheck-rs --help > /dev/null
+          if ldd ./target/x86_64-unknown-linux-musl/release/acheck-rs 2>&1 | grep -q "=>"; then
+            echo "musl binary is dynamically linked" >&2; exit 1
+          fi
+          VERSION=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="acheck-rs"))')
+          VERSION=$VERSION \
+          BIN=$PWD/target/x86_64-unknown-linux-musl/release/acheck-rs \
+          ARCH=x86_64 \
+          leg-update-pack/packaging/linux/build-linux.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-x86_64-musl
+          path: |
+            rust/leg-update-pack/packaging/linux/dist/*.tar.gz
+            rust/leg-update-pack/packaging/linux/dist/*.sha256
           if-no-files-found: error

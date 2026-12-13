@@ -42,9 +42,10 @@ case "$(uname -m)" in
 esac
 if [ -n "$HOST_BIN" ]; then
     BIN_VER="$("$HOST_BIN" --version 2>/dev/null || true)"
-    case "$BIN_VER" in
-      *"$VERSION"*) ;;
-      *) echo "binary version mismatch: '$BIN_VER' does not contain $VERSION" >&2; exit 1 ;;
+    # Exact-token match (L5): substring let 14.15.20 impersonate 4.15.2.
+    case " $BIN_VER " in
+      *" $VERSION "*|*" v$VERSION "*) ;;
+      *) echo "binary version mismatch: '$BIN_VER' is not $VERSION" >&2; exit 1 ;;
     esac
 fi
 

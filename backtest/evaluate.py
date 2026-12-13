@@ -106,7 +106,25 @@ def main():
     except (OSError, ValueError) as exc:
         print("GATE FAIL: cannot load samples: %s" % exc)
         return 3
+    # 自审2 P-6：status 拼写错误（如 "labeled"）旧版被当 placeholder
+    # 静默排除、门照样 PASS。status 只许 labelled/placeholder。
+    _bad_status = [s.get("status") for s in samples
+                   if s.get("status") not in ("labelled", "placeholder")]
+    if _bad_status:
+        print("GATE FAIL: sample status must be labelled/placeholder, "
+              "got %r" % (_bad_status[:5],))
+        return 3
     labelled = [s for s in samples if s.get("status") == "labelled"]
+    # expected_verdict 只许合法集（banana 旧版计入负类 TN 假 PASS）。
+    _bad_verdict = [s.get("expected_verdict") for s in labelled
+                    if s.get("expected_verdict") not in (
+                        "clean", "low", "medium", "high",
+                        "insufficient", None)]
+    if _bad_verdict:
+        print("GATE FAIL: expected_verdict outside "
+              "clean/low/medium/high/insufficient/null: %r"
+              % (_bad_verdict[:5],))
+        return 3
     _ids = [s.get("id") for s in labelled]
     if any(not isinstance(i, (str, int)) or isinstance(i, bool)
            for i in _ids) or any(not isinstance(s.get("kind"), str)
@@ -147,6 +165,9 @@ def main():
               "silently overwrite earlier ones)")
         return 3
     results = {r["id"]: r for r in _result_rows}
+    # 多余 result id（无对应 labelled 样本）旧版不报——结果集与样本集
+    # 对不上须 breach，不能静默忽略。
+    _extra_ids = [i for i in _rids if i not in set(_ids)]
     per_kind = collections.defaultdict(lambda: [0, 0])
     confusion = collections.Counter()
     missing = 0
@@ -202,6 +223,9 @@ def main():
     breaches = []
     if missing:
         breaches.append("missing results: %d" % missing)
+    if _extra_ids:
+        breaches.append("extra results with no labelled sample: %d (%r)"
+                        % (len(_extra_ids), _extra_ids[:5]))
     if args.type_only and any(s.get("expected_verdict") is not None
                               for s in labelled):
         breaches.append("--type-only given but labelled rows carry "
@@ -321,6 +345,22 @@ def self_test():
     rc, out = run([type_row], [{"id": "t1", "type": None}],
                   ["--type-only"])
     assert rc == 3 and "accuracy" in out, (rc, out)
+    # 9. 自审2 P-6: misspelled status / illegal verdict / extra result
+    # id must breach, never silently pass.
+    rc, out = run([dict(verdict_row, status="labeled"), neg_row],
+                  [{"id": "v1", "verdict": "high", "type": "datacenter"},
+                   {"id": "v2", "verdict": "clean", "type": "residential"}])
+    assert rc == 3 and "status must be" in out, (rc, out)
+    rc, out = run([dict(verdict_row, expected_verdict="banana"), neg_row],
+                  [{"id": "v1", "verdict": "banana", "type": "datacenter"},
+                   {"id": "v2", "verdict": "clean", "type": "residential"}])
+    assert rc == 3 and "expected_verdict outside" in out, (rc, out)
+    rc, out = run([verdict_row, neg_row],
+                  [{"id": "v1", "verdict": "high", "type": "datacenter"},
+                   {"id": "v2", "verdict": "clean", "type": "residential"},
+                   {"id": "ghost", "verdict": "clean",
+                    "type": "residential"}])
+    assert rc == 3 and "extra results" in out, (rc, out)
     print("self-test OK: strict NA gate + explicit --type-only waiver "
           "(accuracy/missing/verdict-row misuse still breach) + "
           "empty labelled set + results missing type")
