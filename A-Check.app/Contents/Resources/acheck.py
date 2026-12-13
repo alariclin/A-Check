@@ -2592,12 +2592,16 @@ _threat_lists_lock = threading.Lock()
 _THREAT_LIST_CAP = 16 * 1024 * 1024
 
 
-def _threat_list_valid(valid, content):
-    """名单有效率门（与 Rust parse_threat_list 同口径）：内容行中
-    >=80% 须解析为合法记录。1 条合法 IP 混在 captive-portal/错误页
-    里不是名单，不得判“未命中”（假阴性）；不合返 False，调用方
-    弃权。绝对条数下限不设：合法小名单与 replay 夹具（单条）照常。"""
-    return valid > 0 and valid * 5 >= content * 4
+def _threat_list_valid(valid, content, min_entries=1, entries=None):
+    """名单有效率门 + 最低条数门（与 Rust parse_threat_list /
+    ipsum_level 同口径，audit3 P-11）：内容行中 >=80% 须解析为
+    合法记录，且条数不低于 min_entries（feodo/et/tor/x4b 10、
+    spamhaus 50、ipsum 1000）。截断/错误页只剩几条合法记录不是
+    名单，不得判“未命中”（假阴性）；不合返 False，调用方弃权。
+    entries 为去重后条数（ipsum 与 Rust map.len() 同口径），
+    缺省用 valid。"""
+    _n = valid if entries is None else entries
+    return _n >= min_entries and valid > 0 and valid * 5 >= content * 4
 
 
 def _get_threat_list(name, url, parser):
@@ -5865,7 +5869,7 @@ class FeodoTracker(Provider):
                     _valid += 1
                 except ValueError:
                     continue
-            if not _threat_list_valid(_valid, len(arr)):
+            if not _threat_list_valid(_valid, len(arr), 10):
                 return None
             return out or None
 
@@ -5907,7 +5911,7 @@ class EmergingThreats(Provider):
                     _valid += 1
                 except ValueError:
                     continue
-            if not _threat_list_valid(_valid, _content):
+            if not _threat_list_valid(_valid, _content, 10):
                 return None
             return out or None
 
@@ -5946,7 +5950,7 @@ class TorExitNodes(Provider):
                     _valid += 1
                 except ValueError:
                     continue
-            if not _threat_list_valid(_valid, _content):
+            if not _threat_list_valid(_valid, _content, 10):
                 return None
             return out or None
 
@@ -6223,7 +6227,7 @@ class SpamhausDROP(Provider):
                 _valid += 1
                 if net.version == addr.version:
                     nets.add(net)
-            if not _threat_list_valid(_valid, _content):
+            if not _threat_list_valid(_valid, _content, 50):
                 return None
             return nets or None
 
@@ -6760,7 +6764,7 @@ class IPsum(Provider):
                         _valid += 1
                     except ValueError:
                         continue
-            if not _threat_list_valid(_valid, _content):
+            if not _threat_list_valid(_valid, _content, 1000, entries=len(out)):
                 return None
             return out or None
 
@@ -6804,7 +6808,7 @@ class X4BNetVPN(Provider):
                     _valid += 1
                     if net.version == addr.version:
                         nets.append(net)
-            if not _threat_list_valid(_valid, _content):
+            if not _threat_list_valid(_valid, _content, 10):
                 return None
             return nets or None
 

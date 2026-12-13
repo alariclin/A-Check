@@ -155,7 +155,11 @@ fn geo_fingerprint(path: &std::path::Path) -> Option<(u64, u64)> {
 /// on 404) else whole-source RIR fallback; sort+merge; per-family ASN
 /// inheritance from old DB; real gzip; random temp + fsync + publish lock
 /// + fingerprint recheck. Failure keeps old cache.
-pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> bool {
+///
+/// audit3 E-11: failure carries the per-source reason
+/// ("dbip: ...; rir: ...", baseline update_geo_file shape)
+/// instead of a generic unreachable/not-writable guess.
+pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), String> {
     use acheck_leg_scoring::geo::*;
     // Create the cache dir up front (baseline side effect): even a
     // failed refresh leaves the directory, so users can see where
@@ -173,46 +177,52 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> bool {
     // fetch is direct (no env proxy, baseline ProxyHandler({})) and
     // bounded by min(60s, remaining budget).
     let deadline = std::time::Instant::now() + Duration::from_secs(UPDATE_TOTAL_BUDGET);
-    let fetch = |url: &str| -> Option<(u16, Vec<u8>)> {
+    let fetch = |url: &str| -> Result<(u16, Vec<u8>), String> {
         let remaining = deadline.saturating_duration_since(std::time::Instant::now());
         if remaining.is_zero() {
-            return None;
+            return Err("geo update budget exhausted".into());
         }
         let mut r = HttpRequest::direct(url.to_string(), Family::Any);
         r.timeout = Duration::from_secs(60).min(remaining);
         r.cap_bytes = FETCH_MAX_BYTES;
         r.attempts = 1;
-        let resp = client.get_raw(&r).ok()?;
-        if !resp.complete || std::time::Instant::now() > deadline {
-            return None;
+        let resp = client.get_raw(&r)?;
+        if !resp.complete {
+            return Err(format!("incomplete response from {url}"));
         }
-        Some((resp.status, resp.body))
+        if std::time::Instant::now() > deadline {
+            return Err("geo update budget exhausted".into());
+        }
+        Ok((resp.status, resp.body))
     };
     let (year, month) = current_ym();
     // DB-IP attempt: 404 -> previous month; other failure aborts DB-IP.
-    let try_dbip = |tpl: &str| -> Option<(Vec<u8>, i32)> {
+    let try_dbip = |tpl: &str| -> Result<(Vec<u8>, i32), String> {
+        let mut last = String::new();
         for off in [0, 1] {
             let url = tpl.replace("{ym}", &ym(off, year, month));
             match fetch(&url) {
-                Some((200, body)) => return Some((body, off)),
-                Some((404, _)) => continue,
-                _ => return None,
+                Ok((200, body)) => return Ok((body, off)),
+                Ok((404, _)) => last = format!("HTTP 404 {url}"),
+                Ok((status, _)) => return Err(format!("HTTP {status} {url}")),
+                Err(e) => return Err(e),
             }
         }
-        None
+        Err(last)
     };
-    let dbip = (|| -> Option<(CcRanges, CcRanges, AsnRanges, AsnRanges, String)> {
+    let dbip = (|| -> Result<(CcRanges, CcRanges, AsnRanges, AsnRanges, String), String> {
         let (country_raw, off) = try_dbip(DBIP_COUNTRY_URL)?;
-        let (v4c, v6c) = parse_dbip_country(&country_raw).ok()?;
+        let (v4c, v6c) =
+            parse_dbip_country(&country_raw).map_err(|e| format!("dbip country parse: {e}"))?;
         if v4c.is_empty() || v6c.is_empty() {
-            return None;
+            return Err("dbip country ranges empty".into());
         }
         let (asn_raw, _) = try_dbip(DBIP_ASN_URL)?;
-        let (v4a, v6a) = parse_dbip_asn(&asn_raw).ok()?;
+        let (v4a, v6a) = parse_dbip_asn(&asn_raw).map_err(|e| format!("dbip asn parse: {e}"))?;
         if v4a.is_empty() && v6a.is_empty() {
-            return None;
+            return Err("dbip asn ranges empty".into());
         }
-        Some((
+        Ok((
             v4c,
             v6c,
             v4a,
@@ -220,36 +230,43 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> bool {
             format!("dbip-lite-{}", ym(off, year, month)),
         ))
     })();
-    let from_dbip = dbip.is_some();
+    let from_dbip = dbip.is_ok();
     let (mut v4c, mut v6c, mut v4a, mut v6a, source) = match dbip {
-        Some((a, b, c, d, src)) => (a, b, c, d, src),
-        None => {
+        Ok((a, b, c, d, src)) => (a, b, c, d, src),
+        Err(dbip_err) => {
             // RIR whole-source fallback: all five concurrently
             // (baseline _try_rir), any failure aborts the round.
-            let fetched: Vec<Option<(u16, Vec<u8>)>> = std::thread::scope(|sc| {
+            let fetched: Vec<Result<(u16, Vec<u8>), String>> = std::thread::scope(|sc| {
                 let handles: Vec<_> = RIR_URLS
                     .iter()
                     .map(|(_, url)| sc.spawn(|| fetch(url)))
                     .collect();
                 handles
                     .into_iter()
-                    .map(|h| h.join().unwrap_or(None))
+                    .map(|h| {
+                        h.join()
+                            .unwrap_or_else(|_| Err("rir fetch thread panicked".into()))
+                    })
                     .collect()
             });
             let mut all4: CcRanges = Vec::new();
             let mut all6: CcRanges = Vec::new();
             for item in fetched {
-                let Some((200, raw)) = item else { return false };
+                let raw = match item {
+                    Ok((200, raw)) => raw,
+                    Ok((status, _)) => return Err(format!("dbip: {dbip_err}; rir: HTTP {status}")),
+                    Err(e) => return Err(format!("dbip: {dbip_err}; rir: {e}")),
+                };
                 let text = String::from_utf8_lossy(&raw);
                 let (r4, r6, _) = parse_rir(&text);
                 if r4.is_empty() && r6.is_empty() {
-                    return false;
+                    return Err(format!("dbip: {dbip_err}; rir: empty delegated ranges"));
                 }
                 all4.extend(r4);
                 all6.extend(r6);
             }
             if all4.is_empty() || all6.is_empty() {
-                return false;
+                return Err(format!("dbip: {dbip_err}; rir: empty delegated ranges"));
             }
             (
                 all4,
@@ -289,7 +306,7 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> bool {
         }
     }
     let Some((dir, _lock)) = chosen else {
-        return false;
+        return Err("cache dir not writable".into());
     };
     let target = dir.join("geo-v1.bin.gz");
     cleanup_stale_geo_temps(&dir);
@@ -297,14 +314,18 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> bool {
     if read_path.as_deref().and_then(geo_fingerprint) != before
         && geo_fingerprint(&target) != before
     {
-        return true; // someone else refreshed while we downloaded
+        return Ok(()); // someone else refreshed while we downloaded
     }
     GEO_PUBLISHING.store(true, std::sync::atomic::Ordering::SeqCst);
     let published = geo_publish_locked(
         &dir, &target, &read_path, &before, from_dbip, v4c, v6c, v4a, v6a, source,
     );
     GEO_PUBLISHING.store(false, std::sync::atomic::Ordering::SeqCst);
-    published
+    if published {
+        Ok(())
+    } else {
+        Err("geo publish failed".into())
+    }
 }
 
 /// Publish phase under the geo lock (split so GEO_PUBLISHING can be

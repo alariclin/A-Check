@@ -114,6 +114,13 @@ fn main() -> std::process::ExitCode {
     let args = match parse_args(&argv) {
         Ok(a) => a,
         Err(e) => {
+            // audit3 E-5: the baseline language pre-parser errors
+            // first (usage + error on stderr) before the main
+            // parser's [Error] line, even in --json mode.
+            if let Some((flag, val)) = lang_explicit_arg(&argv) {
+                eprintln!("usage: acheck.py [--zh] [--zh-tw] [--en] [--ja] [--ru] [--fa]");
+                eprintln!("acheck.py: error: argument {flag}: ignored explicit argument '{val}'");
+            }
             if argv.iter().any(|x| x == "--json") {
                 println!("{}", py_dumps(&json!({"error": e})));
             } else {
@@ -531,19 +538,21 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         // Standalone forced refresh reports failure (rc=1 + stderr)
         // instead of the baseline's silent rc=0: a caller scripting
         // --geo-update must be able to tell the refresh did not land.
-        if geo_update_sync(&app.client) {
-            println!(
-                "{}",
-                inline_template(lang, "L0180").unwrap_or("<missing:L0180>")
-            );
-            return 0;
+        match geo_update_sync(&app.client) {
+            Ok(()) => {
+                println!(
+                    "{}",
+                    inline_template(lang, "L0180").unwrap_or("<missing:L0180>")
+                );
+                return 0;
+            }
+            Err(reason) => {
+                // audit3 E-11: per-source reason, baseline shape.
+                let tpl = inline_template(lang, "L0179").unwrap_or("<missing:L0179>");
+                eprintln!("{}", pct_format(tpl, &[&reason]));
+                return 1;
+            }
         }
-        let tpl = inline_template(lang, "L0179").unwrap_or("<missing:L0179>");
-        eprintln!(
-            "{}",
-            pct_format(tpl, &["network unreachable or cache dir not writable"])
-        );
-        return 1;
     }
     // interactive menu
     if !interactive_available() {

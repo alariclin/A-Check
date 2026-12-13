@@ -3241,6 +3241,12 @@ mod imp {
                     let _ = fs::remove_file(&lock_path);
                 }
             }
+            // audit3 E-7: the remove_dir above runs while the lock
+            // file still sits in data_dir and silently fails; retry
+            // now that the lock is unlinked so no empty managed dir
+            // is left behind (baseline cleans it). A concurrent
+            // install recreating contents makes this fail harmlessly.
+            let _ = fs::remove_dir(&paths.data_dir);
         } else {
             // Persist only kept entries so removed launchers do not
             // resurrect in state on the next run.

@@ -196,6 +196,8 @@ fn install_status_change_remove_cycle() {
         .join(".local/share/acheck/shortcut-state.json")
         .exists());
     assert!(!home.join(".local/share/acheck/acheck-bin").exists());
+    // audit3 E-7: no empty managed dir left behind.
+    assert!(!home.join(".local/share/acheck").exists());
 
     // Remove again: ok, none.
     let (out, _, rc) = cmd_shortcut(&cmd("remove", &home, &src));

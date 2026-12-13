@@ -143,8 +143,14 @@ fn parse_any_ip_v4_v6_mapped() {
     ] {
         assert_eq!(parse_any_ip(bad), Err("private_ip"), "{}", bad);
     }
-    // 2001:20::/28 ORCHIDv2 exception is global in CPython registry
-    assert_eq!(parse_any_ip("2001:20::1").unwrap().1, 6);
+    // audit3 E-3: 2001:20::/28 ORCHIDv2 is a CPython is_global
+    // exception, but the baseline parse_any_ip excludes it
+    // explicitly; 2001:30::/28 (Drone Remote ID) stays accepted.
+    assert_eq!(parse_any_ip("2001:20::1"), Err("private_ip"));
+    assert_eq!(parse_any_ip("2001:2f::1"), Err("private_ip"));
+    assert_eq!(parse_any_ip("2001:30::1").unwrap().1, 6);
+    assert_eq!(parse_any_ip("2001:1::1").unwrap().1, 6);
+    assert_eq!(parse_any_ip("2001:3::1").unwrap().1, 6);
     assert_eq!(q_ip("2606:4700::1111"), "2606:4700::1111");
     assert_eq!(
         q_ip("::ffff:8.8.8.8%en0&x=1#y/z"),
@@ -163,6 +169,8 @@ fn public_unicast_nat64_and_transition() {
     assert!(!p("2002:0808:0808::1")); // 6to4
     assert!(!p("2001:0:4136:e378:8000:63bf:3fff:fdd2")); // Teredo 2001::/32
     assert!(!p("3fff::1")); // documentation
+    assert!(!p("2001:20::1")); // ORCHIDv2 (audit3 E-3)
+    assert!(p("2001:30::1")); // Drone Remote ID, baseline accepts
     assert!(p("::ffff:8.8.8.8"));
     assert!(!p("::ffff:127.0.0.1"));
     assert!(!p("ff02::1"));

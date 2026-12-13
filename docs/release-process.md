@@ -39,7 +39,7 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
 
 七项门禁（两套旧 7 项去重合并）:
 
-1. 回放/对照全过：被动 replay 55 fixture + 文本 golden 36 +
+1. 回放/对照全过：被动 replay 57 fixture + 文本 golden 36 +
    cli40 + shortcut interop + 流媒体 15 反例（CI 无对应步，
    人工实测，见下方覆盖表），
    diff 0；双端同机同输入逐字段/逐字对照（旧 +2 之一并入本项）。
@@ -84,7 +84,7 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
 
 ### 四阶段门禁
 
-1. **等价期**（现行）：Rust 与 Python 双轨，replay55/golden36/cli40/
+1. **等价期**（现行）：Rust 与 Python 双轨，replay57/golden36/cli40/
    i18n 校验/shortcut 互操作在 rust-ci `drift` job 常驻；acheck.py
    任何变更触发 drift。未切默认、不发 Rust Release。
 2. **灰度期**：切默认判据（上节 1–12）全过 + 用户确认后，Rust 作
@@ -219,7 +219,7 @@ fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
 
 | 判据 | CI 已覆盖 | 人工实测 | 未覆盖/缺口 |
 |---|---|---|---|
-| 1 回放对照 | drift 腿 replay55/golden36/cli40/interop + fixture 冻结门 | 流媒体 15 反例 | — |
+| 1 回放对照 | drift 腿 replay57/golden36/cli40/interop + fixture 冻结门 | 流媒体 15 反例 | — |
 | 2 cargo/clippy/fmt + PR CI | rust-ci ubuntu/msrv/macos/windows-x64/windows-11-arm（test+release build+--help 冒烟） | — | cfg(windows/macos) 代码不经 clippy（只 ubuntu 腿） |
 | 3 系统矩阵 | linux-musl 腿 x86_64 冒烟+aarch64 cross-build；A-Check-ci harness 本地模式 Python 3.8–3.14 | 13 系统 docker 矩阵（acheck-all-systems-test.sh，PASS>0/SKIP=0 才 rc=0） | 14 容器 Rust 冒烟无 CI 步 |
 | 4 真网络/真机 | —（CI 不联网测源） | passive/active/speed/proxy/batch/shortcut/update 全模式 + macOS/Windows 真机 | 签名/公证路径在 release-draft（未装为 workflow，装后 tag/manual 触发） |

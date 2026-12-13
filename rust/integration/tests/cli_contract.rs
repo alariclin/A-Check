@@ -101,3 +101,37 @@ fn shortcut_install_noninteractive_degrades() {
         String::from_utf8_lossy(&out.stdout)
     );
 }
+
+#[test]
+fn audit3_argparse_edges() {
+    // E-4: short-option bundling (-hh help, -hen remainder).
+    assert_eq!(run(&["-hh"]).0, 0);
+    let (rc, _, err) = run(&["-hen"]);
+    assert_eq!(rc, 2);
+    assert!(err.contains("unrecognized arguments: -en"), "{err}");
+    let (rc, _, err) = run(&["-hh=x"]);
+    assert_eq!(rc, 2);
+    assert!(
+        err.contains("argument -h/--help: ignored explicit argument 'x'"),
+        "{err}"
+    );
+    // Negative-number tokens are positionals (invalid IP, rc=1).
+    assert_eq!(run(&["-5"]).0, 1);
+    assert_eq!(run(&["-1.5"]).0, 1);
+    // E-5: language explicit argument gets the argparse
+    // pre-parser usage + error prefix before [Error].
+    let (rc, _, err) = run(&["--en=x", "--help"]);
+    assert_eq!(rc, 2);
+    assert!(
+        err.starts_with(
+            "usage: acheck.py [--zh] [--zh-tw] [--en] [--ja] [--ru] [--fa]\n\
+             acheck.py: error: argument --en: ignored explicit argument 'x'\n\
+             [Error] argument --en: ignored explicit argument 'x'"
+        ),
+        "{err}"
+    );
+    // E-3: ORCHIDv2 is not a public query target.
+    let (rc, out, _) = run(&["--json", "2001:20::1"]);
+    assert_eq!(rc, 1);
+    assert!(out.contains("invalid or non-public IP address"), "{out}");
+}

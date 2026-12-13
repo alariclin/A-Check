@@ -624,6 +624,22 @@ fn socks5h_remote_resolution_and_probe() {
     .err()
     .unwrap();
     assert!(e.msg.contains("one-sided"));
+    // audit3 E-11: overlong proxy hostname reports the baseline
+    // idna error, not the whole host echoed back.
+    let long = "a".repeat(300);
+    let e = socks::socks5_connect(
+        &long,
+        1080,
+        "example.com",
+        80,
+        None,
+        None,
+        Duration::from_secs(2),
+        true,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.msg, "label too long");
 }
 #[test]
 fn batch_parse_label_rank() {

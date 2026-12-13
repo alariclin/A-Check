@@ -41,6 +41,31 @@ pub fn rep_text(rep: u8) -> &'static str {
         _ => "unknown",
     }
 }
+
+/// audit3 E-11: baseline surfaces the CPython idna error for a
+/// malformed hostname ("label too long" single-label,
+/// "label empty or too long" dotted) instead of echoing the whole
+/// (possibly 300-char) host back in a generic DNS failure.
+fn dns_fail_msg(host: &str) -> String {
+    if host.parse::<IpAddr>().is_err() {
+        let d = host.trim_end_matches('.');
+        let bad = d.is_empty()
+            || d.split('.').any(|l| {
+                l.is_empty()
+                    || (l.is_ascii() && l.len() > 63)
+                    || (!l.is_ascii() && l.chars().count() > 59)
+            });
+        if bad {
+            return if host.contains('.') {
+                "label empty or too long".into()
+            } else {
+                "label too long".into()
+            };
+        }
+    }
+    format!("DNS resolution failed: {host}")
+}
+
 pub fn build_connect_request(target_host: &str, target_port: u16) -> Result<Vec<u8>, SocksError> {
     let mut req = vec![0x05, 0x01, 0x00];
     match target_host.parse::<IpAddr>() {
@@ -122,9 +147,9 @@ pub fn socks5_connect(
     } else {
         let remain = deadline.saturating_duration_since(Instant::now());
         let addrs = crate::dns::resolve_timed(target_host, target_port, remain)
-            .map_err(|_| se(format!("DNS resolution failed: {target_host}")))?;
+            .map_err(|_| se(dns_fail_msg(target_host)))?;
         if addrs.is_empty() {
-            return Err(se(format!("DNS resolution failed: {target_host}")));
+            return Err(se(dns_fail_msg(target_host)));
         }
         for a in addrs {
             requests.push(build_connect_request(&a.ip().to_string(), target_port)?);
@@ -175,7 +200,7 @@ fn attempt(
         return Err(se(format!("proxy connect deadline exceeded: {proxy_host}")));
     }
     let addrs = crate::dns::resolve_timed(proxy_host, proxy_port, remain)
-        .map_err(|_| se(format!("DNS resolution failed: {proxy_host}")))?;
+        .map_err(|_| se(dns_fail_msg(proxy_host)))?;
     let mut stream = None;
     let mut last = None;
     for (i, addr) in addrs.iter().enumerate() {

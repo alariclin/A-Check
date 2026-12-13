@@ -5,7 +5,7 @@ name: Rust CI
 # ubuntu（clippy workspace + workspace/replay 双口径）/ MSRV 1.88 /
 # macos / windows-x64 / windows-11-arm（均 cargo test + release
 # build + --help 冒烟）+
-# drift（acheck.py 漂移：i18n/replay55/golden36/cli40/interop +
+# drift（acheck.py 漂移：i18n/replay57/golden36/cli40/interop +
 # fixture 冻结门 + measure_rss 趋势 artifact，非硬门）+
 # deny（advisories/licenses/bans/sources，禁 OpenSSL，版本固定）+
 # packaging（validate-packaging 真门）+ linux-musl（x86_64 静态
@@ -46,6 +46,10 @@ jobs:
       - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable --component clippy --component rustfmt && rustup default stable
       - run: cargo fmt --all --check
+      # audit3 opt: panic must stay unwind -- abort turns any job
+      # panic into a whole-process SIGABRT and cargo test cannot
+      # catch it (test targets force unwind), so grep the profile.
+      - run: '! grep -Eq "^[[:space:]]*panic[[:space:]]*=[[:space:]]*\"abort\"" Cargo.toml'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Neon5 B2: replay feature across the whole workspace (was
       # -p acheck-rs only, so replay-gated code paths in other
@@ -149,7 +153,7 @@ jobs:
         run: |
           python3 rust/leg-i18n/tools/validate_i18n.py acheck.py
           python3 rust/leg-i18n/tools/test_validate_i18n.py
-      - name: replay 55 + golden 36 + cli 40 + shortcut interop
+      - name: replay 57 + golden 36 + cli 40 + shortcut interop
         working-directory: .
         env:
           ACHECK_BASELINE_COMMIT: ${{ github.sha }}
