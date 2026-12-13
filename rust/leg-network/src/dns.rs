@@ -18,15 +18,34 @@ pub fn resolve_timed(host: &str, port: u16, timeout: Duration) -> Result<Vec<Soc
     if timeout.is_zero() {
         return Err("dns resolution timed out".into());
     }
+    // Bound abandoned getaddrinfo workers: a hung resolver must not
+    // pile up unbounded threads across batch/preprobe fan-out.
+    static INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    const MAX_INFLIGHT: usize = 64;
+    if INFLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_INFLIGHT {
+        INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        return Err("too many concurrent dns resolutions".into());
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
     let host = host.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let _guard = Guard;
         let r = (host.as_str(), port)
             .to_socket_addrs()
             .map(|it| it.collect::<Vec<_>>())
             .map_err(|e| e.to_string());
         let _ = tx.send(r);
     });
+    if spawned.is_err() {
+        INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        return Err("dns resolution thread spawn failed".into());
+    }
     rx.recv_timeout(timeout)
         .map_err(|_| "dns resolution timed out".to_string())?
 }
@@ -362,9 +381,16 @@ pub fn build_query(id: u16, domain: &str, qtype: u16) -> Result<Vec<u8>, String>
 pub struct DnsAnswer {
     pub name: String,
     pub qtype: u16,
+    pub class: u16,
     pub ttl: u32,
     pub data: Vec<u8>,
     pub text: Option<String>,
+    /// Rdata does not fit the record type (A rdlen!=4, AAAA !=16,
+    /// MX too short / name spills, PTR/CNAME name undecodable).
+    /// A malformed record is evidence of a broken/filtering
+    /// resolver: callers must treat it as unknown, never as an
+    /// empty (clean) answer.
+    pub malformed: bool,
 }
 #[derive(Clone, Debug)]
 pub struct DnsResponse {
@@ -402,6 +428,7 @@ pub fn parse_response(pkt: &[u8]) -> Option<DnsResponse> {
             return None;
         }
         let qtype = u16at(off);
+        let class = u16at(off + 2);
         let ttl = u32::from_be_bytes([pkt[off + 4], pkt[off + 5], pkt[off + 6], pkt[off + 7]]);
         let rdlen = u16at(off + 8) as usize;
         off += 10;
@@ -434,12 +461,20 @@ pub fn parse_response(pkt: &[u8]) -> Option<DnsResponse> {
                 }),
             _ => None,
         };
+        let malformed = match qtype {
+            QTYPE_A => rdlen != 4,
+            QTYPE_AAAA => rdlen != 16,
+            QTYPE_PTR | QTYPE_CNAME | QTYPE_MX => text.is_none(),
+            _ => false,
+        };
         answers.push(DnsAnswer {
             name,
             qtype,
+            class,
             ttl,
             data,
             text,
+            malformed,
         });
         off += rdlen;
     }
@@ -494,6 +529,41 @@ pub fn validate_response(resp: &[u8], tid: u16, query: &[u8]) -> Option<DnsRespo
     // qtype+qclass echo
     if query.get(qn_end..qn_end + 4)? != resp.get(rn_end..rn_end + 4)? {
         return None;
+    }
+    let qtype = u16::from_be_bytes([query[qn_end], query[qn_end + 1]]);
+    let qclass = u16::from_be_bytes([query[qn_end + 2], query[qn_end + 3]]);
+    // Owner/class binding: every answer must belong to the qname or
+    // to a name reached through the answer section's own CNAME
+    // chain, and carry the question class. An answer owned by an
+    // unrelated name (evil.example answering for example.com) is a
+    // spoofed/filtered response, not data.
+    let mut allowed: Vec<String> = vec![qn.to_ascii_lowercase()];
+    // Fixpoint over the CNAME chain (answer order is not guaranteed).
+    loop {
+        let mut grew = false;
+        for a in &r.answers {
+            if a.qtype == QTYPE_CNAME && allowed.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) {
+                if let Some(t) = &a.text {
+                    let t = t.trim_end_matches('.').to_ascii_lowercase();
+                    if !allowed.contains(&t) {
+                        allowed.push(t);
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for a in &r.answers {
+        if a.class != qclass {
+            return None;
+        }
+        if !allowed.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) {
+            return None;
+        }
+        let _ = qtype;
     }
     Some(r)
 }
@@ -554,6 +624,11 @@ pub struct UdpResolver {
 }
 impl Resolver for UdpResolver {
     fn query(&self, domain: &str, qtype: u16) -> Option<Vec<String>> {
+        // Total budget across servers and CNAME hops: per-query
+        // timeout x servers x 4, shared. One query() call can no
+        // longer cost 9 hops x N servers x timeout.
+        let servers = self.servers.len().max(1) as u32;
+        let deadline = Instant::now() + self.timeout.saturating_mul(servers.saturating_mul(4));
         let mut current = domain.trim_end_matches('.').to_string();
         let mut seen: Vec<String> = Vec::new();
         for _ in 0..=8 {
@@ -562,19 +637,52 @@ impl Resolver for UdpResolver {
             }
             seen.push(current.clone());
             let mut got: Option<DnsResponse> = None;
-            for s in &self.servers {
-                if let Some(r) = query_udp(*s, &current, qtype, self.timeout) {
-                    if r.rcode == 3 {
-                        return Some(vec![]);
-                    }
-                    if r.rcode != 0 {
-                        continue;
-                    }
+            let mut saw_empty = false;
+            for srv in &self.servers {
+                let remain = deadline.checked_duration_since(Instant::now())?;
+                if remain.is_zero() {
+                    return None;
+                }
+                let Some(r) = query_udp(*srv, &current, qtype, self.timeout.min(remain)) else {
+                    continue;
+                };
+                if r.rcode == 3 {
+                    // NXDOMAIN from one server is not proof: a
+                    // filtering resolver fakes it. Ask the rest;
+                    // only unanimous empty is an empty answer.
+                    saw_empty = true;
+                    continue;
+                }
+                if r.rcode != 0 {
+                    continue;
+                }
+                // Malformed records of the asked type (or CNAME):
+                // unknown, never clean. Try the next server first.
+                if r.answers
+                    .iter()
+                    .any(|a| a.malformed && (a.qtype == qtype || a.qtype == QTYPE_CNAME))
+                {
+                    continue;
+                }
+                let has_data = r
+                    .answers
+                    .iter()
+                    .any(|a| a.qtype == qtype && a.text.is_some());
+                let has_cname = r
+                    .answers
+                    .iter()
+                    .any(|a| a.qtype == QTYPE_CNAME && a.text.is_some());
+                if has_data || has_cname || qtype == QTYPE_CNAME {
                     got = Some(r);
                     break;
                 }
+                saw_empty = true; // NODATA: confirm with next server
             }
-            let r = got?;
+            let r = match got {
+                Some(r) => r,
+                None if saw_empty => return Some(vec![]),
+                None => return None,
+            };
             let direct: Vec<String> = r
                 .answers
                 .iter()
@@ -623,7 +731,9 @@ pub fn ptr_check<R: Resolver>(resolver: &R, ip: IpAddr) -> serde_json::Value {
             let qtype = if ip.is_ipv6() { QTYPE_AAAA } else { QTYPE_A };
             let mut any_failed = false;
             let mut first_host: Option<String> = None;
-            for name in &names {
+            // Cap forward checks: PTR count is resolver-controlled
+            // (up to 256); 8 names is ample for FCrDNS evidence.
+            for name in names.iter().take(8) {
                 let host = name.trim_end_matches('.');
                 if host.is_empty() {
                     any_failed = true;
@@ -715,7 +825,7 @@ pub fn test_doh_one<T: Transport>(
     };
     let pkt = build_query(id, "google.com", QTYPE_A).unwrap_or_default();
     let mut req = HttpRequest::direct(format!("{url}?dns={}", b64url_nopad(&pkt)), family);
-    req.timeout = timeout + Duration::from_secs(2);
+    req.timeout = timeout; // caller budget is the whole budget
     req = req.header("Accept", "application/dns-message");
     let ok = client
         .get_raw(&req)

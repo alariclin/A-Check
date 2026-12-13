@@ -38,7 +38,6 @@ pub const DNSBL_LISTS: &[&str] = &[
     "bl.0spam.org",
 ];
 pub const MAIL_TARGETS: &[(&str, u16)] = &[("gmail-smtp-in.l.google.com", 25), ("mx1.qq.com", 25)];
-pub const MAIL_DOMAINS: &[&str] = &["gmail.com", "outlook.com", "qq.com"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct DnsblFlags {
@@ -136,13 +135,18 @@ pub fn check_dnsbl<R: Resolver + Sync>(resolver: &R, ip: IpAddr) -> DnsblResult 
     };
     // Bounded fan-out (16 workers for 29 zones), verdicts applied in
     // table order for deterministic output.
-    let answers: Vec<Option<Vec<String>>> =
-        crate::pool::map_scoped(zones.iter().map(|z| z.to_string()).collect(), 16, |zone| {
-            resolver.query(&dnsbl_qname(ip, &zone), crate::dns::QTYPE_A)
-        })
-        .into_iter()
-        .map(|o| o.flatten())
-        .collect();
+    // Total budget: two waves of 16 at the resolver's own bound,
+    // hard-capped; zones not started by then are unknown, not clean.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let answers: Vec<Option<Vec<String>>> = crate::pool::map_scoped_deadline(
+        zones.iter().map(|z| z.to_string()).collect(),
+        16,
+        Some(deadline),
+        |zone| resolver.query(&dnsbl_qname(ip, &zone), crate::dns::QTYPE_A),
+    )
+    .into_iter()
+    .map(|o| o.flatten())
+    .collect();
     for (zone, ans) in zones.into_iter().zip(answers.iter()) {
         let f = classify_dnsbl_flags(zone, ans.as_deref());
         if f.unknown && !f.listed && !f.pbl {
@@ -173,16 +177,21 @@ pub fn connect_host(
     let deadline = Instant::now() + timeout;
     let addrs = crate::dns::resolve_timed(host, port, timeout)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::TimedOut, e))?;
-    let mut last = None;
-    for addr in addrs
+    let addrs: Vec<_> = addrs
         .into_iter()
         .filter(|a| family == 0 || (family == 4 && a.is_ipv4()) || (family == 6 && a.is_ipv6()))
-    {
+        .collect();
+    let mut last = None;
+    for (i, addr) in addrs.iter().enumerate() {
         let remain = deadline.saturating_duration_since(Instant::now());
         if remain.is_zero() {
             break;
         }
-        match TcpStream::connect_timeout(&addr, remain) {
+        // Split the remaining budget across the addresses still to
+        // try: a blackholed first address cannot starve the rest.
+        let left = (addrs.len() - i) as u32;
+        let slice = remain / left;
+        match TcpStream::connect_timeout(addr, slice.max(Duration::from_millis(1))) {
             Ok(s) => return Ok(s),
             Err(e) => last = Some(e),
         }
@@ -208,8 +217,9 @@ pub fn check_mail_port25(family: u8) -> bool {
     }
     false
 }
-/// MX lookup then TCP/25 to every MX, 12s total budget. None = unknown
-/// (MX query failed or budget-truncated last attempt), never guessed.
+/// MX lookup then TCP/25 to MX hosts (max 16, 8 concurrent), total
+/// budget 3x `timeout` from before the MX query. None = unknown
+/// (MX query failed or budget exhausted), never guessed.
 pub fn check_mx_port25<R: Resolver>(
     resolver: &R,
     domain: &str,
@@ -237,6 +247,10 @@ pub fn check_mx_with<R: Resolver>(
     if timeout.is_zero() {
         return None; // no budget: unknown, never a definitive false
     }
+    // Total budget is 3x the per-attempt timeout (mail_json passes
+    // 4s -> the historical 12s), and it starts before the MX query,
+    // not after it.
+    let deadline = Instant::now() + timeout.saturating_mul(3);
     let mxs = resolver.query(domain, QTYPE_MX)?;
     // Null MX (RFC 7505): "." / "" / "0 ." target = no mail accepted;
     // never connect to it.
@@ -248,44 +262,75 @@ pub fn check_mx_with<R: Resolver>(
     if !mxs.is_empty() && mxs.iter().all(|m| is_null(m)) {
         return Some(false);
     }
-    let mxs: Vec<String> = mxs.into_iter().filter(|m| !is_null(m)).collect();
-    let mxs: Vec<String> = if mxs.is_empty() {
-        vec![domain.to_string()]
-    } else {
-        mxs
-    }; // implicit MX
-    let deadline = Instant::now() + Duration::from_secs(12);
-    let try_timeout = timeout.min(Duration::from_secs(12));
+    let mut mxs: Vec<String> = mxs.into_iter().filter(|m| !is_null(m)).collect();
+    if mxs.is_empty() {
+        mxs = vec![domain.to_string()]; // implicit MX
+    }
+    // Fan-out cap: MX count is resolver-controlled (up to 256).
+    // At most 16 hosts attempted, at most 8 concurrently.
+    mxs.truncate(16);
+    let total = mxs.len();
+    let queue = std::sync::Arc::new(std::sync::Mutex::new(
+        mxs.into_iter().collect::<std::collections::VecDeque<_>>(),
+    ));
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Detached workers + channel: first success returns immediately,
     // a hung MX never joins/blocks the verdict (scope would join all).
-    let (tx, rx) = std::sync::mpsc::channel::<bool>();
-    for mx in &mxs {
-        let (tx, connect) = (tx.clone(), connect.clone());
-        let host = mx.trim_end_matches('.').to_string();
-        std::thread::spawn(move || {
-            let _ = tx.send(connect(&host, try_timeout));
+    let (tx, rx) = std::sync::mpsc::channel::<(bool, bool)>();
+    for _ in 0..8usize.min(total) {
+        let (tx, connect, queue, stop) = (tx.clone(), connect.clone(), queue.clone(), stop.clone());
+        std::thread::spawn(move || loop {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) || Instant::now() >= deadline {
+                return;
+            }
+            let host = {
+                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                q.pop_front()
+            };
+            let Some(host) = host else { return };
+            let remain = deadline.saturating_duration_since(Instant::now());
+            if remain.is_zero() {
+                return;
+            }
+            let try_timeout = timeout.min(remain);
+            let host = host.trim_end_matches('.').to_string();
+            // Second flag: attempt got less than the full timeout,
+            // so its failure is not definitive.
+            if tx
+                .send((connect(&host, try_timeout), try_timeout < timeout))
+                .is_err()
+            {
+                return;
+            }
         });
     }
     drop(tx);
     let mut done = 0usize;
+    let mut any_truncated = false;
     loop {
         let remain = deadline.saturating_duration_since(Instant::now());
         if remain.is_zero() {
+            stop.store(true, std::sync::atomic::Ordering::SeqCst);
             return None;
         }
         match rx.recv_timeout(remain) {
-            Ok(true) => return Some(true),
-            Ok(false) => {
+            Ok((true, _)) => {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                return Some(true);
+            }
+            Ok((false, truncated)) => {
                 done += 1;
-                if done >= mxs.len() {
-                    return if try_timeout + Duration::from_millis(100) < timeout {
-                        None
-                    } else {
-                        Some(false)
-                    };
+                any_truncated |= truncated;
+                if done >= total {
+                    // All attempted hosts refused; definitive only
+                    // if every attempt had its full timeout.
+                    return if any_truncated { None } else { Some(false) };
                 }
             }
-            Err(_) => return None,
+            Err(_) => {
+                stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                return None;
+            }
         }
     }
 }

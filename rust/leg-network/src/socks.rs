@@ -343,10 +343,11 @@ pub fn socks5_probe(
         "GET /generate_204 HTTP/1.1\r\nHost: clients3.google.com\r\nUser-Agent: A-Check/{}\r\n\r\n",
         crate::transport::VERSION
     );
-    let _ = conn.stream.set_read_timeout(Some(nonzero_timeout(timeout)));
-    let _ = conn
-        .stream
-        .set_write_timeout(Some(nonzero_timeout(timeout)));
+    // Write shares the probe's overall deadline (t0 + timeout):
+    // a slow handshake must not grant the write a fresh full timeout.
+    let remain = (t0 + timeout).saturating_duration_since(Instant::now());
+    let _ = conn.stream.set_read_timeout(Some(nonzero_timeout(remain)));
+    let _ = conn.stream.set_write_timeout(Some(nonzero_timeout(remain)));
     if conn.stream.write_all(req.as_bytes()).is_err() {
         return ProbeResult {
             ok: false,

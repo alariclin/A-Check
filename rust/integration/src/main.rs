@@ -46,9 +46,6 @@ use transport::{make_transport, replay_doc, AnyTransport};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION"); // single source: Cargo.toml (release-draft extracts it)
 
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 pub(crate) use active::*;
 pub(crate) use args::*;
 pub(crate) use diag::*;

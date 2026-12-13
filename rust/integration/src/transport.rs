@@ -53,15 +53,34 @@ pub(crate) fn shared_client_config() -> Arc<rustls::ClientConfig> {
 /// Resolve with a hard timeout (musl getaddrinfo can hang): worker thread
 /// + channel; on timeout the thread is abandoned, request fails closed.
 fn resolve_timed(host: &str, timeout: Duration) -> Result<Vec<SocketAddr>, String> {
+    // Bound abandoned getaddrinfo workers (hung resolver pile-up)
+    // and turn spawn failure into an error, never a panic/abort.
+    static INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    const MAX_INFLIGHT: usize = 64;
+    if INFLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_INFLIGHT {
+        INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        return Err("too many concurrent dns resolutions".into());
+    }
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
     let host = host.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let _guard = Guard;
         let r = (host.as_str(), 0u16)
             .to_socket_addrs()
             .map(|it| it.collect::<Vec<_>>())
             .map_err(|e| e.to_string());
         let _ = tx.send(r);
     });
+    if spawned.is_err() {
+        INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        return Err("dns resolution thread spawn failed".into());
+    }
     rx.recv_timeout(timeout)
         .map_err(|_| "dns resolution timed out".to_string())?
 }
@@ -261,10 +280,24 @@ fn env_proxy_url_with(
     // the trusted proxy resolve, like http CONNECT.
     if !matches!(parsed.scheme(), "http" | "https" | "socks5h")
         || parsed.host_str().map(|h| h.is_empty()).unwrap_or(true)
-        || parsed.port().is_none() && parsed.port_or_known_default().is_none()
     {
         return Err("invalid environment proxy URL".into());
     }
+    // socks5h without a port defaults to 1080 (curl semantics);
+    // http/https proxies without a port are ambiguous: refuse.
+    let normalized = if parsed.port().is_none() {
+        if parsed.scheme() == "socks5h" {
+            let mut u = parsed.clone();
+            let _ = u.set_port(Some(1080));
+            u.to_string()
+        } else if parsed.port_or_known_default().is_none() {
+            return Err("invalid environment proxy URL".into());
+        } else {
+            normalized
+        }
+    } else {
+        normalized
+    };
     Ok(Some(normalized))
 }
 
@@ -328,7 +361,12 @@ fn no_proxy_bypass(url: &reqwest::Url, get: &dyn Fn(&str) -> Option<String>) -> 
                 continue;
             }
         }
-        let eh = eh_raw.trim_start_matches('.');
+        // "*.example.com" is the common wildcard spelling of the
+        // suffix rule (curl accepts it); treat like ".example.com".
+        let eh = eh_raw
+            .strip_prefix("*.")
+            .unwrap_or(eh_raw)
+            .trim_start_matches('.');
         if host == eh || host.ends_with(&format!(".{eh}")) {
             return true;
         }
@@ -403,7 +441,13 @@ impl ReqwestTransport {
         let deadline = Instant::now() + req.timeout;
         let mut url = reqwest::Url::parse(&req.url).map_err(|e| e.to_string())?;
         let mut headers = req.headers.clone();
-        if !headers
+        // Speed counting measures wire bytes: ask for identity so
+        // the counted stream is the transferred stream. Collect
+        // keeps gzip (decoded before use).
+        if matches!(sink, Sink::Count(_)) {
+            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("accept-encoding"));
+            headers.push(("Accept-Encoding".into(), "identity".into()));
+        } else if !headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("accept-encoding"))
         {
@@ -436,6 +480,11 @@ impl ReqwestTransport {
             })?;
             let status = resp.status().as_u16();
             if matches!(status, 301 | 302 | 303 | 307 | 308) && req.follow_redirects {
+                if resp.headers().get(reqwest::header::LOCATION).is_none() {
+                    // Redirect with nowhere to go: the body is not
+                    // the target resource. Never success/cache.
+                    return Err(format!("HTTP {status}: redirect without Location"));
+                }
                 if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {
                     if hop >= max_hops {
                         return Err("too many redirects".into());
@@ -453,10 +502,25 @@ impl ReqwestTransport {
                     }
                     if origin(&next) != origin(&url) {
                         headers.retain(|(k, _)| {
-                            !k.eq_ignore_ascii_case("authorization")
-                                && !k.eq_ignore_ascii_case("proxy-authorization")
-                                && !k.eq_ignore_ascii_case("cookie")
+                            let lk = k.to_ascii_lowercase();
+                            !matches!(
+                                lk.as_str(),
+                                "authorization"
+                                    | "proxy-authorization"
+                                    | "cookie"
+                                    | "x-api-key"
+                                    | "api-key"
+                                    | "x-auth-token"
+                                    | "x-access-token"
+                            )
                         });
+                        // URL userinfo must not become Basic auth
+                        // for the new origin either.
+                        let mut next = next;
+                        let _ = next.set_username("");
+                        let _ = next.set_password(None);
+                        url = next;
+                        continue;
                     }
                     url = next;
                     continue;
@@ -523,19 +587,21 @@ impl ReqwestTransport {
                 read: comp_read.clone(),
                 cap: comp_cap,
             };
-            let mut reader: Box<dyn Read> = Box::new(counting);
-            if let Some(tok) = tokens.first() {
-                reader = match tok.as_str() {
-                    "gzip" | "x-gzip" => Box::new(flate2::read::MultiGzDecoder::new(reader)),
-                    _ => deflate_reader(reader),
-                };
-            }
             let budget = match &sink {
                 Sink::Count(b) => b.clone(),
                 Sink::Collect => None,
             };
             let count_only = matches!(sink, Sink::Count(_));
-            let (body, counted, mut complete) = read_capped(
+            let mut reader: Box<dyn Read> = Box::new(counting);
+            if !count_only {
+                if let Some(tok) = tokens.first() {
+                    reader = match tok.as_str() {
+                        "gzip" | "x-gzip" => Box::new(flate2::read::MultiGzDecoder::new(reader)),
+                        _ => deflate_reader(reader),
+                    };
+                }
+            }
+            let (body, counted, mut complete, eof) = read_capped(
                 &mut reader,
                 cap,
                 req.sample_cap,
@@ -557,7 +623,10 @@ impl ReqwestTransport {
                     } else {
                         got
                     };
-                    if wire < cl && (!req.sample_cap || got < cap) {
+                    // Count sink: deadline/budget/cap stops are
+                    // expected partials, not truncation; only an
+                    // early EOF short of CL is incomplete.
+                    if wire < cl && (!req.sample_cap || got < cap) && (!count_only || eof) {
                         complete = false;
                     }
                 }
@@ -653,11 +722,12 @@ fn read_capped<R: Read>(
     count_only: bool,
     budget: Option<&std::sync::Arc<std::sync::atomic::AtomicU64>>,
     deadline: Instant,
-) -> (Vec<u8>, u64, bool) {
+) -> (Vec<u8>, u64, bool, bool) {
     use std::sync::atomic::Ordering;
     let mut body: Vec<u8> = Vec::new();
     let mut counted: u64 = 0;
     let mut complete = true;
+    let mut eof = false;
     loop {
         let done = if count_only {
             counted
@@ -688,6 +758,7 @@ fn read_capped<R: Read>(
         let mut buf = [0u8; 16384];
         match reader.read(&mut buf[..want.max(1)]) {
             Ok(0) => {
+                eof = true;
                 if let Some(b) = budget {
                     b.fetch_add(allowance, Ordering::SeqCst);
                 }
@@ -735,7 +806,7 @@ fn read_capped<R: Read>(
             Err(_) => complete = false,
         }
     }
-    (body, counted, complete)
+    (body, counted, complete, eof)
 }
 impl Transport for ReqwestTransport {
     fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
@@ -749,10 +820,17 @@ impl Transport for ReqwestTransport {
         })
     }
     fn download_count(&self, req: &HttpRequest) -> (u64, bool) {
+        if req.cap_bytes == 0 {
+            return (0, false); // no budget: do not even connect
+        }
         let mut r = req.clone();
         r.sample_cap = true;
         match self.fetch(&r, Sink::Count(None)) {
-            Ok(o) if (200..300).contains(&o.status) => (o.counted, true),
+            // ok = usable 2xx stream: complete (EOF, cap, or the
+            // caller's deadline with partial bytes) and non-empty.
+            // Encoding rejection / read error / CL shortfall is
+            // complete=false and never ok.
+            Ok(o) if (200..300).contains(&o.status) => (o.counted, o.complete && o.counted > 0),
             Ok(_) => (0, false),
             Err(_) => (0, false),
         }
@@ -762,10 +840,13 @@ impl Transport for ReqwestTransport {
         req: &HttpRequest,
         budget: &std::sync::Arc<std::sync::atomic::AtomicU64>,
     ) -> (u64, bool) {
+        if req.cap_bytes == 0 || budget.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+            return (0, false); // no budget: do not even connect
+        }
         let mut r = req.clone();
         r.sample_cap = true;
         match self.fetch(&r, Sink::Count(Some(budget.clone()))) {
-            Ok(o) if (200..300).contains(&o.status) => (o.counted, true),
+            Ok(o) if (200..300).contains(&o.status) => (o.counted, o.complete && o.counted > 0),
             _ => (0, false),
         }
     }
@@ -1013,23 +1094,23 @@ mod tests {
         let dl = Instant::now() + Duration::from_secs(5);
         // Exact fit at cap: clean EOF on probe -> complete.
         let mut r = std::io::Cursor::new(b"12345".to_vec());
-        let (b, _, c) = read_capped(&mut r, 5, false, false, None, dl);
+        let (b, _, c, _) = read_capped(&mut r, 5, false, false, None, dl);
         assert_eq!(b, b"12345");
         assert!(c, "exact-fit body must be complete");
         // One byte over: probe sees it -> truncated.
         let mut r = std::io::Cursor::new(b"123456".to_vec());
-        let (b, _, c) = read_capped(&mut r, 5, false, false, None, dl);
+        let (b, _, c, _) = read_capped(&mut r, 5, false, false, None, dl);
         assert_eq!(b, b"12345");
         assert!(!c, "over-cap body must be incomplete");
         // Sample cap: reaching it is complete, no probe consumed.
         let mut r = std::io::Cursor::new(b"123456".to_vec());
-        let (b, _, c) = read_capped(&mut r, 5, true, false, None, dl);
+        let (b, _, c, _) = read_capped(&mut r, 5, true, false, None, dl);
         assert_eq!(b.len(), 5);
         assert!(c);
         assert_eq!(r.position(), 5, "sample cap must not probe");
         // Under cap EOF: complete.
         let mut r = std::io::Cursor::new(b"12".to_vec());
-        let (_, _, c) = read_capped(&mut r, 5, false, false, None, dl);
+        let (_, _, c, _) = read_capped(&mut r, 5, false, false, None, dl);
         assert!(c);
     }
     #[test]
@@ -1721,7 +1802,8 @@ mod tests {
             b"0123456789",
         ));
         let (n, ok) = loopback_transport().download_count_shared(&loopback_req(port, "/"), &budget);
-        assert!(ok);
+        // self-audit2 M4: exhausted budget is not a successful stream.
+        assert!(!ok);
         assert_eq!(n, 0);
     }
 
@@ -1751,5 +1833,67 @@ mod tests {
         );
         assert!(!head.contains("authorization"), "auth leaked: {head}");
         assert!(!head.contains("cookie"), "cookie leaked: {head}");
+    }
+
+    #[test]
+    fn self_audit2_wire_bytes_and_redirect_residue() {
+        use std::io::Write as _;
+        // H3: gzip body counted at wire size, not decompressed size.
+        let raw = vec![0u8; 1_000_000];
+        let gz = {
+            let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(&raw).unwrap();
+            e.finish().unwrap()
+        };
+        let wire = gz.len() as u64;
+        assert!(wire < 10_000, "fixture must compress: {wire}");
+        let cl = gz.len().to_string();
+        let (port, rx) = serve_once(http_resp(
+            "200 OK",
+            &[("Content-Encoding", "gzip"), ("Content-Length", &cl)],
+            &gz,
+        ));
+        let (n, ok) = loopback_transport().download_count(&loopback_req(port, "/"));
+        assert!(ok);
+        assert_eq!(n, wire, "counted must be wire bytes");
+        // Count sink asks identity.
+        let head = rx
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .to_ascii_lowercase();
+        assert!(head.contains("accept-encoding: identity"), "{head}");
+        // M4: unknown Content-Encoding is not ok.
+        let (port, _) = serve_once(http_resp(
+            "200 OK",
+            &[("Content-Encoding", "br"), ("Content-Length", "2")],
+            b"ok",
+        ));
+        assert_eq!(
+            loopback_transport().download_count(&loopback_req(port, "/")),
+            (0, false)
+        );
+        // M4: budget 0 does not connect.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let budget = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+        assert_eq!(
+            loopback_transport().download_count_shared(&loopback_req(port, "/"), &budget),
+            (0, false)
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(listener.accept().is_err(), "budget-0 must not connect");
+        // H2: 302 without Location is an error, body never returned.
+        let (port, _) = serve_once(http_resp(
+            "302 Found",
+            &[("Content-Length", "15")],
+            br#"{"ip":"8.8.8.8"}"#,
+        ));
+        assert!(
+            loopback_transport()
+                .fetch(&loopback_req(port, "/"), Sink::Collect)
+                .is_err(),
+            "302 without Location must error"
+        );
     }
 }

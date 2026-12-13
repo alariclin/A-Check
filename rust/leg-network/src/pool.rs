@@ -1,8 +1,10 @@
 //! Shared bounded thread pool (convergence): streaming (18) + DNSBL
 //! (29) previously spawned 47 threads per active round, plus passive
 //! 14 / batch 8 elsewhere. One process-wide pool caps leg-network
-//! fan-out at POOL_WORKERS; jobs past the caller's deadline are
-//! discarded (workers finish the bounded job, result dropped).
+//! fan-out at POOL_WORKERS. Jobs still queued at the caller's
+//! deadline are skipped without running (no late outbound requests,
+//! no worker starvation of the next round); jobs already running
+//! finish their bounded work and the result is discarded.
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -26,6 +28,8 @@ fn sender() -> &'static mpsc::Sender<Job> {
                     match job {
                         Ok(j) => {
                             // A panicking job must not kill the worker.
+                            // (Requires panic=unwind; the workspace
+                            // release profile no longer sets abort.)
                             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(j));
                         }
                         Err(_) => break,
@@ -37,9 +41,10 @@ fn sender() -> &'static mpsc::Sender<Job> {
 }
 
 /// Map items on the shared pool, preserving order. Items not finished
-/// by `deadline` (if any) come back None; their jobs still run to
-/// completion in the background (bounded by job timeouts) but the
-/// result is dropped. Panicking jobs also yield None.
+/// by `deadline` (if any) come back None. A job that has not started
+/// by the deadline is skipped entirely — it never runs, so expired
+/// queued work cannot fire late requests or occupy workers into the
+/// next round. Panicking jobs also yield None.
 pub fn map_deadline<T, R, F>(items: Vec<T>, deadline: Option<Instant>, f: F) -> Vec<Option<R>>
 where
     T: Send + 'static,
@@ -52,6 +57,9 @@ where
     for (i, item) in items.into_iter().enumerate() {
         let (f, tx) = (f.clone(), tx.clone());
         let job: Job = Box::new(move || {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
+                return; // expired while queued: never run
+            }
             let r = f(item);
             let _ = tx.send((i, r));
         });
@@ -91,6 +99,24 @@ where
     R: Send,
     F: Fn(T) -> R + Sync,
 {
+    map_scoped_deadline(items, workers, None, f)
+}
+
+/// Like `map_scoped`, but items not started by `deadline` are skipped
+/// (None) and collection stops at the deadline instead of joining
+/// every worker's full queue. Workers already running an item finish
+/// it (bounded by the item's own timeouts) before the scope joins.
+pub fn map_scoped_deadline<T, R, F>(
+    items: Vec<T>,
+    workers: usize,
+    deadline: Option<Instant>,
+    f: F,
+) -> Vec<Option<R>>
+where
+    T: Send,
+    R: Send,
+    F: Fn(T) -> R + Sync,
+{
     let n = items.len();
     if n == 0 {
         return Vec::new();
@@ -106,8 +132,14 @@ where
         for _ in 0..workers.max(1).min(n) {
             let (queue, tx, f) = (&queue, tx.clone(), &f);
             s.spawn(move || loop {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    break;
+                }
                 let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 let Some((i, item)) = item else { break };
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    break; // expired before start: skip, do not run
+                }
                 if let Ok(r) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(item))) {
                     let _ = tx.send((i, r));
                 }
@@ -115,9 +147,65 @@ where
         }
         drop(tx);
         let mut out: Vec<Option<R>> = (0..n).map(|_| None).collect();
-        for (i, r) in rx {
-            out[i] = Some(r);
+        match deadline {
+            None => {
+                for (i, r) in rx {
+                    out[i] = Some(r);
+                }
+            }
+            Some(d) => {
+                while let Some(remain) = d.checked_duration_since(Instant::now()) {
+                    match rx.recv_timeout(remain) {
+                        Ok((i, r)) => out[i] = Some(r),
+                        Err(_) => break,
+                    }
+                }
+            }
         }
         out
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    #[test]
+    fn expired_queued_jobs_never_run() {
+        // Saturate all workers past the deadline, then queue a second
+        // round whose jobs must be skipped, not executed late.
+        let ran = Arc::new(AtomicUsize::new(0));
+        let blockers: Vec<usize> = (0..POOL_WORKERS).collect();
+        let d1 = Instant::now() + Duration::from_millis(100);
+        let out = map_deadline(blockers, Some(d1), |_| {
+            std::thread::sleep(Duration::from_millis(400));
+            1usize
+        });
+        assert!(out.iter().all(|o| o.is_none()));
+        let ran2 = ran.clone();
+        let d2 = Instant::now() + Duration::from_millis(50);
+        let out2 = map_deadline(vec![1usize, 2, 3], Some(d2), move |x| {
+            ran2.fetch_add(1, Ordering::SeqCst);
+            x
+        });
+        assert!(out2.iter().all(|o| o.is_none()));
+        // Wait for workers to drain the queue; skipped jobs must not run.
+        std::thread::sleep(Duration::from_millis(600));
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "expired queued job ran");
+    }
+
+    #[test]
+    fn panicking_job_yields_none_and_pool_survives() {
+        let out = map_deadline(vec![1usize, 2], None, |x| {
+            if x == 1 {
+                panic!("boom");
+            }
+            x * 10
+        });
+        assert_eq!(out, vec![None, Some(20)]);
+        let out = map_deadline(vec![3usize], None, |x| x + 1);
+        assert_eq!(out, vec![Some(4)]);
+    }
 }

@@ -217,13 +217,23 @@ pub(crate) fn parse_batch_cli(spec: &str) -> (Vec<batch::Node>, Vec<Value>) {
 pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchResult> {
     // pool=8 concurrent, rank usable-then-avg (leg batch_node_test is sequential;
     // run per-node slices concurrently then merge+sort same criterion).
-    let (tx, rx) = mpsc::channel::<batch::BatchResult>();
-    let queue = Arc::new(Mutex::new(nodes.to_vec()));
+    // Total deadline: ceil(nodes/8) waves x 20s per-node worst case
+    // (tcp resolve+5 pings, socks probe) + grace. Nodes not finished
+    // by then report timeout instead of extending the run unbounded.
+    let waves = nodes.len().div_ceil(8).max(1) as u64;
+    let deadline = std::time::Instant::now() + Duration::from_secs(waves * 20 + 5);
+    let (tx, rx) = mpsc::channel::<(usize, batch::BatchResult)>();
+    let queue = Arc::new(Mutex::new(
+        nodes.iter().cloned().enumerate().collect::<Vec<_>>(),
+    ));
     let mut handles = Vec::new();
     for _ in 0..8usize.min(nodes.len().max(1)) {
         let queue = queue.clone();
         let tx = tx.clone();
         handles.push(std::thread::spawn(move || loop {
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
             let node = {
                 let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                 if q.is_empty() {
@@ -233,10 +243,10 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
                 }
             };
             match node {
-                Some(n) => {
+                Some((i, n)) => {
                     let r = batch::batch_node_test(std::slice::from_ref(&n), 5);
                     for x in r {
-                        let _ = tx.send(x);
+                        let _ = tx.send((i, x));
                     }
                 }
                 None => break,
@@ -244,10 +254,40 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
         }));
     }
     drop(tx);
-    let mut results: Vec<_> = rx.iter().collect();
-    for h in handles {
-        let _ = h.join();
+    let mut by_idx: std::collections::HashMap<usize, batch::BatchResult> =
+        std::collections::HashMap::new();
+    loop {
+        if by_idx.len() >= nodes.len() {
+            break;
+        }
+        let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(remain) {
+            Ok((i, r)) => {
+                by_idx.insert(i, r);
+            }
+            Err(_) => break,
+        }
     }
+    // Reap workers off-thread: a node mid-test at the deadline
+    // finishes its bounded probe without blocking the report.
+    std::thread::spawn(move || {
+        for h in handles {
+            let _ = h.join();
+        }
+    });
+    let mut results: Vec<_> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            by_idx.remove(&i).unwrap_or_else(|| batch::BatchResult {
+                node: n.clone(),
+                tcp: tcp_ping::stats_from_samples(&[], 5, 0, 0.0, Some("timeout")),
+                socks5: None,
+            })
+        })
+        .collect();
     results.sort_by(|a, b| {
         b.usable().cmp(&a.usable()).then(
             a.tcp

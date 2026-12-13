@@ -87,80 +87,12 @@ impl acheck_leg_network::transport::Transport for TransportShim {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn unlock_domain(name: &str) -> Option<&'static str> {
-    // baseline test_* get_unlock_type domain args (only on unlocked return;
-    // AmazonPV/AppleTV+/DeepSeek/Line never call it => method unknown).
-    Some(match name {
-        "TikTok" => "www.tiktok.com",
-        "Disney+" => "www.disneyplus.com",
-        "Netflix" => "www.netflix.com",
-        "YouTube" => "www.youtube.com",
-        "Reddit" => "www.reddit.com",
-        "ChatGPT" => "chatgpt.com",
-        "Gemini" => "gemini.google.com",
-        "Claude" => "claude.ai",
-        "Grok" => "grok.com",
-        "Instagram" => "www.instagram.com",
-        "Facebook" => "www.facebook.com",
-        "X" => "x.com",
-        "WhatsApp" => "www.whatsapp.com",
-        "GitHub" => "github.com",
-        _ => return None,
-    })
-}
 /// Total budget for all unlock-type checks in one streaming table:
 /// baseline worst case per service is 3 system-NS tries x 2.5s + the
 /// public pair in parallel x 2.5s = 10s; running services in parallel
 /// under this single deadline preserves that worst case for the table
 /// instead of multiplying it by the unlocked-service count.
 pub(crate) const UNLOCK_TOTAL_DEADLINE: Duration = Duration::from_secs(10);
-
-/// Names of unlocked services whose DNS unlock-type check says native.
-/// One thread per service, results collected until the total deadline;
-/// late answers are dropped (method stays "unknown", the conservative
-/// baseline outcome) and their threads finish on their own bounded
-/// query timeouts.
-#[cfg(test)]
-pub(crate) fn unlock_native_set(
-    results: &[streaming::StreamResult],
-    family: Family,
-) -> BTreeSet<String> {
-    let jobs: Vec<(String, &'static str)> = results
-        .iter()
-        .filter(|r| r.status == streaming::Unlock::Unlocked)
-        .filter_map(|r| unlock_domain(&r.name).map(|d| (r.name.clone(), d)))
-        .collect();
-    let mut native = BTreeSet::new();
-    if jobs.is_empty() {
-        return native;
-    }
-    let deadline = std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE;
-    let (tx, rx) = mpsc::channel::<(String, bool)>();
-    for (name, dom) in &jobs {
-        let tx = tx.clone();
-        let name = name.clone();
-        let dom = *dom;
-        std::thread::spawn(move || {
-            let ok = get_unlock_type_deadline(dom, family, deadline) == Some(true);
-            let _ = tx.send((name, ok));
-        });
-    }
-    drop(tx);
-    for _ in 0..jobs.len() {
-        let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            break;
-        };
-        match rx.recv_timeout(remain) {
-            Ok((name, true)) => {
-                native.insert(name);
-            }
-            Ok((_, false)) => {}
-            Err(_) => break,
-        }
-    }
-    native
-}
 
 /// Baseline get_unlock_type: system NS (first 3 that respond) vs public pair
 /// (1.1.1.1/8.8.8.8, v6 pair when family==6); prefix overlap v4 /24, v6 /64
@@ -267,126 +199,236 @@ pub(crate) fn dns_rows_json(rows: &[dns::DnsTestRow]) -> Value {
         }))
         .collect::<Vec<_>>())
 }
+/// Collect DNS test rows under a hard deadline: rows not finished
+/// in time come back as failed rows instead of joining forever
+/// (plain providers probe 2 IPs serially, DoT/DoH one shot each).
+type DnsJob = (
+    String,
+    String,
+    &'static str,
+    Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+);
+fn collect_dns_rows(jobs: Vec<DnsJob>, budget: Duration) -> Vec<dns::DnsTestRow> {
+    let deadline = std::time::Instant::now() + budget;
+    let (tx, rx) = mpsc::channel::<(usize, dns::DnsTestRow)>();
+    let mut meta: Vec<(String, String, &'static str)> = Vec::new();
+    for (i, (name, ep, proto, job)) in jobs.into_iter().enumerate() {
+        meta.push((name, ep, proto));
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send((i, job()));
+        });
+    }
+    drop(tx);
+    let mut out: Vec<Option<dns::DnsTestRow>> = (0..meta.len()).map(|_| None).collect();
+    loop {
+        if out.iter().all(|o| o.is_some()) {
+            break;
+        }
+        let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(remain) {
+            Ok((i, row)) => out[i] = Some(row),
+            Err(_) => break,
+        }
+    }
+    let mut rows: Vec<dns::DnsTestRow> = out
+        .into_iter()
+        .zip(meta)
+        .map(|(o, (name, ep, proto))| {
+            o.unwrap_or(dns::DnsTestRow {
+                name,
+                endpoint: ep,
+                proto,
+                ok: false,
+                rtt_ms: None,
+            })
+        })
+        .collect();
+    dns::sort_rows(&mut rows);
+    rows
+}
+
 pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
     let timeout = Duration::from_secs(3);
+    // Section budgets: plain = up to 2 serial IPs x timeout;
+    // DoH/DoT = one timeout each (test_dot_one self-bounds).
     if family == 6 {
-        let plain: Vec<_> = dns::DNS_V6
-            .iter()
-            .map(|(n, ip, _)| {
-                let (n, ip) = (n.to_string(), ip.to_string());
-                std::thread::spawn(move || dns::test_plain_one(&n, &ip, timeout))
-            })
-            .collect();
-        let doh: Vec<_> = dns::DNS_DOH6
-            .iter()
-            .map(|(n, ip, host, path)| {
-                let (n, ip, url) = (
-                    format!("{n}-DoH"),
-                    ip.to_string(),
-                    format!("https://{host}{path}"),
-                );
-                let client = app.client.clone();
-                std::thread::spawn(move || {
-                    let mut row = dns::test_doh_one(&client, &n, &url, Family::V6, timeout);
-                    row.endpoint = ip;
-                    row
+        let plain = collect_dns_rows(
+            dns::DNS_V6
+                .iter()
+                .map(|(n, ip, _)| {
+                    let (n, ip) = (n.to_string(), ip.to_string());
+                    let (n2, ip2) = (n.clone(), ip.clone());
+                    (
+                        n,
+                        ip,
+                        "UDP53",
+                        Box::new(move || dns::test_plain_one(&n2, &ip2, timeout))
+                            as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                    )
                 })
-            })
-            .collect();
-        let dot: Vec<_> = dns::DNS_V6
-            .iter()
-            .map(|(n, ip, host)| {
-                let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
-                std::thread::spawn(move || test_dot_one(&n, &host, &ip, timeout))
-            })
-            .collect();
-        let mut plain: Vec<_> = plain.into_iter().filter_map(|h| h.join().ok()).collect();
-        let mut doh: Vec<_> = doh.into_iter().filter_map(|h| h.join().ok()).collect();
-        let mut dot: Vec<_> = dot.into_iter().filter_map(|h| h.join().ok()).collect();
-        dns::sort_rows(&mut plain);
-        dns::sort_rows(&mut doh);
-        dns::sort_rows(&mut dot);
+                .collect(),
+            timeout * 2,
+        );
+        let doh = collect_dns_rows(
+            dns::DNS_DOH6
+                .iter()
+                .map(|(n, ip, host, path)| {
+                    let (n, ip, url) = (
+                        format!("{n}-DoH"),
+                        ip.to_string(),
+                        format!("https://{host}{path}"),
+                    );
+                    let client = app.client.clone();
+                    let (n2, ip2) = (n.clone(), ip.clone());
+                    (
+                        n,
+                        ip,
+                        "DoH",
+                        Box::new(move || {
+                            let mut row =
+                                dns::test_doh_one(&client, &n2, &url, Family::V6, timeout);
+                            row.endpoint = ip2;
+                            row
+                        }) as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                    )
+                })
+                .collect(),
+            timeout,
+        );
+        let dot = collect_dns_rows(
+            dns::DNS_V6
+                .iter()
+                .map(|(n, ip, host)| {
+                    let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
+                    let (n2, ip2) = (n.clone(), ip.clone());
+                    (
+                        n,
+                        ip,
+                        "DoT853",
+                        Box::new(move || test_dot_one(&n2, &host, &ip2, timeout))
+                            as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                    )
+                })
+                .collect(),
+            timeout,
+        );
         return json!({"plain6": dns_rows_json(&plain), "doh6": dns_rows_json(&doh), "dot6": dns_rows_json(&dot)});
     }
     // Plain: probe every IP, aggregate one best row per provider (26 rows).
-    let plain_handles: Vec<_> = dns::DNS_PLAIN
-        .iter()
-        .map(|(n, ips)| {
-            let n = n.to_string();
-            let ips: Vec<String> = ips.iter().map(|s| s.to_string()).collect();
-            std::thread::spawn(move || {
-                let rows: Vec<_> = ips
-                    .iter()
-                    .map(|ip| dns::test_plain_one(&n, ip, timeout))
-                    .collect();
-                let best = rows
-                    .iter()
-                    .filter(|r| r.ok)
-                    .min_by(|a, b| {
-                        a.rtt_ms
-                            .unwrap_or(f64::INFINITY)
-                            .partial_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
-                            .unwrap()
-                    })
-                    .cloned();
-                best.unwrap_or_else(|| rows.into_iter().next().unwrap())
+    let plain = collect_dns_rows(
+        dns::DNS_PLAIN
+            .iter()
+            .map(|(n, ips)| {
+                let n = n.to_string();
+                let ips: Vec<String> = ips.iter().map(|s| s.to_string()).collect();
+                let (n2, ep) = (n.clone(), ips.first().cloned().unwrap_or_default());
+                (
+                    n,
+                    ep,
+                    "UDP53",
+                    Box::new(move || {
+                        let rows: Vec<_> = ips
+                            .iter()
+                            .map(|ip| dns::test_plain_one(&n2, ip, timeout))
+                            .collect();
+                        let best = rows
+                            .iter()
+                            .filter(|r| r.ok)
+                            .min_by(|a, b| {
+                                a.rtt_ms
+                                    .unwrap_or(f64::INFINITY)
+                                    .partial_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
+                                    .unwrap()
+                            })
+                            .cloned();
+                        best.unwrap_or_else(|| rows.into_iter().next().unwrap())
+                    }) as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                )
             })
-        })
-        .collect();
-    let doh: Vec<_> = dns::DNS_DOH
-        .iter()
-        .map(|(n, url)| {
-            let (n, url) = (n.to_string(), url.to_string());
-            let client = app.client.clone();
-            std::thread::spawn(move || dns::test_doh_one(&client, &n, &url, Family::V4, timeout))
-        })
-        .collect();
-    let dot: Vec<_> = dns::DNS_DOT
-        .iter()
-        .map(|(n, ip, host)| {
-            let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
-            std::thread::spawn(move || test_dot_one(&n, &host, &ip, timeout))
-        })
-        .collect();
-    let mut plain: Vec<_> = plain_handles
-        .into_iter()
-        .filter_map(|h| h.join().ok())
-        .collect();
-    let mut doh: Vec<_> = doh.into_iter().filter_map(|h| h.join().ok()).collect();
-    let mut dot: Vec<_> = dot.into_iter().filter_map(|h| h.join().ok()).collect();
-    dns::sort_rows(&mut plain);
-    dns::sort_rows(&mut doh);
-    dns::sort_rows(&mut dot);
+            .collect(),
+        timeout * 2,
+    );
+    let doh = collect_dns_rows(
+        dns::DNS_DOH
+            .iter()
+            .map(|(n, url)| {
+                let (n, url) = (n.to_string(), url.to_string());
+                let client = app.client.clone();
+                let (n2, ep) = (n.clone(), url.clone());
+                (
+                    n,
+                    ep,
+                    "DoH",
+                    Box::new(move || dns::test_doh_one(&client, &n2, &url, Family::V4, timeout))
+                        as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                )
+            })
+            .collect(),
+        timeout,
+    );
+    let dot = collect_dns_rows(
+        dns::DNS_DOT
+            .iter()
+            .map(|(n, ip, host)| {
+                let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
+                let (n2, ip2) = (n.clone(), ip.clone());
+                (
+                    n,
+                    ip,
+                    "DoT853",
+                    Box::new(move || test_dot_one(&n2, &host, &ip2, timeout))
+                        as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                )
+            })
+            .collect(),
+        timeout,
+    );
     json!({"plain": dns_rows_json(&plain), "doh": dns_rows_json(&doh), "dot": dns_rows_json(&dot)})
 }
 pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) -> dns::DnsTestRow {
     let t0 = std::time::Instant::now();
-    let ok = (|| -> Option<bool> {
-        let addr: std::net::SocketAddr = format!(
-            "{}:853",
-            if ip.contains(':') {
-                format!("[{ip}]")
-            } else {
-                ip.to_string()
-            }
-        )
-        .parse()
-        .ok()?;
-        let sock = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
-        sock.set_read_timeout(Some(nonzero_timeout(timeout))).ok()?;
-        sock.set_write_timeout(Some(nonzero_timeout(timeout)))
+    let deadline = t0 + timeout;
+    let (host, ip) = (host.to_string(), ip.to_string());
+    let endpoint = ip.clone();
+    let (tx, rx) = mpsc::channel::<bool>();
+    std::thread::spawn(move || {
+        let ok = (|| -> Option<bool> {
+            let addr: std::net::SocketAddr = format!(
+                "{}:853",
+                if ip.contains(':') {
+                    format!("[{ip}]")
+                } else {
+                    ip.clone()
+                }
+            )
+            .parse()
             .ok()?;
-        let server_name = rustls::pki_types::ServerName::try_from(host.to_string()).ok()?;
-        let conn =
-            rustls::ClientConnection::new(transport::shared_client_config(), server_name).ok()?;
-        let mut stream = rustls::StreamOwned::new(conn, sock);
-        let resp = dns::dot_exchange(&mut stream, "google.com", dns::QTYPE_A)?;
-        Some(resp.rcode == 0 && !resp.answers.is_empty())
-    })()
-    .unwrap_or(false);
+            let remain = deadline.checked_duration_since(std::time::Instant::now())?;
+            let sock = std::net::TcpStream::connect_timeout(&addr, remain).ok()?;
+            // Per-op timeout = remaining total, refreshed before the
+            // exchange; the caller's recv_timeout is the hard bound
+            // against slow-drip handshakes resetting socket timers.
+            let remain = deadline.saturating_duration_since(std::time::Instant::now());
+            sock.set_read_timeout(Some(nonzero_timeout(remain))).ok()?;
+            sock.set_write_timeout(Some(nonzero_timeout(remain))).ok()?;
+            let server_name = rustls::pki_types::ServerName::try_from(host).ok()?;
+            let conn =
+                rustls::ClientConnection::new(transport::shared_client_config(), server_name)
+                    .ok()?;
+            let mut stream = rustls::StreamOwned::new(conn, sock);
+            let resp = dns::dot_exchange(&mut stream, "google.com", dns::QTYPE_A)?;
+            Some(resp.rcode == 0 && !resp.answers.is_empty())
+        })()
+        .unwrap_or(false);
+        let _ = tx.send(ok);
+    });
+    let ok = rx.recv_timeout(timeout).unwrap_or(false);
     dns::DnsTestRow {
         name: name.into(),
-        endpoint: ip.into(),
+        endpoint,
         proto: "DoT853",
         ok,
         rtt_ms: if ok {
@@ -396,7 +438,6 @@ pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) 
         },
     }
 }
-
 pub(crate) fn mail_json(app: &App, ip: IpAddr, family: u8) -> Value {
     let _ = app;
     let servers = system_nameservers();
@@ -523,7 +564,8 @@ pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
             return (latency, 0, 0.0);
         }
         // measure_download_direct: 5s window, 3 streams, loop re-GET,
-        // shared cap=allot; elapsed=min(actual,5).
+        // shared cap=allot; elapsed is actual (join overrun
+        // must not inflate Mbps by pretending 5s).
         use std::sync::atomic::{AtomicU64, Ordering};
         let settled = Arc::new(AtomicU64::new(0));
         let budget = Arc::new(AtomicU64::new(allot));
@@ -565,7 +607,7 @@ pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
             let _ = h.join();
         }
         let bytes = settled.load(Ordering::Relaxed).min(allot);
-        (latency, bytes, t0.elapsed().as_secs_f64().min(5.0))
+        (latency, bytes, t0.elapsed().as_secs_f64())
     });
     rows.iter()
         .map(|r| {
@@ -1010,29 +1052,6 @@ pub(crate) fn run_speed_only(app: &App) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn row(name: &str, status: streaming::Unlock) -> streaming::StreamResult {
-        streaming::StreamResult {
-            key: name.to_string(),
-            name: name.to_string(),
-            status,
-            region: String::new(),
-            unlock_type: None,
-        }
-    }
-
-    #[test]
-    fn unlock_native_set_skips_locked_and_domainless() {
-        // No DNS traffic: locked rows and unlocked rows without an
-        // unlock domain (AmazonPV) never spawn a check.
-        let rows = vec![
-            row("Netflix", streaming::Unlock::Blocked),
-            row("AmazonPV", streaming::Unlock::Unlocked),
-        ];
-        let t0 = std::time::Instant::now();
-        assert!(unlock_native_set(&rows, Family::V4).is_empty());
-        assert!(t0.elapsed() < Duration::from_secs(1));
-    }
 
     #[test]
     fn unlock_nameservers_same_family_first() {

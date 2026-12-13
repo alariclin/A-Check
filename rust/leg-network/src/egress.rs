@@ -64,7 +64,7 @@ fn discover<T: Transport>(
             if Instant::now() >= deadline {
                 break;
             } // discard late result
-            if r.complete {
+            if r.complete && (200..300).contains(&r.status) {
                 if let Some(ip) = parse_egress_body(&r.text(), want_v6) {
                     return Some(ip);
                 }
@@ -94,15 +94,4 @@ pub fn get_egress_ip6<T: Transport>(
         true,
         budget.unwrap_or(Duration::from_secs(18)),
     )
-}
-#[derive(Clone, Debug, Default)]
-pub struct DualStack {
-    pub v4: Option<IpAddr>,
-    pub v6: Option<IpAddr>,
-}
-pub fn get_dual_stack<T: Transport>(client: &HttpClient<T>) -> DualStack {
-    DualStack {
-        v4: get_egress_ip(client, None),
-        v6: get_egress_ip6(client, None),
-    }
 }

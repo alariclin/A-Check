@@ -110,8 +110,16 @@ pub trait Transport: Send + Sync {
     /// Speed download: count body bytes until deadline/cap, partial bytes on
     /// timeout count (baseline streaming workers). Returns (bytes, ok_2xx).
     fn download_count(&self, req: &HttpRequest) -> (u64, bool) {
+        if req.cap_bytes == 0 {
+            return (0, false); // no budget: never a successful stream
+        }
         match self.get(req) {
-            Ok(r) => (r.body.len() as u64, (200..300).contains(&r.status)),
+            // ok means a usable 2xx stream: complete body, some bytes.
+            // A truncated/empty 2xx is not a success.
+            Ok(r) => (
+                r.body.len() as u64,
+                (200..300).contains(&r.status) && r.complete && !r.body.is_empty(),
+            ),
             Err(_) => (0, false),
         }
     }
@@ -129,7 +137,7 @@ pub trait Transport: Send + Sync {
         let reserved = loop {
             let avail = budget.load(Ordering::SeqCst);
             if avail == 0 {
-                return (0, true);
+                return (0, false); // budget exhausted: not a success
             }
             let want = avail.min(req.cap_bytes as u64);
             if budget
@@ -150,6 +158,42 @@ pub trait Transport: Send + Sync {
     }
 }
 
+/// One in-flight singleflight fetch: waiters block on the condvar
+/// until the leader finishes or their own deadline passes.
+struct Flight {
+    done: Mutex<bool>,
+    cv: std::sync::Condvar,
+}
+impl Flight {
+    fn new() -> Self {
+        Self {
+            done: Mutex::new(false),
+            cv: std::sync::Condvar::new(),
+        }
+    }
+    fn finish(&self) {
+        *self.done.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+    /// True if the leader finished, false on waiter timeout.
+    fn wait_until(&self, deadline: Instant) -> bool {
+        let mut done = self.done.lock().unwrap();
+        loop {
+            if *done {
+                return true;
+            }
+            let Some(remain) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (guard, timeout) = self.cv.wait_timeout(done, remain).unwrap();
+            done = guard;
+            if timeout.timed_out() && !*done {
+                return false;
+            }
+        }
+    }
+}
+
 /// Baseline http_get semantics on top of a Transport: retry on 429/5xx and
 /// transport errors (0.5s/0.3s sleeps in baseline; injectable here, default
 /// real), other HTTP errors fail immediately, body cap enforced, optional
@@ -159,11 +203,12 @@ pub struct HttpClient<T: Transport> {
     pub retry_sleep: Duration,
     cache: Mutex<Vec<(String, String, Instant, HttpResponse)>>,
     /// _per_key_lock singleflight registry: same-key concurrent
-    /// cached fetches serialize; waiters re-check the cache inside
-    /// the lock instead of duplicating the download. Never pruned
-    /// (deleting a waited-on lock breaks singleflight; bounded by
-    /// distinct URLs one CLI process touches).
-    inflight: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
+    /// cached fetches serialize on one leader; waiters re-check the
+    /// cache instead of duplicating the download. Waiters honour
+    /// their own request budget (timeout x attempts + retry sleeps)
+    /// instead of blocking for the leader's full retry chain, and
+    /// the entry is pruned when the leader finishes.
+    inflight: Mutex<HashMap<String, std::sync::Arc<Flight>>>,
 }
 impl<T: Transport> HttpClient<T> {
     pub fn new(inner: T) -> Self {
@@ -189,18 +234,67 @@ impl<T: Transport> HttpClient<T> {
         )
     }
     pub fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
-        if req.use_cache {
-            let key = Self::cache_key(req);
-            let lock = {
-                let mut map = self.inflight.lock().unwrap();
-                map.entry(key)
-                    .or_insert_with(|| std::sync::Arc::new(Mutex::new(())))
-                    .clone()
-            };
-            let _guard = lock.lock().unwrap();
+        if !req.use_cache {
             return self.get_inner(req);
         }
-        self.get_inner(req)
+        let key = Self::cache_key(req);
+        // The waiter's own total budget: per-attempt timeout x
+        // attempts plus the retry sleeps between them.
+        let attempts = req.attempts.max(1);
+        let budget =
+            req.timeout.saturating_mul(attempts) + self.retry_sleep.saturating_mul(attempts - 1);
+        let wait_deadline = Instant::now() + budget;
+        loop {
+            // Fast path: a previous leader already cached it.
+            if let Some(r) = self.cache_get(&key) {
+                return Ok(r);
+            }
+            let (flight, leader) = {
+                let mut map = self.inflight.lock().unwrap();
+                match map.get(&key) {
+                    Some(f) => (f.clone(), false),
+                    None => {
+                        let f = std::sync::Arc::new(Flight::new());
+                        map.insert(key.clone(), f.clone());
+                        (f, true)
+                    }
+                }
+            };
+            if leader {
+                let result = self.get_inner(req);
+                // Prune before waking waiters so a waiter that finds
+                // no cache entry can elect itself the next leader.
+                {
+                    let mut map = self.inflight.lock().unwrap();
+                    if map
+                        .get(&key)
+                        .is_some_and(|f| std::sync::Arc::ptr_eq(f, &flight))
+                    {
+                        map.remove(&key);
+                    }
+                }
+                flight.finish();
+                return result;
+            }
+            if !flight.wait_until(wait_deadline) {
+                return Err("singleflight wait timed out".into());
+            }
+            // Leader finished: loop to read the cache, or become the
+            // next leader if it failed without caching.
+            if Instant::now() >= wait_deadline {
+                if let Some(r) = self.cache_get(&key) {
+                    return Ok(r);
+                }
+                return Err("singleflight wait timed out".into());
+            }
+        }
+    }
+    fn cache_get(&self, key: &str) -> Option<HttpResponse> {
+        let mut c = self.cache.lock().unwrap();
+        c.retain(|(_, _, exp, _)| *exp > Instant::now());
+        c.iter()
+            .find(|(k, _, _, _)| k == key)
+            .map(|(_, _, _, r)| r.clone())
     }
     fn get_inner(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
         let key = Self::cache_key(req);
@@ -242,6 +336,13 @@ impl<T: Transport> HttpClient<T> {
                     if r.status >= 400 {
                         return Err(format!("HTTP {}: {}", r.status, truncate(&r.text(), 200)));
                     }
+                    if (300..400).contains(&r.status) {
+                        // Redirect residue (3xx without a followed
+                        // Location): never a success, never cached.
+                        // The body is not the target resource.
+                        last = format!("HTTP {}: redirect not followed", r.status);
+                        continue;
+                    }
                     if req.use_cache {
                         let mut c = self.cache.lock().unwrap();
                         while c.len() >= 256 {
@@ -270,9 +371,6 @@ impl<T: Transport> HttpClient<T> {
         let mut c = self.cache.lock().unwrap();
         // Exact URL match: prefix matching evicted ".../a|b" on evict(".../a").
         c.retain(|(_, u, exp, _)| *exp > Instant::now() && u != url);
-    }
-    pub fn clear_cache(&self) {
-        self.cache.lock().unwrap().clear();
     }
     pub fn cache_len(&self) -> usize {
         let mut c = self.cache.lock().unwrap();
@@ -451,32 +549,6 @@ impl MockTransport {
                 headers: vec![],
                 body: body.as_bytes().to_vec(),
                 complete: true,
-            }),
-        );
-        self
-    }
-    pub fn route_final(mut self, url: &str, status: u16, final_url: &str, body: &str) -> Self {
-        self.routes.insert(
-            url.into(),
-            Ok(HttpResponse {
-                status,
-                final_url: final_url.into(),
-                headers: vec![],
-                body: body.as_bytes().to_vec(),
-                complete: true,
-            }),
-        );
-        self
-    }
-    pub fn route_incomplete(mut self, url: &str, status: u16, body: &str) -> Self {
-        self.routes.insert(
-            url.into(),
-            Ok(HttpResponse {
-                status,
-                final_url: url.into(),
-                headers: vec![],
-                body: body.as_bytes().to_vec(),
-                complete: false,
             }),
         );
         self
