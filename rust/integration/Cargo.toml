@@ -23,11 +23,15 @@ acheck-leg-network = { path = "../leg-network" }
 acheck-leg-scoring = { path = "../leg-scoring" }
 leg-update-pack = { path = "../leg-update-pack" }
 serde_json = { version = "1", features = ["preserve_order"] }
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-manual-roots", "http2", "socks"] }
+# No http2: baseline (urllib) is HTTP/1.1-only; h2 stack was dead weight
+# (self-audit3 A/B: feature trim -366KB total). socks stays: Proxy::all
+# must accept socks5:// env proxies.
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-manual-roots", "socks"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
 webpki-roots = "1"
-flate2 = "1"
+# rust_backend only: default also pulled zlib-rs runtime detection.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.2"
 
 [target.'cfg(unix)'.dependencies]

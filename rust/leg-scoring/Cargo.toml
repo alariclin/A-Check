@@ -16,5 +16,6 @@ description = "A-Check Rust rewrite Phase2 leg A: scoring + http cache + GeoDB p
 
 [dependencies]
 serde_json = "1"
-flate2 = "1"
+# rust_backend only (see integration/Cargo.toml).
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
