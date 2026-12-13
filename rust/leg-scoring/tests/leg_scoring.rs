@@ -882,3 +882,16 @@ fn self_audit_scoring_huge_counts_do_not_overflow() {
     assert_eq!(pts, 15, "{ev:?}");
     assert_eq!(calibrate_v6_dims(i64::MAX, i64::MAX), (100, 30));
 }
+
+#[test]
+fn audit3_term_in_unicode_boundary() {
+    // P-13: Unicode alphanumeric suffix must block the match.
+    assert!(!term_in("cloud", "cloudé hosting"));
+    assert!(!term_in("vps", "vpsß gmbh"));
+    assert!(!term_in("cloud", "écloud hosting"));
+    assert!(term_in("cloud", "cloud hosting"));
+    assert!(term_in("cloud", "my-cloud.io"));
+    assert!(term_in("lg u+", "lg u+"));
+    assert!(term_in("lg u+", "isp lg u+ telecom"));
+    assert!(!term_in("vps", "vpshost"));
+}

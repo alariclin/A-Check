@@ -20,7 +20,7 @@ mod shortcut_cmd;
 mod system;
 mod transport;
 
-use acheck_i18n::{explain, help, inline_template, pct_format, t, Lang};
+use acheck_i18n::{explain, help, inline_conditional, inline_template, pct_format, t, Lang};
 use acheck_leg_network::batch;
 use acheck_leg_network::dns;
 use acheck_leg_network::egress;

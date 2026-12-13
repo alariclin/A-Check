@@ -37,13 +37,18 @@ fn provider_registry_counts() {
 #[test]
 fn provider_urls_and_parse_mock() {
     let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    // audit3 P-11 floors: mock lists must be plausibly sized.
+    let tor_body = (0..12).map(|i| format!("8.8.8.{i}\n")).collect::<String>();
+    let spam_body = (0..60)
+        .map(|i| format!("8.8.{i}.0/24 ; SBL{i}\n"))
+        .collect::<String>();
     let m = MockTransport::new()
         .route("https://ipwho.is/8.8.8.8", 200, r#"{"success":true,"country_code":"US","city":"Ashburn","connection":{"asn":15169,"isp":"Google"}}"#)
         .route("https://api.stopforumspam.org/api?ip=8.8.8.8&json", 200, r#"{"success":1,"ip":{"appears":1,"frequency":3,"confidence":90}}"#)
         .route("https://scamalytics.com/ip/8.8.8.8", 200, "<div>Fraud Score: 85 high risk</div>")
         .route("https://api.blocklist.de/api.php?ip=8.8.8.8", 200, "attacks: 2\n")
-        .route("https://check.torproject.org/torbulkexitlist", 200, "8.8.8.8\n1.2.3.4\n")
-        .route("https://www.spamhaus.org/drop/drop.txt", 200, "8.8.0.0/16 ; SBL123\n");
+        .route("https://check.torproject.org/torbulkexitlist", 200, &tor_body)
+        .route("https://www.spamhaus.org/drop/drop.txt", 200, &spam_body);
     let c = client(m);
     let ctx = providers::Ctx {
         client: &c,
@@ -634,6 +639,13 @@ fn batch_parse_label_rank() {
         batch::parse_host_port_strict("[::1]:1080"),
         Some(("::1".into(), 1080))
     );
+    // audit3 P-13: bracket form must be an IP literal; Cf/fragment
+    // hosts rejected (already host_bad, pinned here).
+    assert_eq!(batch::parse_host_port_strict("[not-an-ip]:1080"), None);
+    assert_eq!(batch::parse_host_port_strict("host#frag:1080"), None);
+    assert_eq!(batch::parse_host_port_strict("host?x:1080"), None);
+    assert_eq!(batch::parse_host_port_strict("ho\u{202e}st:1080"), None);
+    assert_eq!(batch::parse_host_port_strict("ho\u{200d}st:1080"), None);
 }
 #[test]
 fn tcp_ping_loopback() {
@@ -1472,10 +1484,23 @@ fn self_audit2_threat_list_validity_gate() {
         "HTML page must not parse as a threat list"
     );
     // Real list shape still parses (comments excluded).
-    let real = "; Spamhaus DROP\n# comment\n8.8.0.0/16 ; SBL1\n1.2.3.0/24 ; SBL2\n";
+    let mut real = String::from("; Spamhaus DROP\n# comment\n");
+    for i in 0..60 {
+        real.push_str(&format!("8.8.{i}.0/24 ; SBL{i}\n"));
+    }
     assert_eq!(
-        providers::parse_threat_list("spamhaus", real).map(|v| v.len()),
-        Some(2)
+        providers::parse_threat_list("spamhaus", &real).map(|v| v.len()),
+        Some(60)
+    );
+    // audit3 P-11: truncated 1-entry lists fail closed per key.
+    assert_eq!(
+        providers::parse_threat_list("spamhaus", "8.8.0.0/16 ; SBL1\n"),
+        None
+    );
+    assert_eq!(providers::parse_threat_list("tor_exit", "1.2.3.6\n"), None);
+    assert_eq!(
+        providers::parse_threat_list("feodo", "[{\"ip_address\":\"1.2.3.4\"}]"),
+        None
     );
 }
 
