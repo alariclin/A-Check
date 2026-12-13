@@ -168,6 +168,12 @@ pub(crate) fn localize_shortcut_message(
         M::ManagedHashMismatch { path } => tpl("L0146", &[path]),
         M::CannotRemoveStateFile { path, err } => tpl("L0147", &[path, err]),
         M::CacheResidual { path, files } => tpl("L0183", &[path, files]),
+        M::CacheCleanFailed { path, err } => tpl("L0184", &[path, err]),
+        M::ConflictsRemain { names } => tpl("L0081", &[&names.join(", ")]),
+        M::NoEntriesLeft => inl("L0083"),
+        M::CannotRemoveDropped { path, why } => tpl("L0094", &[path, why]),
+        M::RollbackIncomplete { name, path, why } => tpl("L0093", &[name, path, why]),
+        M::ChangeRollbackIncomplete { path, why } => tpl("L0126", &[path, why]),
         M::CannotCreateLockFile { path, err } => tpl("L0062", &[path, err]),
         M::CannotLockState { path } => tpl("L0063", &[path, &six(
             ["无法锁定", "無法鎖定", "lock failed", "ロック失敗",
@@ -302,6 +308,72 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             None => false,
         }
     };
+    // Install conflict interaction (baseline L0072-L0081): the leg
+    // owns the loop; this closure only renders/reads. Cancel text
+    // (L0077/L0079) is printed by the install report via
+    // CancelledByUser, matching baseline error reporting.
+    let conflict = |prompt: sc::ConflictPrompt| -> sc::ConflictReply {
+        use sc::{ConflictNotice, ConflictPrompt, ConflictReply};
+        match prompt {
+            ConflictPrompt::Present { blocked, risk } => {
+                println!("{}", inl("L0072"));
+                for (nm, findings) in &blocked {
+                    let text = findings
+                        .iter()
+                        .map(|f| localize_shortcut_message(lang, f))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    println!("  {nm}: {text}");
+                }
+                for nm in &risk {
+                    println!("{}", pct_format(&inl("L0073"), &[nm, &inl("L0047")]));
+                }
+                ConflictReply::Ack
+            }
+            ConflictPrompt::Choose { risk_unconfirmed } => {
+                println!("{}", inl("L0074"));
+                if risk_unconfirmed {
+                    println!("{}", inl("L0075"));
+                }
+                let ask = inline_conditional(lang, "L0076")
+                    .map(|(_, then, els)| if risk_unconfirmed { then } else { els }.to_string())
+                    .unwrap_or_else(|| inl("L0076"));
+                match read_line_prompt(&ask) {
+                    None => ConflictReply::Eof,
+                    Some(line) => match line.trim() {
+                        "1" => ConflictReply::Choice(1),
+                        "2" => ConflictReply::Choice(2),
+                        "3" => ConflictReply::Choice(3),
+                        "4" => ConflictReply::Choice(4),
+                        _ => ConflictReply::Choice(0),
+                    },
+                }
+            }
+            ConflictPrompt::CustomName { for_name } => {
+                let ask = pct_format(&inl("L0078"), &[&for_name]);
+                ConflictReply::Name(read_line_prompt(&ask))
+            }
+            ConflictPrompt::Notice(notice) => {
+                match notice {
+                    ConflictNotice::DuplicateName { name } => {
+                        println!("{}", pct_format(&inl("L0080"), &[&name]));
+                    }
+                    ConflictNotice::CustomBlocked { name, findings } => {
+                        let text = findings
+                            .iter()
+                            .map(|f| localize_shortcut_message(lang, f))
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                        println!("  {name}: {text}");
+                    }
+                    ConflictNotice::InvalidInput => {
+                        println!("{}", t(lang, "invalid_input"));
+                    }
+                }
+                ConflictReply::Ack
+            }
+        }
+    };
     match action {
         "status" => {
             let (doc, rc, status_err) =
@@ -389,7 +461,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 running_version: VERSION,
                 path_dirs: None,
                 system_dirs: None,
-                confirm: if interactive { Some(&confirm) } else { None },
+                conflict: if interactive { Some(&conflict) } else { None },
             });
             if !res.installed.is_empty() {
                 println!(
@@ -793,6 +865,31 @@ mod tests {
             M::NewManagedStartupCheck,
             M::CannotBackUpManaged {
                 err: "EACCES".into(),
+            },
+            M::CacheResidual {
+                path: "/c".into(),
+                files: "x.pyc".into(),
+            },
+            M::CacheCleanFailed {
+                path: "/c".into(),
+                err: "EACCES".into(),
+            },
+            M::ConflictsRemain {
+                names: vec!["ac".into()],
+            },
+            M::NoEntriesLeft,
+            M::CannotRemoveDropped {
+                path: "/p/ac".into(),
+                why: "recheck".into(),
+            },
+            M::RollbackIncomplete {
+                name: "ac".into(),
+                path: "/p/ac".into(),
+                why: "recheck".into(),
+            },
+            M::ChangeRollbackIncomplete {
+                path: "/p/ac".into(),
+                why: "recheck".into(),
             },
             M::Io {
                 err: "Permission denied (os error 13)".into(),

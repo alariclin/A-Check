@@ -49,6 +49,11 @@ fn split_host_port(rest: &str) -> Option<(String, u16)> {
     let (host, port_s) = if let Some(stripped) = rest.strip_prefix('[') {
         let end = stripped.find(']')?;
         let after = &stripped[end + 1..];
+        // audit3 P-13: bracket form is an IP literal only;
+        // [not-an-ip]:port must not pass as a hostname.
+        if stripped[..end].parse::<std::net::IpAddr>().is_err() {
+            return None;
+        }
         (
             stripped[..end].to_string(),
             after.strip_prefix(':')?.to_string(),

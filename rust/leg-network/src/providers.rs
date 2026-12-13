@@ -1884,7 +1884,9 @@ fn ipsum_level(text: &str, ip: IpAddr) -> Option<i64> {
     // Validity gate: a captive-portal/error page with one stray
     // IP line must not verdict "not listed". Real lists are ~100%
     // well-formed data lines.
-    if map.is_empty() || valid * 5 < content * 4 {
+    // audit3 P-11: truncated list (1 valid line) must not verdict
+    // "not listed"; real IPsum has ~100k entries.
+    if map.len() < 1000 || valid * 5 < content * 4 {
         return None;
     }
     let arc = std::sync::Arc::new(map);
@@ -2296,6 +2298,21 @@ fn csv_first_row(s: &str) -> Vec<String> {
     out
 }
 
+/// audit3 P-11 minimum plausible list sizes: an upstream truncation
+/// or error page carrying a handful of valid records must fail
+/// closed (unknown), never verdict "not listed". Floors are far
+/// below real list sizes (tor ~1k, spamhaus DROP ~1k v4 / ~100s
+/// v6, ipsum ~100k) so normal shrinkage cannot trip them.
+/// NOTE: replay fixtures carry 1-entry synthetic lists; Python
+/// baseline must adopt the same floors for replay parity.
+fn threat_min_entries(key: &str) -> usize {
+    match key {
+        "spamhaus" => 50,
+        "feodo" | "et_compromised" | "tor_exit" | "x4bvpn" => 10,
+        _ => 1,
+    }
+}
+
 pub fn parse_threat_list(key: &str, text: &str) -> Option<Vec<(IpAddr, u8)>> {
     let mut nets = Vec::new();
     if key == "feodo" {
@@ -2310,8 +2327,9 @@ pub fn parse_threat_list(key: &str, text: &str) -> Option<Vec<(IpAddr, u8)>> {
                 nets.push((ip, if matches!(ip, IpAddr::V4(_)) { 32 } else { 128 }));
             }
         }
-        // Same validity gate as text lists (see below).
-        if nets.is_empty() || nets.len() * 5 < arr.len() * 4 {
+        // Same validity gate as text lists (see below), plus the
+        // audit3 P-11 minimum-count gate.
+        if nets.len() < threat_min_entries(key) || nets.len() * 5 < arr.len() * 4 {
             return None;
         }
         return Some(nets);
@@ -2338,7 +2356,7 @@ pub fn parse_threat_list(key: &str, text: &str) -> Option<Vec<(IpAddr, u8)>> {
     // Validity gate: >=80% of content lines must parse as IP/CIDR.
     // One valid IP inside a captive-portal HTML page is not a list
     // and must not verdict "not listed" (fail-closed unknown).
-    if valid == 0 || valid * 5 < content * 4 {
+    if valid < threat_min_entries(key) || valid * 5 < content * 4 {
         return None;
     }
     Some(nets)
@@ -2392,7 +2410,7 @@ mod self_audit_tests {
     #[test]
     fn threat_mixed_family_lookup() {
         // Mixed v4+v6 list: index sort key must match binary-search key.
-        let text = "2001:db8::/32\n10.0.0.0/8\n192.168.0.0/16\n::1/128\n";
+        let text = "2001:db8::/32\n10.0.0.0/8\n192.168.0.0/16\n::1/128\n203.0.113.0/24\n198.51.100.0/24\n192.0.2.0/24\n198.18.0.0/15\n100.64.0.0/10\n169.254.0.0/16\n240.0.0.0/4\n2001:dc0::/32\n";
         assert_eq!(
             threat_listed("et_compromised", text, "10.1.2.3".parse().unwrap()),
             Some(true)

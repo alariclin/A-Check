@@ -1087,6 +1087,10 @@ fn shortcut_menu_scope_unix(app: &App) -> bool {
         .ok()
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
+    // audit3 P-15: a corrupt/unreadable side must not be silently
+    // masked by the healthy side -- warn (L0113) and treat that
+    // side as not installed for scope choice only; the operation
+    // itself still fail-closes on the corrupt state.
     let installed = |system: bool| -> bool {
         let scope = if system {
             leg_update_pack::shortcut::Scope::System
@@ -1095,8 +1099,18 @@ fn shortcut_menu_scope_unix(app: &App) -> bool {
         };
         match leg_update_pack::shortcut::shortcut_paths(scope, None, sysroot.as_deref()) {
             Ok(paths) => match leg_update_pack::shortcut::load_state(&paths) {
-                Ok((Some(st), _)) => !st.entries.is_empty(),
-                _ => false,
+                Ok((Some(st), false)) => !st.entries.is_empty(),
+                Ok((_, true)) | Err(_) => {
+                    println!(
+                        "{}",
+                        pct_format(
+                            &inl(app.lang, "L0113"),
+                            &[&paths.state_path.display().to_string()]
+                        )
+                    );
+                    false
+                }
+                Ok((None, false)) => false,
             },
             Err(_) => false,
         }

@@ -340,11 +340,19 @@ pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
                             .min_by(|a, b| {
                                 a.rtt_ms
                                     .unwrap_or(f64::INFINITY)
-                                    .partial_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
-                                    .unwrap()
+                                    .total_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
                             })
                             .cloned();
-                        best.unwrap_or_else(|| rows.into_iter().next().unwrap())
+                        // audit3 core scan: never unwrap an empty
+                        // provider IP list into a job panic.
+                        best.or_else(|| rows.into_iter().next())
+                            .unwrap_or(dns::DnsTestRow {
+                                name: n2.clone(),
+                                endpoint: ips.first().cloned().unwrap_or_default(),
+                                proto: "UDP53",
+                                ok: false,
+                                rtt_ms: None,
+                            })
                     }) as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
                 )
             })

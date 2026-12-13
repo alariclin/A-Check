@@ -34,6 +34,7 @@ struct Cmd<'a> {
     src: &'a std::path::Path,
     path_dirs: Option<Vec<PathBuf>>,
     confirm: Option<&'a dyn Fn(ConfirmPrompt) -> bool>,
+    conflict: Option<&'a dyn Fn(ConflictPrompt) -> ConflictReply>,
 }
 
 fn cmd<'a>(action: &'a str, home: &'a std::path::Path, src: &'a std::path::Path) -> Cmd<'a> {
@@ -49,6 +50,7 @@ fn cmd<'a>(action: &'a str, home: &'a std::path::Path, src: &'a std::path::Path)
         src,
         path_dirs: Some(vec![]),
         confirm: None,
+        conflict: None,
     }
 }
 
@@ -69,7 +71,7 @@ fn cmd_shortcut(a: &Cmd) -> (String, String, i32) {
                 running_version: a.running_version,
                 path_dirs: a.path_dirs.clone(),
                 system_dirs: Some(vec![]),
-                confirm: a.confirm,
+                conflict: a.conflict,
             });
             let mut out = String::new();
             if !res.installed.is_empty() {
@@ -795,4 +797,292 @@ fn self_audit_install_verify_launcher_times_out() {
         "verify must time out ~20s, took {:?}",
         t0.elapsed()
     );
+}
+
+// ---- audit3 legB: install conflict interaction (L0072-L0081) ----
+// Baseline parity (acheck.py shortcut_install probe 2026-12-13):
+// cancel rc=1 nothing; degraded rc=0 subset only; custom rc=0
+// renamed; ac [4] rc=0; non-interactive blocked/ac rc=2 whole
+// install fails, clean names NOT installed; EOF=cancel rc=1;
+// all-blocked degraded rc=2 NoEntriesLeft.
+fn scripted_install(
+    home: &std::path::Path,
+    src: &std::path::Path,
+    names: &[&str],
+    accept_ac_risk: bool,
+    replies: Vec<ConflictReply>,
+) -> OpResult {
+    let queue = std::cell::RefCell::new(std::collections::VecDeque::from(replies));
+    let resolve = |prompt: ConflictPrompt| -> ConflictReply {
+        match prompt {
+            ConflictPrompt::Present { .. } | ConflictPrompt::Notice(_) => ConflictReply::Ack,
+            _ => queue.borrow_mut().pop_front().unwrap_or(ConflictReply::Eof),
+        }
+    };
+    install(&InstallOpts {
+        names: Some(names.iter().map(|s| s.to_string()).collect()),
+        scope: Scope::User,
+        accept_ac_risk,
+        home: Some(home),
+        sysroot: None,
+        source_path: Some(src),
+        running_version: "4.15.2",
+        path_dirs: Some(vec![]),
+        system_dirs: Some(vec![]),
+        conflict: Some(&resolve),
+    })
+}
+
+fn foreign_bin(home: &std::path::Path, name: &str) -> PathBuf {
+    let bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(bin.join(name), "foreign\n").unwrap();
+    bin
+}
+
+#[test]
+fn audit3_conflict_noninteractive_fails_whole_install() {
+    let home = tmpdir("a3nonint");
+    let src = fake_source(&home);
+    let bin = foreign_bin(&home, "foo1");
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["foo1".into(), "bar1".into()]);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 2, "{out}");
+    assert!(
+        !bin.join("bar1").exists(),
+        "clean name must not install: {out}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(bin.join("foo1")).unwrap(),
+        "foreign\n"
+    );
+    // ac risk non-interactive likewise fails whole install.
+    let home2 = tmpdir("a3nonintac");
+    let src2 = fake_source(&home2);
+    let mut a = cmd("install", &home2, &src2);
+    a.accept_ac_risk = false;
+    a.names = Some(vec!["ac".into(), "bar1".into()]);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 2, "{out}");
+    assert!(!home2.join(".local/bin/bar1").exists(), "{out}");
+}
+
+#[test]
+fn audit3_conflict_cancel_degraded_custom() {
+    // Cancel: rc=1, nothing installed.
+    let home = tmpdir("a3cancel");
+    let src = fake_source(&home);
+    let bin = foreign_bin(&home, "foo1");
+    let res = scripted_install(
+        &home,
+        &src,
+        &["foo1", "bar1"],
+        true,
+        vec![ConflictReply::Choice(3)],
+    );
+    assert_eq!(res.rc, 1, "{:?}", res.errors);
+    assert!(res.installed.is_empty() && !bin.join("bar1").exists());
+    // EOF = cancel.
+    let home = tmpdir("a3eof");
+    let src = fake_source(&home);
+    let bin = foreign_bin(&home, "foo1");
+    let res = scripted_install(
+        &home,
+        &src,
+        &["foo1", "bar1"],
+        true,
+        vec![ConflictReply::Eof],
+    );
+    assert_eq!(res.rc, 1);
+    assert!(!bin.join("bar1").exists());
+    // Degraded: rc=0, only conflict-free, degraded flag, foreign kept.
+    let home = tmpdir("a3degraded");
+    let src = fake_source(&home);
+    let bin = foreign_bin(&home, "foo1");
+    let res = scripted_install(
+        &home,
+        &src,
+        &["foo1", "bar1"],
+        true,
+        vec![ConflictReply::Choice(2)],
+    );
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    assert!(res.ok && res.degraded && res.failed.is_empty());
+    assert_eq!(res.installed, vec!["bar1".to_string()]);
+    assert_eq!(
+        std::fs::read_to_string(bin.join("foo1")).unwrap(),
+        "foreign\n"
+    );
+    // Custom name: re-checked and installed in place.
+    let home = tmpdir("a3custom");
+    let src = fake_source(&home);
+    let bin = foreign_bin(&home, "foo1");
+    let res = scripted_install(
+        &home,
+        &src,
+        &["foo1", "bar1"],
+        true,
+        vec![
+            ConflictReply::Choice(1),
+            ConflictReply::Name(Some("baz1".into())),
+        ],
+    );
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    assert!(bin.join("baz1").exists() && bin.join("bar1").exists());
+    assert_eq!(
+        std::fs::read_to_string(bin.join("foo1")).unwrap(),
+        "foreign\n"
+    );
+    // Duplicate custom name -> notice, loop continues; then cancel.
+    let home = tmpdir("a3dup");
+    let src = fake_source(&home);
+    let bin = foreign_bin(&home, "foo1");
+    let res = scripted_install(
+        &home,
+        &src,
+        &["foo1", "bar1"],
+        true,
+        vec![
+            ConflictReply::Choice(1),
+            ConflictReply::Name(Some("bar1".into())),
+            ConflictReply::Choice(3),
+        ],
+    );
+    assert_eq!(res.rc, 1);
+    assert!(!bin.join("bar1").exists());
+    // Invalid answers burn tries; 5 tries -> ConflictsRemain rc=2.
+    let home = tmpdir("a3tries");
+    let src = fake_source(&home);
+    foreign_bin(&home, "foo1");
+    let res = scripted_install(
+        &home,
+        &src,
+        &["foo1", "bar1"],
+        true,
+        vec![ConflictReply::Choice(9); 5],
+    );
+    assert_eq!(res.rc, 2, "{:?}", res.errors);
+    assert!(res
+        .errors
+        .iter()
+        .any(|e| matches!(e, ShortcutMessage::ConflictsRemain { .. })));
+    // All blocked + degraded -> nothing left, rc=2.
+    let home = tmpdir("a3allblocked");
+    let src = fake_source(&home);
+    foreign_bin(&home, "foo1");
+    let res = scripted_install(&home, &src, &["foo1"], true, vec![ConflictReply::Choice(2)]);
+    assert_eq!(res.rc, 2, "{:?}", res.errors);
+    assert!(res.degraded);
+    assert!(res
+        .errors
+        .iter()
+        .any(|e| matches!(e, ShortcutMessage::NoEntriesLeft)));
+}
+
+#[test]
+fn audit3_conflict_ac_risk_choices() {
+    // [4] explicitly accept ac risk.
+    let home = tmpdir("a3ac4");
+    let src = fake_source(&home);
+    let res = scripted_install(&home, &src, &["ac"], false, vec![ConflictReply::Choice(4)]);
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    assert!(home.join(".local/bin/ac").exists());
+    // [2] degraded drops ac, installs the rest.
+    let home = tmpdir("a3ac2");
+    let src = fake_source(&home);
+    let res = scripted_install(
+        &home,
+        &src,
+        &["ac", "bar1"],
+        false,
+        vec![ConflictReply::Choice(2)],
+    );
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    assert!(res.degraded && !home.join(".local/bin/ac").exists());
+    assert!(home.join(".local/bin/bar1").exists());
+    // [1] custom rename away from ac.
+    let home = tmpdir("a3ac1");
+    let src = fake_source(&home);
+    let res = scripted_install(
+        &home,
+        &src,
+        &["ac"],
+        false,
+        vec![
+            ConflictReply::Choice(1),
+            ConflictReply::Name(Some("acx".into())),
+        ],
+    );
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    assert!(home.join(".local/bin/acx").exists());
+}
+
+#[test]
+fn audit3_conflict_degraded_drops_own_old_launcher() {
+    // Own foo1 installed; a PATH hit elsewhere blocks foo1 on
+    // reinstall; degraded choice must remove our old foo1 launcher
+    // + state entry (baseline dropped cleanup), keep bar1.
+    let home = tmpdir("a3dropped");
+    let src = fake_source(&home);
+    let res = scripted_install(&home, &src, &["foo1", "bar1"], true, vec![]);
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    let other = home.join("otherbin");
+    std::fs::create_dir_all(&other).unwrap();
+    let hit = other.join("foo1");
+    std::fs::write(&hit, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&hit, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let queue = std::cell::RefCell::new(std::collections::VecDeque::from(vec![
+        ConflictReply::Choice(2),
+    ]));
+    let resolve = |prompt: ConflictPrompt| -> ConflictReply {
+        match prompt {
+            ConflictPrompt::Present { .. } | ConflictPrompt::Notice(_) => ConflictReply::Ack,
+            _ => queue.borrow_mut().pop_front().unwrap_or(ConflictReply::Eof),
+        }
+    };
+    let res = install(&InstallOpts {
+        names: Some(vec!["foo1".into(), "bar1".into()]),
+        scope: Scope::User,
+        accept_ac_risk: true,
+        home: Some(&home),
+        sysroot: None,
+        source_path: Some(&src),
+        running_version: "4.15.2",
+        path_dirs: Some(vec![other]),
+        system_dirs: Some(vec![]),
+        conflict: Some(&resolve),
+    });
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    assert!(res.degraded);
+    assert!(
+        !home.join(".local/bin/foo1").exists(),
+        "dropped own launcher kept"
+    );
+    assert!(home.join(".local/bin/bar1").exists());
+    let state =
+        std::fs::read_to_string(home.join(".local/share/acheck/shortcut-state.json")).unwrap();
+    assert!(
+        !state.contains("\"foo1\""),
+        "dropped entry kept in state: {state}"
+    );
+}
+
+#[test]
+fn audit3_remove_cleans_own_pyc_variants() {
+    // __pycache__ holding only our acheck.*.pyc variants: remove
+    // must delete them and the cache dir (baseline), not report
+    // success with residue / fail on foreign-file logic.
+    let home = tmpdir("a3pyc");
+    let src = fake_source(&home);
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["acheck".into()]);
+    let (_, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 0);
+    let cache = home.join(".local/share/acheck/__pycache__");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("acheck.cpython-312.pyc"), b"pyc").unwrap();
+    let (out, _, rc) = cmd_shortcut(&cmd("remove", &home, &src));
+    assert_eq!(rc, 0, "{out}");
+    assert!(!cache.exists(), "cache dir residue: {out}");
 }
