@@ -8,10 +8,12 @@ license.workspace = true
 description = "A-Check v4.15.2 six-language i18n resources (STR/T, inline _L, help, explain), zstd-embedded"
 
 [dependencies]
+# zstd default-features off: only bulk compress/decompress of the embedded
+# resource is used; legacy/dict-builder C code is dead weight.
 # preserve_order: JSON object key order matches extraction order
 serde_json = { version = "1", features = ["preserve_order"] }
-zstd = "0.13"
+zstd = { version = "0.13", default-features = false }
 
 [build-dependencies]
-zstd = "0.13"
+zstd = { version = "0.13", default-features = false }
 
