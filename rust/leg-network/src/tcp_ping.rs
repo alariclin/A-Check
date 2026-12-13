@@ -29,7 +29,13 @@ pub fn stats_from_samples(
 ) -> TcpPing {
     // Drop non-finite samples: NaN/inf would poison avg/jitter and
     // serialize as null while ok=true.
-    let samples: Vec<f64> = samples.iter().copied().filter(|x| x.is_finite()).collect();
+    // Negative or absurd samples are not measurements; dropping
+    // them also keeps avg/jitter finite (no inf -> null with ok).
+    let samples: Vec<f64> = samples
+        .iter()
+        .copied()
+        .filter(|x| x.is_finite() && *x >= 0.0 && *x <= 3_600_000.0)
+        .collect();
     let samples = &samples[..];
     let ok_n = samples.len();
     let count = count.max(ok_n);
@@ -85,7 +91,11 @@ pub fn tcp_ping_stats(
     timeout: Duration,
     family: u8,
 ) -> TcpPing {
+    // Explicit total budget: one resolve timeout + count connect
+    // timeouts. Count is capped so the budget stays bounded.
+    let count = count.min(20);
     let t_all = Instant::now();
+    let deadline = t_all + timeout.saturating_mul(count as u32 + 1);
     let addrs: Vec<_> = match crate::dns::resolve_timed(host, port, timeout) {
         Ok(it) => it
             .into_iter()
@@ -106,8 +116,15 @@ pub fn tcp_ping_stats(
     let mut err_kind = None;
     for i in 0..count {
         let addr = addrs[i % addrs.len()];
+        let remain = deadline.saturating_duration_since(Instant::now());
+        if remain.is_zero() {
+            err_kind = Some("timeout");
+            break;
+        }
+        // Each attempt keeps its own slice of the total budget.
+        let slice = timeout.min(remain / (count - i) as u32);
         let t0 = Instant::now();
-        match TcpStream::connect_timeout(&addr, timeout) {
+        match TcpStream::connect_timeout(&addr, slice.max(Duration::from_millis(1))) {
             Ok(_) => samples.push(t0.elapsed().as_secs_f64() * 1000.0),
             Err(e) => {
                 err_kind = Some(match e.kind() {

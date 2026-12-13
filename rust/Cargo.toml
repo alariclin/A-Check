@@ -13,4 +13,5 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# panic=unwind (default): pool/map_scoped catch_unwind must work;
+# abort turned any job panic into a whole-process SIGABRT.

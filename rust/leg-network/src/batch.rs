@@ -252,7 +252,11 @@ pub fn batch_node_test(nodes: &[Node], ping_count: usize) -> Vec<BatchResult> {
     });
     results
 }
+/// Hard cap on batch size: per-node worst case is ~20s at 8
+/// workers, so an unbounded list is an unbounded runtime.
+pub const MAX_BATCH_NODES: usize = 256;
 /// Parse a --batch comma list; returns (nodes, invalid (line_no, reason)).
+/// Nodes past MAX_BATCH_NODES are reported invalid, never tested.
 pub fn parse_batch(spec: &str) -> (Vec<Node>, Vec<(usize, &'static str)>) {
     let mut nodes = Vec::new();
     let mut invalid = Vec::new();
@@ -261,7 +265,8 @@ pub fn parse_batch(spec: &str) -> (Vec<Node>, Vec<(usize, &'static str)>) {
             continue;
         }
         match parse_node_line(part) {
-            Some(n) => nodes.push(n),
+            Some(n) if nodes.len() < MAX_BATCH_NODES => nodes.push(n),
+            Some(_) => invalid.push((i + 1, "too many nodes (max 256)")),
             None => invalid.push((i + 1, node_line_reason(part))),
         }
     }

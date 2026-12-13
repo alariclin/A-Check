@@ -2,8 +2,6 @@
 //! v6: 11 dual-stack endpoints. Caps: 200MiB/node, 1GiB/segment,
 //! min sample 8192B, 5s/node direct (3 streams), proxy 4s/hub x5 hubs.
 //! Byte-stream opening (TLS) is injected; measurement math is here.
-use std::io::Read;
-use std::time::{Duration, Instant};
 
 pub const DL_CAP_BYTES: u64 = 200 * 1024 * 1024;
 pub const SPEED_RUN_CAP_BYTES: u64 = 1024 * 1024 * 1024;
@@ -155,33 +153,6 @@ pub fn mbps(bytes: u64, secs: f64) -> Option<f64> {
         Some(v)
     }
 }
-/// Drain streams until duration or cap; returns (bytes, elapsed_secs).
-/// Streams are already-opened bodies (integration: TLS download workers).
-pub fn measure_streams<S: Read>(mut streams: Vec<S>, duration: Duration, cap: u64) -> (u64, f64) {
-    let t0 = Instant::now();
-    let deadline = t0 + duration;
-    let mut total: u64 = 0;
-    let mut buf = [0u8; 65536];
-    let mut alive: Vec<bool> = vec![true; streams.len()];
-    while Instant::now() < deadline && total < cap && alive.iter().any(|a| *a) {
-        for (i, s) in streams.iter_mut().enumerate() {
-            if !alive[i] {
-                continue;
-            }
-            match s.read(&mut buf) {
-                Ok(0) => alive[i] = false,
-                Ok(n) => {
-                    total = total.saturating_add(n as u64);
-                    if total >= cap {
-                        break;
-                    }
-                }
-                Err(_) => alive[i] = false,
-            }
-        }
-    }
-    (total.min(cap), t0.elapsed().as_secs_f64())
-}
 #[derive(Clone, Debug)]
 pub struct SpeedRow {
     pub region: String,
@@ -226,7 +197,12 @@ where
             host,
             url,
             latency_ms: latency,
-            down_mbps: if allot == 0 { None } else { mbps(bytes, secs) },
+            // Min-sample gate: too few bytes is not a measurement.
+            down_mbps: if allot == 0 || bytes < SPEED_MIN_SAMPLE_BYTES {
+                None
+            } else {
+                mbps(bytes, secs)
+            },
             bytes,
         });
     }

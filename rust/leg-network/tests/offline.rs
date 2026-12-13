@@ -29,6 +29,7 @@ fn provider_registry_counts() {
     let ctx = providers::Ctx {
         client: &c,
         lang: acheck_i18n::Lang::En,
+        deadline: None,
     };
     assert_eq!(providers::check_one(&ctx, def, v4)["ok"], false);
     assert!(c.inner.seen_urls().is_empty());
@@ -47,6 +48,7 @@ fn provider_urls_and_parse_mock() {
     let ctx = providers::Ctx {
         client: &c,
         lang: acheck_i18n::Lang::En,
+        deadline: None,
     };
     let get = |k: &str| {
         providers::check_one(
@@ -68,6 +70,7 @@ fn provider_urls_and_parse_mock() {
     let ctx2 = providers::Ctx {
         client: &c2,
         lang: acheck_i18n::Lang::En,
+        deadline: None,
     };
     let def = providers::PROVIDERS
         .iter()
@@ -1349,4 +1352,217 @@ fn self_audit_cache_evict_exact_url() {
     assert_eq!(c.cache_len(), 2);
     c.evict("https://example.com/a");
     assert_eq!(c.cache_len(), 1, "evict must match exact URL only");
+}
+
+// ---- self-audit2 fix-c regressions ----
+#[test]
+fn self_audit2_streaming_foreign_final_host_unknown() {
+    // H1: 200 from a captive portal must not verdict Unlocked.
+    for key in ["tiktok", "disney", "netflix", "youtube", "gemini", "claude"] {
+        let svc = streaming::SERVICES.iter().find(|s| s.key == key).unwrap();
+        let p = streaming::Probe {
+            status: Some(200),
+            final_url: "https://captive-portal.example.net/login".into(),
+            body: "<html><title>Welcome</title>hello</html>".into(),
+            complete: true,
+            headers: vec![],
+        };
+        let (st, _) = streaming::classify(svc, &p, None, "Orig?");
+        assert_eq!(st, streaming::Unlock::Unknown, "{key} foreign host");
+    }
+    // Same body on the real host still unlocks (tiktok).
+    let svc = streaming::SERVICES
+        .iter()
+        .find(|s| s.key == "tiktok")
+        .unwrap();
+    let p = streaming::Probe {
+        status: Some(200),
+        final_url: "https://www.tiktok.com/".into(),
+        body: "<html><title>TikTok</title></html>".into(),
+        complete: true,
+        headers: vec![],
+    };
+    assert_eq!(
+        streaming::classify(svc, &p, None, "Orig?").0,
+        streaming::Unlock::Unlocked
+    );
+}
+
+#[test]
+fn self_audit2_redirect_residue_not_success_not_cached() {
+    // H2: 302 body is not the resource.
+    let m = MockTransport::new().route(
+        "https://api4.ipify.org?format=json",
+        302,
+        r#"{"ip":"8.8.8.8"}"#,
+    );
+    let c = client(m);
+    let mut req = transport::HttpRequest::get("https://api4.ipify.org?format=json");
+    req.attempts = 1;
+    assert!(c.get(&req).is_err(), "302 must not be Ok");
+    assert_eq!(c.cache_len(), 0, "302 must not be cached");
+    assert_eq!(
+        egress::get_egress_ip(&c, Some(Duration::from_secs(2))),
+        None
+    );
+}
+
+#[test]
+fn self_audit2_dns_malformed_and_foreign_owner() {
+    // Build a response: question example.com A, answer owner
+    // example.com, A rdlen=5 (malformed) -> resolver unknown path
+    // is covered by validate+malformed flag here.
+    let query = dns::build_query(0x1234, "example.com", dns::QTYPE_A).unwrap();
+    let mut resp = Vec::new();
+    resp.extend_from_slice(&0x1234u16.to_be_bytes());
+    resp.extend_from_slice(&0x8180u16.to_be_bytes());
+    resp.extend_from_slice(&1u16.to_be_bytes()); // qd
+    resp.extend_from_slice(&1u16.to_be_bytes()); // an
+    resp.extend_from_slice(&[0; 4]);
+    resp.extend_from_slice(&query[12..]); // question echo
+    resp.extend_from_slice(&[0xC0, 0x0C]); // owner = question name
+    resp.extend_from_slice(&1u16.to_be_bytes()); // A
+    resp.extend_from_slice(&1u16.to_be_bytes()); // IN
+    resp.extend_from_slice(&60u32.to_be_bytes());
+    resp.extend_from_slice(&5u16.to_be_bytes()); // rdlen 5 (malformed)
+    resp.extend_from_slice(&[127, 0, 0, 2, 0]);
+    let r = dns::validate_response(&resp, 0x1234, &query).expect("valid framing");
+    assert!(r.answers[0].malformed, "rdlen!=4 A must be malformed");
+    assert!(r.answers[0].text.is_none());
+    // Foreign owner: answer owned by evil.example.
+    let mut resp2 = Vec::new();
+    resp2.extend_from_slice(&0x1234u16.to_be_bytes());
+    resp2.extend_from_slice(&0x8180u16.to_be_bytes());
+    resp2.extend_from_slice(&1u16.to_be_bytes());
+    resp2.extend_from_slice(&1u16.to_be_bytes());
+    resp2.extend_from_slice(&[0; 4]);
+    resp2.extend_from_slice(&query[12..]);
+    resp2.extend_from_slice(&dns::encode_name("evil.example").unwrap());
+    resp2.extend_from_slice(&1u16.to_be_bytes());
+    resp2.extend_from_slice(&1u16.to_be_bytes());
+    resp2.extend_from_slice(&60u32.to_be_bytes());
+    resp2.extend_from_slice(&4u16.to_be_bytes());
+    resp2.extend_from_slice(&[127, 0, 0, 2]);
+    assert!(
+        dns::validate_response(&resp2, 0x1234, &query).is_none(),
+        "foreign owner must be rejected"
+    );
+    // Wrong class.
+    let mut resp3 = resp.clone();
+    let class_off = resp3.len() - 5 - 2 - 4 - 2;
+    resp3[class_off] = 0;
+    resp3[class_off + 1] = 3; // CH class
+    assert!(
+        dns::validate_response(&resp3, 0x1234, &query).is_none(),
+        "wrong class must be rejected"
+    );
+}
+
+#[test]
+fn self_audit2_threat_list_validity_gate() {
+    // M8: one IP + captive-portal HTML is not a list.
+    let mut html = String::from("<html><head><title>Sign in</title></head><body>\n");
+    for i in 0..50 {
+        html.push_str(&format!("<p>Please log in to continue {i}</p>\n"));
+    }
+    html.push_str("8.8.8.8\n</body></html>\n");
+    assert_eq!(
+        providers::parse_threat_list("tor_exit", &html),
+        None,
+        "HTML page must not parse as a threat list"
+    );
+    // Real list shape still parses (comments excluded).
+    let real = "; Spamhaus DROP\n# comment\n8.8.0.0/16 ; SBL1\n1.2.3.0/24 ; SBL2\n";
+    assert_eq!(
+        providers::parse_threat_list("spamhaus", real).map(|v| v.len()),
+        Some(2)
+    );
+}
+
+#[test]
+fn self_audit2_singleflight_waiter_timeout() {
+    // M3: waiter honours its own budget, not the leader's sleep.
+    struct Slow;
+    impl transport::Transport for Slow {
+        fn get(&self, req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            std::thread::sleep(Duration::from_millis(800));
+            Ok(transport::HttpResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![],
+                body: b"ok".to_vec(),
+                complete: true,
+            })
+        }
+    }
+    let c = std::sync::Arc::new(HttpClient::new(Slow));
+    let c1 = c.clone();
+    let leader = std::thread::spawn(move || {
+        let mut r = transport::HttpRequest::get("https://example.com/");
+        r.attempts = 1;
+        r.timeout = Duration::from_secs(5);
+        c1.get(&r)
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    let t0 = std::time::Instant::now();
+    let mut r = transport::HttpRequest::get("https://example.com/");
+    r.attempts = 1;
+    r.timeout = Duration::from_millis(100);
+    let waiter = c.get(&r);
+    assert!(waiter.is_err(), "waiter must time out, got {waiter:?}");
+    assert!(
+        t0.elapsed() < Duration::from_millis(400),
+        "waiter blocked {:?}",
+        t0.elapsed()
+    );
+    assert!(leader.join().unwrap().is_ok());
+    // Entry pruned: next call is a cache hit, instant.
+    let t0 = std::time::Instant::now();
+    assert!(c.get(&r).is_ok());
+    assert!(t0.elapsed() < Duration::from_millis(100));
+}
+
+#[test]
+fn self_audit2_mx_fanout_and_budget() {
+    // M5/M6: 200 MX hosts, concurrency capped, total budget bound.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct ManyMx;
+    impl dns::Resolver for ManyMx {
+        fn query(&self, _d: &str, _t: u16) -> Option<Vec<String>> {
+            Some((0..200).map(|i| format!("mx{i}.example.com")).collect())
+        }
+    }
+    let cur = std::sync::Arc::new(AtomicUsize::new(0));
+    let peak = std::sync::Arc::new(AtomicUsize::new(0));
+    let (cur2, peak2) = (cur.clone(), peak.clone());
+    let connect: mail::MxConnect = std::sync::Arc::new(move |_h, _to| {
+        let n = cur2.fetch_add(1, Ordering::SeqCst) + 1;
+        peak2.fetch_max(n, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        cur2.fetch_sub(1, Ordering::SeqCst);
+        false
+    });
+    let t0 = std::time::Instant::now();
+    let v = mail::check_mx_with(&ManyMx, "example.com", Duration::from_secs(1), 4, connect);
+    assert_eq!(v, Some(false));
+    assert!(
+        peak.load(Ordering::SeqCst) <= 8,
+        "peak {}",
+        peak.load(Ordering::SeqCst)
+    );
+    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+}
+
+#[test]
+fn self_audit2_download_count_ok_semantics() {
+    // M4 (leg default): budget 0 / empty / incomplete are not ok.
+    use transport::Transport as _;
+    let m = MockTransport::new().route("https://example.com/", 200, "hello");
+    let req = transport::HttpRequest::get("https://example.com/");
+    assert_eq!(m.download_count(&req), (5, true));
+    let budget = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    assert_eq!(m.download_count_shared(&req, &budget), (0, false));
+    let mut req0 = req.clone();
+    req0.cap_bytes = 0;
+    assert_eq!(m.download_count(&req0), (0, false));
 }

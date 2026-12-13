@@ -974,6 +974,28 @@ fn reddit_blocked(body: &str) -> bool {
     }
     false
 }
+/// Final-host allowlist per service: the service's own domain plus
+/// its own identity provider where a sign-in redirect is the normal
+/// unlocked outcome. A 200 from any other host (captive portal, ISP
+/// intercept, consent wall on a foreign domain) is Unknown, never
+/// Unlocked/Blocked — the body is not the service's answer.
+fn allowed_final_hosts(key: &str) -> &'static [&'static str] {
+    match key {
+        "tiktok" => &["tiktok.com"],
+        "disney" => &["disneyplus.com"],
+        "netflix" => &["netflix.com"],
+        "youtube" => &["youtube.com", "accounts.google.com", "consent.google.com"],
+        "chatgpt" => &["chatgpt.com"],
+        "gemini" => &["gemini.google.com", "accounts.google.com"],
+        "claude" => &["claude.ai", "anthropic.com"],
+        _ => &[],
+    }
+}
+fn final_host_allowed(svc: &Service, url: &str) -> bool {
+    let allowed = allowed_final_hosts(svc.key);
+    allowed.is_empty() || final_host_ok(url, allowed)
+}
+
 /// Classify one service. `orig_tag` is the localized Netflix Orig label.
 pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) -> (Unlock, String) {
     use Unlock::*;
@@ -999,6 +1021,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && !denied_error_page(body) {
+                if !final_host_allowed(svc, url) {
+                    return (Unknown, String::new());
+                }
                 return (
                     Unlocked,
                     region_tag(&scoped_json_field(body, &["region"], &[])),
@@ -1008,6 +1033,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
         "disney" => {
             if (code == Some(200) || matches!(code,Some(c) if (300..=399).contains(&c)))
                 && disney_url_blocked(url)
+                && final_host_allowed(svc, url)
             {
                 return (Blocked, String::new());
             }
@@ -1015,9 +1041,15 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && disney_head_blocked(body) {
+                if !final_host_allowed(svc, url) {
+                    return (Unknown, String::new());
+                }
                 return (Blocked, String::new());
             }
             if code == Some(200) {
+                if !final_host_allowed(svc, url) {
+                    return (Unknown, String::new());
+                }
                 return (Unlocked, String::new());
             }
         }
@@ -1026,6 +1058,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && !netflix_unavailable(url, body) {
+                if !final_host_allowed(svc, url) {
+                    return (Unknown, String::new());
+                }
                 let c = scoped_json_field(body, &["country"], &[]);
                 let c = if c.is_empty() {
                     netflix_region_from_url(url)
@@ -1034,8 +1069,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 };
                 return (Unlocked, region_tag(&c));
             }
-            let go_second =
-                matches!(code,Some(c) if (300..=399).contains(&c)) && path_contains(url, "nsfw");
+            let go_second = matches!(code,Some(c) if (300..=399).contains(&c))
+                && path_contains(url, "nsfw")
+                && final_host_allowed(svc, url);
             if !go_second {
                 if let Some(ft) = fallthrough(code) {
                     return (ft, String::new());
@@ -1057,6 +1093,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if q.status == Some(200) && !netflix_unavailable(&q.final_url, &q.body) {
+                if !final_host_allowed(svc, &q.final_url) {
+                    return (Unknown, String::new());
+                }
                 let c = scoped_json_field(&q.body, &["country"], &[]);
                 let c = if c.is_empty() {
                     netflix_region_from_url(&q.final_url)
@@ -1072,6 +1111,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             }
             if matches!(q.status,Some(c) if (300..=399).contains(&c))
                 && path_contains(&q.final_url, "nsfw")
+                && final_host_allowed(svc, &q.final_url)
             {
                 return (Blocked, String::new());
             }
@@ -1094,6 +1134,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                     || title_or_h1_contains(body, "youtube is unavailable")
                 {
                     return (Blocked, String::new());
+                }
+                if !final_host_allowed(svc, url) {
+                    return (Unknown, String::new());
                 }
                 let c = scoped_json_field(body, &["countryCode", "GL"], &["player"]);
                 return (Unlocked, region_tag(&c));
@@ -1164,6 +1207,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             if code != Some(200) || !p.complete {
                 return (Unknown, String::new());
             }
+            if !final_host_allowed(svc, url) {
+                return (Unknown, String::new());
+            }
             let Some(loc) = chatgpt_loc(body) else {
                 return (Unknown, String::new());
             };
@@ -1186,6 +1232,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if matches!(q.status, Some(200) | Some(401)) {
+                if !final_host_ok(&q.final_url, &["openai.com"]) {
+                    return (Unknown, String::new());
+                }
                 return (Unlocked, format!("[{loc}]"));
             }
             if q.status == Some(403) && chatgpt_api_blocked_evidence(&q.body) {
@@ -1207,9 +1256,15 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 && !path_contains(url, "faq")
                 && !visible_text(body).contains("isn't currently supported")
             {
+                if !final_host_allowed(svc, url) {
+                    return (Unknown, String::new());
+                }
                 return (Unlocked, String::new());
             }
-            if matches!(code,Some(c) if (300..=399).contains(&c)) && path_contains(url, "faq") {
+            if matches!(code,Some(c) if (300..=399).contains(&c))
+                && path_contains(url, "faq")
+                && final_host_allowed(svc, url)
+            {
                 return (Blocked, String::new());
             }
         }
@@ -1223,10 +1278,14 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && !path_contains(url, "app-unavailable") && !unavail {
+                if !final_host_allowed(svc, url) {
+                    return (Unknown, String::new());
+                }
                 return (Unlocked, String::new());
             }
             if matches!(code,Some(c) if (300..=399).contains(&c))
                 && path_contains(url, "app-unavailable")
+                && final_host_allowed(svc, url)
             {
                 return (Blocked, String::new());
             }
@@ -1304,7 +1363,7 @@ pub fn probe_url<T: Transport>(
 ) -> Probe {
     let mut req = HttpRequest::direct(url, family);
     req.timeout = std::time::Duration::from_secs_f64(clamp_timeout_s(timeout_s));
-    req.cap_bytes = 512 * 1024;
+    req.cap_bytes = 2 * 1024 * 1024;
     req.sample_cap = true;
     req.headers.push(("Accept-Language".into(), "en-US".into()));
     match transport.get(&req) {
@@ -1333,35 +1392,32 @@ pub fn run_table<T: Transport + 'static>(
 ) -> Vec<StreamResult> {
     let unlock_type = Arc::new(unlock_type);
     let orig_tag = orig_tag.to_string();
-    // Total deadline: two sequential probes per service at timeout_s
-    // each, plus grace. Shared bounded pool (32) instead of 18 fresh
-    // threads per table; late results discarded at the deadline.
+    // Phase 1 deadline: two sequential probes per service at
+    // timeout_s each, plus grace. Shared bounded pool (32) instead
+    // of 18 fresh threads per table; late results discarded.
     let deadline = std::time::Instant::now()
         + std::time::Duration::from_secs_f64(clamp_timeout_s(timeout_s) * 2.0 + 0.5);
     let items: Vec<&'static Service> = SERVICES.iter().collect();
+    let transport2 = transport.clone();
     let out = crate::pool::map_deadline(items, Some(deadline), move |svc| {
-        let p = probe_url(&transport, svc.url, family, timeout_s);
+        let p = probe_url(&transport2, svc.url, family, timeout_s);
         let p2 = if needs_second(svc, &p) {
             svc.url2
-                .map(|u| probe_url(&transport, u, family, timeout_s))
+                .map(|u| probe_url(&transport2, u, family, timeout_s))
         } else {
             None
         };
         let (status, region) = classify(svc, &p, p2.as_ref(), &orig_tag);
-        let unlock_type = if status == Unlock::Unlocked && !svc.unlock_host.is_empty() {
-            unlock_type(svc.unlock_host)
-        } else {
-            None
-        };
         StreamResult {
             key: svc.key.into(),
             name: svc.name.into(),
             status,
             region,
-            unlock_type,
+            unlock_type: None,
         }
     });
-    out.into_iter()
+    let mut results: Vec<StreamResult> = out
+        .into_iter()
         .enumerate()
         .map(|(i, o)| {
             o.unwrap_or_else(|| StreamResult {
@@ -1372,7 +1428,37 @@ pub fn run_table<T: Transport + 'static>(
                 unlock_type: None,
             })
         })
-        .collect()
+        .collect();
+    // Phase 2: unlock-type callbacks under their own deadline
+    // (10s, matching the caller's per-callback budget). A slow
+    // callback can only lose the method label, never the probe
+    // result: the row stays Unlocked with method unknown.
+    let jobs: Vec<(usize, &'static str)> = results
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.status == Unlock::Unlocked)
+        .filter_map(|(i, r)| {
+            let host = SERVICES[i].unlock_host;
+            if host.is_empty() || SERVICES[i].key != r.key {
+                None
+            } else {
+                Some((i, host))
+            }
+        })
+        .collect();
+    if !jobs.is_empty() {
+        let cb_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let cb_out = crate::pool::map_deadline(jobs, Some(cb_deadline), move |(i, host)| {
+            (i, unlock_type(host))
+        });
+        for o in cb_out.into_iter().flatten() {
+            let (i, v) = o;
+            if v.is_some() {
+                results[i].unlock_type = v;
+            }
+        }
+    }
+    results
 }
 
 #[cfg(test)]

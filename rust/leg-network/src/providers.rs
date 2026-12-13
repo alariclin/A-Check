@@ -5,7 +5,7 @@
 use crate::transport::{q_ip, ua_tool, HttpClient, HttpRequest, Transport};
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -383,16 +383,37 @@ fn score_v(v: Option<&Value>) -> Value {
 pub struct Ctx<'a, T: Transport> {
     pub client: &'a HttpClient<T>,
     pub lang: Lang,
+    /// Overall collect deadline (passive 30s). Every fetch's
+    /// per-attempt timeout is clamped so attempts x timeout fits
+    /// the remaining budget; a provider that starts late cannot
+    /// fire a second hop past the deadline.
+    pub deadline: Option<Instant>,
 }
 impl<T: Transport> Ctx<'_, T> {
+    fn clamp(&self, r: &mut HttpRequest) -> Result<(), String> {
+        if let Some(d) = self.deadline {
+            let remain = d
+                .checked_duration_since(Instant::now())
+                .filter(|x| !x.is_zero())
+                .ok_or_else(|| "timeout".to_string())?;
+            let attempts = r.attempts.max(1);
+            r.timeout = r.timeout.min(remain / attempts);
+            if r.timeout.is_zero() {
+                return Err("timeout".into());
+            }
+        }
+        Ok(())
+    }
     fn fetch(&self, url: &str, use_cache: bool) -> Result<String, String> {
         let mut r = HttpRequest::get(url.to_string());
         r.use_cache = use_cache;
+        self.clamp(&mut r)?;
         self.client.get(&r).map(|resp| resp.text())
     }
     fn fetch_ua(&self, url: &str, ua: &str) -> Result<String, String> {
         let mut r = HttpRequest::get(url.to_string()).header("User-Agent", ua);
         r.use_cache = false;
+        self.clamp(&mut r)?;
         self.client.get(&r).map(|resp| resp.text())
     }
     fn fetch_threat(&self, url: &str) -> Result<String, String> {
@@ -400,6 +421,7 @@ impl<T: Transport> Ctx<'_, T> {
         r.timeout = Duration::from_secs(12);
         r.use_cache = true;
         r.cap_bytes = 16 * 1024 * 1024;
+        self.clamp(&mut r)?;
         self.client.get(&r).map(|resp| resp.text())
     }
     fn json(&self, url: &str, use_cache: bool) -> Result<Value, Value> {
@@ -463,13 +485,10 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             let app = ipd.get("appears").unwrap();
             let appears = match app {
                 Value::Bool(_) | Value::Null => return err("invalid appears"),
-                Value::Number(n) => {
-                    let f = n.as_f64().unwrap_or(-1.0);
-                    if f.fract() != 0.0 || f < 0.0 {
-                        return err("invalid appears");
-                    }
-                    f as i64
-                }
+                Value::Number(_) => match safe_nonneg_int(Some(app)) {
+                    Some(v) => v,
+                    None => return err("invalid appears"),
+                },
                 Value::String(s) => match s.trim().parse::<i64>() {
                     Ok(v) if v >= 0 => v,
                     _ => return err("invalid appears"),
@@ -481,13 +500,10 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 Value::Null => None,
                 Value::String(s) if s.is_empty() => None,
                 Value::Bool(_) => return err("invalid frequency"),
-                Value::Number(n) => {
-                    let f = n.as_f64().unwrap_or(-1.0);
-                    if f.fract() != 0.0 || f < 0.0 {
-                        return err("invalid frequency");
-                    }
-                    Some(f as i64)
-                }
+                Value::Number(_) => match safe_nonneg_int(Some(&freq_raw)) {
+                    Some(v) => Some(v),
+                    None => return err("invalid frequency"),
+                },
                 Value::String(s) => match s.trim().parse::<i64>() {
                     Ok(v) if v >= 0 => Some(v),
                     _ => return err("invalid frequency"),
@@ -507,6 +523,7 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                     _ => None,
                 })
                 .filter(|f| f.is_finite())
+                .map(|f| f.clamp(0.0, 100.0))
                 .unwrap_or(0.0);
             json!({"ok":true,"frequency":freq,"appears":appears,"confidence":conf,
                    "last_seen":cs(&ipd,"lastseen"),"ts":ts})
@@ -1847,20 +1864,27 @@ fn ipsum_level(text: &str, ip: IpAddr) -> Option<i64> {
         return Some(m.get(&ip).copied().unwrap_or(0));
     }
     let mut map = std::collections::HashMap::new();
+    let (mut content, mut valid) = (0usize, 0usize);
     for line in text.lines() {
+        let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
+        content += 1;
         let parts: Vec<&str> = line.split_whitespace().collect();
         if parts.len() >= 2 {
             if let (Ok(addr), Ok(level)) = (parts[0].parse::<IpAddr>(), parts[1].parse::<i64>()) {
                 if parts[1].bytes().all(|b| b.is_ascii_digit()) {
                     map.insert(addr, level);
+                    valid += 1;
                 }
             }
         }
     }
-    if map.is_empty() {
+    // Validity gate: a captive-portal/error page with one stray
+    // IP line must not verdict "not listed". Real lists are ~100%
+    // well-formed data lines.
+    if map.is_empty() || valid * 5 < content * 4 {
         return None;
     }
     let arc = std::sync::Arc::new(map);
@@ -2007,39 +2031,37 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
             },
             _ => false,
         };
-        let has_cidr = cand
+        // Acceptance requires the record to actually cover the
+        // queried IP: start/end range containing it, or a
+        // cidr0_cidrs entry containing it. A bare `name` from a
+        // foreign RIR record must not claim org/country.
+        let cidr_contains = cand
             .get("cidr0_cidrs")
             .and_then(|v| v.as_array())
-            .map(|a| !a.is_empty())
+            .map(|arr| {
+                arr.iter().any(|c| {
+                    let pfx = c
+                        .get("v4prefix")
+                        .or_else(|| c.get("v6prefix"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    match (
+                        pfx.parse::<IpAddr>(),
+                        c.get("length").and_then(|v| v.as_u64()),
+                    ) {
+                        (Ok(net), Some(len)) => {
+                            len <= if net.is_ipv4() { 32 } else { 128 }
+                                && net_contains((net, len as u8), ip)
+                        }
+                        _ => false,
+                    }
+                })
+            })
             .unwrap_or(false);
-        if !has_name && !has_cidr && !has_range {
+        if !has_range && !cidr_contains {
             continue;
         }
-        if !has_name && !has_range {
-            let valid_cidr = cand
-                .get("cidr0_cidrs")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter().any(|c| {
-                        let pfx = c
-                            .get("v4prefix")
-                            .or_else(|| c.get("v6prefix"))
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("");
-                        match (
-                            pfx.parse::<IpAddr>(),
-                            c.get("length").and_then(|v| v.as_u64()),
-                        ) {
-                            (Ok(ip), Some(len)) => len <= if ip.is_ipv4() { 32 } else { 128 },
-                            _ => false,
-                        }
-                    })
-                })
-                .unwrap_or(false);
-            if !valid_cidr {
-                continue;
-            }
-        }
+        let _ = has_name;
         found = Some(cand);
         break;
     }
@@ -2278,7 +2300,8 @@ pub fn parse_threat_list(key: &str, text: &str) -> Option<Vec<(IpAddr, u8)>> {
     let mut nets = Vec::new();
     if key == "feodo" {
         let v: Value = serde_json::from_str(text).ok()?;
-        for item in v.as_array()? {
+        let arr = v.as_array()?;
+        for item in arr {
             if let Some(ip) = item
                 .get("ip_address")
                 .and_then(|x| x.as_str())
@@ -2287,19 +2310,36 @@ pub fn parse_threat_list(key: &str, text: &str) -> Option<Vec<(IpAddr, u8)>> {
                 nets.push((ip, if matches!(ip, IpAddr::V4(_)) { 32 } else { 128 }));
             }
         }
+        // Same validity gate as text lists (see below).
+        if nets.is_empty() || nets.len() * 5 < arr.len() * 4 {
+            return None;
+        }
         return Some(nets);
     }
+    let (mut content, mut valid) = (0usize, 0usize);
     for line in text.lines() {
+        let trimmed = line.trim();
+        // Comment/header lines are not data (spamhaus ';', others '#').
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
         let line = line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
+        content += 1;
         let tok = line.split_whitespace().next().unwrap_or("");
         let tok = tok.split(';').next().unwrap_or(tok);
         if let Some((ip, plen)) = parse_cidr(tok) {
             nets.push((ip, plen));
-        } else if key == "ipsum" { /* ipsum lines: ip<TAB>count, tok already ip */
+            valid += 1;
         }
+    }
+    // Validity gate: >=80% of content lines must parse as IP/CIDR.
+    // One valid IP inside a captive-portal HTML page is not a list
+    // and must not verdict "not listed" (fail-closed unknown).
+    if valid == 0 || valid * 5 < content * 4 {
+        return None;
     }
     Some(nets)
 }

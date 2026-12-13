@@ -218,6 +218,9 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     let started: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let queue = Arc::new(Mutex::new(defs.to_vec()));
+    // Collect deadline shared with every provider fetch: second
+    // hops after it never fire (Ctx clamps per-attempt timeout).
+    let collect_deadline = std::time::Instant::now() + Duration::from_secs(30);
     let workers = 14usize.min(total.max(1));
     let mut handles = Vec::new();
     for _ in 0..workers {
@@ -259,6 +262,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                 let ctx = providers::Ctx {
                     client: &client,
                     lang,
+                    deadline: Some(collect_deadline),
                 };
                 providers::check_one(&ctx, def, ip)
             };
@@ -266,7 +270,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         }));
     }
     drop(tx);
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let deadline = collect_deadline;
     let mut sources_map: Map<String, Value> = Map::new();
     let mut done = 0usize;
     while done < total {
