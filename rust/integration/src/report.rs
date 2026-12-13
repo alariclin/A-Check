@@ -15,8 +15,11 @@ pub fn color_enabled() -> bool {
     if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         return false;
     }
-    if std::env::var_os("FORCE_COLOR").is_some_and(|v| !v.is_empty()) {
-        return true;
+    if let Some(v) = std::env::var_os("FORCE_COLOR") {
+        let v = v.to_string_lossy().trim().to_lowercase();
+        if !v.is_empty() {
+            return !matches!(v.as_str(), "0" | "false" | "no" | "off");
+        }
     }
     std::io::IsTerminal::is_terminal(&std::io::stdout())
 }
@@ -26,12 +29,46 @@ pub fn strip_cc(s: &str) -> String {
     acheck_leg_scoring::value::strip_cc(s)
 }
 pub fn c(code: &str, s: &str) -> String {
-    let s = strip_cc(s);
-    if color_enabled() {
-        format!("\x1b[{code}m{s}\x1b[0m")
-    } else {
-        s
+    if !color_enabled() {
+        return strip_cc(s);
     }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            let mut seq = String::from("\x1b[");
+            chars.next();
+            let mut params = String::new();
+            let mut fin = None;
+            for c2 in chars.by_ref() {
+                if ('@'..='~').contains(&c2) {
+                    fin = Some(c2);
+                    break;
+                }
+                params.push(c2);
+                if params.len() > 32 {
+                    break;
+                }
+            }
+            // Only SGR with numeric/; params (our own color helpers)
+            // survives; any other escape sequence is dropped.
+            if fin == Some('m')
+                && params
+                    .chars()
+                    .all(|c2| c2.is_ascii_digit() || c2 == ';' || c2 == ':')
+            {
+                seq.push_str(&params);
+                seq.push('m');
+                out.push_str(&seq);
+            }
+            continue;
+        }
+        if (ch as u32) < 0x20 && ch != '\n' && ch != '\t' {
+            continue;
+        }
+        out.push(ch);
+    }
+    format!("\x1b[{code}m{out}\x1b[0m")
 }
 pub fn cyan(s: &str) -> String {
     c("38;5;39", s)
@@ -62,7 +99,9 @@ fn col(name: &str, s: &str) -> String {
     }
 }
 fn inline(lang: Lang, id: &str) -> String {
-    inline_template(lang, id).unwrap_or("").to_string()
+    inline_template(lang, id)
+        .map(|t| t.to_string())
+        .unwrap_or_else(|| format!("<missing:{id}>"))
 }
 
 // ---- display width (baseline _disp_width/_pad/_truncate_disp) ----
@@ -87,6 +126,9 @@ fn is_zero_width(ch: char) -> bool {
         || (0xfe20..=0xfe2f).contains(&cp)
 }
 fn char_w(ch: char) -> usize {
+    if (ch as u32) < 0x20 || ch as u32 == 0x7f {
+        return 0;
+    }
     if is_zero_width(ch) {
         return 0;
     }
@@ -113,6 +155,7 @@ fn char_w(ch: char) -> usize {
 pub fn disp_width(s: &str) -> usize {
     // strip CSI like baseline _WIDTH_CSI_RE
     let mut w = 0;
+    let mut prev_zwj = false;
     let mut chars = s.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\x1b' && chars.peek() == Some(&'[') {
@@ -124,6 +167,12 @@ pub fn disp_width(s: &str) -> usize {
             }
             continue;
         }
+        // ZWJ sequence: the joined glyph adds no extra width.
+        if prev_zwj {
+            prev_zwj = false;
+            continue;
+        }
+        prev_zwj = ch == '\u{200d}';
         w += char_w(ch);
     }
     w
@@ -136,7 +185,31 @@ pub fn truncate_disp(s: &str, max_width: usize) -> String {
         return String::new();
     }
     if disp_width(s) <= max_width {
-        return s.to_string();
+        // Close an unclosed SGR so color cannot leak to later lines.
+        let mut open = false;
+        let mut chars = s.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\x1b' && chars.peek() == Some(&'[') {
+                chars.next();
+                let mut params = String::new();
+                for c2 in chars.by_ref() {
+                    if ('@'..='~').contains(&c2) {
+                        if c2 == 'm' {
+                            open = !params
+                                .split(';')
+                                .all(|p| p.is_empty() || p.parse::<i64>() == Ok(0));
+                        }
+                        break;
+                    }
+                    params.push(c2);
+                }
+            }
+        }
+        return if open {
+            format!("{s}\x1b[0m")
+        } else {
+            s.to_string()
+        };
     }
     let budget = if max_width <= 3 {
         max_width
@@ -198,7 +271,6 @@ pub fn sec_begin() {
 pub fn sec_end() {
     SEC_ON.with(|v| v.set(false));
 }
-#[allow(dead_code)]
 pub fn sec_resume() {
     SEC_ON.with(|v| v.set(true));
 }
@@ -226,7 +298,9 @@ fn src<'a>(res: &'a Value, key: &str) -> &'a Value {
         .unwrap_or(&EMPTY)
 }
 fn ok(v: &Value) -> bool {
-    v.get("ok").and_then(|x| x.as_bool()) == Some(true)
+    // Same truthiness as the scoring layer (1/"yes" count as ok),
+    // so report and score never disagree on a source.
+    truthy(v.get("ok"))
 }
 fn gs(v: &Value, k: &str) -> String {
     match v.get(k) {
@@ -1816,7 +1890,7 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
 }
 
 // ---- completeness ----
-fn failed_display(comp: &Value) -> Vec<String> {
+fn failed_display(lang: Lang, comp: &Value) -> Vec<String> {
     let names = |k: &str| -> Vec<String> {
         match comp.get(k) {
             Some(Value::String(s)) if !s.is_empty() => vec![s.clone()],
@@ -1835,7 +1909,15 @@ fn failed_display(comp: &Value) -> Vec<String> {
             if rl.contains(n) {
                 format!("{n} (429)")
             } else if sk.contains(n) {
-                format!("{n} (skipped)")
+                let word = match lang {
+                    Lang::Zh => "已跳过",
+                    Lang::ZhTw => "已跳過",
+                    Lang::En => "skipped",
+                    Lang::Ja => "スキップ",
+                    Lang::Ru => "пропущено",
+                    Lang::Fa => "رد شد",
+                };
+                format!("{n} ({word})")
             } else {
                 n.clone()
             }
@@ -1858,7 +1940,7 @@ pub fn print_completeness(lang: Lang, res: &Value, v6: bool) {
         q(&comp, "total"),
         q(&comp, "pct")
     );
-    let failed = failed_display(&comp);
+    let failed = failed_display(lang, &comp);
     if !failed.is_empty() {
         println!("  {}: {}", t(lang, "failed_sources"), failed.join(", "));
     }
@@ -2589,28 +2671,14 @@ pub fn print_dns_rec(lang: Lang, country: &str) {
     };
     let loc = loc_owned.as_str();
     println!("  {}", dim(&format!("{}: {}", t(lang, "location"), loc)));
-    let rec_label = [
-        "✓ 推荐:",
-        "✓ Recommended:",
-        "✓ おすすめ:",
-        "✓ Рекомендуется:",
-        "✓ توصیه‌شده:",
-        "✓ 推薦：",
-    ][lang_idx(lang)];
-    println!("\n  {}", green(rec_label));
+    let rec_label = inline(lang, "L0010");
+    println!("\n  {}", green(&rec_label));
     for (name, ip, proto) in db.rec {
         println!("    {:<14} {:<22} [{}]", name, ip, proto);
     }
     if !db.blocked.is_empty() {
-        let blk_label = [
-            "✗ 已知不可用/被阻断:",
-            "✗ Known blocked:",
-            "✗ 利用不可/ブロック済み:",
-            "✗ Заблокировано/недоступно:",
-            "✗ مسدود/غیرقابل استفاده:",
-            "✗ 已知不可用/被阻斷：",
-        ][lang_idx(lang)];
-        println!("\n  {}", red(blk_label));
+        let blk_label = inline(lang, "L0011");
+        println!("\n  {}", red(&blk_label));
         for (name, reason) in db.blocked {
             let name_l = if *name == "foreign_doh" {
                 [

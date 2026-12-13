@@ -79,9 +79,18 @@ def rs_run(fixture_path, ip, lang_flag=None):
     env = dict(os.environ, ACHECK_REPLAY_FILE=str(fixture_path))
     cmd = [str(BIN), "--json", ip] + ([lang_flag] if lang_flag else [])
     p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
-    if p.returncode != 0:
-        raise RuntimeError(f"acheck-rs rc={p.returncode} stderr={p.stderr[:500]}")
-    return json.loads(p.stdout)
+    out = json.loads(p.stdout) if p.stdout.strip() else None
+    # Baseline self-audit2 P-4: passive all-sources-failed
+    # (completeness ok=0) exits 1 with the JSON still printed;
+    # anything else must exit 0. Assert the exact pairing so a
+    # crash (rc!=0/1, no JSON) still fails the gate.
+    ok = ((out or {}).get("completeness") or {}).get("ok") or 0
+    want = 0 if ok else 1
+    if p.returncode != want or out is None:
+        raise RuntimeError(
+            f"acheck-rs rc={p.returncode} want={want} (completeness ok={ok}) "
+            f"stderr={p.stderr[:500]}")
+    return out
 
 IGNORE_KEYS = {"ts"}
 def diff(a, b, path="", out=None):

@@ -10,13 +10,10 @@ description = "A-Check Rust rewrite Phase2 leg A: scoring + http cache + GeoDB p
 # Phase0 selection: Tokio + mimalloc + rustls, opt=s. This leg is the pure
 # computation layer: it performs no I/O, so Tokio/rustls belong to the
 # network leg and are intentionally NOT depended on here (no dead deps).
-# mimalloc is available behind a feature for the final binary crate.
-[features]
-default = []
-mimalloc-alloc = ["dep:mimalloc"]
+# No global allocator here: the binary crate owns it (a second
+# #[global_allocator] in this leg made the feature uncombinable).
 
 [dependencies]
 serde_json = "1"
 flate2 = "1"
-mimalloc = { version = "0.1", default-features = false, optional = true }
 

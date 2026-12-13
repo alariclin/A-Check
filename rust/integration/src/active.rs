@@ -2,14 +2,7 @@
 use super::*;
 
 pub(crate) fn orig_tag(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => "自制?",
-        Lang::En => "Orig?",
-        Lang::Ja => "オリ?",
-        Lang::Ru => "Ориг?",
-        Lang::Fa => "اصلی?",
-        Lang::ZhTw => "自製?",
-    }
+    inline_template(lang, "L0006").unwrap_or("Orig?")
 }
 
 pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
@@ -458,7 +451,7 @@ pub(crate) fn mail_json(app: &App, ip: IpAddr, family: u8) -> Value {
 }
 pub(crate) fn speed_allowed(app: &App, json_mode: bool) -> bool {
     // Asked at most once per run (baseline _SPEED_DECISION cache).
-    if let Some(v) = *app.speed_decision.lock().unwrap() {
+    if let Some(v) = *app.speed_decision.lock().unwrap_or_else(|e| e.into_inner()) {
         return v;
     }
     let v = if app.args.no_speed {
@@ -484,7 +477,7 @@ pub(crate) fn speed_allowed(app: &App, json_mode: bool) -> bool {
             None => false,
         }
     };
-    *app.speed_decision.lock().unwrap() = Some(v);
+    *app.speed_decision.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
     v
 }
 
@@ -987,7 +980,9 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
     Some(res)
 }
 
-pub(crate) fn run_speed_only(app: &App) {
+/// Returns true when at least one node measured a download speed
+/// (baseline self-audit2 P-4 exit-code rule).
+pub(crate) fn run_speed_only(app: &App) -> bool {
     let family = if app.args.ipv4_only {
         4
     } else if app.args.ipv6_only {
@@ -996,6 +991,9 @@ pub(crate) fn run_speed_only(app: &App) {
         0
     };
     let rows = speed_rows(app, family);
+    let any_down = rows
+        .iter()
+        .any(|r| r.get("down_mbps").map(|v| !v.is_null()).unwrap_or(false));
     if app.args.json {
         println!(
             "{}",
@@ -1004,6 +1002,7 @@ pub(crate) fn run_speed_only(app: &App) {
     } else {
         report::print_speed(app.lang, &rows);
     }
+    any_down
 }
 
 // ---------- proxy diag ----------

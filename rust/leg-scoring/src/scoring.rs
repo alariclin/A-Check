@@ -190,7 +190,7 @@ pub fn score_fraud(s: &Value) -> (Score, Vec<String>) {
             let is_tor = strict_bool(field(pc, "tor")) == Some(true)
                 || field(pc, "type")
                     .and_then(|v| v.as_str())
-                    .map(|x| x.trim().eq_ignore_ascii_case("TOR"))
+                    .map(|x| x.eq_ignore_ascii_case("TOR"))
                     .unwrap_or(false);
             let eff = if is_tor {
                 ev.push(format!("proxycheck risk {}/100 (Tor)", r_score.py_format()));
@@ -265,6 +265,10 @@ pub fn calibrate_v6_dims(t_pts: i64, r_pts: i64) -> (i64, i64) {
 /// and weights them as numbers, result is `round(...)` int. Cap (threat<=15
 /// -> <=49) takes precedence over the malicious-list floor (>=50).
 pub fn combined_score(t: f64, f: f64, r: f64, p: f64, malicious_listed: bool) -> i64 {
+    // Non-finite inputs fail closed (worst dimension), never clean:
+    // NaN comparisons are all false and would otherwise score 0.
+    let sane = |x: f64| if x.is_finite() { x } else { 100.0 };
+    let (t, f, r, p) = (sane(t), sane(f), sane(r), sane(p));
     let combined = py_round(t * 0.4 + f * 0.3 + r * 0.15 + p * 0.15);
     if t <= 15.0 {
         return combined.min(49);
@@ -291,13 +295,13 @@ pub fn confidence(
     } else {
         0.0
     };
-    let conf = py_round(completeness as f64 * 0.7 + core_ratio * 30.0).min(100);
+    let conf = py_round(completeness as f64 * 0.7 + core_ratio * 30.0).clamp(0, 100);
     let q = if threat_total != 0 {
         threat_ok as f64 / threat_total as f64
     } else {
         1.0
     };
-    conf.min(py_round(60.0 + 40.0 * q))
+    conf.min(py_round(60.0 + 40.0 * q)).clamp(0, 100)
 }
 
 pub const THREAT_KEYS_V4: &[&str] = &[
@@ -519,43 +523,6 @@ impl Verdict {
             Verdict::Low => "verdict_low",
             Verdict::Medium => "verdict_medium",
             Verdict::High => "verdict_high",
-        }
-    }
-    /// Localized label for the 6 UI languages (STR table); unknown lang
-    /// falls back to zh like `T()`'s default language handling is the i18n
-    /// leg's job — here exact-match only, zh fallback.
-    pub fn label(self, lang: &str) -> &'static str {
-        match (lang, self) {
-            ("en", Verdict::Clean) => "● No clear risk signals",
-            ("en", Verdict::Low) => "● Minor risk",
-            ("en", Verdict::Medium) => "● Moderate risk",
-            ("en", Verdict::High) => "● High risk",
-            ("en", Verdict::Insufficient) => "● Insufficient evidence",
-            ("zh-TW", Verdict::Clean) => "● 未發現明確風險信號",
-            ("zh-TW", Verdict::Low) => "● 輕微風險",
-            ("zh-TW", Verdict::Medium) => "● 中等風險",
-            ("zh-TW", Verdict::High) => "● 高風險",
-            ("zh-TW", Verdict::Insufficient) => "● 證據不足",
-            ("ja", Verdict::Clean) => "● 明確なリスクシグナルなし",
-            ("ja", Verdict::Low) => "● 軽微なリスク",
-            ("ja", Verdict::Medium) => "● 中程度のリスク",
-            ("ja", Verdict::High) => "● 高リスク",
-            ("ja", Verdict::Insufficient) => "● 証拠不十分",
-            ("ru", Verdict::Clean) => "● Явных признаков риска нет",
-            ("ru", Verdict::Low) => "● Незначительный риск",
-            ("ru", Verdict::Medium) => "● Средний риск",
-            ("ru", Verdict::High) => "● Высокий риск",
-            ("ru", Verdict::Insufficient) => "● Недостаточно данных",
-            ("fa", Verdict::Clean) => "● سیگنال خطر مشخصی یافت نشد",
-            ("fa", Verdict::Low) => "● ریسک جزئی",
-            ("fa", Verdict::Medium) => "● ریسک متوسط",
-            ("fa", Verdict::High) => "● ریسک بالا",
-            ("fa", Verdict::Insufficient) => "● شواهد ناکافی",
-            (_, Verdict::Clean) => "● 未发现明确风险信号",
-            (_, Verdict::Low) => "● 轻微风险",
-            (_, Verdict::Medium) => "● 中等风险",
-            (_, Verdict::High) => "● 高风险",
-            (_, Verdict::Insufficient) => "● 证据不足",
         }
     }
 }

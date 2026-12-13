@@ -13,7 +13,11 @@ pub(crate) fn localize_shortcut_message(
     msg: &leg_update_pack::shortcut::ShortcutMessage,
 ) -> String {
     use leg_update_pack::shortcut::ShortcutMessage as M;
-    let inl = |id: &str| inline_template(lang, id).unwrap_or("").to_string();
+    let inl = |id: &str| {
+        inline_template(lang, id)
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| format!("<missing:{id}>"))
+    };
     let tpl = |id: &str, args: &[&str]| pct_format(&inl(id), args);
     // Inline six-language fallback: [zh, zh-TW, en, ja, ru, fa].
     let six = |texts: [&str; 6], args: &[&str]| {
@@ -74,7 +78,28 @@ pub(crate) fn localize_shortcut_message(
         M::StateCorruptDelete { path } => tpl("L0135", &[path]),
         M::StateCorruptChange => tpl("L0113", &[""]),
         M::StateCorruptStatus { path } => tpl("L0113", &[path]),
-        M::NoShortcuts => inl("L0161"),
+        M::NoShortcuts { scope } => tpl("L0114", &[scope]),
+        M::EmptyNames => inl("L0065"),
+        M::DuplicateNames { names } => {
+            let repr = format!(
+                "[{}]",
+                names
+                    .iter()
+                    .map(|n| format!("'{n}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            tpl("L0066", &[&repr])
+        }
+        M::CancelledByUser => inl("L0139"),
+        M::NonUtf8ManagedPath { path } => six(
+            ["受管理路径不是有效的 UTF-8：%s", "受管理路徑不是有效的 UTF-8：%s",
+             "Managed path is not valid UTF-8: %s",
+             "管理パスが有効な UTF-8 ではありません: %s",
+             "Управляемый путь не является корректным UTF-8: %s",
+             "مسیر مدیریت‌شده UTF-8 معتبر نیست: %s"],
+            &[path],
+        ),
         M::EntryNotInstalled { name } => tpl("L0115", &[&quoted(name)]),
         M::EntryAlreadyInstalled { name } => tpl("L0120", &[&quoted(name)]),
         M::NewNameSame { .. } => inl("L0119"),
@@ -142,6 +167,7 @@ pub(crate) fn localize_shortcut_message(
         }
         M::ManagedHashMismatch { path } => tpl("L0146", &[path]),
         M::CannotRemoveStateFile { path, err } => tpl("L0147", &[path, err]),
+        M::CacheResidual { path, files } => tpl("L0183", &[path, files]),
         M::CannotCreateLockFile { path, err } => tpl("L0062", &[path, err]),
         M::CannotLockState { path } => tpl("L0063", &[path, &six(
             ["无法锁定", "無法鎖定", "lock failed", "ロック失敗",
@@ -171,6 +197,34 @@ pub(crate) fn localize_shortcut_message(
 }
 
 pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
+    // Baseline self-audit2 P-1: flags this action does not consume
+    // are refused (rc=2, nothing changed) instead of silently
+    // ignored -- `remove --names x` used to delete every entry.
+    let allowed: &[&str] = match action {
+        "install" => &["names", "accept_ac_risk"],
+        "change" => &["old_name", "new_name", "accept_ac_risk"],
+        _ => &[],
+    };
+    let given: [(&str, &str, bool); 4] = [
+        ("names", "--names", app.args.names.is_some()),
+        ("old_name", "--old-name", app.args.old_name.is_some()),
+        ("new_name", "--new-name", app.args.new_name.is_some()),
+        (
+            "accept_ac_risk",
+            "--accept-ac-risk",
+            app.args.accept_ac_risk,
+        ),
+    ];
+    let bad: Vec<&str> = given
+        .iter()
+        .filter(|(f, _, present)| *present && !allowed.contains(f))
+        .map(|(_, flag, _)| *flag)
+        .collect();
+    if !bad.is_empty() {
+        let tpl = inline_template(app.lang, "L0181").unwrap_or("<missing:L0181>");
+        eprintln!("{}", pct_format(tpl, &[action, &bad.join(", ")]));
+        return 2;
+    }
     #[cfg(not(unix))]
     {
         // Windows: baseline gate, rc=2, creates nothing. status+json
@@ -198,7 +252,11 @@ pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
 fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
     use leg_update_pack::shortcut as sc;
     let lang = app.lang;
-    let inl = |id: &str| inline_template(lang, id).unwrap_or("").to_string();
+    let inl = |id: &str| {
+        inline_template(lang, id)
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| format!("<missing:{id}>"))
+    };
     if matches!(action, "install" | "change" | "remove") && app.args.json {
         eprintln!("{}", pct_format(&inl("L0168"), &[action]));
         return 2;
@@ -211,6 +269,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
     });
     let sysroot = std::env::var("ACHECK_SYSROOT")
         .ok()
+        .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
     let source = std::env::current_exe().ok();
     let scope = if app.args.system {
@@ -222,12 +281,23 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
     let confirm = |prompt: leg_update_pack::shortcut::ConfirmPrompt| -> bool {
         // Typed prompt (Neon5 A1): exhaustive match, six-language,
         // no English passthrough branch.
-        let shown = match prompt {
+        let shown = match &prompt {
             leg_update_pack::shortcut::ConfirmPrompt::AcRisk => {
-                pct_format(&inl("L0121"), &[&inl("L0047")])
+                format!("{} [y/N]: ", pct_format(&inl("L0121"), &[&inl("L0047")]))
+            }
+            leg_update_pack::shortcut::ConfirmPrompt::RemoveAll { entries } => {
+                let repr = format!(
+                    "[{}]",
+                    entries
+                        .iter()
+                        .map(|n| format!("'{n}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                pct_format(&inl("L0138"), &[&repr])
             }
         };
-        match read_line_prompt(&format!("{shown} [y/N]: ")) {
+        match read_line_prompt(&shown) {
             Some(line) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes"),
             None => false,
         }
@@ -241,7 +311,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 return rc;
             }
             if let Some(err) = &status_err {
-                println!("{}", localize_shortcut_message(lang, err));
+                print!("{}", localize_shortcut_message(lang, err));
                 return rc;
             }
             let g = |k: &str| {
@@ -405,21 +475,95 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             }
         }
         "remove" => {
-            let res = sc::remove(scope, None, sysroot.as_deref());
+            let res = sc::remove(
+                scope,
+                None,
+                sysroot.as_deref(),
+                if interactive { Some(&confirm) } else { None },
+            );
             if res.ok {
-                if !res.removed.is_empty() {
-                    println!("{}", pct_format(&inl("L0173"), &[&res.removed.join(", ")]));
+                let removed = if res.removed.is_empty() {
+                    inl("L0174")
                 } else {
-                    println!("{}", inl("L0161"));
+                    res.removed.join(", ")
+                };
+                println!("{}", pct_format(&inl("L0173"), &[&removed]));
+                if res.removed.is_empty() {
+                    for e in &res.errors {
+                        println!("  {}", localize_shortcut_message(lang, e));
+                    }
                 }
-            }
-            for e in &res.errors {
-                println!("  {}", localize_shortcut_message(lang, e));
+            } else {
+                for e in &res.errors {
+                    println!("  {}", localize_shortcut_message(lang, e));
+                }
             }
             res.rc
         }
         _ => 2,
     }
+}
+
+/// Menu-13 remove output (baseline _shortcut_menu): removed ->
+/// Removed line; nothing installed -> single No-shortcuts line;
+/// errors only on failure. Interactive confirm always applies.
+#[cfg(unix)]
+pub(crate) fn cmd_shortcut_menu_remove(app: &App) -> i32 {
+    use leg_update_pack::shortcut as sc;
+    let lang = app.lang;
+    let inl = |id: &str| {
+        inline_template(lang, id)
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| format!("<missing:{id}>"))
+    };
+    let sysroot = std::env::var("ACHECK_SYSROOT")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from);
+    let scope = if app.args.system {
+        sc::Scope::System
+    } else {
+        sc::Scope::User
+    };
+    let confirm = |prompt: sc::ConfirmPrompt| -> bool {
+        let shown = match &prompt {
+            sc::ConfirmPrompt::RemoveAll { entries } => {
+                let repr = format!(
+                    "[{}]",
+                    entries
+                        .iter()
+                        .map(|n| format!("'{n}'"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                pct_format(&inl("L0138"), &[&repr])
+            }
+            sc::ConfirmPrompt::AcRisk => {
+                format!("{} [y/N]: ", pct_format(&inl("L0121"), &[&inl("L0047")]))
+            }
+        };
+        match read_line_prompt(&shown) {
+            Some(line) => matches!(line.trim().to_lowercase().as_str(), "y" | "yes"),
+            None => false,
+        }
+    };
+    let res = sc::remove(scope, None, sysroot.as_deref(), Some(&confirm));
+    if res.ok {
+        if res.removed.is_empty() {
+            println!("{}", inl("L0161"));
+        } else {
+            println!("{}", pct_format(&inl("L0160"), &[&res.removed.join(", ")]));
+        }
+    } else {
+        for e in &res.errors {
+            println!("  {}", localize_shortcut_message(lang, e));
+        }
+    }
+    res.rc
+}
+#[cfg(not(unix))]
+pub(crate) fn cmd_shortcut_menu_remove(app: &App) -> i32 {
+    cmd_shortcut(app, "remove")
 }
 
 /// 200 + complete body only may classify; a truncated 200 is a
@@ -550,7 +694,17 @@ mod tests {
             M::StateCorruptStatus {
                 path: "/s.json".into(),
             },
-            M::NoShortcuts,
+            M::NoShortcuts {
+                scope: "user".into(),
+            },
+            M::EmptyNames,
+            M::DuplicateNames {
+                names: vec!["ac".into(), "ac".into()],
+            },
+            M::CancelledByUser,
+            M::NonUtf8ManagedPath {
+                path: "/p/x".into(),
+            },
             M::EntryNotInstalled { name: "ac".into() },
             M::EntryAlreadyInstalled { name: "ac".into() },
             M::NewNameSame { name: "ac".into() },

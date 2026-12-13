@@ -1096,7 +1096,30 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
         .filter(|i| word_boundary_at(&low, *i, 5))
         .collect();
     // "score"\s*:\s*"?(\d{1,3}) with fraud within same {...} and |Δ|<=120
+    // Self-audit2 (baseline P-2 mirror): brace matching and fraud
+    // lookup are precomputed once, O(n) total. The previous
+    // per-score rfind + forward rescan was O(n^2) on a large page
+    // with many "score" keys inside an unclosed brace.
     let bytes = low.as_bytes();
+    let mut open_positions: Vec<usize> = Vec::new();
+    let mut brace_match: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    {
+        let mut stack: Vec<usize> = Vec::new();
+        for (k, &b) in bytes.iter().enumerate() {
+            match b {
+                b'{' => {
+                    open_positions.push(k);
+                    stack.push(k);
+                }
+                b'}' => {
+                    if let Some(o) = stack.pop() {
+                        brace_match.insert(o, k);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let mut i = 0;
     while let Some(pos) = low[i..].find("\"score\"") {
         let sp = i + pos;
@@ -1119,32 +1142,19 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
             let boundary_ok =
                 j >= bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_');
             if j > start && boundary_ok {
-                let open = low[..sp].rfind('{');
-                let close = open.and_then(|o| {
-                    let mut depth = 0i32;
-                    for (k, c) in low[o..].char_indices() {
-                        match c {
-                            '{' => depth += 1,
-                            '}' => {
-                                depth -= 1;
-                                if depth == 0 {
-                                    return Some(o + k);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    None
-                });
+                let open = match open_positions.binary_search(&sp) {
+                    Ok(idx) => Some(open_positions[idx]),
+                    Err(0) => None,
+                    Err(idx) => Some(open_positions[idx - 1]),
+                };
+                let close = open.and_then(|o| brace_match.get(&o).copied());
+                let fraud_in = |lo: usize, hi: usize| {
+                    let idx = fraud_pos.partition_point(|fp| *fp < lo);
+                    fraud_pos.get(idx).map(|fp| *fp <= hi).unwrap_or(false)
+                };
                 let ok = match (open, close) {
-                    (Some(o), Some(c)) => fraud_pos
-                        .iter()
-                        .any(|fp| *fp >= o && *fp <= c && (*fp as i64 - sp as i64).abs() <= 120),
-                    _ => fraud_pos
-                        .iter()
-                        .rfind(|fp| **fp <= sp)
-                        .map(|fp| sp - fp <= 120)
-                        .unwrap_or(false),
+                    (Some(o), Some(c)) => fraud_in(o.max(sp.saturating_sub(120)), c.min(sp + 120)),
+                    _ => fraud_in(sp.saturating_sub(120), sp),
                 };
                 if ok {
                     if let Ok(v) = low[start..j].parse::<i64>() {

@@ -27,8 +27,6 @@ pub enum Lang {
 
 impl Lang {
     pub const ALL: [Lang; 6] = [Lang::Zh, Lang::ZhTw, Lang::En, Lang::Ja, Lang::Ru, Lang::Fa];
-    /// 基线默认语言 zh。
-    pub const DEFAULT: Lang = Lang::Zh;
     /// 基线 T() 回退语言 en。
     pub const FALLBACK: Lang = Lang::En;
 
@@ -158,9 +156,137 @@ pub fn pct_conversions_of(template: &str) -> Vec<String> {
 }
 
 /// Python `str.format(**kwargs)` 子集: `{name}`/`{name:spec}`/`{name!conv}`
-/// 以 args 同名值替换 (spec/conv 不再二次格式化, 基线 STR/help 模板均无
-/// 非空 spec), `{{`/`}}` 还原字面量, 缺字段替换为 `<?>` (基线 _T_BAD_FIELD)。
+/// 以 args 同名值替换。spec 支持常用子集: 对齐 `<`/`>`/`^`、宽度、
+/// 零填充 (`03d`/`05`)、精度 (`.2f` 数值、`.3s` 截断)、符号 `+`/` `;
+/// conv `r` 加单引号。基线 STR/help 模板均无非空 spec, 此为 API 健壮性。
+/// `{{`/`}}` 还原字面量, 缺字段替换为 `<?>` (基线 _T_BAD_FIELD)。
 /// 多余 args 忽略 (如 speed_ask 的 u4/u6 只在 ru 模板出现)。
+fn apply_format_spec(value: &str, spec: &str) -> String {
+    if spec.is_empty() {
+        return value.to_string();
+    }
+    let bytes = spec.as_bytes();
+    let mut i = 0usize;
+    // [[fill]align][sign][0][width][.precision][type]
+    let mut fill = ' ';
+    let mut align: Option<char> = None;
+    if bytes.len() >= 2 && matches!(bytes[1], b'<' | b'>' | b'^' | b'=') {
+        fill = spec[..spec.char_indices().nth(1).map(|(n, _)| n).unwrap_or(1)]
+            .chars()
+            .next()
+            .unwrap_or(' ');
+        align = Some(bytes[1] as char);
+        i = spec.char_indices().nth(1).map(|(n, _)| n).unwrap_or(1) + 1;
+    } else if !bytes.is_empty() && matches!(bytes[0], b'<' | b'>' | b'^' | b'=') {
+        align = Some(bytes[0] as char);
+        i = 1;
+    }
+    let mut sign = "";
+    if i < bytes.len() && matches!(bytes[i], b'+' | b' ' | b'-') {
+        if bytes[i] != b'-' {
+            sign = if bytes[i] == b'+' { "+" } else { " " };
+        }
+        i += 1;
+    }
+    let mut zero_pad = false;
+    if i < bytes.len() && bytes[i] == b'0' {
+        zero_pad = true;
+        i += 1;
+    }
+    let wstart = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let width: usize = spec[wstart..i].parse().unwrap_or(0);
+    let mut precision: Option<usize> = None;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let pstart = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        precision = spec[pstart..i].parse().ok();
+    }
+    let ty = if i < bytes.len() {
+        spec[i..].chars().next().unwrap_or('s')
+    } else {
+        's'
+    };
+    let mut out = value.to_string();
+    let numeric = matches!(ty, 'd' | 'f' | 'e' | 'g' | '%' | 'x' | 'X' | 'o' | 'b')
+        || (ty == 's' && value.parse::<f64>().is_ok() && (precision.is_some() || zero_pad));
+    if let Ok(n) = value.parse::<f64>() {
+        if ty == 'f' || ty == '%' {
+            let p = precision.unwrap_or(6);
+            out = format!("{:.*}", p, if ty == '%' { n * 100.0 } else { n });
+            if ty == '%' {
+                out.push('%');
+            }
+        } else if matches!(ty, 'd' | 'x' | 'X' | 'o' | 'b') {
+            let v = n as i64;
+            out = match ty {
+                'x' => format!("{v:x}"),
+                'X' => format!("{v:X}"),
+                'o' => format!("{v:o}"),
+                'b' => format!("{v:b}"),
+                _ => format!("{v}"),
+            };
+            if let Some(p) = precision {
+                let neg = out.starts_with('-');
+                let digits = out.trim_start_matches('-');
+                if digits.len() < p {
+                    out = format!(
+                        "{}{}{}",
+                        if neg { "-" } else { "" },
+                        "0".repeat(p - digits.len()),
+                        digits
+                    );
+                }
+            }
+        } else if ty == 'e' {
+            out = format!("{:.*e}", precision.unwrap_or(6), n);
+        } else if ty == 'g' {
+            out = format!("{}", n);
+        }
+    } else if ty == 's' {
+        if let Some(p) = precision {
+            out = out.chars().take(p).collect();
+        }
+    }
+    if numeric && !sign.is_empty() && !out.starts_with('-') {
+        out = format!("{sign}{out}");
+    }
+    if out.chars().count() >= width {
+        return out;
+    }
+    let padn = width - out.chars().count();
+    if zero_pad && align.is_none() && numeric {
+        // zero pad after sign
+        let (head, tail) = if let Some(rest) = out.strip_prefix('-') {
+            ("-", rest)
+        } else if let Some(rest) = out.strip_prefix('+') {
+            ("+", rest)
+        } else if let Some(rest) = out.strip_prefix(' ') {
+            (" ", rest)
+        } else {
+            ("", out.as_str())
+        };
+        return format!("{head}{}{tail}", "0".repeat(padn));
+    }
+    match align.unwrap_or(if numeric { '>' } else { '<' }) {
+        '>' => format!("{}{}", fill.to_string().repeat(padn), out),
+        '^' => {
+            let left = padn / 2;
+            format!(
+                "{}{}{}",
+                fill.to_string().repeat(left),
+                out,
+                fill.to_string().repeat(padn - left)
+            )
+        }
+        _ => format!("{}{}", out, fill.to_string().repeat(padn)),
+    }
+}
 pub fn format_fields(template: &str, args: &[(&str, &str)]) -> String {
     let mut out = String::with_capacity(template.len());
     let bytes = template.as_bytes();
@@ -178,9 +304,23 @@ pub fn format_fields(template: &str, args: &[(&str, &str)]) -> String {
             b'{' => match template[i..].find('}') {
                 Some(end) => {
                     let inner = &template[i + 1..i + end];
-                    let name = inner.split([':', '!']).next().unwrap_or("");
+                    let (name_conv, spec) = match inner.split_once(':') {
+                        Some((a, b)) => (a, b),
+                        None => (inner, ""),
+                    };
+                    let (name, conv) = match name_conv.split_once('!') {
+                        Some((a, b)) => (a, b),
+                        None => (name_conv, ""),
+                    };
                     match args.iter().find(|(k, _)| *k == name) {
-                        Some((_, v)) => out.push_str(v),
+                        Some((_, v)) => {
+                            let v = if conv == "r" {
+                                format!("'{v}'")
+                            } else {
+                                v.to_string()
+                            };
+                            out.push_str(&apply_format_spec(&v, spec));
+                        }
                         None => out.push_str("<?>"),
                     }
                     i += end + 1;
@@ -223,9 +363,117 @@ pub fn t_format(lang: Lang, key: &str, args: &[(&str, &str)]) -> String {
     format_fields(local, args)
 }
 
-/// Python `%` 格式化子集: `%s`/`%r`/其他转换按序以预格式化字符串替换,
-/// `%%` 还原 `%`。数值格式 (如 `%.1f`) 由调用方先用 format! 预格式化,
-/// 本函数只做位置替换 (基线 _L 模板只有 %s/%r)。
+/// Python `%` 格式化子集: `%s`/`%r`/`%d`/`%f` 等按序替换, `%%` 还原 `%`。
+/// 支持 flags (`-`/`0`/`+`/空格)、宽度与精度 (`%5s`/`%-5s`/`%05d`/`%.1f`);
+/// 参数为预格式化字符串, 数值转换失败时保留原值。基线 _L 模板只有 %s/%r,
+/// 宽度/精度为 API 健壮性 (既有 %.1f 调用方预格式化口径不变)。
+fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
+    // spec: flags width [.precision]
+    let bytes = spec.as_bytes();
+    let mut i = 0usize;
+    let (mut left, mut zero, mut plus, mut space) = (false, false, false, false);
+    while i < bytes.len() && matches!(bytes[i], b'-' | b'0' | b'+' | b' ' | b'#') {
+        match bytes[i] {
+            b'-' => left = true,
+            b'0' => zero = true,
+            b'+' => plus = true,
+            b' ' => space = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    let wstart = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let width: usize = spec[wstart..i].parse().unwrap_or(0);
+    let mut precision: Option<usize> = None;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        let pstart = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        precision = spec[pstart..i].parse().ok();
+    }
+    let mut out = match conv {
+        // Baseline callers pass an already-repr'd string for %r.
+        'r' => value.to_string(),
+        'd' | 'i' | 'u' | 'x' | 'X' | 'o' => match value.parse::<f64>() {
+            Ok(n) => {
+                let v = n as i64;
+                let mut s = match conv {
+                    'x' => format!("{v:x}"),
+                    'X' => format!("{v:X}"),
+                    'o' => format!("{v:o}"),
+                    _ => format!("{v}"),
+                };
+                if let Some(p) = precision {
+                    let neg = s.starts_with('-');
+                    let digits = s.trim_start_matches('-');
+                    if digits.len() < p {
+                        s = format!(
+                            "{}{}{}",
+                            if neg { "-" } else { "" },
+                            "0".repeat(p - digits.len()),
+                            digits
+                        );
+                    }
+                    zero = false; // Python: precision disables 0 flag for ints
+                }
+                s
+            }
+            Err(_) => value.to_string(),
+        },
+        'f' | 'F' | 'e' | 'E' | 'g' | 'G' => match value.parse::<f64>() {
+            Ok(n) => match conv {
+                'e' => format!("{:.*e}", precision.unwrap_or(6), n),
+                'E' => format!("{:.*E}", precision.unwrap_or(6), n),
+                'g' | 'G' => format!("{n}"),
+                _ => format!("{:.*}", precision.unwrap_or(6), n),
+            },
+            Err(_) => value.to_string(),
+        },
+        _ => {
+            let mut s = value.to_string();
+            if let Some(p) = precision {
+                s = s.chars().take(p).collect();
+            }
+            s
+        }
+    };
+    let numeric = matches!(
+        conv,
+        'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'f' | 'F' | 'e' | 'E' | 'g' | 'G'
+    );
+    if numeric && !out.starts_with('-') {
+        if plus {
+            out = format!("+{out}");
+        } else if space {
+            out = format!(" {out}");
+        }
+    }
+    if out.chars().count() >= width {
+        return out;
+    }
+    let padn = width - out.chars().count();
+    if left {
+        format!("{}{}", out, " ".repeat(padn))
+    } else if zero && numeric {
+        let (head, tail) = if let Some(rest) = out.strip_prefix('-') {
+            ("-", rest)
+        } else if let Some(rest) = out.strip_prefix('+') {
+            ("+", rest)
+        } else if let Some(rest) = out.strip_prefix(' ') {
+            (" ", rest)
+        } else {
+            ("", out.as_str())
+        };
+        format!("{head}{}{tail}", "0".repeat(padn))
+    } else {
+        format!("{}{}", " ".repeat(padn), out)
+    }
+}
 pub fn pct_format(template: &str, args: &[&str]) -> String {
     let mut out = String::with_capacity(template.len());
     let bytes = template.as_bytes();
@@ -244,7 +492,7 @@ pub fn pct_format(template: &str, args: &[&str]) -> String {
                 if bytes[j] == b'%' {
                     out.push('%');
                 } else if let Some(v) = args.get(argi) {
-                    out.push_str(v);
+                    out.push_str(&apply_pct_spec(v, &template[i + 1..j], bytes[j] as char));
                     argi += 1;
                 } else {
                     out.push_str("<?>");

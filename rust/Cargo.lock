@@ -26,7 +26,6 @@ name = "acheck-leg-scoring"
 version = "0.1.0"
 dependencies = [
  "flate2",
- "mimalloc",
  "serde_json",
 ]
 

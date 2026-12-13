@@ -17,8 +17,6 @@ use std::net::Ipv6Addr;
 pub const GEO_MAGIC: &[u8; 8] = b"ACHKGEO1";
 pub const GEO_FORMAT_VERSION: u16 = 1;
 pub const STALE_AFTER_SECONDS: u64 = 7 * 24 * 3600;
-pub const CONNECT_TIMEOUT: u64 = 5;
-pub const READ_TIMEOUT: u64 = 60;
 pub const UPDATE_TOTAL_BUDGET: u64 = 120;
 pub const GEO_MAX_DECOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 pub const FETCH_MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -129,6 +127,10 @@ pub fn ym(offset_months: i32, base_year: i32, base_month: i32) -> String {
     while m <= 0 {
         m += 12;
         y -= 1;
+    }
+    while m > 12 {
+        m -= 12;
+        y += 1;
     }
     format!("{:04}-{:02}", y, m)
 }

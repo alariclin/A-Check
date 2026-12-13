@@ -192,6 +192,7 @@ pub fn parse_any_ip(s: &str) -> Result<(IpAddr, u8), &'static str> {
                     Err("private_ip")
                 }
             } else if v6_is_global(v6)
+                && !v6_in(v6, 0x3fff_0000_0000_0000_0000_0000_0000_0000, 20) // 3fff::/20 documentation
                 && !v6_is_multicast(v6)
                 && !v6_is_reserved(v6)
                 && !v6_is_site_local(v6)

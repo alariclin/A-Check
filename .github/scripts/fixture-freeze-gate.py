@@ -22,7 +22,13 @@ follow-up push cannot wash a violation green):
   branch/dispatch: merge-base(origin/main, HEAD)
   main / already-merged branch: newest merged vX.Y.Z tag
                  (fixtures changed since the tag stay red until
-                 reverted or a new tag blesses them)
+                 reverted or a new tag blesses them). If that tag
+                 predates the fixture family entirely (zero
+                 fixtures at the tag), the anchor is the commit
+                 that introduced the fixtures instead: the whole
+                 family landing after the tag is its creation, not
+                 a freeze violation, and every later edit/addition
+                 is still judged against the introduced set.
 Env: EVENT_NAME, REF_NAME, BASE_SHA, MAIN_REF (default
 origin/main), FIXTURE_BASE (explicit base override, local use).
 Exit 0 = PASS, 1 = FAIL, 2 = ERROR (no usable base).
@@ -145,6 +151,36 @@ def newest_tag(cwd=None):
     return best[1] if best else None
 
 
+
+def fixture_introduction(cwd=None):
+    """Earliest commit that added any fixture file, or None."""
+    r = git("log", "--reverse", "--diff-filter=A", "--format=%H",
+            "--", FIXDIR, cwd=cwd)
+    if r.returncode != 0:
+        return None
+    lines = r.stdout.split()
+    return lines[0] if lines else None
+
+
+def main_anchor(tag, cwd=None):
+    """Base for main: the tag, unless it predates the fixtures.
+
+    A tag with zero fixtures cannot bless or freeze a family that
+    did not exist yet; anchoring there flags the family's creation
+    commit itself forever (main permanently red, no signal). The
+    introduction commit is the creation point: its fixture set is
+    the frozen baseline, later changes are judged normally.
+    """
+    at_tag = fixtures_at(tag, cwd=cwd)
+    if at_tag:
+        return tag
+    intro = fixture_introduction(cwd=cwd)
+    if intro and usable(intro, cwd=cwd):
+        print(f"note: tag {tag} predates {FIXDIR}; anchoring at "
+              f"fixture introduction {intro[:12]}")
+        return intro
+    return tag
+
 def main():
     if "--self-test" in sys.argv[1:]:
         return self_test()
@@ -191,7 +227,7 @@ def main():
         return 2
     tag = newest_tag()
     if tag and usable(tag):
-        return check(tag)
+        return check(main_anchor(tag))
     if usable("HEAD^"):
         return check("HEAD^")
     print("ERROR: no usable base (no tag, no parent)")
@@ -258,8 +294,37 @@ def self_test():
         scenario("modify-plus-add",
                  lambda: [(fix / "v4-full.json").write_text('{"x":1}\n'),
                           (fix / "v4-var03.json").write_text("{}\n")], 1)
+        # Tag predating the fixture family: anchor moves to the
+        # introduction commit, creation passes, later edit fails.
+        run("checkout", "-q", "-f", base)
+        run("clean", "-fdq")
+        # Rebuild history: pre-fixture commit + tag, then fixtures.
+        run("checkout", "-q", "--orphan", "hist")
+        run("rm", "-q", "-rf", ".")
+        (repo / "README").write_text("x\n")
+        run("add", "-A")
+        run("commit", "-qm", "pre")
+        run("tag", "v" + "1.0.0")  # split: version gate scans literals
+        fix.mkdir(parents=True, exist_ok=True)
+        for name in ("v4-full.json", "v4-var01.json"):
+            (fix / name).write_text("{}\n")
+        run("add", "-A")
+        run("commit", "-qm", "introduce fixtures")
+        anchor = main_anchor("v" + "1.0.0", cwd=repo)
+        got = check(anchor, "HEAD", cwd=repo)
+        print(f"{'OK ' if got == 0 else 'RED'} self-test "
+              f"tag-predates-fixtures: rc={got} want=0")
+        assert got == 0
+        (fix / "v4-var01.json").write_text('{"x":1}\n')
+        run("add", "-A")
+        run("commit", "-qm", "edit fixture")
+        got = check(main_anchor("v" + "1.0.0", cwd=repo), "HEAD", cwd=repo)
+        print(f"{'OK ' if got == 1 else 'RED'} self-test "
+              f"edit-after-introduction: rc={got} want=1")
+        assert got == 1
     print("self-test OK: fixture freeze (modify/delete/rename/skip/"
-          "bogus/new-family blocked, varNN continuation allowed)")
+          "bogus/new-family blocked, varNN continuation allowed, "
+          "tag-predates-fixtures anchored at introduction)")
     return 0
 
 

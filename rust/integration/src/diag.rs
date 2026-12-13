@@ -259,33 +259,53 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
     });
     results
 }
-pub(crate) fn sanitize_batch(results: &[batch::BatchResult]) -> Vec<Value> {
+/// Baseline `_sanitize_batch_results`: JSON node keeps host/port/proto
+/// only (no label/user/pass/raw). The text table needs the label, so
+/// callers pass `include_label=true` for display and false for JSON.
+pub(crate) fn sanitize_batch(results: &[batch::BatchResult], include_label: bool) -> Vec<Value> {
     results
         .iter()
         .map(|r| {
             let mut o = Map::new();
-            o.insert("node".into(), batch::sanitized_node(&r.node));
+            let mut node = batch::sanitized_node(&r.node);
+            if !include_label {
+                if let Value::Object(ref mut m) = node {
+                    m.remove("label");
+                }
+            }
+            o.insert("node".into(), node);
             o.insert("tcp".into(), tcp_ping_json(&r.tcp));
             if let Some(p) = &r.socks5 {
+                // Baseline batch socks5 order: ok/skipped/error/auth_unused/
+                // latency/handshake/total for skipped+connect failures;
+                // completed probes keep ok/latency/handshake/total/
+                // auth_unused/error.
+                let skipped = p.error.as_deref() == Some("tcp unreachable (probe skipped)");
+                let err = p
+                    .error
+                    .as_deref()
+                    .map(|e| json!(normalize_proxy_error(e)))
+                    .unwrap_or(Value::Null);
+                let lat = p.latency_ms.map(|x| json!(x)).unwrap_or(Value::Null);
+                let hs = p.handshake_ms.map(|x| json!(x)).unwrap_or(Value::Null);
                 let mut s = Map::new();
                 s.insert("ok".into(), json!(p.ok));
-                if p.error.as_deref() == Some("tcp unreachable (probe skipped)") {
+                if skipped {
                     s.insert("skipped".into(), json!(true));
                 }
-                s.insert(
-                    "latency_ms".into(),
-                    p.latency_ms.map(|x| json!(x)).unwrap_or(Value::Null),
-                );
-                s.insert(
-                    "handshake_ms".into(),
-                    p.handshake_ms.map(|x| json!(x)).unwrap_or(Value::Null),
-                );
-                s.insert("total_ms".into(), json!(p.total_ms));
-                s.insert("auth_unused".into(), json!(p.auth_unused));
-                s.insert(
-                    "error".into(),
-                    p.error.as_ref().map(|e| json!(e)).unwrap_or(Value::Null),
-                );
+                if skipped || p.latency_ms.is_none() {
+                    s.insert("error".into(), err);
+                    s.insert("auth_unused".into(), json!(p.auth_unused));
+                    s.insert("latency_ms".into(), lat);
+                    s.insert("handshake_ms".into(), hs);
+                    s.insert("total_ms".into(), json!(p.total_ms));
+                } else {
+                    s.insert("latency_ms".into(), lat);
+                    s.insert("handshake_ms".into(), hs);
+                    s.insert("total_ms".into(), json!(p.total_ms));
+                    s.insert("auth_unused".into(), json!(p.auth_unused));
+                    s.insert("error".into(), err);
+                }
                 o.insert("socks5".into(), Value::Object(s));
             }
             Value::Object(o)
@@ -307,7 +327,7 @@ pub(crate) fn batch_best_throughput(app: &App, results: &[batch::BatchResult]) {
         println!("{}", t(app.lang, "batch_tp_testing"));
         let mut efam: Option<u8> = None;
         for target in socks::PROXY_EGRESS_HOSTS {
-            if let (Some(body), _) = tls_via_socks(
+            if let (Some(body), _, _) = tls_via_socks(
                 &r.node.host,
                 r.node.port,
                 r.node.user.as_deref(),
@@ -372,6 +392,33 @@ mod neon5_tests {
         assert!(nodes.is_empty());
         assert_eq!(invalid.len(), 1, "{invalid:?}");
         assert_eq!(invalid[0]["line"], 2);
+    }
+    #[test]
+    fn sanitize_batch_json_node_has_no_label() {
+        let node = batch::parse_node_line("socks5://user:secret@127.0.0.1:1080").unwrap();
+        let results = vec![batch::BatchResult {
+            node,
+            tcp: tcp_ping::TcpPing {
+                ok: false,
+                sent: 5,
+                ok_count: 0,
+                error_kind: Some("refused"),
+                loss_pct: Some(100.0),
+                total_ms: 1.0,
+                min_ms: None,
+                avg_ms: None,
+                max_ms: None,
+                jitter_ms: None,
+                samples: Vec::new(),
+            },
+            socks5: None,
+        }];
+        let json_rows = sanitize_batch(&results, false);
+        let node = &json_rows[0]["node"];
+        assert!(node.get("label").is_none(), "{node}");
+        assert!(node.get("user").is_none() && node.get("pass").is_none());
+        let text_rows = sanitize_batch(&results, true);
+        assert_eq!(text_rows[0]["node"]["label"], "socks5://***@127.0.0.1:1080");
     }
     #[test]
     fn ip_asn_org_rejects_incomplete_body() {

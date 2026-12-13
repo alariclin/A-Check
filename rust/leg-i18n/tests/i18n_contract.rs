@@ -245,6 +245,29 @@ fn t_semantics_fallback_and_format() {
         "最快线路: Tokyo · 下载 123.4 Mbps"
     );
     assert_eq!(pct_format("100%% %r", &["'x'"]), "100% 'x'");
+    // width/precision/spec support (API robustness; templates use %s/%r)
+    assert_eq!(pct_format("[%5s]", &["ab"]), "[   ab]");
+    assert_eq!(pct_format("[%-5s]", &["ab"]), "[ab   ]");
+    assert_eq!(pct_format("%05d", &["42"]), "00042");
+    assert_eq!(pct_format("%.1f", &["3.14159"]), "3.1");
+    assert_eq!(pct_format("%.1f", &["123.4"]), "123.4");
+    assert_eq!(acheck_i18n::format_fields("{n:03d}", &[("n", "7")]), "007");
+    assert_eq!(
+        acheck_i18n::format_fields("[{n:>8}]", &[("n", "ab")]),
+        "[      ab]"
+    );
+    assert_eq!(
+        acheck_i18n::format_fields("[{n:<8}]", &[("n", "ab")]),
+        "[ab      ]"
+    );
+    assert_eq!(
+        acheck_i18n::format_fields("[{n:^8}]", &[("n", "ab")]),
+        "[   ab   ]"
+    );
+    assert_eq!(
+        acheck_i18n::format_fields("{n:.2f}", &[("n", "3.14159")]),
+        "3.14"
+    );
 }
 
 #[test]

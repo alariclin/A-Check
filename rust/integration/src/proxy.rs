@@ -39,13 +39,63 @@ pub(crate) fn resolve_proxy_auth(app: &App) -> Result<(Option<String>, Option<St
     }
 }
 
+/// Normalize Rust io/SOCKS error text to the Python baseline wording:
+/// drop `(os error N)`, map would-block/timeout phrasing to `timed out`,
+/// and drop the io suffix after `proxy connect failed: <host>:` (the
+/// baseline raises exactly `proxy connect failed: <host>`).
+pub(crate) fn normalize_proxy_error(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    while let Some(start) = s.find(" (os error ") {
+        let rest = &s[start + " (os error ".len()..];
+        let digits: usize = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 || !rest[digits..].starts_with(')') {
+            break;
+        }
+        s.replace_range(start..start + " (os error ".len() + digits + 1, "");
+    }
+    for (from, to) in [
+        ("Resource temporarily unavailable", "timed out"),
+        ("resource temporarily unavailable", "timed out"),
+        ("Connection timed out", "timed out"),
+        ("connection timed out", "timed out"),
+        ("deadline has elapsed", "timed out"),
+    ] {
+        s = s.replace(from, to);
+    }
+    if let Some(rest) = s.strip_prefix("proxy connect failed: ") {
+        if let Some((host, tail)) = rest.rsplit_once(": ") {
+            let tail_l = tail.to_ascii_lowercase();
+            if [
+                "connection",
+                "timed out",
+                "network",
+                "host",
+                "permission",
+                "operation",
+                "no route",
+                "address",
+                "broken",
+                "invalid",
+                "name or service",
+                "temporary failure",
+            ]
+            .iter()
+            .any(|p| tail_l.starts_with(p))
+            {
+                s = format!("proxy connect failed: {host}");
+            }
+        }
+    }
+    s.trim().trim_end_matches(':').trim().to_string()
+}
+
 pub(crate) fn tls_via_socks(
     host: &str,
     port: u16,
     user: Option<&str>,
     pass: Option<&str>,
     target: &str,
-) -> (Option<String>, bool) {
+) -> (Option<String>, bool, Option<String>) {
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let conn = match socks::socks5_connect(
         host,
@@ -58,27 +108,30 @@ pub(crate) fn tls_via_socks(
         true,
     ) {
         Ok(c) => c,
-        Err(e) => return (None, e.stage),
+        Err(e) => return (None, e.stage, Some(normalize_proxy_error(&e.msg))),
     };
     let remain = deadline.saturating_duration_since(std::time::Instant::now());
     let _ = conn.stream.set_read_timeout(Some(nonzero_timeout(remain)));
     let _ = conn.stream.set_write_timeout(Some(nonzero_timeout(remain)));
-    let Ok(server_name) = rustls::pki_types::ServerName::try_from(target.to_string()) else {
-        return (None, false);
+    let server_name = match rustls::pki_types::ServerName::try_from(target.to_string()) {
+        Ok(v) => v,
+        Err(e) => return (None, false, Some(format!("invalid server name: {e}"))),
     };
-    let Ok(tls) = rustls::ClientConnection::new(transport::shared_client_config(), server_name)
-    else {
-        return (None, false);
+    let tls = match rustls::ClientConnection::new(transport::shared_client_config(), server_name) {
+        Ok(v) => v,
+        Err(e) => return (None, false, Some(normalize_proxy_error(&e.to_string()))),
     };
     let mut stream = rustls::StreamOwned::new(tls, conn.stream);
     let req = format!("GET / HTTP/1.1\r\nHost: {target}\r\nUser-Agent: A-Check/{VERSION}\r\nConnection: close\r\n\r\n");
-    if stream.write_all(req.as_bytes()).is_err() {
-        return (None, false);
+    if let Err(e) = stream.write_all(req.as_bytes()) {
+        return (None, false, Some(normalize_proxy_error(&e.to_string())));
     }
     let mut body = Vec::new();
     let mut buf = [0u8; 8192];
+    let mut read_err: Option<String> = None;
     loop {
         if std::time::Instant::now() >= deadline {
+            read_err.get_or_insert_with(|| "timed out".to_string());
             break;
         }
         let _ = stream.sock.set_read_timeout(Some(nonzero_timeout(
@@ -92,10 +145,20 @@ pub(crate) fn tls_via_socks(
                     break;
                 }
             }
-            Err(_) => break,
+            Err(e) => {
+                read_err = Some(normalize_proxy_error(&e.to_string()));
+                break;
+            }
         }
     }
-    (parse_http_body(&body), false)
+    match parse_http_body(&body) {
+        Some(text) => (Some(text), false, None),
+        None => (
+            None,
+            false,
+            Some(read_err.unwrap_or_else(|| "invalid response".to_string())),
+        ),
+    }
 }
 /// Validate an HTTP/1.x response (skipping 1xx), require 2xx, decode
 /// chunked transfer-encoding, and verify Content-Length when present.
@@ -709,101 +772,105 @@ pub(crate) fn run_proxy_diag(
                 serde_json::to_string_pretty(&json_safe(&out)).unwrap()
             );
         } else {
-            println!("{}", report::red(t(lang, "proxy_auth_one_sided")));
+            println!("  {}", report::red(t(lang, "proxy_auth_one_sided")));
         }
         return out;
     }
     // Speed gate decided at entry (baseline), before any probing.
     let spd_ok = speed_allowed(app, json_mode);
-    if !json_mode {
-        println!(
-            "{}",
-            pct_format(t(lang, "diag_socks5_testing"), &[host, &port.to_string()])
-        );
-    }
+    // Baseline _note(): every diagnostic line carries a 2-space prefix.
+    let note = |msg: String| {
+        if !json_mode {
+            println!("  {msg}");
+        }
+    };
+    note(pct_format(
+        t(lang, "diag_socks5_testing"),
+        &[host, &port.to_string()],
+    ));
     let probe = socks::socks5_probe(host, port, user, pass, Duration::from_secs(8));
+    let probe_error = probe.error.as_deref().map(normalize_proxy_error);
     let socks_j = {
+        // Baseline key order: completed probe ok/latency/handshake/total/
+        // auth_unused/error; connect-stage failure ok/error/auth_unused/
+        // latency/handshake/total (latency keys present, null).
         let mut o = Map::new();
         o.insert("ok".into(), json!(probe.ok));
-        if let Some(x) = probe.latency_ms {
-            o.insert("latency_ms".into(), json!(x));
+        let lat = probe.latency_ms.map(|x| json!(x)).unwrap_or(Value::Null);
+        let hs = probe.handshake_ms.map(|x| json!(x)).unwrap_or(Value::Null);
+        let err = probe_error
+            .as_ref()
+            .map(|e| json!(e))
+            .unwrap_or(Value::Null);
+        if probe.latency_ms.is_some() {
+            o.insert("latency_ms".into(), lat);
+            o.insert("handshake_ms".into(), hs);
+            o.insert("total_ms".into(), json!(probe.total_ms));
+            o.insert("auth_unused".into(), json!(probe.auth_unused));
+            o.insert("error".into(), err);
+        } else {
+            o.insert("error".into(), err);
+            o.insert("auth_unused".into(), json!(probe.auth_unused));
+            o.insert("latency_ms".into(), lat);
+            o.insert("handshake_ms".into(), hs);
+            o.insert("total_ms".into(), json!(probe.total_ms));
         }
-        if let Some(x) = probe.handshake_ms {
-            o.insert("handshake_ms".into(), json!(x));
-        }
-        o.insert("total_ms".into(), json!(probe.total_ms));
-        o.insert("auth_unused".into(), json!(probe.auth_unused));
-        o.insert(
-            "error".into(),
-            probe
-                .error
-                .as_ref()
-                .map(|e| json!(e))
-                .unwrap_or(Value::Null),
-        );
         Value::Object(o)
     };
-    if !json_mode {
-        if probe.ok {
-            println!(
-                "{}",
-                report::green(&pct_format(
-                    t(lang, "diag_socks5_ok"),
-                    &[&format!("{:.1}", probe.latency_ms.unwrap_or(0.0))]
-                ))
-            );
-            if probe.auth_unused {
-                println!("  {}", t(lang, "diag_socks5_auth_unused"));
-            }
-        } else {
-            println!(
-                "{}",
-                report::red(&pct_format(
-                    t(lang, "diag_socks5_fail"),
-                    &[probe.error.as_deref().unwrap_or("")]
-                ))
-            );
+    if probe.ok {
+        note(report::green(&pct_format(
+            t(lang, "diag_socks5_ok"),
+            &[&format!("{:.1}", probe.latency_ms.unwrap_or(0.0))],
+        )));
+        if probe.auth_unused {
+            note(report::yellow(t(lang, "diag_socks5_auth_unused")));
         }
+    } else {
+        note(report::red(&pct_format(
+            t(lang, "diag_socks5_fail"),
+            &[probe_error.as_deref().unwrap_or("?")],
+        )));
     }
     // egress via proxy
     let mut egress_ip: Option<IpAddr> = None;
     {
         // Egress is checked even when the probe failed (baseline).
-        if !json_mode {
-            println!("{}", t(lang, "diag_egress_testing"));
-        }
+        note(t(lang, "diag_egress_testing").to_string());
+        let mut egress_err: Option<String> = None;
         for target in socks::PROXY_EGRESS_HOSTS {
-            let (body, stage_dead) = tls_via_socks(host, port, user, pass, target);
+            let (body, stage_dead, err) = tls_via_socks(host, port, user, pass, target);
             if let Some(body) = body {
                 if let Some(ip) = socks::parse_proxy_egress(&body) {
                     egress_ip = Some(ip);
                     break;
                 }
+                egress_err = Some(format!(
+                    "invalid response: {:?}",
+                    body.chars().take(60).collect::<String>()
+                ));
+            } else if err.is_some() {
+                egress_err = err;
             }
             if stage_dead {
                 break;
             }
         }
-        if !json_mode {
-            match egress_ip {
-                Some(ip) => println!(
-                    "{}",
-                    pct_format(t(lang, "diag_egress_ok"), &[&ip.to_string()])
-                ),
-                None => println!(
-                    "{}",
-                    report::red(&pct_format(t(lang, "diag_egress_fail"), &["-"]))
-                ),
-            }
+        match egress_ip {
+            Some(ip) => note(report::cyan(&pct_format(
+                t(lang, "diag_egress_ok"),
+                &[&ip.to_string()],
+            ))),
+            None => note(report::red(&pct_format(
+                t(lang, "diag_egress_fail"),
+                &[egress_err.as_deref().unwrap_or("?")],
+            ))),
         }
     }
     // reputation of egress (passive scores condensed)
     let mut reputation = Value::Null;
     let mut egress_profile: Option<Value> = None;
     if let Some(ip) = egress_ip.filter(|ip| egress::is_public_unicast(*ip)) {
-        if !json_mode {
-            println!("{}", t(lang, "diag_reputation_testing"));
-        }
+        note(t(lang, "diag_reputation_testing").to_string());
         let res = run_passive(app, ip, true);
         egress_profile = res.get("profile").cloned();
         let threat = res.pointer("/scores/threat/0").cloned().unwrap_or(json!(0));
@@ -833,38 +900,57 @@ pub(crate) fn run_proxy_diag(
     // DNS leak: system resolver egress vs proxy egress ASN/country (condensed:
     // resolver IPs via whoami-style PTR-free check — compare resolver country
     // by passive profile of resolver IP when public).
+    note(t(lang, "diag_dns_testing").to_string());
+    note(report::dim(t(lang, "diag_dns_scope")));
     let dns_leak = dns_leak_json(app, egress_ip, egress_profile.as_ref());
-    if !json_mode {
-        println!("{}", t(lang, "diag_dns_testing"));
-        match dns_leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
-            Some(true) => println!("{}", report::yellow(t(lang, "diag_dns_leaked"))),
-            Some(false) => println!("{}", report::green(t(lang, "diag_dns_clean"))),
-            None => println!("{}", t(lang, "diag_dns_unknown")),
+    match dns_leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
+        Some(true) => {
+            note(report::red(t(lang, "diag_dns_leaked")));
+            if let Some(rows) = dns_leak
+                .pointer("/detail/resolvers")
+                .and_then(|v| v.as_array())
+            {
+                for r in rows {
+                    // Upstream text: strip_cc against terminal injection.
+                    let resolver = r.get("resolver").and_then(|v| v.as_str()).unwrap_or("?");
+                    let org = r.get("org").and_then(|v| v.as_str()).unwrap_or("?");
+                    let asn = r
+                        .get("asn")
+                        .map(|v| match v {
+                            Value::String(s) => s.clone(),
+                            Value::Null => "?".to_string(),
+                            other => other.to_string(),
+                        })
+                        .unwrap_or_else(|| "?".to_string());
+                    note(format!(
+                        "    {} ({}, AS{})",
+                        report::strip_cc(resolver),
+                        report::strip_cc(org),
+                        report::strip_cc(&asn)
+                    ));
+                }
+            }
         }
-        println!("  {}", report::dim(t(lang, "diag_dns_scope")));
+        Some(false) => note(report::green(t(lang, "diag_dns_clean"))),
+        None => note(report::dim(t(lang, "diag_dns_unknown"))),
     }
     let tcp = tcp_ping::tcp_ping_stats(host, port, 10, Duration::from_secs(2), 0);
     let tcp_j = tcp_ping_json(&tcp);
-    if !json_mode {
-        println!(
-            "{}",
-            pct_format(t(lang, "diag_tcp_testing"), &[host, &port.to_string()])
-        );
-        if tcp.ok {
-            println!(
-                "  {}",
-                pct_format(
-                    t(lang, "diag_tcp_ok"),
-                    &[
-                        &format!("{:.1}", tcp.avg_ms.unwrap_or(0.0)),
-                        &format!("{:.1}", tcp.jitter_ms.unwrap_or(0.0)),
-                        &format!("{:.1}", tcp.loss_pct.unwrap_or(0.0))
-                    ]
-                )
-            );
-        } else {
-            println!("  {}", report::red(t(lang, "diag_tcp_fail")));
-        }
+    note(pct_format(
+        t(lang, "diag_tcp_testing"),
+        &[host, &port.to_string()],
+    ));
+    if tcp.ok {
+        note(pct_format(
+            t(lang, "diag_tcp_ok"),
+            &[
+                &format!("{:.1}", tcp.avg_ms.unwrap_or(0.0)),
+                &format!("{:.1}", tcp.jitter_ms.unwrap_or(0.0)),
+                &format!("{:.1}", tcp.loss_pct.unwrap_or(0.0)),
+            ],
+        ));
+    } else {
+        note(report::red(t(lang, "diag_tcp_fail")));
     }
     let mut out = Map::new();
     out.insert("proxy".into(), json!(format!("{host}:{port}")));
@@ -887,16 +973,14 @@ pub(crate) fn run_proxy_diag(
     // throughput: baseline speed gate first (json/non-tty default off,
     // --with-speed on); rows/best via proxy_speed_regions (family 6 iff
     // egress v6 else 0). throughput key always present.
-    if !json_mode {
-        println!(
-            "  {}",
-            if spd_ok {
-                t(lang, "diag_speed_testing")
-            } else {
-                t(lang, "speed_skipped")
-            }
-        );
-    }
+    note(
+        if spd_ok {
+            t(lang, "diag_speed_testing")
+        } else {
+            t(lang, "speed_skipped")
+        }
+        .to_string(),
+    );
     let (trows, tbest) = if spd_ok {
         let family = if egress_ip.map(|i| i.is_ipv6()).unwrap_or(false) {
             6
@@ -908,22 +992,28 @@ pub(crate) fn run_proxy_diag(
                 let dl = mbps
                     .map(|m| format!("{m:.1} Mbps"))
                     .unwrap_or_else(|| "-".into());
-                println!("    {} {}", geo_l10n::loc_hub_name(lang, name), dl);
+                let line = format!(
+                    "    {} {}",
+                    report::pad(&geo_l10n::loc_hub_name(lang, name), 22),
+                    dl
+                );
+                if mbps.is_some() {
+                    println!("{}", report::green(&line));
+                } else {
+                    println!("{}", report::dim(&line));
+                }
             }
         })
     } else {
         (Vec::new(), None)
     };
-    if spd_ok && !json_mode {
+    if spd_ok {
         match &tbest {
-            Some((region, mbps)) => println!(
-                "  {}",
-                report::green(&pct_format(
-                    t(lang, "diag_speed_ok"),
-                    &[&geo_l10n::loc_hub_name(lang, region), &format!("{mbps:.1}")]
-                ))
-            ),
-            None => println!("  {}", report::dim(t(lang, "diag_speed_fail"))),
+            Some((region, mbps)) => note(report::green(&pct_format(
+                t(lang, "diag_speed_ok"),
+                &[&geo_l10n::loc_hub_name(lang, region), &format!("{mbps:.1}")],
+            ))),
+            None => note(report::dim(t(lang, "diag_speed_fail"))),
         }
     }
     out.insert(
@@ -938,6 +1028,8 @@ pub(crate) fn run_proxy_diag(
             "{}",
             serde_json::to_string_pretty(&json_safe(&out)).unwrap()
         );
+    } else {
+        note(report::green(t(lang, "done")));
     }
     out
 }
@@ -945,6 +1037,27 @@ pub(crate) fn run_proxy_diag(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn normalize_proxy_error_matches_baseline() {
+        assert_eq!(
+            normalize_proxy_error(
+                "proxy connect failed: 127.0.0.1: Connection refused (os error 111)"
+            ),
+            "proxy connect failed: 127.0.0.1"
+        );
+        assert_eq!(
+            normalize_proxy_error("Resource temporarily unavailable (os error 11)"),
+            "timed out"
+        );
+        assert_eq!(
+            normalize_proxy_error("proxy connect failed: ::1: Connection timed out (os error 110)"),
+            "proxy connect failed: ::1"
+        );
+        assert_eq!(
+            normalize_proxy_error("authentication failed"),
+            "authentication failed"
+        );
+    }
     #[test]
     fn chunk_counter_split_feeds() {
         let mut c = ChunkCounter::new();

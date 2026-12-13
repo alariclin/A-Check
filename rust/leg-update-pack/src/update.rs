@@ -336,6 +336,39 @@ fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Reject> {
                     && !s.contains('/')
                     && !s.contains('\\')
                     && !s.contains("..")
+                    && *s != "."
+                    && !s.ends_with('.')
+                    && !s.ends_with(' ')
+                    && !s.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
+                    && !matches!(
+                        s.split('.')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_uppercase()
+                            .as_str(),
+                        "CON"
+                            | "PRN"
+                            | "AUX"
+                            | "NUL"
+                            | "COM1"
+                            | "COM2"
+                            | "COM3"
+                            | "COM4"
+                            | "COM5"
+                            | "COM6"
+                            | "COM7"
+                            | "COM8"
+                            | "COM9"
+                            | "LPT1"
+                            | "LPT2"
+                            | "LPT3"
+                            | "LPT4"
+                            | "LPT5"
+                            | "LPT6"
+                            | "LPT7"
+                            | "LPT8"
+                            | "LPT9"
+                    )
             })
             .ok_or(Reject::BadField("assets[].name"))?
             .to_string();
@@ -405,7 +438,7 @@ pub fn verify_manifest_signature(
     if now_unix >= m.expires_at {
         return Err(Reject::Expired);
     }
-    if m.issued_at > now_unix + CLOCK_SKEW_SECS {
+    if m.issued_at > now_unix.saturating_add(CLOCK_SKEW_SECS) {
         return Err(Reject::IssuedInFuture);
     }
     Ok(m)
@@ -463,6 +496,24 @@ pub fn load_seq_state(path: &Path) -> Result<Option<SeqState>, Reject> {
 /// load/check/save and calls the unlocked inner save.
 pub fn save_seq_state(path: &Path, state: &SeqState) -> Result<(), Reject> {
     let _lock = SeqStateLock::acquire(path)?;
+    // Anti-rollback is enforced here, not just in accept_and_persist:
+    // a direct save must never lower the accepted seq or reuse it
+    // for a different manifest (equal seq + same hash is idempotent).
+    if let Some(existing) = load_seq_state(path)? {
+        if state.accepted_seq < existing.accepted_seq {
+            return Err(Reject::Rollback {
+                offered: state.accepted_seq,
+                accepted: existing.accepted_seq,
+            });
+        }
+        if state.accepted_seq == existing.accepted_seq
+            && state.manifest_sha256_hex != existing.manifest_sha256_hex
+        {
+            return Err(Reject::SeqReuse {
+                seq: state.accepted_seq,
+            });
+        }
+    }
     save_seq_state_locked(path, state)
 }
 
@@ -545,8 +596,14 @@ pub fn check_acceptance(
                 accepted: s.accepted_seq,
             });
         }
-        if m.seq == s.accepted_seq && m.manifest_sha256_hex != s.manifest_sha256_hex {
-            return Err(Reject::SeqReuse { seq: m.seq });
+        if m.seq == s.accepted_seq {
+            if m.manifest_sha256_hex != s.manifest_sha256_hex {
+                return Err(Reject::SeqReuse { seq: m.seq });
+            }
+            // Idempotent re-check of the already-accepted manifest:
+            // its version may now equal the running version (we
+            // installed it), so NotNewer must not reject it.
+            return Ok(());
         }
     }
     let offered = parse_version(&m.version).ok_or(Reject::BadField("version"))?;
@@ -822,14 +879,42 @@ mod seq_lock_tests {
             }));
         }
         for h in handles {
-            h.join().unwrap().expect("concurrent save");
+            // Monotonic guard: a writer whose seq was overtaken by a
+            // higher concurrent save is refused (Rollback), never a
+            // silent downgrade; at least the max writer succeeds.
+            match h.join().unwrap() {
+                Ok(()) | Err(Reject::Rollback { .. }) => {}
+                other => panic!("concurrent save: {other:?}"),
+            }
         }
         let fin = load_seq_state(&state).unwrap().expect("final state");
+        assert_eq!(fin.accepted_seq, 8, "highest seq must win: {fin:?}");
         assert_eq!(
             fin.manifest_sha256_hex,
             format!("{:064x}", fin.accepted_seq),
             "seq/hash pair torn across writers: {fin:?}"
         );
+        // Direct downgrade / seq-reuse saves are refused.
+        assert!(matches!(
+            save_seq_state(
+                &state,
+                &SeqState {
+                    accepted_seq: 1,
+                    manifest_sha256_hex: "b".repeat(64),
+                }
+            ),
+            Err(Reject::Rollback { .. })
+        ));
+        assert!(matches!(
+            save_seq_state(
+                &state,
+                &SeqState {
+                    accepted_seq: 8,
+                    manifest_sha256_hex: "b".repeat(64),
+                }
+            ),
+            Err(Reject::SeqReuse { .. })
+        ));
         let _ = fs::remove_dir_all(state.parent().unwrap());
     }
 
