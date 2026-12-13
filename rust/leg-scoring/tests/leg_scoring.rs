@@ -330,8 +330,8 @@ fn verdict_thresholds() {
     assert_eq!(verdict_label(50, 4, 100, false), Verdict::Medium);
     assert_eq!(verdict_label(74, 4, 100, false), Verdict::Medium);
     assert_eq!(verdict_label(75, 4, 100, false), Verdict::High);
-    assert_eq!(Verdict::Clean.label("zh"), "● 未发现明确风险信号");
-    assert_eq!(Verdict::High.label("en"), "● High risk");
+    assert_eq!(Verdict::Clean.key(), "verdict_clean");
+    assert_eq!(Verdict::High.key(), "verdict_high");
 }
 
 #[test]

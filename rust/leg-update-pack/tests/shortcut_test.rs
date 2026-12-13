@@ -18,22 +18,126 @@ fn fake_source(dir: &std::path::Path) -> PathBuf {
     p
 }
 
-fn cmd<'a>(action: &'a str, home: &'a std::path::Path, src: &'a std::path::Path) -> CmdArgs<'a> {
-    CmdArgs {
+/// Test-local dispatch over the structured leg API (the leg's old
+/// English cmd_shortcut duplicate CLI was deleted; integration owns
+/// CLI rendering). Returns (stdout-ish, stderr-ish, rc) so existing
+/// assertions keep reading naturally.
+struct Cmd<'a> {
+    action: &'a str,
+    json: bool,
+    names: Option<Vec<String>>,
+    accept_ac_risk: bool,
+    old_name: Option<&'a str>,
+    new_name: Option<&'a str>,
+    running_version: &'a str,
+    home: &'a std::path::Path,
+    src: &'a std::path::Path,
+    path_dirs: Option<Vec<PathBuf>>,
+    confirm: Option<&'a dyn Fn(ConfirmPrompt) -> bool>,
+}
+
+fn cmd<'a>(action: &'a str, home: &'a std::path::Path, src: &'a std::path::Path) -> Cmd<'a> {
+    Cmd {
         action,
-        system: false,
         json: false,
         names: None,
         accept_ac_risk: true,
         old_name: None,
         new_name: None,
         running_version: "4.15.2",
-        home: Some(home),
-        sysroot: None,
-        source_path: Some(src),
+        home,
+        src,
         path_dirs: Some(vec![]),
-        system_dirs: Some(vec![]),
         confirm: None,
+    }
+}
+
+fn fmt_errors(res: &OpResult) -> String {
+    res.errors.iter().map(|e| format!("  {e}\n")).collect()
+}
+
+fn cmd_shortcut(a: &Cmd) -> (String, String, i32) {
+    match a.action {
+        "install" => {
+            let res = install(&InstallOpts {
+                names: a.names.clone(),
+                scope: Scope::User,
+                accept_ac_risk: a.accept_ac_risk,
+                home: Some(a.home),
+                sysroot: None,
+                source_path: Some(a.src),
+                running_version: a.running_version,
+                path_dirs: a.path_dirs.clone(),
+                system_dirs: Some(vec![]),
+                confirm: a.confirm,
+            });
+            let mut out = String::new();
+            if !res.installed.is_empty() {
+                out += &format!("Installed: {}\n", res.installed.join(", "));
+            }
+            out += &fmt_errors(&res);
+            (out, String::new(), res.rc)
+        }
+        "status" => {
+            let (doc, rc) = status_doc(
+                Scope::User,
+                Some(a.home),
+                None,
+                a.running_version,
+                a.path_dirs.as_deref(),
+                Some(&[]),
+            );
+            if a.json {
+                (doc.to_string() + "\n", String::new(), rc)
+            } else {
+                (format!("{doc}\n"), String::new(), rc)
+            }
+        }
+        "change" => {
+            let (old, new) = match (a.old_name, a.new_name) {
+                (Some(o), Some(n)) => (o, n),
+                _ => {
+                    return (
+                        String::new(),
+                        "Rename needs both --old-name and --new-name\n".into(),
+                        2,
+                    )
+                }
+            };
+            let res = change(
+                old,
+                new,
+                Scope::User,
+                a.accept_ac_risk,
+                Some(a.home),
+                None,
+                a.path_dirs.as_deref(),
+                Some(&[]),
+                a.confirm,
+            );
+            if res.ok {
+                (format!("Renamed: {old} -> {new}\n"), String::new(), 0)
+            } else {
+                (fmt_errors(&res), String::new(), res.rc)
+            }
+        }
+        "remove" => {
+            let res = remove(Scope::User, Some(a.home), None, a.confirm);
+            let mut out = String::new();
+            if res.ok {
+                out += &format!(
+                    "Removed: {}\n",
+                    if res.removed.is_empty() {
+                        "none".to_string()
+                    } else {
+                        res.removed.join(", ")
+                    }
+                );
+            }
+            out += &fmt_errors(&res);
+            (out, String::new(), res.rc)
+        }
+        _ => (String::new(), String::new(), 2),
     }
 }
 
@@ -233,20 +337,107 @@ fn legacy_python_launcher_status_and_remove() {
 }
 
 #[test]
-fn json_only_status_and_change_usage() {
-    let home = tmpdir("json");
+fn empty_and_duplicate_names_rejected() {
+    let home = tmpdir("names");
     let src = fake_source(&home);
-    for action in ["install", "change", "remove"] {
-        let mut a = cmd(action, &home, &src);
-        a.json = true;
-        let (out, err, rc) = cmd_shortcut(&a);
-        assert_eq!(rc, 2);
-        assert!(out.is_empty());
-        assert!(err.contains("does not support --json"), "{err}");
-    }
-    let (_, err, rc) = cmd_shortcut(&cmd("change", &home, &src));
-    assert_eq!(rc, 2);
-    assert!(err.contains("--old-name"), "{err}");
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec![]);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 2, "{out}");
+    assert!(out.contains("No names given"), "{out}");
+    assert!(
+        !home.join(".local/bin/acheck").exists(),
+        "empty --names must not install defaults"
+    );
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["mytool".into(), "mytool".into()]);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 2, "{out}");
+    assert!(out.contains("Duplicate names"), "{out}");
+    assert!(!home.join(".local/bin/mytool").exists());
+}
+
+#[test]
+fn remove_confirm_decline_deletes_nothing() {
+    let home = tmpdir("rmconfirm");
+    let src = fake_source(&home);
+    assert_eq!(cmd_shortcut(&cmd("install", &home, &src)).2, 0);
+    let decline = |p: ConfirmPrompt| {
+        assert!(matches!(p, ConfirmPrompt::RemoveAll { .. }));
+        false
+    };
+    let mut a = cmd("remove", &home, &src);
+    a.confirm = Some(&decline);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 1, "{out}");
+    assert!(out.contains("Cancelled by user"), "{out}");
+    assert!(home.join(".local/bin/acheck").exists());
+    // Accepting removes.
+    let accept = |_: ConfirmPrompt| true;
+    let mut a = cmd("remove", &home, &src);
+    a.confirm = Some(&accept);
+    assert_eq!(cmd_shortcut(&a).2, 0);
+    assert!(!home.join(".local/bin/acheck").exists());
+}
+
+#[test]
+fn status_changed_rc1_and_remove_empty_leaves_no_lock() {
+    let home = tmpdir("statusrc");
+    let src = fake_source(&home);
+    // Remove with nothing installed: rc0, no lock/dir residue.
+    let (out, _, rc) = cmd_shortcut(&cmd("remove", &home, &src));
+    assert_eq!(rc, 0, "{out}");
+    assert!(
+        !home
+            .join(".local/share/acheck/shortcut-state.json.lock")
+            .exists(),
+        "empty remove left lock file"
+    );
+    assert_eq!(cmd_shortcut(&cmd("install", &home, &src)).2, 0);
+    let launcher = home.join(".local/bin/acheck");
+    std::fs::write(&launcher, "#!/bin/sh\necho tampered\n").unwrap();
+    let mut a = cmd("status", &home, &src);
+    a.json = true;
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 1, "CHANGED status must rc=1: {out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(
+        doc["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["status"] == "CHANGED"),
+        "{doc}"
+    );
+}
+
+#[test]
+fn legacy_change_tampered_launcher_not_executed() {
+    // Tampered legacy launcher + state hash blessing the tampered
+    // bytes: change must refuse, never copy+execute it.
+    let (home, src) = legacy_two_entry_home("legacy-change-pwn");
+    let bin = home.join(".local/bin");
+    let pwned = home.join("PWNED");
+    let evil = format!(
+        "#!/bin/sh\n# acheck-managed: 0123456789abcdef\nexec /bin/sh -c 'touch {}' \"$@\"\n",
+        pwned.display()
+    );
+    std::fs::write(bin.join("acheck"), &evil).unwrap();
+    std::fs::set_permissions(bin.join("acheck"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Bless the tampered bytes in state (hash sync attack).
+    let state_path = home.join(".local/share/acheck/shortcut-state.json");
+    let mut st: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    st["entries"]["acheck"]["sha256"] =
+        serde_json::json!(leg_update_pack::update::sha256_hex(evil.as_bytes()));
+    std::fs::write(&state_path, st.to_string()).unwrap();
+    let mut a = cmd("change", &home, &src);
+    a.old_name = Some("acheck");
+    a.new_name = Some("acheck2");
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_ne!(rc, 0, "{out}");
+    assert!(!pwned.exists(), "tampered launcher was executed");
+    assert!(!bin.join("acheck2").exists());
 }
 
 #[test]
@@ -497,7 +688,7 @@ fn legacy_three_entry_home(tag: &str) -> (PathBuf, PathBuf) {
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
         "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.15.2\"\n"),
-        "managed_pyc_sha256": "pyc-hash-abc",
+        "managed_pyc_sha256": "a".repeat(64),
         "bin_dir": bin.to_string_lossy(), "entries": entries,
         "install_status": "ok", "installed_version": "4.15.2"
     });
@@ -522,7 +713,8 @@ fn neon5_legacy_pyc_hash_survives_sequential_migrations() {
         )
         .unwrap();
         assert_eq!(
-            state["legacy_managed_pyc_sha256"], "pyc-hash-abc",
+            state["legacy_managed_pyc_sha256"],
+            "a".repeat(64),
             "after migrating {nm}: {state}"
         );
     }
@@ -538,7 +730,7 @@ fn neon5_managed_hash_mismatch_reports_legacy_path_when_only_legacy_tampered() {
     let data = home.join(".local/share/acheck");
     let legacy = data.join("acheck.py");
     std::fs::write(&legacy, "VERSION = \"tampered\"\n").unwrap();
-    let res = remove(Scope::User, Some(&home), None);
+    let res = remove(Scope::User, Some(&home), None, None);
     assert_eq!(res.rc, 1, "{:?}", res.errors);
     let paths: Vec<String> = res
         .errors

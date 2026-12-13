@@ -257,7 +257,9 @@ pub fn safe_nonneg_int(v: Option<&Value>) -> Option<i64> {
                 return i64::try_from(u).ok();
             }
             let f = n.as_f64()?;
-            if f.is_finite() && f.fract() == 0.0 && f >= 0.0 && f <= i64::MAX as f64 {
+            if f.is_finite() && f.fract() == 0.0 && (0.0..9_223_372_036_854_775_808.0).contains(&f)
+            /* 2^63: i64::MAX as f64 rounds up to it */
+            {
                 Some(f as i64)
             } else {
                 None

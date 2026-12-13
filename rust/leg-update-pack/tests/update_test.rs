@@ -139,14 +139,11 @@ fn signed_manifest_accept_then_rollback_rejected() {
         accept_and_persist(&m2b, &sig2b, &ring, &[], now, "4.15.2", &state),
         Err(Reject::SeqReuse { seq: 2 })
     );
-    // Same seq, identical bytes: idempotent, but version not newer than
-    // an already-updated client.
-    assert_eq!(
-        accept_and_persist(&m2, &sig2, &ring, &[], now, &format!("4.{}.0", 16), &state),
-        Err(Reject::NotNewer {
-            offered: format!("4.{}.0", 16)
-        })
-    );
+    // Same seq, identical bytes: idempotent re-check succeeds even when
+    // the client already runs that version (M3).
+    let again =
+        accept_and_persist(&m2, &sig2, &ring, &[], now, &format!("4.{}.0", 16), &state).unwrap();
+    assert_eq!(again.seq, 2);
     // Newer seq advances.
     let m3 = manifest(
         3,

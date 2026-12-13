@@ -40,16 +40,19 @@ def py_text(fixture, lang):
             os.environ.pop("NO_COLOR", None)
         else:
             os.environ["NO_COLOR"] = old
-    return buf.getvalue()
+    return buf.getvalue(), ((res.get("completeness") or {}).get("ok") or 0)
 
-def rs_text(fixture_path, ip, lang):
+def rs_text(fixture_path, ip, lang, want_rc=0):
     env = dict(os.environ, ACHECK_REPLAY_FILE=str(fixture_path), NO_COLOR="1")
     cmd = [str(BIN), ip]
     if LANGS[lang]:
         cmd.append(LANGS[lang])
     p = subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=120)
-    if p.returncode != 0:
-        raise RuntimeError(f"rs rc={p.returncode} {p.stderr[:400]}")
+    # Baseline self-audit2 P-4: all-sources-failed exits 1 after
+    # printing the report; the caller derives want_rc from the
+    # baseline completeness count.
+    if p.returncode != want_rc:
+        raise RuntimeError(f"rs rc={p.returncode} want={want_rc} {p.stderr[:400]}")
     return p.stdout
 
 def main():
@@ -60,11 +63,13 @@ def main():
     for case in cases:
         fixture = json.loads((FIX / f"{case}.json").read_text(encoding="utf-8"))
         for lang in langs:
-            py = norm(py_text(fixture, lang))
+            py_raw, py_ok = py_text(fixture, lang)
+            py = norm(py_raw)
             if lang == "fa":
                 for ln in py:
                     assert not any(ord(c) in range(0x202A, 0x202F) or ord(c) in range(0x2066, 0x206A) for c in ln), "BiDi control in fa golden"
-            rs = norm(rs_text(FIX / f"{case}.json", fixture["ip"], lang))
+            rs = norm(rs_text(FIX / f"{case}.json", fixture["ip"], lang,
+                              want_rc=0 if py_ok else 1))
             (RES / f"text-{case}-{lang}.py.txt").write_text("\n".join(py), encoding="utf-8")
             (RES / f"text-{case}-{lang}.rs.txt").write_text("\n".join(rs), encoding="utf-8")
             import difflib

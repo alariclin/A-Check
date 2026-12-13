@@ -1,6 +1,8 @@
 //! acheck-rs — A-Check v4.15.2 Rust integration binary (Phase2).
 //! Parallel to Python acheck.py; NOT the default entry (stop before switch).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
+#[macro_use]
+mod out;
 mod geo_l10n;
 #[allow(dead_code)]
 #[rustfmt::skip]
@@ -62,8 +64,7 @@ pub(crate) struct App {
     pub(crate) client: Arc<HttpClient<AnyTransport>>,
     pub(crate) args: Args,
     pub(crate) geo_started: Mutex<bool>,
-    pub(crate) geo_error: Mutex<Option<String>>,
-    pub(crate) speed_decision: Mutex<Option<bool>>,
+    pub(crate) speed_decision: Arc<Mutex<Option<bool>>>,
 }
 impl App {
     fn start_geo(&self, consume: bool) {
@@ -75,7 +76,7 @@ impl App {
             *started = true;
         }
         if self.args.geo_update {
-            geo_update_sync(&self.client);
+            let _ = geo_update_sync(&self.client);
             *self.geo_started.lock().unwrap_or_else(|e| e.into_inner()) = false;
         } else if consume && !self.args.no_geo_update && !env_no_geo_update() {
             let client = self.client.clone();
@@ -84,8 +85,7 @@ impl App {
                 .spawn(move || geo_maybe_update(&client))
             {
                 Ok(h) => geo_register_handle(h),
-                Err(e) => {
-                    *self.geo_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
+                Err(_) => {
                     *self.geo_started.lock().unwrap_or_else(|e| e.into_inner()) = false;
                 }
             }
@@ -95,7 +95,7 @@ impl App {
     }
 }
 fn env_no_geo_update() -> bool {
-    std::env::var("ACHECK_NO_GEO_UPDATE")
+    std::env::var(acheck_leg_scoring::geo::ENV_NO_UPDATE)
         .map(|v| ["1", "true", "yes"].contains(&v.trim().to_lowercase().as_str()))
         .unwrap_or(false)
 }
@@ -106,7 +106,13 @@ fn main() -> std::process::ExitCode {
     // mid-publish. Returning lets locals drop normally; the geo lock
     // itself is OS-released (flock/LockFileEx, see geo.rs) so a thread
     // still running at process end cannot leave a stale lock behind.
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    install_signal_handlers();
+    // args_os + lossy: non-UTF-8 argv must not panic (std::env::args
+    // does); the replacement chars simply fail flag/IP/name parsing.
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let pre_lang = lang_preparse(&argv);
     let args = match parse_args(&argv) {
         Ok(a) => a,
@@ -125,15 +131,10 @@ fn main() -> std::process::ExitCode {
     std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
-fn geo_conflict_warning(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => "警告：--geo-update 与 --no-geo-update 冲突，仅执行 --geo-update（强制刷新）",
-        Lang::ZhTw => "警告：--geo-update 與 --no-geo-update 衝突，僅執行 --geo-update（強制刷新）",
-        Lang::En => "Warning: --geo-update conflicts with --no-geo-update; only --geo-update (forced refresh) will run",
-        Lang::Ja => "警告：--geo-update と --no-geo-update が競合しています。--geo-update（強制更新）のみ実行します",
-        Lang::Ru => "Предупреждение: --geo-update конфликтует с --no-geo-update; выполнится только --geo-update (принудительное обновление)",
-        Lang::Fa => "هشدار: --geo-update با --no-geo-update در تعارض است؛ فقط --geo-update (به‌روزرسانی اجباری) اجرا می‌شود",
-    }
+fn geo_conflict_warning(lang: Lang) -> String {
+    inline_template(lang, "L0175")
+        .unwrap_or("<missing:L0175>")
+        .to_string()
 }
 fn run(args: Args, lang: Lang) -> i32 {
     let code = run_inner(args, lang);
@@ -182,6 +183,9 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     if args.batch.is_some() {
         func_flags.push("--batch".into());
     }
+    if args.geo_update {
+        func_flags.push("--geo-update".into());
+    }
     if args.ip.is_some() {
         func_flags.push("IP".into());
     }
@@ -192,6 +196,9 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         }
         if args.shortcut.is_some() {
             ig.push("--shortcut".into());
+        }
+        if args.json {
+            ig.push("--json".into());
         }
         ig.extend(func_flags.clone());
         (Some("--help"), ig)
@@ -207,6 +214,32 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     } else {
         (None, Vec::new())
     };
+    let (meta, mut ignored) = (meta, ignored);
+    if matches!(meta, Some("--help") | Some("--explain")) {
+        // Baseline self-audit2 P-5: shortcut-only / proxy-auth flags
+        // are listed as ignored under --help/--explain too.
+        if args.system {
+            ignored.push("--system".into());
+        }
+        if args.names.is_some() {
+            ignored.push("--names".into());
+        }
+        if args.old_name.is_some() {
+            ignored.push("--old-name".into());
+        }
+        if args.new_name.is_some() {
+            ignored.push("--new-name".into());
+        }
+        if args.accept_ac_risk {
+            ignored.push("--accept-ac-risk".into());
+        }
+        if args.proxy_user.is_some() {
+            ignored.push("--proxy-user".into());
+        }
+        if args.proxy_pass.is_some() {
+            ignored.push("--proxy-pass".into());
+        }
+    }
     if let Some(m) = meta {
         if !ignored.is_empty() {
             warn_meta(lang, m, &ignored);
@@ -232,11 +265,60 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         client: Arc::new(HttpClient::new(make_transport())),
         args: args.clone(),
         geo_started: Mutex::new(false),
-        geo_error: Mutex::new(None),
-        speed_decision: Mutex::new(None),
+        speed_decision: Arc::new(Mutex::new(None)),
     };
     if let Some(action) = &args.shortcut {
         return cmd_shortcut(&app, action);
+    }
+    // Baseline self-audit2 P-5: flags this mode does not consume
+    // must not be silently ignored (shortcut-only flags without
+    // --shortcut, proxy auth without --proxy). Warning only.
+    let mut irrelevant: Vec<&str> = Vec::new();
+    if args.system {
+        irrelevant.push("--system");
+    }
+    if args.names.is_some() {
+        irrelevant.push("--names");
+    }
+    if args.old_name.is_some() {
+        irrelevant.push("--old-name");
+    }
+    if args.new_name.is_some() {
+        irrelevant.push("--new-name");
+    }
+    if args.accept_ac_risk {
+        irrelevant.push("--accept-ac-risk");
+    }
+    if args.proxy.is_none() && args.proxy_user.is_some() {
+        irrelevant.push("--proxy-user");
+    }
+    if args.proxy.is_none() && args.proxy_pass.is_some() {
+        irrelevant.push("--proxy-pass");
+    }
+    if !irrelevant.is_empty() {
+        let tpl = inline_template(lang, "L0182").unwrap_or("<missing:L0182>");
+        eprintln!("{}", pct_format(tpl, &[&irrelevant.join(", ")]));
+    }
+    // --ipv4-only/--ipv6-only conflicting with the passive IP family
+    // is an error (rc=2), not a silent check of the other family.
+    if let Some(raw) = &args.ip {
+        if args.ipv4_only || args.ipv6_only {
+            if let Ok((_, ver)) = parse_any_ip(raw.trim()) {
+                if (ver == 6 && args.ipv4_only) || (ver == 4 && args.ipv6_only) {
+                    let msg = if args.ipv4_only {
+                        "--ipv4-only conflicts with an IPv6 address"
+                    } else {
+                        "--ipv6-only conflicts with an IPv4 address"
+                    };
+                    if args.json {
+                        println!("{}", py_dumps(&json!({"error": msg})));
+                    } else {
+                        eprintln!("[Error] {msg}");
+                    }
+                    return 2;
+                }
+            }
+        }
     }
     let mut modes: Vec<String> = Vec::new();
     if args.active {
@@ -269,8 +351,8 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
                 report::yellow(&pct_format(ip_ignored_tpl(lang), &["--speed"]))
             );
         }
-        run_speed_only(&app);
-        return 0;
+        // Baseline self-audit2 P-4: every node failing is rc=1.
+        return if run_speed_only(&app) { 0 } else { 1 };
     }
     if let Some(proxy) = &args.proxy {
         let hp = batch::parse_host_port_strict(proxy.trim());
@@ -348,7 +430,7 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
             println!(
                 "{}",
                 py_dumps(&json_safe(&json!({
-                    "batch": sanitize_batch(&results),
+                    "batch": sanitize_batch(&results, false),
                     "partial": !invalid.is_empty(),
                     "invalid_lines": invalid,
                 })))
@@ -361,16 +443,33 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
                     iv.get("reason").and_then(|v| v.as_str()).unwrap_or("")
                 );
             }
-            report::print_batch(lang, &sanitize_batch(&results));
+            report::print_batch(lang, &sanitize_batch(&results, true));
             batch_best_throughput(&app, &results);
         }
-        return 0;
+        // Baseline self-audit2 P-4: all nodes unusable, or any
+        // invalid line (partial), is rc=1; output already printed.
+        return if !invalid.is_empty() || !results.iter().any(|r| r.usable()) {
+            1
+        } else {
+            0
+        };
     }
     if args.json {
         let parsed = args.ip.as_deref().and_then(|s| parse_any_ip(s).ok());
         let (ip, ver) = match parsed {
             Some(v) => v,
             None => {
+                // Baseline self-audit2 P-5: --geo-update --json with
+                // no IP names the invalid combination (rc=2).
+                if args.geo_update && args.ip.is_none() {
+                    println!(
+                        "{}",
+                        py_dumps(
+                            &json!({"error": "--geo-update does not support --json; run --geo-update alone or with an IP"})
+                        )
+                    );
+                    return 2;
+                }
                 println!(
                     "{}",
                     py_dumps(&json!({"error": "invalid or non-public IP address"}))
@@ -395,7 +494,13 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
             "{}",
             serde_json::to_string_pretty(&json_safe(&out)).unwrap()
         );
-        return 0;
+        // Baseline self-audit2 P-4: all sources failed
+        // (completeness ok=0) is rc=1; JSON already printed.
+        let ok = res
+            .pointer("/completeness/ok")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0);
+        return if ok > 0 { 0 } else { 1 };
     }
     if let Some(raw_ip) = &args.ip {
         match parse_any_ip(raw_ip.trim()) {
@@ -404,7 +509,11 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
                 let res = run_passive(&app, ip, false);
                 let fetch = wd_fetch(&app);
                 report::print_passive(lang, &res, ver == 6, Some(&fetch));
-                return 0;
+                let ok = res
+                    .pointer("/completeness/ok")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                return if ok > 0 { 0 } else { 1 };
             }
             Err(key) => {
                 eprintln!("{}", t(lang, key));
@@ -422,8 +531,22 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         && args.ip.is_none()
         && !args.json;
     if args.geo_update && no_mode {
-        app.start_geo(true);
-        return 0;
+        // Standalone forced refresh reports failure (rc=1 + stderr)
+        // instead of the baseline's silent rc=0: a caller scripting
+        // --geo-update must be able to tell the refresh did not land.
+        if geo_update_sync(&app.client) {
+            println!(
+                "{}",
+                inline_template(lang, "L0180").unwrap_or("<missing:L0180>")
+            );
+            return 0;
+        }
+        let tpl = inline_template(lang, "L0179").unwrap_or("<missing:L0179>");
+        eprintln!(
+            "{}",
+            pct_format(tpl, &["network unreachable or cache dir not writable"])
+        );
+        return 1;
     }
     // interactive menu
     if !interactive_available() {

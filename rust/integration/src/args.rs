@@ -61,7 +61,9 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             continue;
         }
         let (flag, inline_val) = match arg.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f.to_string(), Some(v.to_string())),
+            Some((f, v)) if f.starts_with("--") || f == "-h" => {
+                (f.to_string(), Some(v.to_string()))
+            }
             _ => (arg.clone(), None),
         };
         let take_value = |name: &str, i: &mut usize| -> Result<String, String> {
@@ -85,7 +87,8 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
         };
         match flag.as_str() {
             "-h" | "--help" => {
-                no_inline(&flag, &inline_val)?;
+                // argparse names the action "-h/--help" in errors.
+                no_inline("-h/--help", &inline_val)?;
                 a.help = true;
             }
             "--active" => {
@@ -181,13 +184,13 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 pub(crate) fn is_negative_number(s: &str) -> bool {
-    s.len() > 1
-        && s.starts_with('-')
-        && s[1..]
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_digit() || c == '.')
-            .unwrap_or(false)
+    // argparse: only -<digits> or -.<digits> count as a value;
+    // "-1abc" is an option-like token, so the argument is missing.
+    let Some(rest) = s.strip_prefix('-') else {
+        return false;
+    };
+    let digits = rest.strip_prefix('.').unwrap_or(rest);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 pub(crate) fn no_inline(flag: &str, inline: &Option<String>) -> Result<(), String> {
     match inline {
@@ -197,36 +200,15 @@ pub(crate) fn no_inline(flag: &str, inline: &Option<String>) -> Result<(), Strin
 }
 
 pub(crate) fn warn_meta(lang: Lang, meta: &str, ignored: &[String]) {
-    let tpl = match lang {
-        Lang::Zh => "警告：%s 优先，忽略：%s",
-        Lang::ZhTw => "警告：%s 優先，忽略：%s",
-        Lang::En => "Warning: %s takes precedence, ignoring: %s",
-        Lang::Ja => "警告：%s が優先され、次を無視します：%s",
-        Lang::Ru => "Предупреждение: %s имеет приоритет, игнорируется: %s",
-        Lang::Fa => "هشدار: %s اولویت دارد، نادیده گرفته شد: %s",
-    };
+    let tpl = inline_template(lang, "L0176").unwrap_or("<missing:L0176>");
     eprintln!("{}", pct_format(tpl, &[meta, &ignored.join(", ")]));
 }
 pub(crate) fn warn_modes(lang: Lang, first: &str, rest: &[String]) {
-    let tpl = match lang {
-        Lang::Zh => "警告：模式冲突，仅运行%s，忽略：%s",
-        Lang::ZhTw => "警告：模式衝突，僅運行%s，忽略：%s",
-        Lang::En => "Warning: conflicting modes, running %s only, ignoring: %s",
-        Lang::Ja => "警告：モードが競合しています、%s のみ実行し、%s を無視します",
-        Lang::Ru => "Предупреждение: конфликт режимов, выполняется только %s, игнорируется: %s",
-        Lang::Fa => "هشدار: حالت‌های متناقض، فقط %s اجرا می‌شود، نادیده گرفته شد: %s",
-    };
+    let tpl = inline_template(lang, "L0177").unwrap_or("<missing:L0177>");
     eprintln!("{}", pct_format(tpl, &[first, &rest.join(", ")]));
 }
 pub(crate) fn ip_ignored_tpl(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Zh => "※ %s 模式忽略指定的 IP 参数",
-        Lang::ZhTw => "※ %s 模式忽略指定的 IP 參數",
-        Lang::En => "Note: %s mode ignores the specified IP argument.",
-        Lang::Ja => "※ %s モードは指定した IP 引数を無視します。",
-        Lang::Ru => "※ Режим %s игнорирует указанный IP.",
-        Lang::Fa => "※ حالت %s آرگومان IP را نادیده میگیرد.",
-    }
+    inline_template(lang, "L0178").unwrap_or("<missing:L0178>")
 }
 
 /// Python json.dumps(..., ensure_ascii=False) default separators (', ', ': ').

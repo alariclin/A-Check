@@ -152,9 +152,14 @@ impl ExistingKind {
 /// Interactive confirmation the leg asks the UI to render (Neon5 A1:
 /// typed prompt, no English string the UI prefix-matches / passes
 /// through). Exhaustive match in the UI localizes every variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfirmPrompt {
     AcRisk,
+    /// Interactive remove confirmation (baseline L0138): sorted entry
+    /// names the user is about to delete.
+    RemoveAll {
+        entries: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,7 +206,17 @@ pub enum ShortcutMessage {
     StateCorruptStatus {
         path: String,
     },
-    NoShortcuts,
+    NoShortcuts {
+        scope: String,
+    },
+    EmptyNames,
+    DuplicateNames {
+        names: Vec<String>,
+    },
+    CancelledByUser,
+    NonUtf8ManagedPath {
+        path: String,
+    },
     EntryNotInstalled {
         name: String,
     },
@@ -275,6 +290,10 @@ pub enum ShortcutMessage {
         path: String,
         err: String,
     },
+    CacheResidual {
+        path: String,
+        files: String,
+    },
     CannotCreateLockFile {
         path: String,
         err: String,
@@ -342,7 +361,18 @@ impl std::fmt::Display for ShortcutMessage {
                 write!(f, "State file is corrupt; refusing to change anything")
             }
             StateCorruptStatus { path } => write!(f, "State file is corrupt: {path}"),
-            NoShortcuts => write!(f, "No shortcuts installed"),
+            NoShortcuts { scope } => {
+                write!(f, "No shortcuts installed (scope {scope})")
+            }
+            EmptyNames => write!(f, "No names given (--names is empty)"),
+            DuplicateNames { names } => {
+                let repr: Vec<String> = names.iter().map(|n| format!("'{n}'")).collect();
+                write!(f, "Duplicate names: [{}]", repr.join(", "))
+            }
+            CancelledByUser => write!(f, "Cancelled by user"),
+            NonUtf8ManagedPath { path } => {
+                write!(f, "Managed path is not valid UTF-8: {path}")
+            }
             EntryNotInstalled { name } => write!(f, "Entry not installed: {name}"),
             EntryAlreadyInstalled { name } => {
                 write!(f, "Entry already installed: {name}")
@@ -424,6 +454,10 @@ impl std::fmt::Display for ShortcutMessage {
             CannotRemoveStateFile { err, .. } => {
                 write!(f, "Cannot remove state file: {err}")
             }
+            CacheResidual { path, files } => write!(
+                f,
+                "Cache directory {path} contains files not ours ({files}); kept, handle manually"
+            ),
             CannotCreateLockFile { path, err } => {
                 write!(f, "Cannot create state lock file {path}: {err}")
             }
@@ -571,9 +605,17 @@ pub fn launcher_content(managed: &Path, instance_id: &str) -> SResult<String> {
             2,
         ));
     }
+    let managed_str = managed.to_str().ok_or_else(|| {
+        ShortcutError::new(
+            ShortcutMessage::NonUtf8ManagedPath {
+                path: managed.display().to_string(),
+            },
+            2,
+        )
+    })?;
     Ok(format!(
         "#!/bin/sh\n# acheck-managed: {instance_id}\nexec {} \"$@\"\n",
-        sh_quote(&managed.to_string_lossy())
+        sh_quote(managed_str)
     ))
 }
 
@@ -746,7 +788,6 @@ mod imp {
     use std::collections::HashSet;
     use std::fs;
     use std::io::{Read, Write};
-    use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::io::AsRawFd;
 
@@ -967,15 +1008,53 @@ mod imp {
             Ok(v) => v,
             Err(_) => return Ok((None, true)),
         };
+        // Baseline self-audit2 P-3: field-level garbage is corrupt
+        // (path=123 / sha256=null / managed_sha256=123 used to pass
+        // and crash or fake-normal later). Hashes must be 64-hex,
+        // entry path a non-empty string, string fields strings;
+        // managed_pyc_sha256 may be null/"" (pyc compile failure).
+        fn is_sha(x: &Value) -> bool {
+            x.as_str()
+                .map(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or(false)
+        }
         let ok = v.get("format_version").and_then(Value::as_u64) == Some(STATE_VERSION)
             && v.get("entries").map(Value::is_object).unwrap_or(false)
             && v.get("instance_id")
                 .and_then(Value::as_str)
                 .map(valid_instance_id)
                 .unwrap_or(false)
+            && ["managed_sha256", "legacy_managed_sha256"]
+                .iter()
+                .all(|f| v.get(f).map(is_sha).unwrap_or(true))
+            && v.get("managed_pyc_sha256")
+                .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
+                .unwrap_or(true)
+            && [
+                "scope",
+                "managed_script",
+                "managed_pyc",
+                "interpreter",
+                "bin_dir",
+                "install_status",
+                "installed_version",
+            ]
+            .iter()
+            .all(|f| v.get(f).map(Value::is_string).unwrap_or(true))
             && v["entries"]
                 .as_object()
-                .map(|e| e.iter().all(|(k, val)| valid_name(k) && val.is_object()))
+                .map(|e| {
+                    e.iter().all(|(k, val)| {
+                        valid_name(k)
+                            && val.is_object()
+                            && val
+                                .get("path")
+                                .map(|p| p.as_str().map(|s| !s.is_empty()).unwrap_or(false))
+                                .unwrap_or(true)
+                            && val.get("sha256").map(is_sha).unwrap_or(true)
+                            && val.get("marker").map(Value::is_string).unwrap_or(true)
+                    })
+                })
                 .unwrap_or(false);
         if !ok {
             return Ok((None, true));
@@ -1033,6 +1112,29 @@ mod imp {
     }
 
     pub fn save_state(paths: &Paths, state: &Value) -> SResult<()> {
+        let shape_ok = state.get("format_version").and_then(Value::as_u64) == Some(STATE_VERSION)
+            && state.get("entries").map(Value::is_object).unwrap_or(false)
+            && state
+                .get("instance_id")
+                .and_then(Value::as_str)
+                .map(valid_instance_id)
+                .unwrap_or(false)
+            && state["entries"]
+                .as_object()
+                .map(|e| e.iter().all(|(k, val)| valid_name(k) && val.is_object()))
+                .unwrap_or(false)
+            && serde_json::to_string(state)
+                .map(|b| b.len())
+                .unwrap_or(usize::MAX)
+                <= STATE_MAX;
+        if !shape_ok {
+            return Err(ShortcutError::new(
+                ShortcutMessage::StateCorruptOverwrite {
+                    path: paths.state_path.display().to_string(),
+                },
+                1,
+            ));
+        }
         fs::create_dir_all(&paths.data_dir)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let body = serde_json::to_string_pretty(state).unwrap() + "\n";
@@ -1082,7 +1184,7 @@ mod imp {
                             1,
                         )
                     })?;
-                flock(f.as_raw_fd(), true)?;
+                flock_bounded(f.as_raw_fd(), &paths.state_path)?;
                 // Re-verify path inode == held fd (remove may have
                 // unlinked while we waited); retry on mismatch.
                 let same = match (fs::symlink_metadata(&lock_path), f.metadata()) {
@@ -1114,6 +1216,32 @@ mod imp {
         }
         Ok(())
     }
+    /// Bounded exclusive flock: LOCK_NB poll so EINTR cannot fail the
+    /// acquire and a wedged holder cannot block us forever (the
+    /// holder's verify_launcher is itself bounded at 20s/name).
+    fn flock_bounded(fd: i32, state_path: &Path) -> SResult<()> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                return Ok(());
+            }
+            let err = std::io::Error::last_os_error();
+            if err.kind() != std::io::ErrorKind::WouldBlock
+                && err.raw_os_error() != Some(libc::EINTR)
+            {
+                return Err(ShortcutError::new(ShortcutMessage::FlockFailed, 1));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(ShortcutError::new(
+                    ShortcutMessage::CannotLockState {
+                        path: state_path.display().to_string(),
+                    },
+                    1,
+                ));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
 
     // -- launcher ownership ------------------------------------------
     fn read_launcher_capped(path: &Path) -> Option<Vec<u8>> {
@@ -1142,7 +1270,7 @@ mod imp {
         Some(buf)
     }
 
-    pub fn entry_intact(path: &Path, entry: &Value, instance_id: &str) -> bool {
+    pub fn entry_intact(path: &Path, entry: &Value, instance_id: &str, paths: &Paths) -> bool {
         let data = match read_launcher_capped(path) {
             Some(d) => d,
             None => return false,
@@ -1155,8 +1283,22 @@ mod imp {
                 return false;
             }
         }
+        // Target must be this install's managed binary (new format)
+        // or its legacy acheck.py (old formats): a hash+marker match
+        // pointing elsewhere is not ours to delete/replace/execute,
+        // even if state was edited to bless the tampered bytes.
         match std::str::from_utf8(&data) {
-            Ok(text) => parse_launcher(text, instance_id).is_some(),
+            Ok(text) => match parse_launcher(text, instance_id) {
+                Some(parsed) => {
+                    let want = if parsed.old_format {
+                        paths.data_dir.join("acheck.py")
+                    } else {
+                        paths.managed.clone()
+                    };
+                    canon_entry(Path::new(&parsed.target)) == canon_entry(&want)
+                }
+                None => false,
+            },
             Err(_) => false,
         }
     }
@@ -1187,8 +1329,13 @@ mod imp {
             && text == launcher_content(Path::new(&parsed.target), instance_id).unwrap_or_default()
     }
 
-    fn unlink_if_intact(path: &Path, entry: &Value, instance_id: &str) -> Result<(), String> {
-        if !entry_intact(path, entry, instance_id) {
+    fn unlink_if_intact(
+        path: &Path,
+        entry: &Value,
+        instance_id: &str,
+        paths: &Paths,
+    ) -> Result<(), String> {
+        if !entry_intact(path, entry, instance_id, paths) {
             return Err("recheck".into());
         }
         fs::remove_file(path).map_err(|e| e.to_string())
@@ -1239,8 +1386,14 @@ mod imp {
                     .mode(0o755)
                     .open(&target)
                 {
-                    Ok(mut f) => match f.write_all(content) {
-                        Ok(()) => Ok(target.clone()),
+                    Ok(mut f) => match f.write_all(content).and_then(|()| f.sync_all()) {
+                        Ok(()) => {
+                            drop(f);
+                            if let Ok(d) = fs::File::open(bin_dir) {
+                                let _ = d.sync_all();
+                            }
+                            Ok(target.clone())
+                        }
                         Err(e) => {
                             drop(f);
                             let _ = fs::remove_file(&target);
@@ -1335,8 +1488,11 @@ mod imp {
         for attempt in 0..5 {
             let child = std::process::Command::new(path)
                 .arg("--help")
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
+                .env_clear()
+                .current_dir(std::env::temp_dir())
                 .spawn();
             match child {
                 Ok(mut child) => {
@@ -1411,6 +1567,19 @@ mod imp {
             rc: 2,
             ..Default::default()
         };
+        if let Some(names) = &opts.names {
+            if names.is_empty() {
+                result.errors.push(ShortcutMessage::EmptyNames);
+                return result;
+            }
+            let mut seen = std::collections::HashSet::new();
+            if names.iter().any(|n| !seen.insert(n.clone())) {
+                result.errors.push(ShortcutMessage::DuplicateNames {
+                    names: names.clone(),
+                });
+                return result;
+            }
+        }
         let paths = match shortcut_paths(opts.scope, opts.home, opts.sysroot) {
             Ok(p) => p,
             Err(e) => {
@@ -1447,18 +1616,13 @@ mod imp {
             return;
         }
         let want_raw: Vec<String> = match &opts.names {
-            Some(n) if !n.is_empty() => n.clone(),
-            _ => match &state {
+            Some(n) => n.clone(),
+            None => match &state {
                 Some(s) if !s.entries.is_empty() => s.entries.keys().cloned().collect(),
                 _ => DEFAULT_NAMES.iter().map(|s| s.to_string()).collect(),
             },
         };
-        let mut want: Vec<String> = Vec::new();
-        for n in want_raw {
-            if !want.contains(&n) {
-                want.push(n);
-            }
-        }
+        let want: Vec<String> = want_raw;
         let instance_id = match state.as_ref().map(|s| s.instance_id.clone()) {
             Some(id) => id,
             None => match new_instance_id() {
@@ -1478,7 +1642,8 @@ mod imp {
                     .iter()
                     .filter(|(nm, e)| {
                         let p = paths.bin_dir.join(nm);
-                        entry_intact(&p, e, &instance_id) || launcher_fork(&p, &instance_id, paths)
+                        entry_intact(&p, e, &instance_id, paths)
+                            || launcher_fork(&p, &instance_id, paths)
                     })
                     .map(|(nm, _)| paths.bin_dir.join(nm))
                     .collect()
@@ -1545,8 +1710,12 @@ mod imp {
                 }
             },
         };
-        let src_bytes = match fs::read(&source) {
-            Ok(b) if !b.is_empty() => b,
+        let src_bytes = match fs::metadata(&source)
+            .ok()
+            .filter(|m| m.is_file() && m.len() > 0 && m.len() <= 1024 * 1024 * 1024)
+            .and_then(|_| fs::read(&source).ok())
+        {
+            Some(b) if !b.is_empty() => b,
             _ => {
                 result.errors.push(ShortcutMessage::CannotReadSourceBinary {
                     path: source.display().to_string(),
@@ -1588,7 +1757,7 @@ mod imp {
                 let own_entry = entries.get(nm).cloned();
                 let replaceable = own_entry
                     .as_ref()
-                    .map(|e| entry_intact(&target, e, &instance_id))
+                    .map(|e| entry_intact(&target, e, &instance_id, paths))
                     .unwrap_or(false)
                     || launcher_fork(&target, &instance_id, paths);
                 if !replaceable {
@@ -1604,7 +1773,7 @@ mod imp {
                 let check = |t: &Path| {
                     own_entry
                         .as_ref()
-                        .map(|e| entry_intact(t, e, &instance_id))
+                        .map(|e| entry_intact(t, e, &instance_id, paths))
                         .unwrap_or(false)
                         || launcher_fork(t, &instance_id, paths)
                 };
@@ -1626,7 +1795,7 @@ mod imp {
                     result.installed.push(nm.clone());
                 }
                 Ok(_) => {
-                    let _ = unlink_if_intact(&target, &entry, &instance_id);
+                    let _ = unlink_if_intact(&target, &entry, &instance_id, paths);
                     result.failed.push(nm.clone());
                     result
                         .errors
@@ -1763,12 +1932,12 @@ mod imp {
                     let cur = new_state["entries"].get(&nm).cloned();
                     let check = |t: &Path| {
                         cur.as_ref()
-                            .map(|e| entry_intact(t, e, &instance_id))
+                            .map(|e| entry_intact(t, e, &instance_id, paths))
                             .unwrap_or(false)
                     };
                     let _ = publish_launcher_replace(&paths.bin_dir, &nm, old_bytes, &check);
                 } else if let Some(e) = new_state["entries"].get(&nm) {
-                    let _ = unlink_if_intact(&paths.bin_dir.join(&nm), e, &instance_id);
+                    let _ = unlink_if_intact(&paths.bin_dir.join(&nm), e, &instance_id, paths);
                 }
             }
             restore_managed(paths, &managed_backup);
@@ -2079,7 +2248,7 @@ mod imp {
         let mut entries = Vec::new();
         for (nm, entry) in &state.entries {
             let p = paths.bin_dir.join(nm);
-            let intact = entry_intact(&p, entry, &state.instance_id);
+            let intact = entry_intact(&p, entry, &state.instance_id, &paths);
             let own = if intact { vec![p.clone()] } else { Vec::new() };
             let findings = check_name(nm, &paths.bin_dir, &own, path_dirs, system_dirs);
             let warnings: Vec<Value> = findings
@@ -2103,8 +2272,17 @@ mod imp {
         }
         doc["installed"] = json!(entries.iter().any(|e| e["status"] == "OK"));
         doc["entries"] = json!(entries);
-        let rc = if state.raw.get("install_status").and_then(Value::as_str) == Some("failed")
-            && doc["installed"] != json!(true)
+        let any_changed = doc["entries"]
+            .as_array()
+            .map(|es| es.iter().any(|e| e["status"] == "CHANGED"))
+            .unwrap_or(false)
+            || doc
+                .get("managed_script")
+                .map(|ms| ms["status"] == "CHANGED" || ms["pyc_status"] == "CHANGED")
+                .unwrap_or(false);
+        let rc = if any_changed
+            || (state.raw.get("install_status").and_then(Value::as_str) == Some("failed")
+                && doc["installed"] != json!(true))
         {
             1
         } else {
@@ -2126,10 +2304,17 @@ mod imp {
         // whole just to hash it.
         let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
         let mut chunk = [0u8; 65536];
+        let mut total: u64 = 0;
         loop {
             match f.read(&mut chunk) {
                 Ok(0) => break,
-                Ok(n) => ctx.update(&chunk[..n]),
+                Ok(n) => {
+                    total += n as u64;
+                    if total > 1024 * 1024 * 1024 {
+                        return None;
+                    }
+                    ctx.update(&chunk[..n]);
+                }
                 Err(_) => return None,
             }
         }
@@ -2185,9 +2370,11 @@ mod imp {
             result.errors.push(if corrupt {
                 ShortcutMessage::StateCorruptChange
             } else {
-                ShortcutMessage::NoShortcuts
+                ShortcutMessage::NoShortcuts {
+                    scope: scope.as_str().to_string(),
+                }
             });
-            result.rc = 1;
+            result.rc = 2;
             return result;
         }
         let mut state = state.unwrap();
@@ -2197,7 +2384,7 @@ mod imp {
                 result.errors.push(ShortcutMessage::EntryNotInstalled {
                     name: old.to_string(),
                 });
-                result.rc = 1;
+                result.rc = 2;
                 return result;
             }
         };
@@ -2220,7 +2407,9 @@ mod imp {
         if blocked(&findings) || collision {
             for f in &findings {
                 if f.kind != FindingKind::TargetOwn {
-                    result.errors.push(fmt_finding(f));
+                    result
+                        .errors
+                        .push(ShortcutMessage::named(new, fmt_finding(f)));
                 }
             }
             if collision {
@@ -2232,13 +2421,20 @@ mod imp {
             return result;
         }
         if findings.iter().any(|f| f.kind == FindingKind::AcRisk) && !accept_ac_risk {
-            let accepted = confirm.map(|c| c(ConfirmPrompt::AcRisk)).unwrap_or(false);
-            if !accepted {
-                result
-                    .errors
-                    .push(ShortcutMessage::AcRiskNotConfirmedChange);
-                result.rc = 2;
-                return result;
+            match confirm {
+                Some(c) if c(ConfirmPrompt::AcRisk) => {}
+                Some(_) => {
+                    result.errors.push(ShortcutMessage::CancelledByUser);
+                    result.rc = 1;
+                    return result;
+                }
+                None => {
+                    result
+                        .errors
+                        .push(ShortcutMessage::AcRiskNotConfirmedChange);
+                    result.rc = 2;
+                    return result;
+                }
             }
         }
         let legacy = paths.data_dir.join("acheck.py");
@@ -2254,7 +2450,7 @@ mod imp {
                     state_path: ms.to_string(),
                     current: paths.managed.display().to_string(),
                 });
-                result.rc = 1;
+                result.rc = 2;
                 return result;
             }
         }
@@ -2262,6 +2458,21 @@ mod imp {
         // (interpreter + script target) instead of pointing at a
         // managed binary that does not exist yet.
         let content = if is_legacy && !paths.managed.exists() {
+            // Never copy+execute a tampered legacy launcher: the old
+            // entry must verify intact (hash+marker+legacy target)
+            // before its bytes are trusted as the new launcher.
+            if !entry_intact(
+                &paths.bin_dir.join(old),
+                &old_entry,
+                &state.instance_id,
+                &paths,
+            ) {
+                result.errors.push(ShortcutMessage::ExistingNotOurs {
+                    name: old.to_string(),
+                });
+                result.rc = 1;
+                return result;
+            }
             match read_launcher_capped(&paths.bin_dir.join(old))
                 .and_then(|b| String::from_utf8(b).ok())
             {
@@ -2292,7 +2503,7 @@ mod imp {
         if !verify_launcher(&new_target) {
             let entry = json!({"path": new_target.to_string_lossy(),
                 "sha256": sha256_hex(content.as_bytes()), "marker": state.instance_id});
-            let _ = unlink_if_intact(&new_target, &entry, &state.instance_id);
+            let _ = unlink_if_intact(&new_target, &entry, &state.instance_id, &paths);
             result.errors.push(ShortcutMessage::LauncherStartupCheck {
                 name: new.to_string(),
             });
@@ -2309,7 +2520,7 @@ mod imp {
             let mut raw = state.raw.clone();
             raw["entries"] = json!(entries);
             if let Err(e) = save_state(&paths, &raw) {
-                let rolled = unlink_if_intact(&new_target, &new_entry, &state.instance_id);
+                let rolled = unlink_if_intact(&new_target, &new_entry, &state.instance_id, &paths);
                 result
                     .errors
                     .push(ShortcutMessage::CannotSaveTransitionState {
@@ -2324,7 +2535,7 @@ mod imp {
         }
         let old_path = paths.bin_dir.join(old);
         let old_removed = path_in_bin_dir(&old_path, &paths.bin_dir)
-            && unlink_if_intact(&old_path, &old_entry, &state.instance_id).is_ok();
+            && unlink_if_intact(&old_path, &old_entry, &state.instance_id, &paths).is_ok();
         if old_removed {
             state.entries.remove(old);
         }
@@ -2357,7 +2568,12 @@ mod imp {
         result
     }
 
-    pub fn remove(scope: Scope, home: Option<&Path>, sysroot: Option<&Path>) -> OpResult {
+    pub fn remove(
+        scope: Scope,
+        home: Option<&Path>,
+        sysroot: Option<&Path>,
+        confirm: Option<&dyn Fn(ConfirmPrompt) -> bool>,
+    ) -> OpResult {
         let mut result = OpResult {
             rc: 2,
             ..Default::default()
@@ -2369,6 +2585,22 @@ mod imp {
                 return result;
             }
         };
+        // Record which managed dirs pre-exist the lock (which
+        // creates data_dir): state-none remove may only recycle
+        // dirs this call created, never user pre-created dirs.
+        let mut pre_dirs: Vec<PathBuf> = Vec::new();
+        {
+            let mut d = paths.data_dir.as_path();
+            for _ in 0..3 {
+                if d.is_dir() {
+                    pre_dirs.push(d.to_path_buf());
+                }
+                match d.parent() {
+                    Some(parent) => d = parent,
+                    None => break,
+                }
+            }
+        }
         let _lock = match StateLock::acquire(&paths) {
             Ok(l) => l,
             Err(e) => {
@@ -2394,13 +2626,54 @@ mod imp {
         }
         let state = match state {
             None => {
+                // Never installed: leave no lock file or managed
+                // dirs behind (only recycle dirs this call created;
+                // the lock inode re-check in acquire covers a
+                // concurrent creator racing our unlink).
+                let lock_path = PathBuf::from(format!("{}.lock", paths.state_path.display()));
+                let held = _lock.file.metadata().ok();
+                if let Ok(md) = fs::symlink_metadata(&lock_path) {
+                    if md.file_type().is_symlink()
+                        || held
+                            .map(|h| h.ino() == md.ino() && h.dev() == md.dev())
+                            .unwrap_or(false)
+                    {
+                        let _ = fs::remove_file(&lock_path);
+                    }
+                }
+                let mut d = paths.data_dir.clone();
+                for _ in 0..3 {
+                    if pre_dirs.contains(&d) {
+                        break;
+                    }
+                    if fs::remove_dir(&d).is_err() {
+                        break;
+                    }
+                    match d.parent() {
+                        Some(parent) => d = parent.to_path_buf(),
+                        None => break,
+                    }
+                }
                 result.ok = true;
                 result.rc = 0;
-                result.errors.push(ShortcutMessage::NoShortcuts);
+                result.errors.push(ShortcutMessage::NoShortcuts {
+                    scope: scope.as_str().to_string(),
+                });
                 return result;
             }
             Some(s) => s,
         };
+        // Interactive remove confirms first (baseline): declining
+        // deletes nothing and reports CancelledByUser rc=1.
+        if let Some(confirm) = confirm {
+            let mut entries: Vec<String> = state.entries.keys().cloned().collect();
+            entries.sort();
+            if !confirm(ConfirmPrompt::RemoveAll { entries }) {
+                result.errors.push(ShortcutMessage::CancelledByUser);
+                result.rc = 1;
+                return result;
+            }
+        }
         for (nm, entry) in &state.entries {
             let p = paths.bin_dir.join(nm);
             if fs::symlink_metadata(&p).is_err() {
@@ -2415,7 +2688,7 @@ mod imp {
                 });
                 continue;
             }
-            match unlink_if_intact(&p, entry, &state.instance_id) {
+            match unlink_if_intact(&p, entry, &state.instance_id, &paths) {
                 Ok(()) => result.removed.push(nm.clone()),
                 Err(why) => {
                     result.kept.push(nm.clone());
@@ -2537,6 +2810,47 @@ mod imp {
                 try_remove(&pyc.clone(), &mut result);
                 let _ = fs::remove_dir(paths.data_dir.join("__pycache__"));
             }
+            // Baseline self-audit2 P-10: foreign files left in
+            // __pycache__ are not ours to delete, but reporting
+            // success while residue stays on disk is a false
+            // success. Keep the state file so remove can be re-run
+            // after manual cleanup. A missing cache dir is clean;
+            // a symlinked one is never followed (read_dir on the
+            // link target is avoided via symlink_metadata check).
+            let cache_dir = paths.data_dir.join("__pycache__");
+            let mut cache_residual: Vec<String> = Vec::new();
+            if fs::symlink_metadata(&cache_dir)
+                .map(|md| md.file_type().is_dir())
+                .unwrap_or(false)
+            {
+                if let Ok(rd) = fs::read_dir(&cache_dir) {
+                    for ent in rd.flatten() {
+                        let name = ent.file_name().to_string_lossy().into_owned();
+                        let ours = name == "acheck.pyc"
+                            || (name.starts_with("acheck.") && name.ends_with(".pyc"));
+                        if !ours {
+                            cache_residual.push(name);
+                        }
+                    }
+                }
+            }
+            if !cache_residual.is_empty() {
+                cache_residual.sort();
+                let shown = cache_residual
+                    .iter()
+                    .take(5)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                result.errors.push(ShortcutMessage::CacheResidual {
+                    path: cache_dir.display().to_string(),
+                    files: shown,
+                });
+                result.kept.push("managed".into());
+                result.ok = false;
+                result.rc = 1;
+                return result;
+            }
             if remove_failed {
                 let mut raw = state.raw.clone();
                 raw["entries"] = json!({});
@@ -2567,8 +2881,13 @@ mod imp {
                 result.rc = 1;
                 return result;
             }
+            let _ = fs::remove_dir(&paths.data_dir);
+            // Unlink the lock last, only if it is the inode we hold
+            // (or a symlink): unlinking earlier would let a new
+            // process create+lock a fresh inode and run concurrent
+            // with our tail; acquire's inode re-check covers the
+            // remaining race.
             let lock_path = PathBuf::from(format!("{}.lock", paths.state_path.display()));
-            // Only unlink lock if it is the inode we hold (or symlink).
             let held = _lock.file.metadata().ok();
             if let Ok(md) = fs::symlink_metadata(&lock_path) {
                 if md.file_type().is_symlink()
@@ -2579,7 +2898,6 @@ mod imp {
                     let _ = fs::remove_file(&lock_path);
                 }
             }
-            let _ = fs::remove_dir(&paths.data_dir);
         } else {
             // Persist only kept entries so removed launchers do not
             // resurrect in state on the next run.
@@ -2603,12 +2921,6 @@ mod imp {
         result.rc = if result.ok { 0 } else { 1 };
         result
     }
-
-    // OsStrExt kept for potential non-UTF8 path handling parity.
-    #[allow(dead_code)]
-    fn _os_bytes(p: &Path) -> &[u8] {
-        p.as_os_str().as_bytes()
-    }
 }
 
 #[cfg(unix)]
@@ -2616,183 +2928,3 @@ pub use imp::{
     bin_in_path, change, check_name, entry_intact, fmt_finding, install, load_state, remove,
     save_state, status_doc, status_doc_with_error, InstallOpts, OpResult, State, StateLock,
 };
-
-/// CLI dispatch equivalent (`_cmd_shortcut`): returns (stdout, stderr, rc).
-/// `action` in install|status|change|remove; json only for status.
-pub struct CmdArgs<'a> {
-    pub action: &'a str,
-    pub system: bool,
-    pub json: bool,
-    pub names: Option<Vec<String>>,
-    pub accept_ac_risk: bool,
-    pub old_name: Option<&'a str>,
-    pub new_name: Option<&'a str>,
-    pub running_version: &'a str,
-    pub home: Option<&'a Path>,
-    pub sysroot: Option<&'a Path>,
-    pub source_path: Option<&'a Path>,
-    pub path_dirs: Option<Vec<PathBuf>>,
-    pub system_dirs: Option<Vec<PathBuf>>,
-    pub confirm: Option<&'a dyn Fn(ConfirmPrompt) -> bool>,
-}
-
-pub fn cmd_shortcut(args: &CmdArgs) -> (String, String, i32) {
-    let scope = if args.system {
-        Scope::System
-    } else {
-        Scope::User
-    };
-    if matches!(args.action, "install" | "change" | "remove") && args.json {
-        return (
-            String::new(),
-            format!(
-                "--shortcut {} does not support --json (only status does)\n",
-                args.action
-            ),
-            2,
-        );
-    }
-    #[cfg(not(unix))]
-    {
-        let msg = "Command shortcut management only supports Linux and macOS, not Windows.";
-        if args.action == "status" && args.json {
-            return (
-                json!({"scope": scope.as_str(), "error": msg}).to_string() + "\n",
-                String::new(),
-                2,
-            );
-        }
-        (String::new(), format!("{msg}\n"), 2)
-    }
-    #[cfg(unix)]
-    {
-        match args.action {
-            "status" => {
-                let (doc, rc) = status_doc(
-                    scope,
-                    args.home,
-                    args.sysroot,
-                    args.running_version,
-                    args.path_dirs.as_deref(),
-                    args.system_dirs.as_deref(),
-                );
-                if args.json {
-                    (doc.to_string() + "\n", String::new(), rc)
-                } else {
-                    (format_status_text(&doc), String::new(), rc)
-                }
-            }
-            "install" => {
-                let res = install(&InstallOpts {
-                    names: args.names.clone(),
-                    scope,
-                    accept_ac_risk: args.accept_ac_risk,
-                    home: args.home,
-                    sysroot: args.sysroot,
-                    source_path: args.source_path,
-                    running_version: args.running_version,
-                    path_dirs: args.path_dirs.clone(),
-                    system_dirs: args.system_dirs.clone(),
-                    confirm: args.confirm,
-                });
-                let mut out = String::new();
-                if !res.installed.is_empty() {
-                    out += &format!("Installed: {}\n", res.installed.join(", "));
-                }
-                for e in &res.errors {
-                    out += &format!("  {e}\n");
-                }
-                (out, String::new(), res.rc)
-            }
-            "change" => {
-                let (old, new) = match (args.old_name, args.new_name) {
-                    (Some(o), Some(n)) if !o.is_empty() && !n.is_empty() => (o, n),
-                    _ => {
-                        return (
-                            String::new(),
-                            "Rename needs both --old-name and --new-name (or enter them interactively).\n"
-                                .into(),
-                            2,
-                        )
-                    }
-                };
-                let res = change(
-                    old,
-                    new,
-                    scope,
-                    args.accept_ac_risk,
-                    args.home,
-                    args.sysroot,
-                    args.path_dirs.as_deref(),
-                    args.system_dirs.as_deref(),
-                    args.confirm,
-                );
-                if res.ok {
-                    (
-                        format!("Renamed: {old} -> {new}; old entry removed.\n"),
-                        String::new(),
-                        0,
-                    )
-                } else {
-                    (
-                        res.errors.iter().map(|e| format!("  {e}\n")).collect(),
-                        String::new(),
-                        res.rc,
-                    )
-                }
-            }
-            "remove" => {
-                let res = remove(scope, args.home, args.sysroot);
-                let mut out = String::new();
-                if res.ok {
-                    out += &format!(
-                        "Removed: {}. Tip: run hash -r (or rehash) or reopen the shell to refresh the command cache.\n",
-                        if res.removed.is_empty() {
-                            "none".to_string()
-                        } else {
-                            res.removed.join(", ")
-                        }
-                    );
-                }
-                for e in &res.errors {
-                    out += &format!("  {e}\n");
-                }
-                (out, String::new(), res.rc)
-            }
-            _ => (String::new(), String::new(), 2),
-        }
-    }
-}
-
-#[cfg(unix)]
-fn format_status_text(doc: &Value) -> String {
-    let mut lines = vec![
-        format!("scope: {}", doc["scope"].as_str().unwrap_or("")),
-        format!("managed_dir: {}", doc["managed_dir"].as_str().unwrap_or("")),
-        format!(
-            "launcher_dir: {}",
-            doc["launcher_dir"].as_str().unwrap_or("")
-        ),
-        format!("bin_in_path: {}", doc["bin_in_path"]),
-        format!("installed: {}", doc["installed"]),
-    ];
-    if let Some(v) = doc.get("installed_version") {
-        lines.push(format!("installed_version: {v}"));
-        lines.push(format!("running_version: {}", doc["running_version"]));
-        lines.push(format!("version_mismatch: {}", doc["version_mismatch"]));
-    }
-    if let Some(entries) = doc["entries"].as_array() {
-        for e in entries {
-            lines.push(format!(
-                "  {} {} {}",
-                e["name"].as_str().unwrap_or(""),
-                e["status"].as_str().unwrap_or(""),
-                e["path"].as_str().unwrap_or("")
-            ));
-        }
-    }
-    if let Some(err) = doc.get("error").and_then(Value::as_str) {
-        lines.push(err.to_string());
-    }
-    lines.join("\n") + "\n"
-}

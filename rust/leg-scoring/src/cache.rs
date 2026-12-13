@@ -123,11 +123,6 @@ impl HttpCache {
             self.remove(&k);
         }
     }
-
-    /// Keys in FIFO (insertion) order — for tests/diagnostics.
-    pub fn keys_in_order(&self) -> Vec<CacheKey> {
-        self.order.iter().cloned().collect()
-    }
 }
 
 /// `_per_key_lock` singleflight registry: one lock per key, never pruned
@@ -254,24 +249,6 @@ pub fn build_net_index(mut nets: Vec<(u128, u128)>) -> NetIndex {
 pub fn net_index_lookup(idx: &NetIndex, addr: u128) -> bool {
     let i = idx.starts.partition_point(|s| *s <= addr);
     i > 0 && addr <= idx.ends[i - 1]
-}
-
-/// Named net-index cache (`_threat_net_index`): built once per list name.
-#[derive(Debug, Default)]
-pub struct ThreatNetIndexes {
-    map: HashMap<String, NetIndex>,
-}
-
-impl ThreatNetIndexes {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn get_or_build(&mut self, name: &str, nets: Vec<(u128, u128)>) -> &NetIndex {
-        self.map
-            .entry(name.to_string())
-            .or_insert_with(|| build_net_index(nets))
-    }
 }
 
 #[cfg(test)]

@@ -49,9 +49,15 @@ pub(crate) fn fnv1a64(data: &[u8]) -> u64 {
     }
     h
 }
+/// Fingerprint cap: the gz cache is ~7MiB; anything past 16MiB is
+/// corrupt/misplaced and must not be fully read+hashed per query.
+const GEO_FP_MAX_BYTES: u64 = 16 * 1024 * 1024;
 fn geo_fp_reader(f: &mut std::fs::File) -> Option<(u64, u64)> {
     // Streamed FNV-1a in 64 KiB chunks: never buffer the whole file.
     use std::io::Read as _;
+    if f.metadata().map(|m| m.len()).unwrap_or(0) > GEO_FP_MAX_BYTES {
+        return None;
+    }
     let (mut len, mut h) = (0u64, 0xcbf2_9ce4_8422_2325u64);
     let mut buf = [0u8; 65536];
     loop {
@@ -60,6 +66,9 @@ fn geo_fp_reader(f: &mut std::fs::File) -> Option<(u64, u64)> {
             break;
         }
         len += n as u64;
+        if len > GEO_FP_MAX_BYTES {
+            return None;
+        }
         for b in &buf[..n] {
             h ^= *b as u64;
             h = h.wrapping_mul(0x0000_0100_0000_01b3);
@@ -123,16 +132,19 @@ pub(crate) fn geo_stale() -> bool {
         return true;
     } // fresh but corrupt
     match std::fs::metadata(&path).and_then(|m| m.modified()) {
-        Ok(t) => t
-            .elapsed()
-            .map(|e| e.as_secs() > 7 * 24 * 3600)
-            .unwrap_or(true),
+        Ok(t) => match t.elapsed() {
+            Ok(e) => e.as_secs() > acheck_leg_scoring::geo::STALE_AFTER_SECONDS,
+            // Future mtime: small clock skew counts as fresh; a
+            // far-future stamp is corrupt and must not suppress
+            // updates until that date arrives.
+            Err(e) => e.duration().as_secs() > 24 * 3600,
+        },
         Err(_) => true,
     }
 }
 pub(crate) fn geo_maybe_update(client: &HttpClient<AnyTransport>) {
     if geo_stale() {
-        geo_update_sync(client);
+        let _ = geo_update_sync(client);
     }
 }
 fn geo_fingerprint(path: &std::path::Path) -> Option<(u64, u64)> {
@@ -143,8 +155,16 @@ fn geo_fingerprint(path: &std::path::Path) -> Option<(u64, u64)> {
 /// on 404) else whole-source RIR fallback; sort+merge; per-family ASN
 /// inheritance from old DB; real gzip; random temp + fsync + publish lock
 /// + fingerprint recheck. Failure keeps old cache.
-pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) {
+pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> bool {
     use acheck_leg_scoring::geo::*;
+    // Create the cache dir up front (baseline side effect): even a
+    // failed refresh leaves the directory, so users can see where
+    // the offline data lives.
+    for dir in geo_dirs() {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            break;
+        }
+    }
     let read_path = geo_path();
     let before = read_path.as_deref().and_then(geo_fingerprint);
     // Downloads happen outside the publish lock; the lock only covers
@@ -200,7 +220,8 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) {
             format!("dbip-lite-{}", ym(off, year, month)),
         ))
     })();
-    let (mut v4c, mut v6c, mut v4a, mut v6a, mut source) = match dbip {
+    let from_dbip = dbip.is_some();
+    let (mut v4c, mut v6c, mut v4a, mut v6a, source) = match dbip {
         Some((a, b, c, d, src)) => (a, b, c, d, src),
         None => {
             // RIR whole-source fallback: all five concurrently
@@ -218,17 +239,17 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) {
             let mut all4: CcRanges = Vec::new();
             let mut all6: CcRanges = Vec::new();
             for item in fetched {
-                let Some((200, raw)) = item else { return };
+                let Some((200, raw)) = item else { return false };
                 let text = String::from_utf8_lossy(&raw);
                 let (r4, r6, _) = parse_rir(&text);
                 if r4.is_empty() && r6.is_empty() {
-                    return;
+                    return false;
                 }
                 all4.extend(r4);
                 all6.extend(r6);
             }
             if all4.is_empty() || all6.is_empty() {
-                return;
+                return false;
             }
             (
                 all4,
@@ -267,20 +288,47 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) {
             break;
         }
     }
-    let Some((dir, _lock)) = chosen else { return };
+    let Some((dir, _lock)) = chosen else {
+        return false;
+    };
     let target = dir.join("geo-v1.bin.gz");
     cleanup_stale_geo_temps(&dir);
     // Someone else refreshed while we downloaded: keep theirs.
     if read_path.as_deref().and_then(geo_fingerprint) != before
         && geo_fingerprint(&target) != before
     {
-        return;
+        return true; // someone else refreshed while we downloaded
     }
+    GEO_PUBLISHING.store(true, std::sync::atomic::Ordering::SeqCst);
+    let published = geo_publish_locked(
+        &dir, &target, &read_path, &before, from_dbip, v4c, v6c, v4a, v6a, source,
+    );
+    GEO_PUBLISHING.store(false, std::sync::atomic::Ordering::SeqCst);
+    published
+}
+
+/// Publish phase under the geo lock (split so GEO_PUBLISHING can be
+/// reset on every exit path). Returns true iff a fresh DB landed
+/// (or another process already landed one).
+#[allow(clippy::too_many_arguments)]
+fn geo_publish_locked(
+    dir: &std::path::Path,
+    target: &std::path::Path,
+    read_path: &Option<std::path::PathBuf>,
+    before: &Option<(u64, u64)>,
+    from_dbip: bool,
+    v4c: acheck_leg_scoring::geo::CcRanges,
+    v6c: acheck_leg_scoring::geo::CcRanges,
+    mut v4a: acheck_leg_scoring::geo::AsnRanges,
+    mut v6a: acheck_leg_scoring::geo::AsnRanges,
+    mut source: String,
+) -> bool {
+    use acheck_leg_scoring::geo::*;
     // Per-family ASN inheritance from the old DB when new source lacks it.
     let mut asn_built_v4 = None;
     let mut asn_built_v6 = None;
     if v4a.is_empty() || v6a.is_empty() {
-        if let Ok(file) = std::fs::File::open(read_path.as_deref().unwrap_or(&target)) {
+        if let Ok(file) = std::fs::File::open(read_path.as_deref().unwrap_or(target)) {
             if let Ok(old) = GeoDb::from_gzip_reader(std::io::BufReader::new(file)) {
                 let built = old.meta.get("built").and_then(|v| v.as_i64());
                 if v4a.is_empty() {
@@ -327,6 +375,11 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) {
     if let Some(oldest) = [asn_built_v4, asn_built_v6].into_iter().flatten().min() {
         source = format!("{source}+asn-{}", epoch_date(oldest));
     }
+    // DB-IP ASN single-family empty after inheritance: publishing
+    // would refresh mtime and suppress ASN retry for 7 days.
+    if from_dbip && (v4a.is_empty() || v6a.is_empty()) {
+        return false;
+    }
     let bytes = match build_geo_bytes(
         &v4c,
         &v6c,
@@ -338,25 +391,26 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) {
         asn_built_v6,
     ) {
         Ok(b) => b,
-        Err(_) => return,
+        Err(_) => return false,
     };
-    if geo_fingerprint(&target) != before && Some(&target) == read_path.as_ref() {
-        return;
+    if geo_fingerprint(target) != *before && Some(target) == read_path.as_deref() {
+        return true;
     }
     let gz = gzip_bytes(&bytes);
-    let Some((tmp, mut f)) = create_random_temp(&dir, ".geo-v1-", ".tmp") else {
-        return;
+    let Some((tmp, mut f)) = create_random_temp(dir, ".geo-v1-", ".tmp") else {
+        return false;
     };
     use std::io::Write as _;
     let ok = f.write_all(&gz).is_ok() && f.sync_all().is_ok();
     drop(f);
-    if !ok || std::fs::rename(&tmp, &target).is_err() {
+    if !ok || std::fs::rename(&tmp, target).is_err() {
         let _ = std::fs::remove_file(&tmp);
-        return;
+        return false;
     }
-    if let Ok(d) = std::fs::File::open(&dir) {
+    if let Ok(d) = std::fs::File::open(dir) {
         let _ = d.sync_all();
     }
+    true
 }
 
 #[cfg(test)]
@@ -788,10 +842,20 @@ fn geo_registry() -> &'static Mutex<Vec<std::thread::JoinHandle<()>>> {
     static REG: OnceLock<Mutex<Vec<std::thread::JoinHandle<()>>>> = OnceLock::new();
     REG.get_or_init(|| Mutex::new(Vec::new()))
 }
+static GEO_PUBLISHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn geo_join_impl() {
     let handles: Vec<_> =
         std::mem::take(&mut *geo_registry().lock().unwrap_or_else(|e| e.into_inner()));
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // Download phase: detach after 5s (process exit kills it; the
+    // publish rename is atomic and stale temps are cleaned next
+    // run). Publish phase: wait for it to finish (bounded 60s) so
+    // exit cannot kill a half-written publish.
+    let budget = if GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst) {
+        Duration::from_secs(60)
+    } else {
+        Duration::from_secs(5)
+    };
+    let deadline = std::time::Instant::now() + budget;
     for h in handles {
         while !h.is_finished() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));

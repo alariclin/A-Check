@@ -28,22 +28,60 @@ fn tty_file() -> Option<&'static std::sync::Mutex<std::io::BufReader<std::fs::Fi
     })
     .as_ref()
 }
+/// Read one line with a 64KiB cap (excess discarded to the newline)
+/// and lossy UTF-8: unbounded/non-UTF-8 input must not hang or be
+/// mistaken for EOF. Strips one trailing LF and an optional CR.
+fn read_line_capped<R: BufRead>(reader: &mut R) -> Option<String> {
+    const CAP: usize = 64 * 1024;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = Vec::new();
+    loop {
+        chunk.clear();
+        match reader.read_until(b'\n', &mut chunk) {
+            Ok(0) => {
+                if buf.is_empty() {
+                    return None;
+                }
+                break;
+            }
+            Ok(_) => {
+                let done = chunk.ends_with(b"\n");
+                if buf.len() < CAP {
+                    let take = (CAP - buf.len()).min(chunk.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+                if done {
+                    break;
+                }
+            }
+            Err(_) => {
+                if buf.is_empty() {
+                    return None;
+                }
+                break;
+            }
+        }
+    }
+    let mut line = String::from_utf8_lossy(&buf).into_owned();
+    if line.ends_with('\n') {
+        line.pop();
+        if line.ends_with('\r') {
+            line.pop();
+        }
+    }
+    Some(line)
+}
+fn read_interactive_line() -> Option<String> {
+    if let Some(tty) = tty_file() {
+        read_line_capped(&mut *tty.lock().unwrap_or_else(|e| e.into_inner()))
+    } else {
+        read_line_capped(&mut std::io::stdin().lock())
+    }
+}
 pub(crate) fn read_line_prompt(prompt: &str) -> Option<String> {
     print!("{prompt}");
     let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let n = if let Some(tty) = tty_file() {
-        tty.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .read_line(&mut line)
-    } else {
-        std::io::stdin().lock().read_line(&mut line)
-    };
-    match n {
-        Ok(0) => None,
-        Ok(_) => Some(line.trim_end_matches(['\n', '\r']).to_string()),
-        Err(_) => None,
-    }
+    read_interactive_line()
 }
 /// Read a password with terminal echo disabled; fail-closed: if echo
 /// cannot be disabled on a terminal, return None instead of reading
@@ -52,21 +90,10 @@ pub(crate) fn read_password_prompt(prompt: &str) -> Option<String> {
     print!("{prompt}");
     let _ = std::io::stdout().flush();
     let guard = EchoGuard::disable()?;
-    let mut line = String::new();
-    let n = if let Some(tty) = tty_file() {
-        tty.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .read_line(&mut line)
-    } else {
-        std::io::stdin().lock().read_line(&mut line)
-    };
+    let line = read_interactive_line();
     drop(guard);
     println!();
-    match n {
-        Ok(0) => None,
-        Ok(_) => Some(line.trim_end_matches(['\n', '\r']).to_string()),
-        Err(_) => None,
-    }
+    line
 }
 pub(crate) enum SecretLine {
     Line(String),
@@ -80,24 +107,122 @@ pub(crate) fn read_secret_line() -> SecretLine {
         Some(g) => g,
         None => return SecretLine::EchoUnavailable,
     };
-    let mut line = String::new();
-    let n = if let Some(tty) = tty_file() {
-        tty.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .read_line(&mut line)
-    } else {
-        std::io::stdin().lock().read_line(&mut line)
-    };
+    let line = read_interactive_line();
     drop(guard);
     if interactive_available() {
         println!();
     }
-    match n {
-        Ok(0) => SecretLine::Eof,
-        Ok(_) => SecretLine::Line(line.trim_end_matches(['\n', '\r']).to_string()),
-        Err(_) => SecretLine::Eof,
+    match line {
+        Some(l) => SecretLine::Line(l),
+        None => SecretLine::Eof,
     }
 }
+
+// ---- SIGINT/SIGTERM handling ----
+// Baseline menu Ctrl-C exits 130 gracefully; without a handler the
+// process dies by signal (rc=-2) and, worse, a password prompt's
+// disabled terminal echo is never restored. The handler restores
+// echo (async-signal-safe tcsetattr/SetConsoleMode) then exits 130
+// for SIGINT; SIGTERM restores echo and re-raises with the default
+// disposition. Windows uses SetConsoleCtrlHandler equivalently.
+#[cfg(unix)]
+static ECHO_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+#[cfg(unix)]
+struct SavedTermios(std::cell::UnsafeCell<Option<libc::termios>>);
+#[cfg(unix)]
+unsafe impl Sync for SavedTermios {}
+#[cfg(unix)]
+static ECHO_SAVED: SavedTermios = SavedTermios(std::cell::UnsafeCell::new(None));
+#[cfg(windows)]
+static ECHO_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+#[cfg(windows)]
+static ECHO_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(unix)]
+extern "C" fn on_signal(sig: i32) {
+    unsafe {
+        let fd = ECHO_FD.load(std::sync::atomic::Ordering::SeqCst);
+        if fd >= 0 {
+            if let Some(saved) = &*ECHO_SAVED.0.get() {
+                libc::tcsetattr(fd, libc::TCSANOW, saved);
+            }
+        }
+        if sig == libc::SIGINT {
+            libc::_exit(130);
+        }
+        libc::signal(sig, libc::SIG_DFL);
+        libc::raise(sig);
+        libc::_exit(128 + sig);
+    }
+}
+#[cfg(windows)]
+unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> i32 {
+    // CTRL_C_EVENT=0, CTRL_BREAK_EVENT=1, CTRL_CLOSE_EVENT=2
+    if ctrl <= 2 {
+        let h = ECHO_HANDLE.load(std::sync::atomic::Ordering::SeqCst);
+        if h != 0 {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn SetConsoleMode(h: isize, mode: u32) -> i32;
+                fn ExitProcess(code: u32) -> !;
+            }
+            SetConsoleMode(h, ECHO_MODE.load(std::sync::atomic::Ordering::SeqCst));
+            if ctrl == 0 {
+                ExitProcess(130);
+            }
+        } else if ctrl == 0 {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn ExitProcess(code: u32) -> !;
+            }
+            ExitProcess(130);
+        }
+    }
+    0
+}
+pub(crate) fn install_signal_handlers() {
+    #[cfg(unix)]
+    unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_signal as *const () as usize;
+        libc::sigemptyset(&mut sa.sa_mask);
+        sa.sa_flags = 0; // no SA_RESTART: blocking reads return EINTR
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+    }
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn SetConsoleCtrlHandler(
+                handler: Option<unsafe extern "system" fn(u32) -> i32>,
+                add: i32,
+            ) -> i32;
+        }
+        SetConsoleCtrlHandler(Some(on_console_ctrl), 1);
+    }
+}
+#[cfg(unix)]
+fn echo_register(fd: i32, saved: &libc::termios) {
+    unsafe {
+        *ECHO_SAVED.0.get() = Some(*saved);
+    }
+    ECHO_FD.store(fd, std::sync::atomic::Ordering::SeqCst);
+}
+#[cfg(unix)]
+fn echo_unregister() {
+    ECHO_FD.store(-1, std::sync::atomic::Ordering::SeqCst);
+}
+#[cfg(windows)]
+fn echo_register(h: isize, mode: u32) {
+    ECHO_MODE.store(mode, std::sync::atomic::Ordering::SeqCst);
+    ECHO_HANDLE.store(h, std::sync::atomic::Ordering::SeqCst);
+}
+#[cfg(windows)]
+fn echo_unregister() {
+    ECHO_HANDLE.store(0, std::sync::atomic::Ordering::SeqCst);
+}
+
 struct EchoGuard {
     // Owned duplicate of the terminal fd/handle: restore works even
     // if the original stdin/tty handle is closed or replaced while
@@ -139,6 +264,7 @@ impl EchoGuard {
                 libc::tcsetattr(fd, libc::TCSANOW, &saved);
                 return None;
             }
+            echo_register(owned, &saved);
             Some(Self {
                 saved: Some((owned, saved)),
             })
@@ -196,6 +322,7 @@ impl EchoGuard {
                 SetConsoleMode(h, mode);
                 return None;
             }
+            echo_register(owned, mode);
             Some(Self {
                 saved: Some((owned, mode)),
             })
@@ -210,6 +337,7 @@ impl Drop for EchoGuard {
     fn drop(&mut self) {
         #[cfg(unix)]
         if let Some((fd, saved)) = self.saved {
+            echo_unregister();
             unsafe {
                 libc::tcsetattr(fd, libc::TCSANOW, &saved);
                 libc::close(fd);
@@ -217,6 +345,7 @@ impl Drop for EchoGuard {
         }
         #[cfg(windows)]
         if let Some((h, mode)) = self.saved {
+            echo_unregister();
             unsafe {
                 #[link(name = "kernel32")]
                 extern "system" {
@@ -402,8 +531,9 @@ pub(crate) fn print_banner(app: &App) {
         println!("{logo_pad}{line}");
     }
     println!("{border}");
-    // Network info: permanent cache only on a complete result;
-    // failures retry after 60s, showing the last info meanwhile.
+    // Network info cache: complete results refresh after 5 min
+    // (egress IP can change mid-session), failures retry after 60s,
+    // showing the last info meanwhile.
     #[derive(Clone)]
     struct BannerNet {
         v4: Option<String>,
@@ -416,7 +546,7 @@ pub(crate) fn print_banner(app: &App) {
     let net = {
         let cached = cell.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match cached {
-            Some((_, n, true)) => n,
+            Some((at, n, true)) if at.elapsed() < Duration::from_secs(300) => n,
             Some((at, n, false)) if at.elapsed() < Duration::from_secs(60) => n,
             _ => {
                 let (v4, v6) = std::thread::scope(|sc| {
@@ -659,8 +789,7 @@ pub(crate) fn menu(app: &App) -> i32 {
             client: app.client.clone(),
             args: app.args.clone(),
             geo_started: Mutex::new(true),
-            geo_error: Mutex::new(None),
-            speed_decision: Mutex::new(None),
+            speed_decision: app.speed_decision.clone(),
         };
         print_banner(&cur);
         print_menu(&cur);
@@ -751,7 +880,7 @@ pub(crate) fn menu(app: &App) -> i32 {
             }
             "12" => {
                 println!();
-                run_speed_only(&cur);
+                let _ = run_speed_only(&cur);
             }
             "13" => shortcut_menu(&cur),
             "6" => {
@@ -844,39 +973,26 @@ pub(crate) fn menu(app: &App) -> i32 {
 
 pub(crate) fn run_batch_nodes(app: &App) {
     println!("{}", t(app.lang, "batch_hint"));
-    let mut lines = Vec::new();
+    let mut nodes = Vec::new();
     loop {
         match read_secret_line() {
             SecretLine::Line(l) if l.trim().eq_ignore_ascii_case("b") => return,
-            SecretLine::Line(l) if !l.trim().is_empty() => lines.push(l),
+            SecretLine::Line(l) if !l.trim().is_empty() => match batch::parse_node_line(&l) {
+                Some(n) => nodes.push(n),
+                None => println!("{}", t(app.lang, "invalid_input")),
+            },
             SecretLine::EchoUnavailable => {
-                println!("{}", t(app.lang, "batch_echo_unavailable"));
+                println!("{}", report::red(t(app.lang, "batch_echo_unavailable")));
                 return;
             }
             _ => break,
         }
     }
-    let mut nodes = Vec::new();
-    let mut invalid = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        match batch::parse_node_line(line) {
-            Some(n) => nodes.push(n),
-            None => invalid.push(json!({"line": i + 1, "reason": batch::node_line_reason(line)})),
-        }
-    }
     if nodes.is_empty() {
-        println!("{}", t(app.lang, "no_valid_nodes"));
         return;
     }
-    for iv in &invalid {
-        eprintln!(
-            "{} [{}]",
-            t(app.lang, "invalid_input"),
-            iv.get("reason").and_then(|v| v.as_str()).unwrap_or("")
-        );
-    }
     let results = batch_node_test_pool(&nodes);
-    report::print_batch(app.lang, &sanitize_batch(&results));
+    report::print_batch(app.lang, &sanitize_batch(&results, true));
     batch_best_throughput(app, &results);
 }
 
@@ -884,27 +1000,29 @@ pub(crate) fn run_dnsleak_only(app: &App) {
     let egress_ip = egress::get_egress_ip(&app.client, None);
     let leak = dns_leak_check(app, egress_ip, false);
     match leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
-        Some(true) => println!("{}", report::yellow(t(app.lang, "diag_dns_leaked"))),
-        Some(false) => println!("{}", report::green(t(app.lang, "diag_dns_clean"))),
-        None => println!("{}", t(app.lang, "diag_dns_unknown")),
-    }
-    if let Some(rows) = leak.pointer("/detail/resolvers").and_then(|v| v.as_array()) {
-        for r in rows {
-            // Upstream text: strip_cc against terminal escape injection.
-            println!(
-                "  {} AS{} {} {}",
-                report::strip_cc(r.get("resolver").and_then(|v| v.as_str()).unwrap_or("")),
-                report::strip_cc(
-                    &r.get("asn")
+        Some(true) => {
+            println!("  {}", report::red(t(app.lang, "diag_dns_leaked")));
+            if let Some(rows) = leak.pointer("/detail/resolvers").and_then(|v| v.as_array()) {
+                for r in rows {
+                    // Upstream text: strip_cc against terminal escape injection.
+                    let org = r.get("org").and_then(|v| v.as_str()).unwrap_or("?");
+                    let asn = r
+                        .get("asn")
+                        .filter(|v| !v.is_null())
                         .map(|v| v.to_string())
-                        .unwrap_or_else(|| "?".into())
-                ),
-                report::strip_cc(r.get("org").and_then(|v| v.as_str()).unwrap_or("")),
-                report::strip_cc(r.get("country").and_then(|v| v.as_str()).unwrap_or(""))
-            );
+                        .unwrap_or_else(|| "?".into());
+                    println!(
+                        "    {} ({}, AS{})",
+                        report::strip_cc(r.get("resolver").and_then(|v| v.as_str()).unwrap_or("")),
+                        report::strip_cc(org),
+                        report::strip_cc(&asn)
+                    );
+                }
+            }
         }
+        Some(false) => println!("  {}", report::green(t(app.lang, "diag_dns_clean"))),
+        None => println!("  {}", report::dim(t(app.lang, "diag_dns_unknown"))),
     }
-    println!("  {}", report::dim(t(app.lang, "diag_dns_scope")));
 }
 
 pub(crate) fn run_tcpping_only(app: &App) {
@@ -943,13 +1061,15 @@ pub(crate) fn run_tcpping_only(app: &App) {
                     println!("  {}", report::red(t(app.lang, "diag_tcp_fail")));
                 }
             }
-            None => println!("{}", t(app.lang, "invalid_proxy_format")),
+            None => println!("{}", t(app.lang, "invalid_input")),
         }
     }
 }
 
 pub(crate) fn inl(lang: Lang, id: &str) -> String {
-    inline_template(lang, id).unwrap_or("").to_string()
+    inline_template(lang, id)
+        .map(|t| t.to_string())
+        .unwrap_or_else(|| format!("<missing:{id}>"))
 }
 pub(crate) fn shortcut_menu_scope(app: &App) -> bool {
     #[cfg(not(unix))]
@@ -965,6 +1085,7 @@ fn shortcut_menu_scope_unix(app: &App) -> bool {
     // returns system? baseline _shortcut_menu_scope: both installed -> ask
     let sysroot = std::env::var("ACHECK_SYSROOT")
         .ok()
+        .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
     let installed = |system: bool| -> bool {
         let scope = if system {
@@ -1009,8 +1130,7 @@ pub(crate) fn shortcut_menu(app: &App) {
             client: app.client.clone(),
             args: app.args.clone(),
             geo_started: Mutex::new(true),
-            geo_error: Mutex::new(None),
-            speed_decision: Mutex::new(None),
+            speed_decision: app.speed_decision.clone(),
         };
         sub.args.json = false;
         sub.args.names = None;
@@ -1021,6 +1141,7 @@ pub(crate) fn shortcut_menu(app: &App) {
             "2" => {
                 sub.args.system = shortcut_menu_scope(app);
                 cmd_shortcut(&sub, "status");
+                println!();
             }
             "1" => {
                 println!("{}", inl(lang, "L0156"));
@@ -1034,6 +1155,7 @@ pub(crate) fn shortcut_menu(app: &App) {
             "3" => {
                 sub.args.system = shortcut_menu_scope(app);
                 cmd_shortcut(&sub, "status");
+                println!();
                 let old = match read_line_prompt(&inl(lang, "L0158")) {
                     Some(v) => v.trim().to_string(),
                     None => continue,
@@ -1041,15 +1163,8 @@ pub(crate) fn shortcut_menu(app: &App) {
                 if old.is_empty() {
                     continue;
                 }
-                let new_prompt = match lang {
-                    Lang::Zh => "新名字 (空=取消): ",
-                    Lang::ZhTw => "新名字 (空=取消): ",
-                    Lang::En => "New name (empty=cancel): ",
-                    Lang::Ja => "新しい名前 (空=キャンセル): ",
-                    Lang::Ru => "Новое имя (пусто=отмена): ",
-                    Lang::Fa => "نام جدید (خالی=لغو): ",
-                };
-                let new = match read_line_prompt(new_prompt) {
+                let new_prompt = inl(lang, "L0117");
+                let new = match read_line_prompt(&new_prompt) {
                     Some(v) => v.trim().to_string(),
                     None => continue,
                 };
@@ -1062,7 +1177,7 @@ pub(crate) fn shortcut_menu(app: &App) {
             }
             "4" => {
                 sub.args.system = shortcut_menu_scope(app);
-                cmd_shortcut(&sub, "remove");
+                cmd_shortcut_menu_remove(&sub);
             }
             _ => println!("{}", t(lang, "invalid_input")),
         }

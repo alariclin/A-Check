@@ -12,7 +12,3 @@ pub mod profile;
 pub mod scoring;
 pub mod tables;
 pub mod value;
-
-#[cfg(feature = "mimalloc-alloc")]
-#[global_allocator]
-static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
