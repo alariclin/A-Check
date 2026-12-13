@@ -408,17 +408,17 @@ pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) 
             .ok()?;
             let remain = deadline.checked_duration_since(std::time::Instant::now())?;
             let sock = std::net::TcpStream::connect_timeout(&addr, remain).ok()?;
-            // Per-op timeout = remaining total, refreshed before the
-            // exchange; the caller's recv_timeout is the hard bound
-            // against slow-drip handshakes resetting socket timers.
-            let remain = deadline.saturating_duration_since(std::time::Instant::now());
-            sock.set_read_timeout(Some(nonzero_timeout(remain))).ok()?;
-            sock.set_write_timeout(Some(nonzero_timeout(remain))).ok()?;
+            // DeadlineStream shrinks every socket op to the
+            // remaining total: a slow-drip handshake cannot reset
+            // a fixed per-read timeout and outlive the caller.
             let server_name = rustls::pki_types::ServerName::try_from(host).ok()?;
             let conn =
                 rustls::ClientConnection::new(transport::shared_client_config(), server_name)
                     .ok()?;
-            let mut stream = rustls::StreamOwned::new(conn, sock);
+            let mut stream = rustls::StreamOwned::new(
+                conn,
+                acheck_leg_network::transport::DeadlineStream::new(sock, deadline),
+            );
             let resp = dns::dot_exchange(&mut stream, "google.com", dns::QTYPE_A)?;
             Some(resp.rcode == 0 && !resp.answers.is_empty())
         })()
