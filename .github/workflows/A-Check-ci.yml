@@ -5,7 +5,7 @@ name: A-Check CI
 #   harness: harness 本地模式（py_compile + --help + --explain + Python >= 3.8 门），
 #            在 Python 3.8-3.13 矩阵上各跑一遍。
 #   consistency: 根文件与包内副本逐字节一致；全仓版本号一致、无旧版残留；
-#            版本变化时 12 张 report/ipv6 截图须同批改动（PNG 版本门禁）；
+#            版本变化时 18 张 report/ipv6/menu 截图须同批改动（PNG 门）；
 #            run.bat 全行 CRLF；两个测试脚本 bash 语法通过。
 #   os-smoke: Windows/macOS 冒烟（py_compile + --help + --explain + 确定性
 #            CLI 错误路径 + 各系统启动器），单 Python 3.13；覆盖此前从未实测
@@ -23,7 +23,7 @@ name: A-Check CI
 #            步骤）；Windows 腿加注册表 vs CIM 等价性对照（acheck.py 读的
 #            3 个 winreg 字段与 PowerShell CIM 同机读数逐项比对）；macOS
 #            腿加 Rosetta x86_64 冒烟（Rosetta 未装时打印 SKIP 不算失败）。
-# 不覆盖：170 份回归夹具（在 ~/workspace/.astra_review/fix-tools/，不在仓库内，
+# 不覆盖：170 份回归夹具（不在仓库内，
 # 故 CI 跑不到；如要进 CI，须先把夹具审过后提交进仓库，另立项决定）。
 # 也不覆盖：联网行为（被动/主动检测、流媒体探针），由悉尼实机腿覆盖。
 # 注意：harness 矩阵钉在 ubuntu-22.04——setup-python 在 ubuntu-24.04/26.04
@@ -33,7 +33,10 @@ name: A-Check CI
 on:
   push:
     branches: ["main", "fix/**"]
+    tags: ["v*.*.*"]  # tag 复核（H1: 打 tag 时至少一条已装 CI 跑）
   pull_request:
+  schedule:
+    - cron: "17 4 * * 1"  # weekly: runner image / Python build drift (M7)
   workflow_dispatch:
 
 permissions:
@@ -50,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -124,17 +127,17 @@ jobs:
         run: |
           python3 backtest/evaluate.py --self-test
           python3 .github/scripts/source_probe.py --self-test
-      - name: Formula sha256 placeholder is visible (tap not yet created)
+      - name: Formula sha256 is a real digest (M5 placeholder fails)
         run: |
           python3 - <<'PY'
           import re
           t = open("Formula/a-check.rb").read()
           m = re.search(r'sha256 "([0-9a-f]{64})"', t)
           assert m, "Formula sha256 missing or not 64-hex"
-          if set(m.group(1)) == {"0"}:
-              print("::warning::Formula/a-check.rb sha256 is still the all-zero placeholder; fill it before publishing the tap")
-          else:
-              print("OK: Formula sha256 is a real digest")
+          assert set(m.group(1)) != {"0"}, \
+              "Formula sha256 is the all-zero placeholder; fill the " \
+              "release tarball digest before merging"
+          print("OK: Formula sha256 is a real digest")
           PY
       - name: Test scripts pass bash -n
         run: |
@@ -251,7 +254,7 @@ jobs:
           PY
 
       # ---- macOS deep tests (no local Mac available; GitHub runner is the
-      # real macOS). See ~/workspace/finalcheck/macos-test/DESIGN.md. ----
+      # real macOS). ----
       - name: Runner environment (macOS, informational)
         if: runner.os == 'macOS'
         run: |
@@ -816,7 +819,7 @@ jobs:
 
       # ---- Windows deep tests (GitHub runner is real Windows; no local
       # Windows VM is feasible on any test box). See
-      # ~/workspace/finalcheck/win-ci-deep/DESIGN.md. ----
+      # ----
       - name: Runner environment (Windows, informational)
         if: runner.os == 'Windows'
         shell: pwsh

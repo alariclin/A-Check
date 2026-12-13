@@ -10,8 +10,10 @@ artifacts.
 
 1. Create the tap repository `alariclin/homebrew-tap` (awaiting user
    approval to create the repo).
-2. Copy `Formula/a-check.rb` from this repo into the tap, fill in the
-   release tarball `sha256` for the version being published, and push.
+2. Copy `Formula/a-check.rb` from this repo into the tap and push.
+   The in-repo formula already carries the real release-tarball
+   `sha256` for its version (CI fails on an all-zero placeholder);
+   recompute it on every version bump before copying.
 3. Users then install with:
 
    ```
@@ -32,4 +34,7 @@ artifacts.
   `A-Check.app`. The .app remains a direct download; see the README
   for the Gatekeeper/quarantine (`xattr`) instructions.
 - No code signing is involved on either path; the formula's integrity
-  check is the tarball `sha256` recorded in the tap.
+  check is the tarball `sha256` recorded in the tap. The
+  version-consistency gate positively asserts the formula's
+  url/version match acheck.py VERSION (including a newer-major
+  formula running ahead), and CI fails on a zero sha256.

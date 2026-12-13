@@ -1,21 +1,25 @@
 name: Rust CI
 
 # A-Check Rust 版 CI（2026-12-11 入仓，Neon4 B2/B4 扩，Neon5
-# B2/B4/B5/B6 再扩）：
+# B2/B4/B5/B6 再扩）九腿：
 # ubuntu（clippy workspace + workspace/replay 双口径）/ MSRV 1.88 /
-# macos / windows-x64 / windows-11-arm +
+# macos / windows-x64 / windows-11-arm（均 cargo test + release
+# build + --help 冒烟）+
 # drift（acheck.py 漂移：i18n/replay55/golden36/cli40/interop +
 # fixture 冻结门 + measure_rss 趋势 artifact，非硬门）+
-# deny（advisories/licenses/bans/sources，禁 OpenSSL，版本固定）。
-# rust/** 或 acheck.py 变更触发；每周 schedule 全跑防工具链/
-# advisory 漂移。未切默认、未发 Release。
+# deny（advisories/licenses/bans/sources，禁 OpenSSL，版本固定）+
+# packaging（validate-packaging 真门）+ linux-musl（x86_64 静态
+# 构建+冒烟、aarch64 cross-build）。
+# rust/**、acheck.py 或打包相关文件（Formula/README/docs/.app/
+# run.*）变更触发；每周 schedule 全跑防工具链/advisory 漂移。
+# 未切默认、未发 Release。
 
 on:
   push:
     branches: ["main", "fix/**"]
-    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py"]
+    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py"]
   pull_request:
-    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py"]
+    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py"]
   schedule:
     - cron: "17 3 * * 1" # weekly Mon 03:17 UTC
   workflow_dispatch:
@@ -75,6 +79,7 @@ jobs:
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
+      - run: ./target/release/acheck-rs --help > /dev/null
 
   windows-x64:
     timeout-minutes: 30
@@ -95,6 +100,7 @@ jobs:
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
+      - run: ./target/release/acheck-rs.exe --help > $null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-11-arm:
     timeout-minutes: 30
@@ -113,6 +119,7 @@ jobs:
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
+      - run: ./target/release/acheck-rs.exe --help > $null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   drift:
     timeout-minutes: 30
@@ -207,7 +214,9 @@ jobs:
       - run: echo "commit ${{ github.sha }}"
       - name: packaging validation (bash -n/plist/YAML/fail-closed gates)
         working-directory: .
-        run: bash rust/leg-update-pack/scripts/validate-packaging.sh
+        run: |
+          python3 -m pip install --user "pyyaml==6.0.2"
+          bash rust/leg-update-pack/scripts/validate-packaging.sh
 
   linux-musl:
     # Linux release + musl static builds had no CI coverage

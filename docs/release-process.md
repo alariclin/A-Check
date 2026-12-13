@@ -39,18 +39,24 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
 
 七项门禁（两套旧 7 项去重合并）:
 
-1. 回放/对照全过：被动 50 场景 + 文本 golden 36 + 流媒体 15 反例，
+1. 回放/对照全过：被动 replay 55 fixture + 文本 golden 36 +
+   cli40 + shortcut interop + 流媒体 15 反例（CI 无对应步，
+   人工实测，见下方覆盖表），
    diff 0；双端同机同输入逐字段/逐字对照（旧 +2 之一并入本项）。
 2. cargo test 全 workspace + clippy -D warnings + fmt 全绿；PR CI 全绿
    （含 Windows/macOS/Windows-ARM smoke）。
-3. 系统矩阵：Rust musl 双架构静态构建 + 14 容器冒烟全过（Debian 10 由
-   Rust musl 承接；Python 版 13 系统口径不变）。
+3. 系统矩阵：Rust musl 双架构静态构建（CI：x86_64 构建+冒烟+
+   静态检查，aarch64 cross-build）+ 容器矩阵冒烟（Python 版
+   acheck-all-systems-test.sh 13 系统 docker 矩阵人工跑，CI 内
+   只有本地模式；Debian 10 由 Rust musl 承接）。
 4. 真网络全模式实跑（passive/active/speed/proxy/batch/shortcut/
    update 只读，v4/v6、JSON/文本、六语抽样）+ macOS/Windows 真机验证
    （签名/公证/Gatekeeper、msvc 静态 CRT、shortcut 拒绝）。
 5. 安全专项：SSRF/截断/密码回显/shortcut 原子性/临时文件等回归常驻
    CI；无未关闭 Critical/High/Medium。
-6. 翻译夹具 424/424（六语无缺 key）+ 六语截图重渲过 PNG 版本门。
+6. 翻译夹具 424/424（六语无缺 key）+ 六语截图重渲过 PNG 版本门
+   （report/ipv6/menu 18 张随 VERSION bump，scope/batch 12 张
+   只验存在+PNG 合法性——不含版本号）。
 7. 灰度去遥测化：灰度不收集用户数据，只看本地回放与用户反馈。
 
 三项硬门禁（2026-12-11 新增，任一不过不切）:
@@ -205,3 +211,39 @@ fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
 重定向）也打印 `\\r` 进度行，Rust 非 tty 不打印；golden
 对照本就剥离进度行。字节数对照时须先剥离 `\\r` 进度行
 再比，或用 --json 口径；裸字节差不作等价性证据。
+
+## 判据覆盖表（2026-12-13 自审2 M6 对齐）
+
+| 判据 | CI 已覆盖 | 人工实测 | 未覆盖/缺口 |
+|---|---|---|---|
+| 1 回放对照 | drift 腿 replay55/golden36/cli40/interop + fixture 冻结门 | 流媒体 15 反例 | — |
+| 2 cargo/clippy/fmt + PR CI | rust-ci ubuntu/msrv/macos/windows-x64/windows-11-arm（test+release build+--help 冒烟） | — | cfg(windows/macos) 代码不经 clippy（只 ubuntu 腿） |
+| 3 系统矩阵 | linux-musl 腿 x86_64 冒烟+aarch64 cross-build；A-Check-ci harness 本地模式 Python 3.8–3.14 | 13 系统 docker 矩阵（acheck-all-systems-test.sh，PASS>0/SKIP=0 才 rc=0） | 14 容器 Rust 冒烟无 CI 步 |
+| 4 真网络/真机 | —（CI 不联网测源） | passive/active/speed/proxy/batch/shortcut/update 全模式 + macOS/Windows 真机 | 签名/公证路径在 release-draft（未装为 workflow，装后 tag/manual 触发） |
+| 5 安全专项 | drift/deny/consistency 门禁常驻 | — | RSS 趋势只记录不设门（判据 10 人工判定） |
+| 6 翻译/截图 | i18n 424/424（drift 腿）；PNG 门 18 张随 bump + 30 张合法性 | 截图重渲本身 | scope/batch 不随 bump（无版本号，见判据 6） |
+| 7 灰度去遥测 | — | 灰度期人工确认 | — |
+| 8 MSRV | msrv 腿 1.88 构建+测试 | — | — |
+| 9 shortcut-state 兼容 | drift 腿 interop | 双向兼容实测 | — |
+| 10 内存红线 | RSS 趋势 artifact（非硬门） | 同机同输入人工判定 | — |
+
+## 发版操作清单（资产组装真源）
+
+1. 版本 bump 同批：acheck.py VERSION + 双副本 + README×6 徽章/链接 +
+   Formula url/version/sha256 + A-Check.app Info.plist +
+   rust/integration Cargo.toml + report/ipv6/menu 18 张截图重渲
+   （version-consistency 正向断言 + PNG 门强制，漏一项 CI 红）。
+2. Formula sha256：下载 `archive/refs/tags/vX.Y.Z.tar.gz` 算 sha256
+   填入；全零占位 CI 直接 fail（M5），不再只是 warning。
+3. 资产组装：Python 版四 zip（linux/mac/windows/mac-app）由
+   A-Check-ci OBS-1 步从 checkout 重建校验；Rust 版 macOS/Windows/
+   Linux 产物由 release-draft（装为 workflow 后 tag 触发）组装，
+   Linux 走 packaging/linux/build-linux.sh（tar.gz + .sha256）。
+4. 打 `vX.Y.Z` tag 前确认 A-Check-ci + rust-ci 全绿；tag 推送触发
+   A-Check-ci 复核（rust-ci paths 过滤下 tag 可能不跑，以 PR/分支
+   全绿为准）。
+5. 发 GitHub Release（资产可下载验证）→ 再更新 Homebrew tap
+   （顺序见上文 Release 先于 tap）；保留近 3–5 版。
+6. sign-manifest/Ed25519 更新签名层：**NOT ENABLED**（leg-update-pack
+   有脚本与校验，release-process 未启用；启用须单独决定并补
+   密钥管理与客户端验签，当前更新检查只读比对版本号）。

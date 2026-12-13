@@ -118,7 +118,8 @@ def _classify_code(code):
 
 
 def classify(result):
-    if isinstance(result, dict) and result.get("ok"):
+    # 自审2 P-7：ok 须严格 True——{"ok": "false"} 真值判断旧版判 ok。
+    if isinstance(result, dict) and result.get("ok") is True:
         return "ok"
     # Structured status wins over any code quoted in the error text.
     # Neon5 A2: a 2xx with ok=False is not a verdict by itself --
@@ -199,6 +200,19 @@ def update_state(state, outcomes, day=None):
         days_in = {k: v for k, v in days_in.items()
                    if isinstance(v, int) and not isinstance(v, bool)
                    and v >= 0}
+        # M4: a gap since last_date breaks "consecutive": daily sources
+        # allow 1 day, low-quota (Mon/Thu) allow 4. Older counts reset
+        # instead of silently carrying across missed runs.
+        _last = state.get("last_date") if isinstance(state, dict) else None
+        if isinstance(_last, str):
+            try:
+                _gap = (day - datetime.date.fromisoformat(_last)).days
+            except ValueError:
+                _gap = None
+            if _gap is not None and _gap > 1:
+                days_in = {k: (v if _gap <= (4 if k in LOW_QUOTA_KEYS
+                                             else 1) else 0)
+                           for k, v in days_in.items()}
         if isinstance(state, dict) and state.get("last_date") == day.isoformat():
             # Same-day rerun does not recount, but a source already at
             # the alert threshold and still structural_down today
@@ -221,6 +235,33 @@ def update_state(state, outcomes, day=None):
         if new.get(key, 0) >= ALERT_AFTER_DAYS and outcome == "structural_down":
             alerts.append(key)
     return new, alerts
+
+
+def validate_state(state):
+    """Raise ValueError on semantically corrupt state (自审2 P-7).
+
+    Unparsable JSON already refused overwrite; a parseable file with
+    string/bool/negative day counts was silently dropped and recounted
+    from 1, suppressing the structural_down alert. Same refusal here.
+    """
+    if not isinstance(state, dict):
+        raise ValueError("state is not a JSON object")
+    if "days" in state or "last_date" in state:
+        days = state.get("days", {})
+        if not isinstance(days, dict):
+            raise ValueError("state.days is not an object")
+        last = state.get("last_date")
+        if last is not None:
+            if not isinstance(last, str):
+                raise ValueError("state.last_date is not a string")
+            datetime.date.fromisoformat(last)  # raises ValueError
+    else:
+        days = state  # legacy flat {key: days}
+    for k, v in days.items():
+        if not isinstance(k, str) or not isinstance(v, int) \
+                or isinstance(v, bool) or v < 0:
+            raise ValueError("corrupt day count for %r: %r" % (k, v))
+    return state
 
 
 def load_providers():
@@ -357,16 +398,32 @@ def self_test():
     st, al = update_state(st, {"a": "structural_down"},
                           day=datetime.date(2026, 12, 11))
     assert st["days"]["a"] == 1 and not al, st
-    # Corrupt state shapes degrade, never crash; same-day rerun at
-    # the threshold re-alerts without recounting.
-    st, al = update_state({"days": {"a": "2"}, "last_date": "2026-12-10"},
+    # 自审2 P-7: semantically corrupt counts are refused by
+    # validate_state (main exits 1, file untouched), never silently
+    # dropped/recounted. update_state itself stays defensive.
+    for _bad in ({"days": {"a": "2"}, "last_date": "2026-12-10"},
+                 {"days": [1], "last_date": "2026-12-10"},
+                 {"days": {"a": -1}}, {"days": {"a": True}},
+                 {"a": "2"}, {"days": {}, "last_date": "not-a-date"}):
+        try:
+            validate_state(_bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("validate_state accepted %r" % (_bad,))
+    assert validate_state({"days": {"a": 2},
+                           "last_date": "2026-12-10"})["days"]["a"] == 2
+    assert classify({"ok": "false"}) == "structural_down"
+    # M4 gap: missed days break consecutiveness (daily source).
+    st, al = update_state({"days": {"a": 2}, "last_date": "2026-12-08"},
                           {"a": "structural_down"},
                           day=datetime.date(2026, 12, 11))
-    assert st["days"]["a"] == 1, st
-    st, al = update_state({"days": [1], "last_date": "2026-12-10"},
-                          {"a": "structural_down"},
-                          day=datetime.date(2026, 12, 11))
-    assert st["days"]["a"] == 1, st
+    assert st["days"]["a"] == 1 and not al, st
+    # Low-quota Mon->Thu gap of 3 still counts as consecutive probes.
+    st, al = update_state(
+        {"days": {"greynoise": 2}, "last_date": "2026-12-07"},
+        {"greynoise": "structural_down"}, day=datetime.date(2026, 12, 10))
+    assert st["days"]["greynoise"] == 3 and al == ["greynoise"], (st, al)
     st, al = update_state({"days": {"a": 3}, "last_date": "2026-12-11"},
                           {"a": "structural_down"},
                           day=datetime.date(2026, 12, 11))
@@ -395,6 +452,12 @@ def main():
     providers = [p for p in load_providers() if due_today(p.key, day)]
     print("probing %d sources on %s with %s (recheck %s)"
           % (len(providers), day, ips[0], ips[1]))
+    if not providers:
+        # 自审2 P-7：零提供者（注册表回归/全被过滤）旧版照常写状态
+        # rc=0，每日探针全盲而不报警。 fail loud, state untouched.
+        print("ERROR: zero providers due today; probe would be blind, "
+              "refusing to report success")
+        return 1
     outcomes = {}
     for p in providers:
         outcomes[p.key] = probe_one(p, ips)
@@ -403,9 +466,8 @@ def main():
     state = {}
     if state_path.exists():
         try:
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-            if not isinstance(state, dict):
-                raise ValueError("state is not a JSON object")
+            state = validate_state(
+                json.loads(state_path.read_text(encoding="utf-8")))
         except Exception as exc:
             # Never silently reset the consecutive-day counters (that
             # would suppress a structural_down alert) and never
@@ -413,6 +475,13 @@ def main():
             print("ERROR: state file %s is corrupt (%s); refusing to "
                   "reset counters or overwrite it" % (state_path, exc))
             return 1
+    _last = state.get("last_date") if isinstance(state, dict) else None
+    if isinstance(_last, str) and day.isoformat() < _last:
+        # Alternating --date could farm the counter to the alert;
+        # CI only uses today, manual backdating is refused.
+        print("ERROR: probe date %s is before state last_date %s; "
+              "refusing to recount" % (day, _last))
+        return 1
     state, alerts = update_state(state, outcomes, day=day)
     try:
         _tmp = state_path.with_name(state_path.name + ".tmp")

@@ -26,12 +26,15 @@ import pathlib
 import re
 import sys
 
-KNOWN = re.compile(r"^(README[^/]*\.md|A-Check\.app/Contents/Info\.plist)$")
+KNOWN = re.compile(r"^(README[^/]*\.md|A-Check\.app/Contents/Info\.plist|Formula/a-check\.rb)$")
 SELF = ".github/scripts/version-consistency.py"
 TOOL_CTX = re.compile(
     r"(python3?|checkout|setup-python|node|openssl|curl|bash|ubuntu|"
     r"debian|golang|rustc|java|perl|ruby)\W{0,4}$", re.I)
-PAT = re.compile(r"(?<![0-9A-Za-z.])(v?)([0-9]+(?:\.[0-9]+)+)(?![0-9])")
+# 自审2 P-8: [vV] both count (V4.15.9 was invisible); a token glued
+# to a letter (version4.14.0) counts too -- only a digit/dot before
+# it makes it part of a longer number.
+PAT = re.compile(r"(?<![0-9.])([vV]?)([0-9]+(?:\.[0-9]+)+)(?![0-9])")
 
 
 def main():
@@ -42,19 +45,35 @@ def main():
     ver = m.group(1)
     major = int(ver.split(".")[0])
     bad = []
-    skip = {".git", "__pycache__", ".ruff_cache"}
+    skip = {".git", "__pycache__", ".ruff_cache", "target"}
     for p in sorted(pathlib.Path(".").rglob("*")):
         if not p.is_file() or any(part in skip for part in p.parts):
             continue
         if p.as_posix() == SELF:
             continue
+        # 自审2 P-8: one bad UTF-8 byte must not exempt the whole file
+        # (a stale version could hide behind it); decode with replace.
         try:
-            text = p.read_text(encoding="utf-8", errors="strict")
-        except (UnicodeDecodeError, ValueError):
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
             continue
         known = bool(KNOWN.match(p.as_posix()))
         for hit in PAT.finditer(text):
             parts = hit.group(2).split(".")
+            if len(parts) == 2:
+                # Two-part vX.Y in a known file: stale if it is not the
+                # current major.minor (bare X.Y elsewhere is too common
+                # -- Python 3.11, TLS 1.3 -- to flag).
+                if known and hit.group(1) and \
+                        ".".join(parts) != ".".join(ver.split(".")[:2]) \
+                        and not TOOL_CTX.search(
+                            text[max(0, hit.start() - 32):hit.start()]):
+                    bad.append(f"{p}: {hit.group(0)}")
+                    break
+                continue
+            # Four-part tokens are IPv4 addresses (8.8.8.8 in every
+            # README), indistinguishable from a 4-part version: not
+            # flagged (documented residual).
             if len(parts) != 3 or hit.group(2) == ver:
                 continue
             tok_major = int(parts[0])
@@ -64,6 +83,26 @@ def main():
                     tok_major < major and hit.group(1)):
                 bad.append(f"{p}: {hit.group(0)}")
                 break
+    # M3: existence, not just absence of stale tokens -- deleting the
+    # README badge / Formula version / plist field used to pass green.
+    def _need(path, needle, what):
+        try:
+            t = pathlib.Path(path).read_text(encoding="utf-8",
+                                             errors="replace")
+        except OSError:
+            bad.append(f"{path}: missing ({what})")
+            return
+        if needle not in t:
+            bad.append(f"{path}: no {what} ({needle!r})")
+
+    for _readme in ("README.md", "README.zh.md", "README.zh-TW.md",
+                    "README.ja.md", "README.ru.md", "README.fa.md"):
+        _need(_readme, "v" + ver, "current version badge/link")
+    _need("Formula/a-check.rb", 'version "%s"' % ver, "formula version")
+    _need("Formula/a-check.rb", "v%s.tar.gz" % ver, "formula url tag")
+    _need("A-Check.app/Contents/Info.plist", ver, "plist version")
+    _need("rust/integration/Cargo.toml", 'version = "%s"' % ver,
+          "integration crate version")
     if bad:
         print("ERROR: stale version strings (expected %s):" % ver)
         for b in bad[:20]:

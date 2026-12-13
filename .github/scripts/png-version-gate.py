@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PNG version gate: report/ipv6 screenshots must follow a VERSION bump.
+"""PNG version gate: report/ipv6/menu screenshots follow a VERSION bump.
 
 N-31 redesign (cumulative baseline on every run, not per-push range):
 The old gate compared VERSION between the push/PR range endpoints, so a
@@ -7,18 +7,20 @@ bump pushed without PNGs failed once and the next empty push compared
 equal and passed vacuously; a new branch's first push (before=ZERO_SHA)
 and workflow_dispatch had no usable base and errored. Now:
 
-  1. Existence first: all 12 PNGs must exist at HEAD, even when VERSION
-     did not change (same-version screenshot deletion is caught).
+  1. Existence + validity first: all 30 PNGs must exist at HEAD and be
+     real PNGs (signature + IHDR, >=100x100), even when VERSION did
+     not change (deletion/truncation/empty file is caught; M2).
   2. Branch / PR / dispatch-on-branch: base = merge-base(origin/main,
      HEAD) (PR: merge-base($BASE_SHA, HEAD)), recomputed every run.
-     If VERSION at base != VERSION at HEAD, all 12 PNGs must be changed
+     If VERSION at base != VERSION at HEAD, all 18 follow PNGs
+     (report/ipv6/menu -- menu shows the banner/version) must change
      in base...HEAD. An empty follow-up push cannot wash the failure
      green because the cumulative range still contains the bump.
   3. main (push or dispatch): if VERSION equals the newest vX.Y.Z tag
      merged into HEAD, the bump is released and the gate is vacuous
      (existence still checked). Otherwise base = the newest first-parent
      ancestor whose VERSION differs from HEAD's (the pre-bump commit);
-     all 12 PNGs must be changed in base...HEAD. Direct-to-main bumps
+     all 18 follow PNGs must change in base...HEAD. Direct-to-main bumps
      therefore stay red on every push until PNGs land, and a manual
      dispatch on main is a real check, not an automatic pass.
   4. Already-merged branch (merge-base == HEAD) falls through to the
@@ -36,10 +38,12 @@ import subprocess
 import sys
 
 PNGS = [f"docs/showcase-{kind}-{lang}.png"
-        for kind in ("report", "ipv6")
+        for kind in ("report", "ipv6", "menu")
         for lang in ("en", "zh", "zh-TW", "ja", "ru", "fa")]
-# Existence covers every README-referenced screenshot (5 kinds x 6
-# langs); only report/ipv6 above must follow a VERSION bump.
+# Existence+validity covers every README-referenced screenshot (5
+# kinds x 6 langs); report/ipv6/menu above must follow a VERSION bump
+# (menu carries the banner/version; scope/batch show no version and
+# are existence/validity only -- see docs/release-process.md).
 ALL_PNGS = [f"docs/showcase-{kind}-{lang}.png"
             for kind in ("menu", "report", "ipv6", "scope", "batch")
             for lang in ("en", "zh", "zh-TW", "ja", "ru", "fa")]
@@ -54,6 +58,22 @@ def git(*args):
 
 
 def version_at(ref):
+    # VERSION sits near the top of acheck.py; reading the whole 1.3MB
+    # blob per commit made the cumulative walk O(history x file).
+    # Read a head chunk first, fall back to the full blob.
+    try:
+        proc = subprocess.Popen(["git", "cat-file", "blob",
+                                 f"{ref}:acheck.py"],
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL)
+        head = proc.stdout.read(16384)
+        proc.kill()
+        proc.wait(timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = VER_RE.search(head.decode("utf-8", "replace"))
+    if m:
+        return m.group(1)
     r = git("show", f"{ref}:acheck.py")
     if r.returncode != 0:
         return None
@@ -95,11 +115,16 @@ def check_range(base, base_ver, head_ver, how, tip="HEAD"):
     if base is not None:
         r = git("log", "--first-parent", "--format=%H",
                 f"{base}..{tip}")
-        if r.returncode == 0:
-            for sha in r.stdout.split():
-                if version_at(sha) != head_ver:
-                    shot_base = sha
-                    break
+        if r.returncode != 0:
+            # M2: silently keeping the wider base made the changed set
+            # bigger and the gate easier to pass (fail-open). Error.
+            print("ERROR: git log failed for cumulative range")
+            print("VERDICT: ERROR")
+            return 2
+        for sha in r.stdout.split():
+            if version_at(sha) != head_ver:
+                shot_base = sha
+                break
     changed = changed_files(shot_base, tip)
     if changed is None:
         print("ERROR: git diff failed")
@@ -108,14 +133,15 @@ def check_range(base, base_ver, head_ver, how, tip="HEAD"):
     missing = [p for p in PNGS if p not in changed]
     if missing:
         print(f"ERROR: VERSION changed {base_ver} -> {head_ver} but "
-              f"{len(missing)}/12 showcase PNGs were not changed "
-              f"in the cumulative range:")
+              f"{len(missing)}/{len(PNGS)} showcase PNGs were not "
+              f"changed in the cumulative range:")
         for p in missing:
             print(f"  - {p}")
         print("VERDICT: FAIL")
         return 1
-    print(f"VERSION changed {base_ver} -> {head_ver} and all 12 "
-          "report/ipv6 PNGs changed in cumulative range")
+    print(f"VERSION changed {base_ver} -> {head_ver} and all "
+          f"{len(PNGS)} report/ipv6/menu PNGs changed in "
+          "cumulative range")
     print("VERDICT: PASS")
     return 0
 
@@ -143,11 +169,14 @@ def main_cumulative(head_ver, how):
         # would pass on the reachable tag. Vacuous only when HEAD's
         # PNG blobs are exactly the tagged snapshot's; otherwise
         # fall through to the pre-bump cumulative check.
-        def _blob(ref, path):
-            r = git("rev-parse", f"{ref}:{path}")
-            return r.stdout.strip() if r.returncode == 0 else None
-        if all(_blob("HEAD", p) == _blob(f"v{tag_ver}", p)
-               for p in PNGS):
+        # One rev-parse for all blobs (per-file git spawns dominated
+        # the gate's wall time).
+        _refs = [f"HEAD:{p}" for p in PNGS] + \
+            [f"v{tag_ver}:{p}" for p in PNGS]
+        _r = git("rev-parse", *_refs)
+        _blobs = _r.stdout.split()
+        if _r.returncode == 0 and len(_blobs) == 2 * len(PNGS) and \
+                _blobs[:len(PNGS)] == _blobs[len(PNGS):]:
             print(f"VERSION {head_ver} == newest merged tag "
                   f"v{tag_ver} and PNGs match the tag snapshot; "
                   "bump already released, gate vacuous")
@@ -170,13 +199,58 @@ def main_cumulative(head_ver, how):
     return check_range(None, None, head_ver, how + "+root")
 
 
+def invalid_pngs(paths):
+    """Paths whose HEAD blob is not a real PNG (M2).
+
+    Existence alone let an empty/truncated/wrong file pass; blobs are
+    read from HEAD (one cat-file --batch for all) so a dirty working
+    tree cannot mask it. Signature + IHDR + >=100x100 required.
+    """
+    try:
+        proc = subprocess.run(
+            ["git", "cat-file", "--batch"],
+            input="".join(f"HEAD:{p}\n" for p in paths).encode(),
+            capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return list(paths)
+    out, pos, bad = proc.stdout, 0, []
+    for path in paths:
+        nl = out.find(b"\n", pos)
+        if nl < 0:
+            return bad + list(paths[len(bad):])
+        header = out[pos:nl].split()
+        pos = nl + 1
+        if len(header) < 3 or header[1] != b"blob":
+            bad.append(path)
+            continue
+        size = int(header[2])
+        data = out[pos:pos + size]
+        pos += size + 1  # blob + trailing LF
+        if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" \
+                or data[12:16] != b"IHDR" \
+                or int.from_bytes(data[16:20], "big") < 100 \
+                or int.from_bytes(data[20:24], "big") < 100:
+            bad.append(path)
+    return bad
+
+
 def main():
-    # 1. Existence first, before any vacuous early return.
-    gone = [p for p in ALL_PNGS
-            if git("cat-file", "-e", f"HEAD:{p}").returncode != 0]
+    # 1. Existence + validity first, before any vacuous early return.
+    _tree = git("ls-tree", "-r", "--name-only", "HEAD", "docs/")
+    _present = set(_tree.stdout.split()) \
+        if _tree.returncode == 0 else set()
+    gone = [p for p in ALL_PNGS if p not in _present]
     if gone:
         print(f"ERROR: {len(gone)}/30 showcase PNGs missing at HEAD:")
         for p in gone:
+            print(f"  - {p}")
+        print("VERDICT: FAIL")
+        return 1
+    invalid = invalid_pngs(ALL_PNGS)
+    if invalid:
+        print(f"ERROR: {len(invalid)}/30 showcase PNGs at HEAD are "
+              "not valid PNGs (signature/IHDR/size):")
+        for p in invalid:
             print(f"  - {p}")
         print("VERDICT: FAIL")
         return 1

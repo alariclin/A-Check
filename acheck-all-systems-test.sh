@@ -12,7 +12,9 @@
 #   故不进本 harness)、容器无 systemd 的真实部署层。
 # python3 缺失时尝试按发行版包管理器安装; 装不上则 SKIP (非 FAIL), 如实上报。
 # 本地/容器内层均用 mktemp -d 独占临时目录放副本与缓存, 退出清理; 复制失败为 FAIL, 不记 SKIP。
-# 退出码: FAIL==0 时为 0 (SKIP 不拦门, 但须在回报中说明); 否则为 1。
+# 退出码: FAIL==0 且 PASS>0 且 SKIP==0 时为 0; 否则为 1
+# (自审2 P-9: 全 SKIP 旧版 rc=0 假绿; 验收口径 13 PASS 0 SKIP
+# 由脚本自身强制, CI 只看 rc 也不再假绿)。
 # 旧 Debian (bullseye) 的 apt 源已迁 archive.debian.org, 自动改源 + 忽略过期校验。
 # Python 3.8+ 前置条件 (F55): 内层先验版本门, 低于 3.8 记 SKIP (Python 版本低于支持下限);
 # Rocky/Alma 8 改装 AppStream 的 python3.11 跑门禁。
@@ -195,4 +197,4 @@ echo "=========================================="
 echo "结果: PASS=$PASS FAIL=$FAIL SKIP=$SKIP"
 echo "$RESULTS"
 echo "=========================================="
-[ "$FAIL" -eq 0 ]
+[ "$FAIL" -eq 0 ] && [ "$PASS" -gt 0 ] && [ "$SKIP" -eq 0 ]
