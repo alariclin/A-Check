@@ -88,7 +88,7 @@ jobs:
         # origin/main is present even if checkout only fetched the
         # triggering ref (fetch-depth: 0 normally covers it).
         run: |
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || echo "::warning::fetch origin/main failed; png gate will fail closed if its baseline is missing"
           python3 .github/scripts/png-version-gate.py
       - name: run.bat is CRLF throughout
         run: |
@@ -214,10 +214,14 @@ jobs:
           echo "runner arch: $(uname -m)"
           if [ "$(uname -m)" != "arm64" ]; then
             echo "SKIP: runner is not arm64, Rosetta smoke not applicable"
+            echo "::warning::Rosetta smoke SKIPPED (runner not arm64); x86_64-translated coverage absent this run"
+            echo "- Rosetta smoke: SKIPPED (runner not arm64)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           if ! arch -x86_64 /usr/bin/true 2>/dev/null; then
             echo "SKIP: Rosetta not available on this runner (arch -x86_64 /usr/bin/true failed; oah runtime absent or not installed)"
+            echo "::warning::Rosetta smoke SKIPPED (Rosetta unavailable); x86_64-translated coverage absent this run"
+            echo "- Rosetta smoke: SKIPPED (Rosetta unavailable)" >> "$GITHUB_STEP_SUMMARY"
             ls -l /Library/Apple/usr/libexec/oah/libRosettaRuntime 2>/dev/null || echo "libRosettaRuntime: absent"
             exit 0
           fi
@@ -414,7 +418,7 @@ jobs:
           grep -q "用法:" "$RUNNER_TEMP/rc-help-min.txt" || { echo "help text mismatch (minimal PATH):"; cat "$RUNNER_TEMP/rc-help-min.txt"; exit 1; }
           echo "OK: run.command --help (full PATH and minimal PATH)"
 
-      - name: PTY probe (macOS diagnostic, round 4)
+      - name: PTY probe (macOS diagnostic, round 4, NON-GATING)
         if: runner.os == 'macOS'
         timeout-minutes: 10
         env:
@@ -524,6 +528,10 @@ jobs:
           echo "=== app: M4 then quit (KEYS=40) ==="
           KEYS=40 LIMIT=30 python3 /tmp/ptyprobe.py app && echo "PROBE-RESULT: app KEYS=40 PASS" || echo "PROBE-RESULT: app KEYS=40 FAILED"
           echo "OK: probe matrix complete (see PROBE-RESULT lines above)"
+          # Non-gating diagnostic: failures above do not fail the job
+          # (the PTY menu steps below are the hard gate), but make a
+          # fully-failed probe visible instead of log-only.
+          echo "- PTY probe (non-gating diagnostic): see PROBE-RESULT lines in the step log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: PTY menu system info + run.command menu (macOS)
         if: runner.os == 'macOS'
@@ -807,7 +815,12 @@ jobs:
         env:
           ACHECK_NO_GEO_UPDATE: "1"
         run: |
-          if ! sudo -n true 2>/dev/null; then echo "SKIP: no passwordless sudo on this runner"; exit 0; fi
+          if ! sudo -n true 2>/dev/null; then
+            echo "SKIP: no passwordless sudo on this runner"
+            echo "::warning::system-scope shortcut cycle SKIPPED (no passwordless sudo); coverage absent this run"
+            echo "- System-scope shortcut: SKIPPED (no passwordless sudo)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           PY=$(command -v python3)
           sudo "$PY" acheck.py --shortcut install --system --names acheck </dev/null
           test -x /usr/local/bin/acheck

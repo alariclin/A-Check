@@ -42,7 +42,9 @@ import sys
 import tempfile
 
 FIXDIR = "rust/replay/fixtures"
-VAR_RE = re.compile(r"^(v\d+)-var(\d+)\.json\Z")
+# Canonical numbering only (audit3 P-14): var03/var100 pass,
+# var3/var007 do not (num equality alone let non-canonical names in).
+VAR_RE = re.compile(r"^(v\d+)-var(0[1-9]|[1-9]\d+)\.json\Z")
 ZERO_SHA = "0" * 40
 
 
@@ -111,6 +113,11 @@ def check(base, tip="HEAD", cwd=None):
                 f"this gate explicitly for a new fixture family)")
             continue
         fam, num = m.group(1), int(m.group(2))
+        if name != f"{fam}-var{num:02d}.json":
+            violations.append(
+                f"A {name} (non-canonical numbering; use "
+                f"{fam}-var{num:02d}.json)")
+            continue
         want = next_num.get(fam)
         if want is None:
             violations.append(
@@ -286,6 +293,8 @@ def self_test():
                      fix / "v4-var03.json"), 1)
         scenario("add-skipped-number",
                  lambda: (fix / "v4-var05.json").write_text("{}\n"), 1)
+        scenario("add-noncanonical-number",
+                 lambda: (fix / "v4-var003.json").write_text("{}\n"), 1)
         scenario("add-bogus-name",
                  lambda: (fix / "v4-stream01.json").write_text("{}\n"),
                  1)

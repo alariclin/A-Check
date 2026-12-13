@@ -325,15 +325,26 @@ pub fn term_in(term: &str, text: &str) -> bool {
     if !term.is_ascii() {
         return text.contains(term);
     }
-    let tb = text.as_bytes();
-    let term_b = term.as_bytes();
-    if term_b.is_empty() || term_b.len() > tb.len() {
+    if term.is_empty() || term.len() > text.len() {
         return false;
     }
-    (0..=tb.len() - term_b.len()).any(|i| {
-        &tb[i..i + term_b.len()] == term_b
-            && (i == 0 || !tb[i - 1].is_ascii_alphanumeric())
-            && (i + term_b.len() == tb.len() || !tb[i + term_b.len()].is_ascii_alphanumeric())
+    // audit3 P-13: boundary is a Unicode alphanumeric, not just
+    // ASCII -- `cloud` must not match inside `cloudé`, `vps` not
+    // inside `vpsß` (datacenter heuristic false trigger). Terms
+    // ending in punctuation (`lg u+`) keep lookaround semantics:
+    // only the neighbouring char class matters.
+    text.match_indices(term).any(|(i, _)| {
+        let before_ok = text[..i]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        let after_ok = text[i + term.len()..]
+            .chars()
+            .next()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        before_ok && after_ok
     })
 }
 

@@ -172,12 +172,12 @@ impl Flight {
         }
     }
     fn finish(&self) {
-        *self.done.lock().unwrap() = true;
+        *self.done.lock().unwrap_or_else(|e| e.into_inner()) = true;
         self.cv.notify_all();
     }
     /// True if the leader finished, false on waiter timeout.
     fn wait_until(&self, deadline: Instant) -> bool {
-        let mut done = self.done.lock().unwrap();
+        let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if *done {
                 return true;
@@ -185,7 +185,10 @@ impl Flight {
             let Some(remain) = deadline.checked_duration_since(Instant::now()) else {
                 return false;
             };
-            let (guard, timeout) = self.cv.wait_timeout(done, remain).unwrap();
+            let (guard, timeout) = self
+                .cv
+                .wait_timeout(done, remain)
+                .unwrap_or_else(|e| e.into_inner());
             done = guard;
             if timeout.timed_out() && !*done {
                 return false;
@@ -250,7 +253,7 @@ impl<T: Transport> HttpClient<T> {
                 return Ok(r);
             }
             let (flight, leader) = {
-                let mut map = self.inflight.lock().unwrap();
+                let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
                 match map.get(&key) {
                     Some(f) => (f.clone(), false),
                     None => {
@@ -261,19 +264,39 @@ impl<T: Transport> HttpClient<T> {
                 }
             };
             if leader {
-                let result = self.get_inner(req);
-                // Prune before waking waiters so a waiter that finds
-                // no cache entry can elect itself the next leader.
-                {
-                    let mut map = self.inflight.lock().unwrap();
-                    if map
-                        .get(&key)
-                        .is_some_and(|f| std::sync::Arc::ptr_eq(f, &flight))
-                    {
-                        map.remove(&key);
+                // Guard prunes + finishes on Drop, including panic
+                // unwind: a panicking leader must not poison the
+                // key forever (waiters timing out on a flight that
+                // never finishes, no new leader ever elected).
+                struct LeaderGuard<'a> {
+                    inflight: &'a Mutex<HashMap<String, std::sync::Arc<Flight>>>,
+                    key: String,
+                    flight: std::sync::Arc<Flight>,
+                }
+                impl Drop for LeaderGuard<'_> {
+                    fn drop(&mut self) {
+                        // Prune before waking waiters so a waiter
+                        // that finds no cache entry can elect
+                        // itself the next leader.
+                        {
+                            let mut map = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+                            if map
+                                .get(&self.key)
+                                .is_some_and(|f| std::sync::Arc::ptr_eq(f, &self.flight))
+                            {
+                                map.remove(&self.key);
+                            }
+                        }
+                        self.flight.finish();
                     }
                 }
-                flight.finish();
+                let guard = LeaderGuard {
+                    inflight: &self.inflight,
+                    key: key.clone(),
+                    flight: flight.clone(),
+                };
+                let result = self.get_inner(req);
+                drop(guard);
                 return result;
             }
             if !flight.wait_until(wait_deadline) {
@@ -290,7 +313,7 @@ impl<T: Transport> HttpClient<T> {
         }
     }
     fn cache_get(&self, key: &str) -> Option<HttpResponse> {
-        let mut c = self.cache.lock().unwrap();
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         c.retain(|(_, _, exp, _)| *exp > Instant::now());
         c.iter()
             .find(|(k, _, _, _)| k == key)
@@ -300,11 +323,11 @@ impl<T: Transport> HttpClient<T> {
         let key = Self::cache_key(req);
         {
             // prune expired entries on every call, not only cache reads
-            let mut c = self.cache.lock().unwrap();
+            let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             c.retain(|(_, _, exp, _)| *exp > Instant::now());
         }
         if req.use_cache {
-            let mut c = self.cache.lock().unwrap();
+            let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             c.retain(|(_, _, exp, _)| *exp > Instant::now());
             if let Some((_, _, _, r)) = c.iter().find(|(k, _, _, _)| *k == key) {
                 return Ok(r.clone());
@@ -344,7 +367,7 @@ impl<T: Transport> HttpClient<T> {
                         continue;
                     }
                     if req.use_cache {
-                        let mut c = self.cache.lock().unwrap();
+                        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
                         while c.len() >= 256 {
                             c.remove(0);
                         }
@@ -368,12 +391,12 @@ impl<T: Transport> HttpClient<T> {
         self.inner.get(req)
     }
     pub fn evict(&self, url: &str) {
-        let mut c = self.cache.lock().unwrap();
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         // Exact URL match: prefix matching evicted ".../a|b" on evict(".../a").
         c.retain(|(_, u, exp, _)| *exp > Instant::now() && u != url);
     }
     pub fn cache_len(&self) -> usize {
-        let mut c = self.cache.lock().unwrap();
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         c.retain(|(_, _, exp, _)| *exp > Instant::now());
         c.len()
     }
@@ -523,6 +546,58 @@ fn decode_utf16(raw: &[u8], endian: Option<bool>) -> String {
 pub fn nonzero_timeout(d: Duration) -> Duration {
     d.max(Duration::from_millis(1))
 }
+
+/// TcpStream wrapper enforcing a total deadline on every read and
+/// write: each operation shrinks the socket timeout to the time
+/// remaining, and an expired deadline errors immediately. A fixed
+/// per-read socket timeout is NOT a total deadline — a slow-drip
+/// peer (1 byte per timeout/2) resets it forever, which leaked
+/// abandoned TLS-handshake workers past their caller's deadline
+/// (measured 2026-12-13: socket still open 3.3s after a 600ms
+/// deadline). Wrap the socket before handing it to rustls or any
+/// read_exact loop.
+pub struct DeadlineStream {
+    sock: std::net::TcpStream,
+    deadline: Instant,
+}
+impl DeadlineStream {
+    pub fn new(sock: std::net::TcpStream, deadline: Instant) -> Self {
+        Self { sock, deadline }
+    }
+    pub fn set_read_timeout(&self, t: Option<Duration>) -> std::io::Result<()> {
+        self.sock.set_read_timeout(t)
+    }
+    pub fn set_write_timeout(&self, t: Option<Duration>) -> std::io::Result<()> {
+        self.sock.set_write_timeout(t)
+    }
+    fn arm(&self) -> std::io::Result<()> {
+        let remain = self
+            .deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "deadline exceeded")
+            })?;
+        let t = nonzero_timeout(remain);
+        self.sock.set_read_timeout(Some(t))?;
+        self.sock.set_write_timeout(Some(t))
+    }
+}
+impl std::io::Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.sock.read(buf)
+    }
+}
+impl std::io::Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.sock.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.sock.flush()
+    }
+}
 pub fn truncate(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
@@ -569,7 +644,10 @@ impl Default for MockTransport {
 }
 impl Transport for MockTransport {
     fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
-        self.seen.lock().unwrap().push(req.clone());
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(req.clone());
         self.routes
             .get(&req.url)
             .cloned()
@@ -761,5 +839,55 @@ mod decode_neon4_tests {
         for (raw, want) in cases {
             assert_eq!(decode_body(raw, &ct("utf-8")), *want, "{raw:02x?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod audit3_singleflight_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct PanicOnce {
+        calls: AtomicUsize,
+    }
+    impl Transport for PanicOnce {
+        fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("transport boom");
+            }
+            Ok(HttpResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: vec![],
+                body: b"ok".to_vec(),
+                complete: true,
+            })
+        }
+    }
+
+    #[test]
+    fn leader_panic_does_not_poison_key_forever() {
+        let client = HttpClient::new(PanicOnce {
+            calls: AtomicUsize::new(0),
+        });
+        let mut req = HttpRequest::get("https://example.com/");
+        req.timeout = Duration::from_millis(300);
+        req.attempts = 1;
+        // First call: leader panics inside the transport.
+        let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| client.get(&req)));
+        assert!(first.is_err(), "first call should surface the panic");
+        // Second call on the same key must elect a fresh leader and
+        // succeed, not wait out its budget on a flight that will
+        // never finish (permanent per-key poison).
+        let t0 = Instant::now();
+        let r = client
+            .get(&req)
+            .expect("same key must recover after leader panic");
+        assert_eq!(r.body, b"ok");
+        assert!(
+            t0.elapsed() < Duration::from_millis(300),
+            "recovery waited out the waiter budget: {:?}",
+            t0.elapsed()
+        );
     }
 }

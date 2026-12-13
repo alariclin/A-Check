@@ -37,13 +37,18 @@ fn provider_registry_counts() {
 #[test]
 fn provider_urls_and_parse_mock() {
     let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    // audit3 P-11 floors: mock lists must be plausibly sized.
+    let tor_body = (0..12).map(|i| format!("8.8.8.{i}\n")).collect::<String>();
+    let spam_body = (0..60)
+        .map(|i| format!("8.8.{i}.0/24 ; SBL{i}\n"))
+        .collect::<String>();
     let m = MockTransport::new()
         .route("https://ipwho.is/8.8.8.8", 200, r#"{"success":true,"country_code":"US","city":"Ashburn","connection":{"asn":15169,"isp":"Google"}}"#)
         .route("https://api.stopforumspam.org/api?ip=8.8.8.8&json", 200, r#"{"success":1,"ip":{"appears":1,"frequency":3,"confidence":90}}"#)
         .route("https://scamalytics.com/ip/8.8.8.8", 200, "<div>Fraud Score: 85 high risk</div>")
         .route("https://api.blocklist.de/api.php?ip=8.8.8.8", 200, "attacks: 2\n")
-        .route("https://check.torproject.org/torbulkexitlist", 200, "8.8.8.8\n1.2.3.4\n")
-        .route("https://www.spamhaus.org/drop/drop.txt", 200, "8.8.0.0/16 ; SBL123\n");
+        .route("https://check.torproject.org/torbulkexitlist", 200, &tor_body)
+        .route("https://www.spamhaus.org/drop/drop.txt", 200, &spam_body);
     let c = client(m);
     let ctx = providers::Ctx {
         client: &c,
@@ -619,6 +624,22 @@ fn socks5h_remote_resolution_and_probe() {
     .err()
     .unwrap();
     assert!(e.msg.contains("one-sided"));
+    // audit3 E-11: overlong proxy hostname reports the baseline
+    // idna error, not the whole host echoed back.
+    let long = "a".repeat(300);
+    let e = socks::socks5_connect(
+        &long,
+        1080,
+        "example.com",
+        80,
+        None,
+        None,
+        Duration::from_secs(2),
+        true,
+    )
+    .err()
+    .unwrap();
+    assert_eq!(e.msg, "label too long");
 }
 #[test]
 fn batch_parse_label_rank() {
@@ -634,6 +655,13 @@ fn batch_parse_label_rank() {
         batch::parse_host_port_strict("[::1]:1080"),
         Some(("::1".into(), 1080))
     );
+    // audit3 P-13: bracket form must be an IP literal; Cf/fragment
+    // hosts rejected (already host_bad, pinned here).
+    assert_eq!(batch::parse_host_port_strict("[not-an-ip]:1080"), None);
+    assert_eq!(batch::parse_host_port_strict("host#frag:1080"), None);
+    assert_eq!(batch::parse_host_port_strict("host?x:1080"), None);
+    assert_eq!(batch::parse_host_port_strict("ho\u{202e}st:1080"), None);
+    assert_eq!(batch::parse_host_port_strict("ho\u{200d}st:1080"), None);
 }
 #[test]
 fn tcp_ping_loopback() {
@@ -1472,10 +1500,23 @@ fn self_audit2_threat_list_validity_gate() {
         "HTML page must not parse as a threat list"
     );
     // Real list shape still parses (comments excluded).
-    let real = "; Spamhaus DROP\n# comment\n8.8.0.0/16 ; SBL1\n1.2.3.0/24 ; SBL2\n";
+    let mut real = String::from("; Spamhaus DROP\n# comment\n");
+    for i in 0..60 {
+        real.push_str(&format!("8.8.{i}.0/24 ; SBL{i}\n"));
+    }
     assert_eq!(
-        providers::parse_threat_list("spamhaus", real).map(|v| v.len()),
-        Some(2)
+        providers::parse_threat_list("spamhaus", &real).map(|v| v.len()),
+        Some(60)
+    );
+    // audit3 P-11: truncated 1-entry lists fail closed per key.
+    assert_eq!(
+        providers::parse_threat_list("spamhaus", "8.8.0.0/16 ; SBL1\n"),
+        None
+    );
+    assert_eq!(providers::parse_threat_list("tor_exit", "1.2.3.6\n"), None);
+    assert_eq!(
+        providers::parse_threat_list("feodo", "[{\"ip_address\":\"1.2.3.4\"}]"),
+        None
     );
 }
 
@@ -1565,4 +1606,39 @@ fn self_audit2_download_count_ok_semantics() {
     let mut req0 = req.clone();
     req0.cap_bytes = 0;
     assert_eq!(m.download_count(&req0), (0, false));
+}
+
+#[test]
+fn audit3_streaming_sample_cap_covers_past_python_cap() {
+    // Python _STREAM_CAP is 512KiB: a lock phrase at 600KiB is
+    // outside its sample and it verdicts Unlocked (measured
+    // 2026-12-13, complete=True, phrase absent). Rust samples
+    // 2MiB, so the same page is Blocked. The residual is only
+    // past 2MiB, where both verdict on absence (baseline
+    // sample semantics, deliberately kept: cap-hit is a complete
+    // sample, not Unknown).
+    use streaming::Unlock::*;
+    let mut body = "x".repeat(600_000);
+    body.push_str("<p>YouTube is not available in your country</p>");
+    let p = probe(200, "https://www.youtube.com/premium", &body);
+    assert_eq!(
+        streaming::classify(svc_of("youtube"), &p, None, "Orig?").0,
+        Blocked
+    );
+    // probe_url must request the 2MiB sample cap.
+    let mock = std::sync::Arc::new(transport::MockTransport::new().route(
+        "https://www.youtube.com/premium",
+        200,
+        "ok",
+    ));
+    let _ = streaming::probe_url(
+        &mock,
+        "https://www.youtube.com/premium",
+        transport::Family::V4,
+        5.0,
+    );
+    let seen = mock.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].cap_bytes, 2 * 1024 * 1024);
+    assert!(seen[0].sample_cap);
 }

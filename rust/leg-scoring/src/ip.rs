@@ -193,6 +193,10 @@ pub fn parse_any_ip(s: &str) -> Result<(IpAddr, u8), &'static str> {
                 }
             } else if v6_is_global(v6)
                 && !v6_in(v6, 0x3fff_0000_0000_0000_0000_0000_0000_0000, 20) // 3fff::/20 documentation
+                // audit3 E-3: baseline also excludes ORCHIDv2
+                // 2001:20::/28 (is_global exception in the CPython
+                // registry, but not a routable query target).
+                && !v6_in(v6, 0x2001_0020_0000_0000_0000_0000_0000_0000, 28)
                 && !v6_is_multicast(v6)
                 && !v6_is_reserved(v6)
                 && !v6_is_site_local(v6)
@@ -243,6 +247,7 @@ pub fn is_public_unicast(ip: IpAddr) -> bool {
                 (0x2001_0000_0000_0000_0000_0000_0000_0000, 32), // 2001::/32
                 (0x0000_0000_0000_0000_0000_ffff_0000_0000, 96), // ::ffff:0:0:0/96
                 (0x3fff_0000_0000_0000_0000_0000_0000_0000, 20), // 3fff::/20
+                (0x2001_0020_0000_0000_0000_0000_0000_0000, 28), // 2001:20::/28 ORCHIDv2 (audit3 E-3)
             ];
             if REJECT.iter().any(|(b, p)| v6_in(v6, *b, *p)) {
                 return false;

@@ -117,7 +117,7 @@ jobs:
           security delete-keychain build.keychain || true
       - name: Smoke (arm64 native slice)
         run: target/aarch64-apple-darwin/release/acheck-rs --help
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: macos-universal
           path: rust/leg-update-pack/packaging/macos/dist/*.zip
@@ -152,7 +152,7 @@ jobs:
           target/x86_64-pc-windows-msvc/release/acheck-rs.exe --shortcut status --json
           if ($LASTEXITCODE -ne 2) { throw "shortcut on Windows must exit 2" }
           exit 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-x86_64
           path: rust/leg-update-pack/packaging/windows/dist/*.zip
@@ -189,7 +189,7 @@ jobs:
           target/aarch64-pc-windows-msvc/release/acheck-rs.exe --shortcut status --json
           if ($LASTEXITCODE -ne 2) { throw "shortcut on Windows must exit 2" }
           exit 0
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-arm64
           path: rust/leg-update-pack/packaging/windows/dist/*.zip
@@ -227,7 +227,7 @@ jobs:
           BIN=$PWD/target/x86_64-unknown-linux-musl/release/acheck-rs \
           ARCH=x86_64 \
           leg-update-pack/packaging/linux/build-linux.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: linux-x86_64-musl
           path: |

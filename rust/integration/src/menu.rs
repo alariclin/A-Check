@@ -550,12 +550,16 @@ pub(crate) fn print_banner(app: &App) {
             Some((at, n, false)) if at.elapsed() < Duration::from_secs(60) => n,
             _ => {
                 let (v4, v6) = std::thread::scope(|sc| {
+                    // audit3 E-1: a 6s total budget lets the first
+                    // source (6s cap) starve the rest; baseline
+                    // banner budget is 15s for egress+geo. 10s here
+                    // (v4/v6 parallel) + 5s geo keeps that wall.
                     let h4 = sc.spawn(|| {
-                        egress::get_egress_ip(&app.client, Some(Duration::from_secs(6)))
+                        egress::get_egress_ip(&app.client, Some(Duration::from_secs(10)))
                             .map(|i| i.to_string())
                     });
                     let h6 = sc.spawn(|| {
-                        egress::get_egress_ip6(&app.client, Some(Duration::from_secs(6)))
+                        egress::get_egress_ip6(&app.client, Some(Duration::from_secs(10)))
                             .map(|i| i.to_string())
                     });
                     (h4.join().unwrap_or(None), h6.join().unwrap_or(None))
@@ -850,21 +854,34 @@ pub(crate) fn menu(app: &App) -> i32 {
                 run_active(&cur);
             }
             "3" => {
-                // Dual-stack: IPv4 table, plus IPv6 table when a v6
-                // egress exists (explicit family flags pin one stack).
-                if cur.args.ipv4_only {
-                    let j = streaming_json(&cur, Family::V4);
-                    report::print_streaming(lang, &j);
-                } else if cur.args.ipv6_only {
-                    let j = streaming_json(&cur, Family::V6);
-                    report::print_streaming(lang, &j);
+                // audit3 E-8: baseline run_streaming_only shape --
+                // detecting line, egress per stack (family flags pin
+                // one stack), failure line when no egress at all,
+                // section header, then one table per egress.
+                println!("  {}", t(lang, "detecting_egress"));
+                let mut egresses: Vec<(IpAddr, Family)> = Vec::new();
+                if !cur.args.ipv6_only {
+                    if let Some(ip) = egress::get_egress_ip(&cur.client, None) {
+                        egresses.push((ip, Family::V4));
+                    }
+                }
+                if !cur.args.ipv4_only {
+                    if let Some(ip) = egress::get_egress_ip6(&cur.client, None) {
+                        egresses.push((ip, Family::V6));
+                    }
+                }
+                if egresses.is_empty() {
+                    println!("  {}", report::red(t(lang, "egress_fail")));
                 } else {
-                    let j4 = streaming_json(&cur, Family::V4);
-                    report::print_streaming(lang, &j4);
-                    if egress::get_egress_ip6(&cur.client, Some(Duration::from_secs(6))).is_some() {
-                        println!("IPv6:");
-                        let j6 = streaming_json(&cur, Family::V6);
-                        report::print_streaming(lang, &j6);
+                    report::section(t(lang, "sec_stream"));
+                    for (ip, fam) in egresses {
+                        println!(
+                            "  {}: {}",
+                            t(lang, "current_egress"),
+                            report::cyan(&ip.to_string())
+                        );
+                        let j = streaming_json(&cur, fam);
+                        report::print_streaming(lang, &j);
                     }
                 }
             }
@@ -1037,7 +1054,9 @@ pub(crate) fn run_tcpping_only(app: &App) {
         }
         match batch::parse_host_port_strict(inp) {
             Some((host, port)) => {
-                let tcp = tcp_ping::tcp_ping_stats(&host, port, 5, Duration::from_secs(2), 0);
+                // audit3 E-9: baseline tcp_ping_stats defaults
+                // count=10, timeout=3.
+                let tcp = tcp_ping::tcp_ping_stats(&host, port, 10, Duration::from_secs(3), 0);
                 if tcp.ok {
                     println!(
                         "  {}",
@@ -1050,12 +1069,14 @@ pub(crate) fn run_tcpping_only(app: &App) {
                             ]
                         )
                     );
+                    // audit3 E-9: baseline "    min X ms / max Y ms"
+                    // with localized min/max labels (L0032/L0033).
                     println!(
-                        "  min {:.1}ms max {:.1}ms ({}/{})",
+                        "    {} {:.1} ms / {} {:.1} ms",
+                        inl(app.lang, "L0032"),
                         tcp.min_ms.unwrap_or(0.0),
-                        tcp.max_ms.unwrap_or(0.0),
-                        tcp.ok_count,
-                        tcp.sent
+                        inl(app.lang, "L0033"),
+                        tcp.max_ms.unwrap_or(0.0)
                     );
                 } else {
                     println!("  {}", report::red(t(app.lang, "diag_tcp_fail")));
@@ -1087,6 +1108,10 @@ fn shortcut_menu_scope_unix(app: &App) -> bool {
         .ok()
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from);
+    // audit3 P-15: a corrupt/unreadable side must not be silently
+    // masked by the healthy side -- warn (L0113) and treat that
+    // side as not installed for scope choice only; the operation
+    // itself still fail-closes on the corrupt state.
     let installed = |system: bool| -> bool {
         let scope = if system {
             leg_update_pack::shortcut::Scope::System
@@ -1095,8 +1120,18 @@ fn shortcut_menu_scope_unix(app: &App) -> bool {
         };
         match leg_update_pack::shortcut::shortcut_paths(scope, None, sysroot.as_deref()) {
             Ok(paths) => match leg_update_pack::shortcut::load_state(&paths) {
-                Ok((Some(st), _)) => !st.entries.is_empty(),
-                _ => false,
+                Ok((Some(st), false)) => !st.entries.is_empty(),
+                Ok((_, true)) | Err(_) => {
+                    println!(
+                        "{}",
+                        pct_format(
+                            &inl(app.lang, "L0113"),
+                            &[&paths.state_path.display().to_string()]
+                        )
+                    );
+                    false
+                }
+                Ok((None, false)) => false,
             },
             Err(_) => false,
         }

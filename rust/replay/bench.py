@@ -11,7 +11,7 @@ def bench(cmd, n=15, env=None):
     ts = []
     for _ in range(n):
         t0 = time.perf_counter()
-        subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, env=env or ENV)
+        subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, env=env or ENV, timeout=120)
         ts.append((time.perf_counter() - t0) * 1000)
     return statistics.median(ts), min(ts)
 cases = [
@@ -27,4 +27,5 @@ for name, args, env in cases:
     py = bench(PY + args) if env is None else None
     out[name] = {"py_ms": py, "rs_ms": rs}
     print(name, "py", py, "rs", rs, ("speedup %.1fx" % (py[0] / rs[0])) if py else "")
+(ROOT / "replay/results").mkdir(parents=True, exist_ok=True)
 (ROOT / "replay/results/bench.json").write_text(json.dumps(out, indent=2))

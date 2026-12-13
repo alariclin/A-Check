@@ -5,7 +5,7 @@ name: Rust CI
 # ubuntu（clippy workspace + workspace/replay 双口径）/ MSRV 1.88 /
 # macos / windows-x64 / windows-11-arm（均 cargo test + release
 # build + --help 冒烟）+
-# drift（acheck.py 漂移：i18n/replay55/golden36/cli40/interop +
+# drift（acheck.py 漂移：i18n/replay57/golden36/cli40/interop +
 # fixture 冻结门 + measure_rss 趋势 artifact，非硬门）+
 # deny（advisories/licenses/bans/sources，禁 OpenSSL，版本固定）+
 # packaging（validate-packaging 真门）+ linux-musl（x86_64 静态
@@ -46,6 +46,10 @@ jobs:
       - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable --component clippy --component rustfmt && rustup default stable
       - run: cargo fmt --all --check
+      # audit3 opt: panic must stay unwind -- abort turns any job
+      # panic into a whole-process SIGABRT and cargo test cannot
+      # catch it (test targets force unwind), so grep the profile.
+      - run: '! grep -Eq "^[[:space:]]*panic[[:space:]]*=[[:space:]]*\"abort\"" Cargo.toml'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # Neon5 B2: replay feature across the whole workspace (was
       # -p acheck-rs only, so replay-gated code paths in other
@@ -138,7 +142,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || echo "::warning::fetch origin/main failed; fixture gate will fail closed if its baseline is missing"
           python3 .github/scripts/fixture-freeze-gate.py --self-test
           python3 .github/scripts/fixture-freeze-gate.py
       - run: python3 --version
@@ -149,7 +153,7 @@ jobs:
         run: |
           python3 rust/leg-i18n/tools/validate_i18n.py acheck.py
           python3 rust/leg-i18n/tools/test_validate_i18n.py
-      - name: replay 55 + golden 36 + cli 40 + shortcut interop
+      - name: replay 57 + golden 36 + cli 40 + shortcut interop
         working-directory: .
         env:
           ACHECK_BASELINE_COMMIT: ${{ github.sha }}
@@ -172,6 +176,9 @@ jobs:
           rc=$?
           set -e
           echo "measure_rss rc=$rc" >> rss-trend.txt
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::measure_rss.py failed rc=$rc; RSS trend absent this run (trend step is non-gating)"
+          fi
           cat rss-trend.txt
           {
             echo "### RSS trend (measure_rss.py, not a gate)"
@@ -179,7 +186,7 @@ jobs:
             cat rss-trend.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rss-trend
           path: rss-trend.txt

@@ -28,7 +28,31 @@ pub(crate) struct Args {
     pub(crate) ip: Option<String>,
 }
 
+/// Baseline language pre-parser (argparse, six lang flags only):
+/// a `--<lang>=<value>` token makes it error out (usage + error on
+/// stderr, SystemExit caught), discarding any language read so far.
+/// Returns the first such (flag, value) before `--`, if any
+/// (audit3 E-5).
+pub(crate) fn lang_explicit_arg(argv: &[String]) -> Option<(String, String)> {
+    for a in argv {
+        if a == "--" {
+            break;
+        }
+        if let Some((f, v)) = a.split_once('=') {
+            if Lang::from_flag(f).is_some() {
+                return Some((f.to_string(), v.to_string()));
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn lang_preparse(argv: &[String]) -> Lang {
+    // Pre-parser failure discards the language it had read: help
+    // falls back to the default (baseline --ja --en=x prints zh).
+    if lang_explicit_arg(argv).is_some() {
+        return Lang::Zh;
+    }
     let mut lang = Lang::Zh;
     let mut i = 0;
     while i < argv.len() {
@@ -66,6 +90,30 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             }
             _ => (arg.clone(), None),
         };
+        // audit3 E-4: argparse short-option bundling. The only
+        // short option is -h, so -hh is help twice, -hen reports
+        // the unrecognized remainder -en, -hh=x is the explicit-
+        // argument error. Negative-number tokens (-5, -1.5, -.5)
+        // are positionals, as argparse treats them.
+        if arg.starts_with('-') && !arg.starts_with("--") && arg.len() > 1 {
+            if is_negative_number(&arg) {
+                positional.push(arg);
+                continue;
+            }
+            if let Some(rest) = arg[1..].strip_prefix('h') {
+                let rest = rest.trim_start_matches('h');
+                if rest.is_empty() {
+                    a.help = true;
+                    continue;
+                }
+                if let Some(v) = rest.strip_prefix('=') {
+                    return Err(format!(
+                        "argument -h/--help: ignored explicit argument '{v}'"
+                    ));
+                }
+                return Err(format!("unrecognized arguments: -{rest}"));
+            }
+        }
         let take_value = |name: &str, i: &mut usize| -> Result<String, String> {
             if let Some(v) = &inline_val {
                 return Ok(v.clone());
@@ -184,13 +232,20 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 pub(crate) fn is_negative_number(s: &str) -> bool {
-    // argparse: only -<digits> or -.<digits> count as a value;
-    // "-1abc" is an option-like token, so the argument is missing.
+    // argparse _negative_number_matcher: -<digits>, -<digits>.<digits>
+    // or -.<digits>; "-1abc" is an option-like token.
     let Some(rest) = s.strip_prefix('-') else {
         return false;
     };
-    let digits = rest.strip_prefix('.').unwrap_or(rest);
-    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    let (int, frac) = match rest.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (rest, None),
+    };
+    let int_ok = int.bytes().all(|b| b.is_ascii_digit());
+    match frac {
+        None => int_ok && !int.is_empty(),
+        Some(f) => int_ok && !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()),
+    }
 }
 pub(crate) fn no_inline(flag: &str, inline: &Option<String>) -> Result<(), String> {
     match inline {

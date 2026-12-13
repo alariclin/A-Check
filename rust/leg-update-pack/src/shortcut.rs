@@ -162,6 +162,56 @@ pub enum ConfirmPrompt {
     },
 }
 
+/// Install conflict interaction (baseline `_shortcut_install_impl`
+/// interactive branch, inline L0072-L0081): the leg owns the loop
+/// (re-check custom names, 5-try cap, degraded/cancel semantics);
+/// the UI only renders prompts and returns the user's reply.
+/// `None` resolver = non-interactive: any blocked/risk name fails
+/// the whole install before anything is written (baseline parity;
+/// never silently degrade).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConflictPrompt {
+    /// Present the conflicts once (L0072 header + per-name findings
+    /// + L0073 ac-risk lines). Reply is ignored (use Ack).
+    Present {
+        blocked: Vec<(String, Vec<ShortcutMessage>)>,
+        risk: Vec<String>,
+    },
+    /// Ask [1] custom [2] degraded-only [3] cancel (+[4] accept ac
+    /// risk when `risk_unconfirmed`). L0074/L0075/L0076.
+    Choose { risk_unconfirmed: bool },
+    /// Ask a replacement name for `for_name` (L0078); empty/EOF
+    /// reply cancels (L0079).
+    CustomName { for_name: String },
+    /// One-line notice; reply ignored (use Ack).
+    Notice(ConflictNotice),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConflictNotice {
+    /// L0080: custom name already in this install list.
+    DuplicateName { name: String },
+    /// Custom name itself blocked: findings for the new name.
+    CustomBlocked {
+        name: String,
+        findings: Vec<ShortcutMessage>,
+    },
+    /// Unrecognised menu answer (baseline `invalid_input`).
+    InvalidInput,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConflictReply {
+    Ack,
+    /// Menu answer: 1 custom, 2 degraded-only, 3 cancel,
+    /// 4 accept ac risk. Anything else is invalid input.
+    Choice(u8),
+    /// Custom-name answer; None/empty = cancel.
+    Name(Option<String>),
+    /// EOF / Ctrl-C at the choice prompt = cancel (L0077).
+    Eof,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutMessage {
     // fmt_finding classes
@@ -293,6 +343,33 @@ pub enum ShortcutMessage {
     CacheResidual {
         path: String,
         files: String,
+    },
+    /// L0184: cache-dir cleanup failed (remove path).
+    CacheCleanFailed {
+        path: String,
+        err: String,
+    },
+    /// L0081: conflicts remain after the interactive loop.
+    ConflictsRemain {
+        names: Vec<String>,
+    },
+    /// L0083: degraded choice left nothing installable.
+    NoEntriesLeft,
+    /// L0094: dropped old launcher could not be removed.
+    CannotRemoveDropped {
+        path: String,
+        why: String,
+    },
+    /// L0093: install rollback could not remove the launcher.
+    RollbackIncomplete {
+        name: String,
+        path: String,
+        why: String,
+    },
+    /// L0126: change rollback could not remove the new launcher.
+    ChangeRollbackIncomplete {
+        path: String,
+        why: String,
     },
     CannotCreateLockFile {
         path: String,
@@ -457,6 +534,24 @@ impl std::fmt::Display for ShortcutMessage {
             CacheResidual { path, files } => write!(
                 f,
                 "Cache directory {path} contains files not ours ({files}); kept, handle manually"
+            ),
+            CacheCleanFailed { path, err } => {
+                write!(f, "Cannot clean cache directory {path}: {err}")
+            }
+            ConflictsRemain { names } => {
+                write!(f, "Conflicts remain after interaction: {}", names.join(", "))
+            }
+            NoEntriesLeft => write!(f, "No entries left to install"),
+            CannotRemoveDropped { path, why } => {
+                write!(f, "Cannot remove dropped old launcher {path}: {why}")
+            }
+            RollbackIncomplete { name, path, why } => write!(
+                f,
+                "{name}: rollback incomplete: launcher {path} failed the pre-delete re-check ({why}); file kept, handle manually"
+            ),
+            ChangeRollbackIncomplete { path, why } => write!(
+                f,
+                "Rollback incomplete: new launcher {path} failed the pre-delete re-check ({why}); file kept, handle manually"
             ),
             CannotCreateLockFile { path, err } => {
                 write!(f, "Cannot create state lock file {path}: {err}")
@@ -1558,8 +1653,10 @@ mod imp {
         pub running_version: &'a str,
         pub path_dirs: Option<Vec<PathBuf>>,
         pub system_dirs: Option<Vec<PathBuf>>,
-        /// Interactive confirmations (ac risk). None = non-interactive.
-        pub confirm: Option<&'a dyn Fn(ConfirmPrompt) -> bool>,
+        /// Install conflict interaction (L0072-L0081). None =
+        /// non-interactive: blocked/risk names fail the whole
+        /// install, nothing written (baseline parity).
+        pub conflict: Option<&'a dyn Fn(ConflictPrompt) -> ConflictReply>,
     }
 
     pub fn install(opts: &InstallOpts) -> OpResult {
@@ -1649,55 +1746,204 @@ mod imp {
                     .collect()
             })
             .unwrap_or_default();
-        let mut blocked_names = Vec::new();
-        let mut risk_names = Vec::new();
-        for nm in &want {
-            let findings = check_name(
+        // Baseline conflict semantics: check every name first;
+        // blocked = invalid/foreign/path/system hit, risk = ac
+        // future-risk not yet accepted. Interactive: L0072-L0081
+        // loop. Non-interactive: any blocked/risk fails the whole
+        // install (rc=2, nothing written) -- never silently
+        // degrade to the conflict-free subset.
+        let mut want = want;
+        let mut dropped: Vec<String> = Vec::new();
+        let check = |nm: &str| {
+            check_name(
                 nm,
                 &paths.bin_dir,
                 &own_paths,
                 opts.path_dirs.as_deref(),
                 opts.system_dirs.as_deref(),
-            );
-            if blocked(&findings) {
-                blocked_names.push(nm.clone());
-                for f in &findings {
-                    if f.kind != FindingKind::TargetOwn {
+            )
+        };
+        let mut checks: Vec<(String, Vec<Finding>)> =
+            want.iter().map(|nm| (nm.clone(), check(nm))).collect();
+        let blocked_of = |checks: &[(String, Vec<Finding>)]| -> Vec<String> {
+            checks
+                .iter()
+                .filter(|(_, f)| blocked(f))
+                .map(|(nm, _)| nm.clone())
+                .collect()
+        };
+        let mut risk_accepted = opts.accept_ac_risk;
+        let risk_of = |checks: &[(String, Vec<Finding>)],
+                       blocked_names: &[String],
+                       accepted: bool|
+         -> Vec<String> {
+            if accepted {
+                return Vec::new();
+            }
+            checks
+                .iter()
+                .filter(|(nm, f)| {
+                    !blocked_names.contains(nm) && f.iter().any(|x| x.kind == FindingKind::AcRisk)
+                })
+                .map(|(nm, _)| nm.clone())
+                .collect()
+        };
+        let mut blocked_names = blocked_of(&checks);
+        let mut risk_names = risk_of(&checks, &blocked_names, risk_accepted);
+        if !blocked_names.is_empty() || !risk_names.is_empty() {
+            match opts.conflict {
+                None => {
+                    for (nm, findings) in &checks {
+                        if blocked_names.contains(nm) {
+                            for f in findings {
+                                if f.kind != FindingKind::TargetOwn && f.kind != FindingKind::AcRisk
+                                {
+                                    result
+                                        .errors
+                                        .push(ShortcutMessage::named(nm, fmt_finding(f)));
+                                }
+                            }
+                        }
+                    }
+                    for _ in &risk_names {
                         result
                             .errors
-                            .push(ShortcutMessage::named(nm, fmt_finding(f)));
+                            .push(ShortcutMessage::AcRiskNotConfirmedInstall);
+                    }
+                    result.failed = [blocked_names, risk_names].concat();
+                    result.rc = 2;
+                    return;
+                }
+                Some(resolve) => {
+                    let present_blocked: Vec<(String, Vec<ShortcutMessage>)> = checks
+                        .iter()
+                        .filter(|(nm, _)| blocked_names.contains(nm))
+                        .map(|(nm, findings)| {
+                            (
+                                nm.clone(),
+                                findings
+                                    .iter()
+                                    .filter(|f| f.kind != FindingKind::TargetOwn)
+                                    .map(fmt_finding)
+                                    .collect(),
+                            )
+                        })
+                        .collect();
+                    resolve(ConflictPrompt::Present {
+                        blocked: present_blocked,
+                        risk: risk_names.clone(),
+                    });
+                    let mut tries = 0;
+                    while (!blocked_names.is_empty() || !risk_names.is_empty()) && tries < 5 {
+                        tries += 1;
+                        match resolve(ConflictPrompt::Choose {
+                            risk_unconfirmed: !risk_names.is_empty(),
+                        }) {
+                            ConflictReply::Eof | ConflictReply::Choice(3) => {
+                                result.errors.push(ShortcutMessage::CancelledByUser);
+                                result.rc = 1;
+                                result.failed = want;
+                                return;
+                            }
+                            ConflictReply::Choice(4) if !risk_names.is_empty() => {
+                                risk_accepted = true;
+                                risk_names.clear();
+                            }
+                            ConflictReply::Choice(2) => {
+                                result.degraded = true;
+                                for nm in &want {
+                                    if (blocked_names.contains(nm) || risk_names.contains(nm))
+                                        && !dropped.contains(nm)
+                                    {
+                                        dropped.push(nm.clone());
+                                    }
+                                }
+                                want.retain(|nm| {
+                                    !blocked_names.contains(nm) && !risk_names.contains(nm)
+                                });
+                                checks.retain(|(nm, _)| want.contains(nm));
+                                blocked_names.clear();
+                                risk_names.clear();
+                                break;
+                            }
+                            ConflictReply::Choice(1) => {
+                                let Some(first) = blocked_names
+                                    .first()
+                                    .cloned()
+                                    .or_else(|| risk_names.first().cloned())
+                                else {
+                                    break;
+                                };
+                                let reply = resolve(ConflictPrompt::CustomName {
+                                    for_name: first.clone(),
+                                });
+                                let new = match reply {
+                                    ConflictReply::Name(Some(n)) if !n.trim().is_empty() => {
+                                        n.trim().to_string()
+                                    }
+                                    _ => {
+                                        result.errors.push(ShortcutMessage::CancelledByUser);
+                                        result.rc = 1;
+                                        result.failed = want;
+                                        return;
+                                    }
+                                };
+                                if want.contains(&new) {
+                                    resolve(ConflictPrompt::Notice(
+                                        ConflictNotice::DuplicateName { name: new },
+                                    ));
+                                    continue;
+                                }
+                                let findings = check(&new);
+                                if blocked(&findings) {
+                                    resolve(ConflictPrompt::Notice(
+                                        ConflictNotice::CustomBlocked {
+                                            name: new,
+                                            findings: findings
+                                                .iter()
+                                                .filter(|f| f.kind != FindingKind::TargetOwn)
+                                                .map(fmt_finding)
+                                                .collect(),
+                                        },
+                                    ));
+                                    continue;
+                                }
+                                if !dropped.contains(&first) {
+                                    dropped.push(first.clone());
+                                }
+                                for nm in want.iter_mut() {
+                                    if *nm == first {
+                                        *nm = new.clone();
+                                    }
+                                }
+                                checks.retain(|(nm, _)| nm != &first);
+                                checks.push((new, findings));
+                                blocked_names = blocked_of(&checks);
+                                risk_names = risk_of(&checks, &blocked_names, risk_accepted);
+                            }
+                            _ => {
+                                resolve(ConflictPrompt::Notice(ConflictNotice::InvalidInput));
+                            }
+                        }
+                    }
+                    if !blocked_names.is_empty() || !risk_names.is_empty() {
+                        let names = [blocked_names, risk_names].concat();
+                        result.failed = names.clone();
+                        result
+                            .errors
+                            .push(ShortcutMessage::ConflictsRemain { names });
+                        result.rc = 2;
+                        return;
                     }
                 }
-            } else if findings.iter().any(|f| f.kind == FindingKind::AcRisk) {
-                risk_names.push(nm.clone());
             }
         }
-        if !risk_names.is_empty() && !opts.accept_ac_risk {
-            let accepted = opts
-                .confirm
-                .map(|c| c(ConfirmPrompt::AcRisk))
-                .unwrap_or(false);
-            if !accepted {
-                result
-                    .errors
-                    .push(ShortcutMessage::AcRiskNotConfirmedInstall);
-                blocked_names.extend(risk_names);
-            }
-        }
-        let todo: Vec<String> = want
-            .iter()
-            .filter(|n| !blocked_names.contains(n))
-            .cloned()
-            .collect();
-        if todo.is_empty() {
-            result.failed = want;
-            result.rc = if result.errors.is_empty() { 1 } else { 2 };
+        if want.is_empty() {
+            result.errors.push(ShortcutMessage::NoEntriesLeft);
+            result.rc = 2;
             return;
         }
-        if !blocked_names.is_empty() {
-            result.degraded = true;
-            result.failed = blocked_names.clone();
-        }
+        let todo = want;
         // Copy managed binary (source = running exe by default).
         let source: PathBuf = match opts.source_path {
             Some(s) => s.to_path_buf(),
@@ -1795,7 +2041,15 @@ mod imp {
                     result.installed.push(nm.clone());
                 }
                 Ok(_) => {
-                    let _ = unlink_if_intact(&target, &entry, &instance_id, paths);
+                    // audit3 core scan: rollback failure must be
+                    // reported (L0093), not swallowed.
+                    if let Err(why) = unlink_if_intact(&target, &entry, &instance_id, paths) {
+                        result.errors.push(ShortcutMessage::RollbackIncomplete {
+                            name: nm.clone(),
+                            path: target.display().to_string(),
+                            why,
+                        });
+                    }
                     result.failed.push(nm.clone());
                     result
                         .errors
@@ -1817,6 +2071,35 @@ mod imp {
         // hash recorded (legacy_managed_sha256) while any previous
         // entry remains unmigrated, so remove can still retire
         // acheck.py instead of orphaning it.
+        // Conflict interaction dropped old names (custom rename /
+        // degraded): remove the old launcher only while it is
+        // verifiably ours (intact, in bin_dir); foreign/system
+        // files are never touched. A failed removal is reported
+        // (failed + L0094) and the entry is kept for retry --
+        // never silently swallowed (baseline R4-M-01/B-16-4).
+        for nm in &dropped {
+            if todo.contains(nm) {
+                continue;
+            }
+            let Some(ent) = entries.get(nm).cloned() else {
+                continue;
+            };
+            let target = paths.bin_dir.join(nm);
+            if entry_intact(&target, &ent, &instance_id, paths) {
+                match unlink_if_intact(&target, &ent, &instance_id, paths) {
+                    Ok(()) => {
+                        entries.remove(nm);
+                    }
+                    Err(why) => {
+                        result.failed.push(nm.clone());
+                        result.errors.push(ShortcutMessage::CannotRemoveDropped {
+                            path: target.display().to_string(),
+                            why,
+                        });
+                    }
+                }
+            }
+        }
         let failed_upgrade = result.installed.is_empty() && state.is_some();
         let prior = |k: &str| {
             state
@@ -1935,9 +2218,24 @@ mod imp {
                             .map(|e| entry_intact(t, e, &instance_id, paths))
                             .unwrap_or(false)
                     };
-                    let _ = publish_launcher_replace(&paths.bin_dir, &nm, old_bytes, &check);
+                    if let Err(e) = publish_launcher_replace(&paths.bin_dir, &nm, old_bytes, &check)
+                    {
+                        result.errors.push(ShortcutMessage::RollbackIncomplete {
+                            name: nm.clone(),
+                            path: paths.bin_dir.join(&nm).display().to_string(),
+                            why: e.message.to_string(),
+                        });
+                    }
                 } else if let Some(e) = new_state["entries"].get(&nm) {
-                    let _ = unlink_if_intact(&paths.bin_dir.join(&nm), e, &instance_id, paths);
+                    if let Err(why) =
+                        unlink_if_intact(&paths.bin_dir.join(&nm), e, &instance_id, paths)
+                    {
+                        result.errors.push(ShortcutMessage::RollbackIncomplete {
+                            name: nm.clone(),
+                            path: paths.bin_dir.join(&nm).display().to_string(),
+                            why,
+                        });
+                    }
                 }
             }
             restore_managed(paths, &managed_backup);
@@ -1990,7 +2288,11 @@ mod imp {
                     } else {
                         if let Some(h) = recorded {
                             new_state["legacy_managed_sha256"] = json!(h);
-                            let _ = save_state(paths, &new_state);
+                            if let Err(e) = save_state(paths, &new_state) {
+                                result.errors.push(ShortcutMessage::CannotSaveState {
+                                    err: Box::new(e.message),
+                                });
+                            }
                         }
                         result.errors.push(ShortcutMessage::ManagedHashMismatch {
                             path: legacy.display().to_string(),
@@ -2503,7 +2805,14 @@ mod imp {
         if !verify_launcher(&new_target) {
             let entry = json!({"path": new_target.to_string_lossy(),
                 "sha256": sha256_hex(content.as_bytes()), "marker": state.instance_id});
-            let _ = unlink_if_intact(&new_target, &entry, &state.instance_id, &paths);
+            if let Err(why) = unlink_if_intact(&new_target, &entry, &state.instance_id, &paths) {
+                result
+                    .errors
+                    .push(ShortcutMessage::ChangeRollbackIncomplete {
+                        path: new_target.display().to_string(),
+                        why,
+                    });
+            }
             result.errors.push(ShortcutMessage::LauncherStartupCheck {
                 name: new.to_string(),
             });
@@ -2819,20 +3128,54 @@ mod imp {
             // link target is avoided via symlink_metadata check).
             let cache_dir = paths.data_dir.join("__pycache__");
             let mut cache_residual: Vec<String> = Vec::new();
+            let mut cache_clean_err: Option<String> = None;
             if fs::symlink_metadata(&cache_dir)
                 .map(|md| md.file_type().is_dir())
                 .unwrap_or(false)
             {
-                if let Ok(rd) = fs::read_dir(&cache_dir) {
-                    for ent in rd.flatten() {
-                        let name = ent.file_name().to_string_lossy().into_owned();
-                        let ours = name == "acheck.pyc"
-                            || (name.starts_with("acheck.") && name.ends_with(".pyc"));
-                        if !ours {
-                            cache_residual.push(name);
+                match fs::read_dir(&cache_dir) {
+                    Ok(rd) => {
+                        for ent in rd.flatten() {
+                            let name = ent.file_name().to_string_lossy().into_owned();
+                            let ours = name == "acheck.pyc"
+                                || (name.starts_with("acheck.") && name.ends_with(".pyc"));
+                            if ours {
+                                // Baseline deletes every registered
+                                // acheck*.pyc; a failure is L0184,
+                                // never swallowed false success.
+                                if let Err(e) = fs::remove_file(ent.path()) {
+                                    if e.kind() != std::io::ErrorKind::NotFound {
+                                        cache_clean_err = Some(e.to_string());
+                                    }
+                                }
+                            } else {
+                                cache_residual.push(name);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            cache_clean_err = Some(e.to_string());
                         }
                     }
                 }
+                if cache_residual.is_empty() && cache_clean_err.is_none() {
+                    if let Err(e) = fs::remove_dir(&cache_dir) {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            cache_clean_err = Some(e.to_string());
+                        }
+                    }
+                }
+            }
+            if let Some(err) = cache_clean_err {
+                result.errors.push(ShortcutMessage::CacheCleanFailed {
+                    path: cache_dir.display().to_string(),
+                    err,
+                });
+                result.kept.push("managed".into());
+                result.ok = false;
+                result.rc = 1;
+                return result;
             }
             if !cache_residual.is_empty() {
                 cache_residual.sort();
@@ -2898,6 +3241,12 @@ mod imp {
                     let _ = fs::remove_file(&lock_path);
                 }
             }
+            // audit3 E-7: the remove_dir above runs while the lock
+            // file still sits in data_dir and silently fails; retry
+            // now that the lock is unlinked so no empty managed dir
+            // is left behind (baseline cleans it). A concurrent
+            // install recreating contents makes this fail harmlessly.
+            let _ = fs::remove_dir(&paths.data_dir);
         } else {
             // Persist only kept entries so removed launchers do not
             // resurrect in state on the next run.
