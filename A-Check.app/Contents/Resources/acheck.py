@@ -2419,7 +2419,9 @@ def _urlopen_deadline(req, timeout):
     与 _open_bounded 不同：错误对象（含 HTTPError）不提前关闭，归调用方
     读体后再关，错误体内容得以保留。迟到响应与迟到错误响应 (HTTPError)
     由打开线程自行关闭，不泄漏。"""
-    if timeout <= 0:
+    if not isinstance(timeout, (int, float)) \
+            or isinstance(timeout, bool) or not math.isfinite(timeout) \
+            or timeout <= 0:
         return None, None, True
     _dl = time.monotonic() + timeout
     _box = {}
@@ -2469,6 +2471,13 @@ def _http_fetch_uncached(url, h, timeout, retries, cap=None):
     传给后续阶段；慢速发头 drip 不得拖超 timeout。
     cap：响应体上限（字节），None 时用 _read_limited 默认 1 MiB；
     威胁列表等已知大体调用方按需放宽（M-19）。"""
+    if not isinstance(retries, int) or isinstance(retries, bool) \
+            or retries < 1:
+        return False, "invalid retries"
+    if not isinstance(timeout, (int, float)) \
+            or isinstance(timeout, bool) or not math.isfinite(timeout) \
+            or timeout <= 0:
+        return False, "invalid timeout"
     last_err = ""
     for _ in range(retries):
         _dl = time.monotonic() + timeout
@@ -2581,6 +2590,14 @@ _threat_lists_lock = threading.Lock()
 # （2026-11-18），留约 7 倍增长余量；与 R3-M-05 响应体 16 MB 上限
 # 同口径。上限仍存在，17 MiB 名单照常被拒，不引入无界下载。
 _THREAT_LIST_CAP = 16 * 1024 * 1024
+
+
+def _threat_list_valid(valid, content):
+    """名单有效率门（与 Rust parse_threat_list 同口径）：内容行中
+    >=80% 须解析为合法记录。1 条合法 IP 混在 captive-portal/错误页
+    里不是名单，不得判“未命中”（假阴性）；不合返 False，调用方
+    弃权。绝对条数下限不设：合法小名单与 replay 夹具（单条）照常。"""
+    return valid > 0 and valid * 5 >= content * 4
 
 
 def _get_threat_list(name, url, parser):
@@ -5836,6 +5853,7 @@ class FeodoTracker(Provider):
             # B-6-1：ip_address 须为合法 IP——任意 truthy 字符串即接受会
             # 把垃圾条目当有效名单，致假阴性；非法项丢弃，全非法返 None。
             out = set()
+            _valid = 0
             for e in arr:
                 if not isinstance(e, dict):
                     continue
@@ -5844,8 +5862,11 @@ class FeodoTracker(Provider):
                     continue
                 try:
                     out.add(str(ipaddress.ip_address(_v)))
+                    _valid += 1
                 except ValueError:
                     continue
+            if not _threat_list_valid(_valid, len(arr)):
+                return None
             return out or None
 
         lst = _get_threat_list(
@@ -5873,16 +5894,21 @@ class EmergingThreats(Provider):
     def check(self, ip):
         def _parse(raw):
             out = set()
+            _content = _valid = 0
             for line in raw.splitlines():
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
+                _content += 1
                 try:
                     # B-6-2：存规范化形式——原行展开式 IPv6 对压缩式查询
                     # 全漏报；查询用 str(ip)（压缩式）。
                     out.add(str(ipaddress.ip_address(line)))
+                    _valid += 1
                 except ValueError:
                     continue
+            if not _threat_list_valid(_valid, _content):
+                return None
             return out or None
 
         lst = _get_threat_list(
@@ -5908,15 +5934,20 @@ class TorExitNodes(Provider):
     def check(self, ip):
         def _parse(raw):
             out = set()
+            _content = _valid = 0
             for line in raw.splitlines():
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
+                _content += 1
                 try:
                     # B-6-2：存规范化形式（同 EmergingThreats）。
                     out.add(str(ipaddress.ip_address(line)))
+                    _valid += 1
                 except ValueError:
                     continue
+            if not _threat_list_valid(_valid, _content):
+                return None
             return out or None
 
         lst = _get_threat_list(
@@ -6177,7 +6208,11 @@ class SpamhausDROP(Provider):
             # 不以空集/垃圾集冒充“未命中”（_get_threat_list 遇 None 驱逐并返失败，
             # 有效缓存不受未验证新内容覆盖）。
             nets = set()
+            _content = _valid = 0
             for line in raw.splitlines():
+                if not line.strip() or line.strip().startswith(";"):
+                    continue
+                _content += 1
                 tok = line.split(";")[0].strip()
                 if "/" not in tok:
                     continue
@@ -6185,8 +6220,11 @@ class SpamhausDROP(Provider):
                     net = ipaddress.ip_network(tok, strict=False)
                 except ValueError:
                     continue
+                _valid += 1
                 if net.version == addr.version:
                     nets.add(net)
+            if not _threat_list_valid(_valid, _content):
+                return None
             return nets or None
 
         lst = _get_threat_list(f"spamhaus{addr.version}", url, _parse)
@@ -6702,9 +6740,11 @@ class IPsum(Provider):
             # 纯十进制非负计数 (名单格式约束); 任一不合规即跳过该行,
             # 无有效记录返 None, 不以垃圾集冒充"未命中"。
             out = {}
+            _content = _valid = 0
             for line in raw.splitlines():
-                if not line or line.startswith("#"):
+                if not line.strip() or line.startswith("#"):
                     continue
+                _content += 1
                 parts = line.split()
                 if len(parts) >= 2:
                     try:
@@ -6717,8 +6757,11 @@ class IPsum(Provider):
                     # 坏计数行只跳过该行, 不得以整表解析中止为代价。
                     try:
                         out[str(addr)] = int(parts[1])
+                        _valid += 1
                     except ValueError:
                         continue
+            if not _threat_list_valid(_valid, _content):
+                return None
             return out or None
 
         lst = _get_threat_list(
@@ -6747,17 +6790,22 @@ class X4BNetVPN(Provider):
 
         def _parse(raw):
             nets = []
+            _content = _valid = 0
             for line in raw.splitlines():
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
+                _content += 1
                 try:
                     net = ipaddress.ip_network(line, strict=False)
                 except ValueError:
                     pass
                 else:
+                    _valid += 1
                     if net.version == addr.version:
                         nets.append(net)
+            if not _threat_list_valid(_valid, _content):
+                return None
             return nets or None
 
         nets = _get_threat_list(
@@ -14162,7 +14210,8 @@ def _speed_allowed(json_mode):
                                    u4=_ru_plural(len(SPEED_REGIONS), "узел", "узла", "узлов"),
                                    u6=_ru_plural(len(SPEED6_ENDPOINTS), "узел", "узла", "узлов"))
             except Exception:
-                pass
+                # 占位符对不上时剥掉 {…} 再问，不把原始模板印给用户
+                _ask = re.sub(r"\{[^}]*\}", "", _ask)
             ans = input("\n  " + _ask).strip().lower()
         except EOFError:
             ans = ""
@@ -14706,6 +14755,9 @@ def disk_io_test(size_mb=64):
       2. 前置校验剩余磁盘空间 >= max(512MB, size_mb + 64MB)，不足则跳过，防止写满磁盘。
       3. 避开 Linux tmpfs 内存盘，并在写入后尝试刷除内核 Page Cache（仅建议性，缓存读仍可能发生）。
     """
+    if not isinstance(size_mb, int) or isinstance(size_mb, bool) \
+            or size_mb <= 0:
+        return None  # 0/负数是假测量（0.0/负速率），不测
     target_dir = _get_real_disk_tempdir()
     if target_dir is None:
         return None
@@ -16930,10 +16982,16 @@ def _parse_host_port_strict(spec):
         return None
     if not host or not (0 < port < 65536):
         return None
-    if "@" in host or "/" in host:
-        return None  # 裸 userinfo / scheme 残留：账密不得落入 host
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in host):
-        return None  # 空白符与控制字符：防凭据/转义落入 host/标签
+    if "@" in host or "/" in host or "#" in host or "?" in host:
+        return None  # 裸 userinfo / scheme / fragment / query 残留
+    if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
+           for ch in host):
+        return None  # 空白/控制/格式字符（与 _parse_node_line 同口径）
+    if s.startswith("["):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return None  # 方括号内须为 IP 字面量，[not-an-ip] 不是主机名
     return (host, port)
 
 
@@ -16985,11 +17043,16 @@ def _parse_node_line(line):
         return None
     if not host or not (0 < port < 65536):
         return None
-    if "@" in host or "/" in host:
+    if "@" in host or "/" in host or "#" in host or "?" in host:
         return None  # 非 socks5 解析后 host 仍含 @：裸 userinfo 账密不得落入 host/标签
     if any(ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")
            for ch in host):
         return None  # host 含空白、终端控制字符或格式字符：拒
+    if rest.startswith("["):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return None  # 方括号内须为 IP 字面量（与 strict 同口径）
     return {"host": host, "port": port, "proto": proto,
             "user": user, "pass": pwd, "raw": s}
 

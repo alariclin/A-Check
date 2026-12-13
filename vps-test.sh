@@ -104,28 +104,26 @@ python3 acheck.py --help > /dev/null || { echo "FAIL: [本地] help 失败"; exi
 echo "help OK"
 python3 acheck.py --en --help > /dev/null || { echo "FAIL: [本地] en help 失败"; exit 1; }
 echo "en help OK"
-# 错误探针：--nonexistent 预期 exit 2（JSON 错误体）+ JSON 格式双断言
-_json_err="$(python3 acheck.py --json --nonexistent 2>&1)" && _json_rc=0 || _json_rc=$?
-[ "$_json_rc" -ne 0 ] || { echo "FAIL: [本地] JSON错误探针 exit 0"; exit 1; }
-printf '%s' "$_json_err" | python3 -c "import json,sys; json.load(sys.stdin)" || { echo "FAIL: [本地] JSON错误格式失败"; exit 1; }
+# 错误探针：--nonexistent 预期 exit 2（JSON 错误体），只校验 JSON 格式
+_rc=0; _out="$(python3 acheck.py --json --nonexistent 2>&1)" || _rc=$?
+[ "$_rc" -ne 0 ] || { echo "FAIL: [本地] JSON错误探针退出码为 0"; exit 1; }
+printf '%s' "$_out" | python3 -c "import json,sys; json.load(sys.stdin)" || { echo "FAIL: [本地] JSON错误格式失败"; exit 1; }
 echo "JSON错误格式 OK"
 
-# audit3 P-14: rejection probes must assert BOTH the message and a
-# non-zero exit code -- printing "不支持" with exit 0 is a false pass.
-_expect_reject() {  # $1=label $2=grep-pattern, rest=args
-    _label="$1"; _pat="$2"; shift 2
-    _out="$(python3 acheck.py "$@" 2>&1)" && _rc=0 || _rc=$?
-    if [ "$_rc" -eq 0 ]; then
-        echo "FAIL: [本地] $_label 拒绝失败（exit 0）"; exit 1
-    fi
-    printf '%s' "$_out" | grep -q "$_pat" || { echo "FAIL: [本地] $_label 拒绝失败"; exit 1; }
+# 输入校验探针：文案与退出码双断言（只 grep 文案时程序打印
+# “不支持”却 exit 0 也算过，是假成功）。
+_reject_probe() {  # $1=期望文案 $2=标签 其余=参数
+    _want="$1"; _label="$2"; shift 2
+    _rc=0; _out="$(python3 acheck.py "$@" 2>&1)" || _rc=$?
+    if [ "$_rc" -eq 0 ]; then echo "FAIL: [本地] $_label 退出码为 0"; exit 1; fi
+    case "$_out" in *"$_want"*) ;; *) echo "FAIL: [本地] $_label 文案不符: $_out"; exit 1;; esac
     echo "$_label OK (rc=$_rc)"
 }
 echo "=== [3/10] [本地] 输入校验 ==="
-_expect_reject "组播拒绝" "不支持" 224.0.0.1
-_expect_reject "私网拒绝" "不支持" 192.168.1.1
-_expect_reject "Fake-IP拒绝" "不支持" 198.18.0.1
-_expect_reject "无效IP拒绝" "无效" 999.999.999.999
+_reject_probe "不支持" "组播拒绝" 224.0.0.1
+_reject_probe "不支持" "私网拒绝" 192.168.1.1
+_reject_probe "不支持" "Fake-IP拒绝" 198.18.0.1
+_reject_probe "无效" "无效IP拒绝" 999.999.999.999
 
 echo "=== [4/10] [联网] 被动查询 8.8.8.8 (JSON) ==="
 if [ "$_LOCAL_ONLY" = "1" ]; then
@@ -226,7 +224,7 @@ PYEOF
 fi
 
 echo "=== [10/10] [本地/联网] IPv6 校验与双栈基础 ==="
-_expect_reject "v6 link-local reject" "不支持" fe80::1
+_reject_probe "不支持" "v6 link-local 拒绝" fe80::1
 python3 << 'PYEOF' || { echo "FAIL: [本地] IP 解析失败"; exit 1; }
 import acheck
 ip, ver = acheck.parse_any_ip("2001:4860:4860::8888")

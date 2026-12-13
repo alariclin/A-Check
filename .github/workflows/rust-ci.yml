@@ -138,7 +138,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || true
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || echo "::warning::fetch origin/main failed; fixture gate will fail closed if its baseline is missing"
           python3 .github/scripts/fixture-freeze-gate.py --self-test
           python3 .github/scripts/fixture-freeze-gate.py
       - run: python3 --version
@@ -172,6 +172,9 @@ jobs:
           rc=$?
           set -e
           echo "measure_rss rc=$rc" >> rss-trend.txt
+          if [ "$rc" -ne 0 ]; then
+            echo "::warning::measure_rss.py failed rc=$rc; RSS trend absent this run (trend step is non-gating)"
+          fi
           cat rss-trend.txt
           {
             echo "### RSS trend (measure_rss.py, not a gate)"
@@ -179,7 +182,7 @@ jobs:
             cat rss-trend.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rss-trend
           path: rss-trend.txt
