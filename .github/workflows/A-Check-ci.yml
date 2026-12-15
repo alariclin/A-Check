@@ -90,7 +90,8 @@ jobs:
                     "rust/leg-scoring/src/cache.rs"):
               src = open(f).read()
               parts = re.findall(r'"([^"]*Mozilla[^"]*|[^"]*AppleWebKit[^"]*)"', src)
-              vals[f] = "".join(parts)
+              vals[f] = "".join(parts).replace("\\", "").replace("\n", "")
+          vals = {k: " ".join(v.split()) for k, v in vals.items()}
           uniq = set(vals.values())
           print(vals)
           sys.exit(0 if len(uniq) == 1 else 1)
