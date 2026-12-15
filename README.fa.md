@@ -1,14 +1,25 @@
-# A-Check
-
-![A-Check](icon.webp)
-
-A-Check تمیزی یک نشانی IP را بررسی می‌کند — مسکونی یا دیتاسنتر، پروکسی/VPN/Tor، امتیاز ریسک — و کیفیت خروجی شبکه شما را می‌سنجد. دو حالت: بررسی خود یا هر IP.
+<div align="center">
+  <img src="icon.webp" width="230" alt="A-Check">
+  <h1>A-Check</h1>
+  <p><b>بررسی تمیزی IP و کیفیت خروجی شبکه</b> — مسکونی یا دیتاسنتر، پروکسی/VPN/Tor، امتیاز ریسک · بررسی خود یا هر IP</p>
+  <p>
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
+    <img src="https://img.shields.io/badge/script-Python-green" alt="python">
+    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
+  </p>
+  <p>
+    <a href="README.md">English</a> ·
+    <a href="README.zh.md">简体中文</a> ·
+    <a href="README.zh-TW.md">繁體中文</a> ·
+    <a href="README.ja.md">日本語</a> ·
+    <a href="README.ru.md">Русский</a> ·
+    <a href="README.fa.md">فارسی</a>
+  </p>
+</div>
 
 - **چندمنبعی**: بیش از ۳۰ منبع عمومی، تعارض‌ها نمایش داده می‌شوند
 - **دو حالت**: خودآزمایی (استریم/DNS/سرعت) یا جستجوی غیرفعال (بدون ارسال به مقصد)
 - **شش زبان**، macOS / Windows / Linux، بدون وابستگی
-
-[English](README.md) · [简体中文](README.zh.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [فارسی](README.fa.md)
 
 ---
 

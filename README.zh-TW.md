@@ -1,14 +1,25 @@
-# A-Check
-
-![A-Check](icon.webp)
-
-A-Check 查一個 IP 乾不乾淨——住宅還是機房、是不是代理/VPN/Tor、風險多少分，也測你自己網路的出口品質。雙模式：自檢本機，或查任意 IP。
+<div align="center">
+  <img src="icon.webp" width="230" alt="A-Check">
+  <h1>A-Check</h1>
+  <p><b>IP 純淨度與出口品質檢測工具</b> — 住宅還是機房、代理/VPN/Tor、風險評分 · 自檢本機或查任意 IP</p>
+  <p>
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
+    <img src="https://img.shields.io/badge/script-Python-green" alt="python">
+    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
+  </p>
+  <p>
+    <a href="README.md">English</a> ·
+    <a href="README.zh.md">简体中文</a> ·
+    <a href="README.zh-TW.md">繁體中文</a> ·
+    <a href="README.ja.md">日本語</a> ·
+    <a href="README.ru.md">Русский</a> ·
+    <a href="README.fa.md">فارسی</a>
+  </p>
+</div>
 
 - **多源聚合**：30+ 公開資料源交叉核對，衝突明示不隱藏
 - **雙模式**：本機自檢（串流/DNS/測速）或被動查詢（不向目標發包）
 - **六種語言**，macOS / Windows / Linux，零依賴
-
-[English](README.md) · [简体中文](README.zh.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [فارسی](README.fa.md)
 
 ---
 
