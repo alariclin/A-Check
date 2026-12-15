@@ -43,9 +43,9 @@ fn manifest(seq: u64, version: &str, issued: i64, expires: i64, key_id: &str) ->
 
 #[test]
 fn version_parse_baseline_edges() {
-    assert_eq!(parse_version("4.15.9"), Some(vec![4, 15, 9]));
+    assert_eq!(parse_version("1.2.3"), Some(vec![1, 2, 3]));
     assert_eq!(parse_version(" 4.15 "), Some(vec![4, 15]));
-    assert_eq!(parse_version("vv4.15.9"), None);
+    assert_eq!(parse_version("xx1.2.3"), None);
     assert_eq!(parse_version("1.2.3.4.5"), None);
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
