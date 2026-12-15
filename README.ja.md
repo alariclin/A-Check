@@ -1,21 +1,14 @@
-<div align="center">
-  <img src="icon.webp" width="230" alt="A-Check">
-  <h1>A-Check</h1>
-  <p><b>IP レピュテーションとネットワーク品質のチェックツール</b> — マルチソース集約 · デュアルモード · 依存ゼロの単一ファイル</p>
-  <p>
+# A-Check
 
-    <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="license">
-    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
-  </p>
-  <p>
-    <a href="README.md">English</a> ·
-    <a href="README.zh.md">简体中文</a> ·
-    <a href="README.zh-TW.md">繁體中文</a> ·
-    <a href="README.ja.md">日本語</a> ·
-    <a href="README.ru.md">Русский</a> ·
-    <a href="README.fa.md">فارسی</a>
-  </p>
-</div>
+![A-Check](icon.webp)
+
+A-Check は IP アドレスのクリーンさ（住宅かデータセンターか、プロキシ/VPN/Tor か、リスクスコア）を調べ、自分のネットワークの出口品質もテストします。自己チェックと任意 IP 検索のデュアルモード。
+
+- **マルチソース**：30+ の公開ソースを照合、矛盾は隠さず表示
+- **デュアルモード**：自己チェック（配信/DNS/速度）または受動検索（対象へ送信なし）
+- **6 言語**、macOS / Windows / Linux、依存なし
+
+[English](README.md) · [简体中文](README.zh.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [فارسی](README.fa.md)
 
 ---
 
