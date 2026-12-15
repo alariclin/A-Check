@@ -34,10 +34,10 @@ fn embedded_resource_matches_asset_and_is_compressed() {
         "zst {EMBEDDED_ZST_LEN} vs raw {}",
         asset.len()
     );
-    assert_eq!(resource()["source"]["version"].as_str(), Some("4.15.2"));
+    assert_eq!(resource()["source"]["version"].as_str(), Some("4.16.0"));
     assert_eq!(
         resource()["source"]["sha256"].as_str(),
-        Some("e2027299c481c89cdb5b3ad6728c9f105025509ce5c5563164e6675e5e400914")
+        Some("02290f9fa7aea4f51fb621ce8947afe04d5e567c341389373e982b3fc5c427ac")
     );
 }
 
@@ -165,7 +165,7 @@ fn help_and_explain_six_languages() {
     }
     assert!(help(Lang::En, "4.15.2").contains("Usage: python3 acheck.py"));
     // baseline SCORING_RULES texts start with a leading newline, kept verbatim
-    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.15.2"));
+    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.16.0"));
 }
 
 #[test]
