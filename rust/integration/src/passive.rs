@@ -432,6 +432,34 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         }),
     );
     out.insert("verdict".into(), json!(t(app.lang, report.verdict.key())));
+    // Agent-facing structured summary (additive, schema v1): stable
+    // enum codes instead of localized verdict text, so AI agents do
+    // not parse display strings. Existing keys are unchanged.
+    out.insert("schema_version".into(), json!(1));
+    out.insert("tool_version".into(), json!(VERSION));
+    out.insert(
+        "ip_version".into(),
+        json!(if ip.is_ipv6() { 6 } else { 4 }),
+    );
+    out.insert("verdict_code".into(), json!(report.verdict.code()));
+    out.insert(
+        "summary".into(),
+        json!({
+            "combined_risk": report.combined,
+            "cleanliness": 100 - report.combined,
+            "verdict_code": report.verdict.code(),
+            "strong_signal": report.strong_signal,
+            "ip_type": assessment.label,
+            "native": assessment.native.map(|b| json!(b)).unwrap_or(Value::Null),
+            "operator": assessment.operator.clone(),
+            "attribution_conflict": assessment.conflict,
+            "certainty": assessment.certainty,
+            "confidence": comp.confidence,
+            "completeness_pct": comp.pct,
+            "sources_ok": comp.ok,
+            "sources_total": comp.total,
+        }),
+    );
     out.insert("strong_signal".into(), json!(report.strong_signal));
     out.insert(
         "assessment".into(),
