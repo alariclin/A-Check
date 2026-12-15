@@ -194,6 +194,15 @@ pub const PROVIDERS: &[ProviderDef] = &[
         Kind::PerIpJson,
         &["https://api.ipquery.io/{ip}"],
     ),
+    // Blackbox v3beta: 13/14 exact on 2026-12-14 samples but beta
+    // (GA turns paid, fields may drift) -> 0.5-weight assessment
+    // vote only, silent abstain on failure/drift.
+    p(
+        "blackbox",
+        "Blackbox (beta)",
+        Kind::PerIpJson,
+        &["https://blackbox.ipinfo.app/api/v3beta/{ip}"],
+    ),
     p(
         "ipapico",
         "ipapi.co",
@@ -246,15 +255,6 @@ pub const PROVIDERS: &[ProviderDef] = &[
         "X4BNet Datacenter Ranges",
         Kind::ThreatList,
         &["https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/datacenter/ipv{v}.txt"],
-    ),
-    // Blackbox v3beta: 13/14 exact on 2026-12-14 samples but beta
-    // (GA turns paid, fields may drift) -> 0.5-weight assessment
-    // vote only, silent abstain on failure/drift.
-    p(
-        "blackbox",
-        "Blackbox (beta)",
-        Kind::PerIpJson,
-        &["https://blackbox.ipinfo.app/api/v3beta/{ip}"],
     ),
     p(
         "hackertarget",

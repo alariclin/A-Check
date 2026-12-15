@@ -93,5 +93,4 @@ done
 _FINAL_DIR="$(dirname "$_SRC"; printf 'x')"; _FINAL_DIR="${_FINAL_DIR%x}"; _FINAL_DIR="${_FINAL_DIR%$'\n'}"
 # Rust default (v4.16.0): prefer bundled acheck-rs, Python is fallback.
 if [ -x "$_FINAL_DIR/acheck-rs" ]; then exec "$_FINAL_DIR/acheck-rs" "$@"; fi
-echo "acheck-rs not found, falling back to Python backup / 未找到 Rust 版，回退 Python 备份" >&2
 exec "$PY" "$_FINAL_DIR/acheck.py" "$@"

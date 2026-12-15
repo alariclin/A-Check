@@ -439,7 +439,9 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                "native": assessment.native.map(|b| json!(b)).unwrap_or(Value::Null),
                "evidence": assessment.evidence,
                "conflict": assessment.conflict,
-               "operator": assessment.operator}),
+               "operator": assessment.operator,
+               "certainty": assessment.certainty,
+               "uncertain": assessment.uncertain}),
     );
     out.insert("ts".into(), json!(providers::now_iso()));
     Value::Object(out)
