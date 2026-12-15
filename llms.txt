@@ -1,0 +1,22 @@
+# A-Check
+
+> IP reputation & network quality checker: multi-source aggregation (30+ public data sources), dual mode (self-check of your own egress / passive lookup of any public IP), Rust binary by default with a zero-dependency Python fallback. Scores are multi-source aggregates; a single high-risk signal can still move the verdict (deliberate safety floor, not a vote).
+
+Key facts for agents:
+
+- Passive lookup sends no packets to the target IP; it only queries public intelligence APIs.
+- Machine-readable output: `acheck-rs --json <IP>` (or `python3 acheck.py --json <IP>`). Schema v1: top-level `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources`, `scores`, `completeness`, `verdict` (localized display text), `verdict_code` (stable enum: insufficient | strong_signal | clean | low | medium | high), `summary` (combined_risk, cleanliness = 100 - combined_risk, ip_type: residential | datacenter | unknown, native, operator, attribution_conflict, certainty, confidence, completeness_pct, sources_ok/sources_total), `strong_signal`, `assessment`, `ts`. Prefer `summary` + `verdict_code`; do not parse the localized `verdict` string.
+- Exit codes: 0 = report produced with at least one source answering; 1 = invalid/non-public IP or all sources failed (JSON error/report still printed); 2 = usage conflict / no TTY for the interactive menu.
+- A low combined score means a cleaner IP. Read `completeness`/`confidence` before trusting a clean verdict: thin data yields `verdict_code: "insufficient"`, not "clean".
+- `assessment.operator` is the proxy/VPN operator attribution (e.g. a residential-proxy operator) when a source reports one; `attribution_conflict: true` means a residential-looking network carries a proxy-operator attribution — treat as unverified, not as proof of residential purity.
+
+## Docs
+
+- [README (English)](https://github.com/alariclin/A-Check/blob/main/README.md): features, report structure, CLI reference, data sources, privacy notes
+- [README (简体中文)](https://github.com/alariclin/A-Check/blob/main/README.zh.md): Chinese edition of the same documentation
+- [Releases](https://github.com/alariclin/A-Check/releases): downloadable packages per platform (macOS / Windows / Linux)
+
+## Optional
+
+- [Homebrew tap notes](https://github.com/alariclin/A-Check/blob/main/docs/homebrew-tap.md): formula maintenance
+- [Release process](https://github.com/alariclin/A-Check/blob/main/docs/release-process.md): how releases are built and verified

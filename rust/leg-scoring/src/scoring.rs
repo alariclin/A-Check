@@ -778,6 +778,18 @@ pub enum Verdict {
 }
 
 impl Verdict {
+    /// Stable machine-readable code for --json consumers (AI agents);
+    /// never localized, unlike `key()`'s display text.
+    pub fn code(self) -> &'static str {
+        match self {
+            Verdict::Insufficient => "insufficient",
+            Verdict::Strong => "strong_signal",
+            Verdict::Clean => "clean",
+            Verdict::Low => "low",
+            Verdict::Medium => "medium",
+            Verdict::High => "high",
+        }
+    }
     pub fn key(self) -> &'static str {
         match self {
             Verdict::Insufficient => "verdict_insufficient",

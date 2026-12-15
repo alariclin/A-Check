@@ -8232,6 +8232,44 @@ def _verdict_label(combined, core_ok, completeness, malicious_listed,
     return T("verdict_high")
 
 
+
+def _verdict_code(combined, core_ok, completeness, malicious_listed,
+                  strong_signal=False):
+    """Stable machine-readable verdict code for --json consumers
+    (AI agents); mirrors _verdict_label thresholds, never localized."""
+    if core_ok == 0 or completeness < 50:
+        return "insufficient"
+    if combined < 25 and not malicious_listed and strong_signal:
+        return "strong_signal"
+    if combined < 25 and not malicious_listed:
+        return "clean"
+    if combined < 50:
+        return "low"
+    if combined < 75:
+        return "medium"
+    return "high"
+
+
+def _agent_summary(combined, verdict_code, strong, asm, completeness,
+                   ok_count, total, confidence):
+    """Additive schema-v1 summary so agents need not parse the
+    localized verdict string or tuple-shaped scores."""
+    return {
+        "combined_risk": combined,
+        "cleanliness": 100 - combined,
+        "verdict_code": verdict_code,
+        "strong_signal": strong,
+        "ip_type": asm.get("label"),
+        "native": asm.get("native"),
+        "operator": asm.get("operator", ""),
+        "attribution_conflict": bool(asm.get("conflict")),
+        "certainty": asm.get("certainty"),
+        "confidence": confidence,
+        "completeness_pct": completeness,
+        "sources_ok": ok_count,
+        "sources_total": total,
+    }
+
 _POOL_LOCK = threading.Lock()
 _V4_POOL = None  # run_passive 跨调用复用：每调用新建池 + cancel 不停运行中任务会累积线程
 _V6_POOL = None  # run_passive6 同上
@@ -8858,6 +8896,8 @@ def run_passive(ip, json_mode=False):
     _strong = _strong_signal(sources)
     verdict = _verdict_label(combined, core_ok, completeness,
                              _malicious_listed, _strong)
+    _vc = _verdict_code(combined, core_ok, completeness,
+                        _malicious_listed, _strong)
 
     # OPT-4 回收：逆地理与评分并行跑完后取回（_prof 已在评分前建成，
     # 见上；score_* 不读 coordgeo，回收点不影响评分与 verdict）。
@@ -8883,6 +8923,7 @@ def run_passive(ip, json_mode=False):
         if _pdb:
             sources["peeringdb"] = _pdb
 
+    _asm = _residential_assessment(sources, _prof)
     return {
         "ip": ip_s,
         "profile": _prof,
@@ -8904,8 +8945,15 @@ def run_passive(ip, json_mode=False):
             "confidence": confidence,
         },
         "verdict": verdict,
+        "schema_version": 1,
+        "tool_version": VERSION,
+        "ip_version": 4,
+        "verdict_code": _vc,
+        "summary": _agent_summary(combined, _vc, _strong, _asm,
+                                  completeness, ok_count, total,
+                                  confidence),
         "strong_signal": _strong,
-        "assessment": _residential_assessment(sources, _prof),
+        "assessment": _asm,
         "ts": now_iso(),
     }
 
@@ -10318,6 +10366,8 @@ def run_passive6(ip, json_mode=False):
     _strong6 = _strong_signal(sources)
     _verdict6 = _verdict_label(combined6, _core_ok6, completeness,
                                _malicious6, _strong6)
+    _vc6 = _verdict_code(combined6, _core_ok6, completeness,
+                         _malicious6, _strong6)
 
     # OPT-4 回收（v6）：见 run_passive 同款注释。
     if _cg_fut is not None:
@@ -10342,6 +10392,7 @@ def run_passive6(ip, json_mode=False):
         if _pdb:
             sources["peeringdb"] = _pdb
 
+    _asm6 = _residential_assessment(sources, _prof)
     return {
         "ip": ip_s,
         "ipv6": True,
@@ -10364,8 +10415,15 @@ def run_passive6(ip, json_mode=False):
             "confidence": _confidence6,
         },
         "verdict": _verdict6,
+        "schema_version": 1,
+        "tool_version": VERSION,
+        "ip_version": 6,
+        "verdict_code": _vc6,
+        "summary": _agent_summary(combined6, _vc6, _strong6, _asm6,
+                                  completeness, ok_count, total,
+                                  _confidence6),
         "strong_signal": _strong6,
-        "assessment": _residential_assessment(sources, _prof),
+        "assessment": _asm6,
         "ts": now_iso(),
     }
 

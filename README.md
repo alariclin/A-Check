@@ -169,6 +169,10 @@ python3 acheck.py [IP] [options]
 | `-h` / `--help` | Show help |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | Output language |
 
+### JSON output for scripts & AI agents
+
+`acheck-rs --json <IP>` (or `python3 acheck.py --json <IP>`) prints one JSON object, schema v1. Top-level keys: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (per-source raw results), `scores`, `completeness`, `verdict` (localized display text), `verdict_code` (stable enum: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Prefer `summary` — `combined_risk` (lower is cleaner), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (proxy/VPN operator attribution), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — and do not parse the localized `verdict` string. Thin data yields `verdict_code: "insufficient"`, never a false "clean". Exit codes: 0 = report with ≥1 source answering, 1 = invalid/non-public IP or all sources failed (JSON still printed), 2 = usage conflict. See also [`llms.txt`](llms.txt).
+
 ## Data sources
 
 Multi-source aggregation with per-source attribution, mainly:
