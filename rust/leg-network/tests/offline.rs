@@ -547,6 +547,13 @@ fn speed_tables_and_math() {
     let rows = speed::regional_run(4, |_, _, allot| (Some(10.0), allot.min(1_000_000), 1.0));
     assert_eq!(rows.len(), 28);
     assert!(speed::best_row(&rows).is_some());
+    // Dynamic sharing: even if every node eats its full allotment,
+    // all 28 regions get a download value within the 1GiB budget.
+    let rows = speed::regional_run(4, |_, _, allot| (Some(10.0), allot, 1.0));
+    assert!(rows
+        .iter()
+        .all(|r| r.down_mbps.is_some() && r.down_reason.is_none()));
+    assert!(rows.iter().map(|r| r.bytes).sum::<u64>() <= speed::SPEED_RUN_CAP_BYTES);
 }
 fn mock_socks_server(expect_domain: &'static str) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -687,7 +694,7 @@ fn http_cache_and_retry() {
             status: 200,
             final_url: "https://ipwho.is/8.8.8.8".into(),
             headers: vec![],
-            body: b"{}".to_vec(),
+            body: b"{}".to_vec().into(),
             complete: true,
         }),
     );
@@ -1072,7 +1079,7 @@ fn neon4_charset_and_singleflight() {
                 status: 200,
                 final_url: "https://example.invalid/".into(),
                 headers: vec![],
-                body: b"ok".to_vec(),
+                body: b"ok".to_vec().into(),
                 complete: true,
             })
         }
@@ -1091,7 +1098,7 @@ fn neon4_charset_and_singleflight() {
         })
         .collect();
     for h in handles {
-        assert_eq!(h.join().unwrap().unwrap(), b"ok");
+        assert_eq!(&*h.join().unwrap().unwrap(), b"ok");
     }
     assert_eq!(
         client.inner.calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -1261,6 +1268,7 @@ fn self_audit_net_red() {
         latency_ms: None,
         down_mbps: Some(f64::NAN),
         bytes: 1,
+        down_reason: None,
     };
     assert!(speed::best_row(&[nan_row]).is_none());
     // regional_run: measure returning >allot / huge bytes must clamp, not overflow spent
@@ -1342,7 +1350,7 @@ fn self_audit_shared_budget_reservation() {
                 status: 200,
                 final_url: req.url.clone(),
                 headers: vec![],
-                body: vec![b'x'; req.cap_bytes],
+                body: vec![b'x'; req.cap_bytes].into(),
                 complete: true,
             })
         }
@@ -1531,7 +1539,7 @@ fn self_audit2_singleflight_waiter_timeout() {
                 status: 200,
                 final_url: req.url.clone(),
                 headers: vec![],
-                body: b"ok".to_vec(),
+                body: b"ok".to_vec().into(),
                 complete: true,
             })
         }

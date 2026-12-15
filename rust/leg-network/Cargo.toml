@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "A-Check Rust rewrite Phase2 leg C: network/providers (independent crate)"
+description = "A-Check Rust rewrite leg C: network/providers (independent crate)"
 
 [dependencies]
 serde_json = "1"

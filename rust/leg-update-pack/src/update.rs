@@ -34,16 +34,22 @@
 //! transport errors onto `Cause` (same strings baseline prints).
 
 use ring::digest::{digest, SHA256};
+#[cfg(any(feature = "signed-update", test))]
 use ring::signature::{UnparsedPublicKey, ED25519};
 use serde_json::Value;
+#[cfg(any(feature = "signed-update", test))]
 use std::fs;
+#[cfg(any(feature = "signed-update", test))]
 use std::io::Write;
+#[cfg(any(feature = "signed-update", test))]
 use std::path::{Path, PathBuf};
 
 pub const GITHUB_LATEST_URL: &str =
     "https://api.github.com/repos/alariclin/A-Check/releases/latest";
 pub const DEADLINE_SECS: u64 = 8;
+#[cfg(any(feature = "signed-update", test))]
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
+#[cfg(any(feature = "signed-update", test))]
 pub const CLOCK_SKEW_SECS: i64 = 300;
 
 pub fn user_agent(version: &str) -> String {
@@ -113,7 +119,7 @@ pub enum UpdateStatus {
 
 /// Classify a fetched GitHub `releases/latest` body exactly as baseline:
 /// non-object JSON / missing, empty or unparseable tag -> response;
-/// strip exactly one leading `v` (`vv4.16.0` stays invalid).
+/// strip exactly one leading `v` (`vv4.16.1` stays invalid).
 pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
     let parsed: Result<Value, _> = serde_json::from_slice(body);
     let tag = match parsed {
@@ -144,59 +150,12 @@ pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
 }
 
 // ---------------------------------------------------------------------
-// Signed manifest
+// Signed manifest: NOT ENABLED in production (ML-02). Compiled only
+// under the `signed-update` feature (or in this crate's own tests);
+// the shipped binary carries no dead verification layer and no
+// keyring. Enable only together with a provisioned production
+// keyring and a caller that verifies before trusting any asset.
 // ---------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-pub struct TrustedKey {
-    pub key_id: String,
-    /// Raw 32-byte Ed25519 public key.
-    pub pubkey: [u8; 32],
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Asset {
-    pub name: String,
-    pub sha256_hex: String,
-    pub size: u64,
-    pub url: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Manifest {
-    pub seq: u64,
-    pub version: String,
-    pub issued_at: i64,
-    pub expires_at: i64,
-    pub key_id: String,
-    pub assets: Vec<Asset>,
-    /// sha256 hex of the exact signed bytes.
-    pub manifest_sha256_hex: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Reject {
-    TooLarge,
-    BadJson,
-    BadField(&'static str),
-    UnknownKey,
-    RevokedKey,
-    BadSignature,
-    Expired,
-    IssuedInFuture,
-    Rollback { offered: u64, accepted: u64 },
-    SeqReuse { seq: u64 },
-    NotNewer { offered: String },
-    StateCorrupt,
-    StateIo(String),
-}
-impl std::fmt::Display for Reject {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
-    }
-}
-impl std::error::Error for Reject {}
-
 pub fn sha256_hex(data: &[u8]) -> String {
     digest(&SHA256, data)
         .as_ref()
@@ -205,636 +164,693 @@ pub fn sha256_hex(data: &[u8]) -> String {
         .collect()
 }
 
-pub fn pubkey_fingerprint(pubkey: &[u8; 32]) -> String {
-    sha256_hex(pubkey)
-}
+#[cfg(any(feature = "signed-update", test))]
+mod signed {
+    use super::*;
 
-/// Minimal strict base64 (standard alphabet, padding required) so the
-/// .sig wire form matches A-Box without another dependency.
-pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
-    fn val(c: u8) -> Option<u32> {
-        match c {
-            b'A'..=b'Z' => Some((c - b'A') as u32),
-            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
-            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
+    pub fn pubkey_fingerprint(pubkey: &[u8; 32]) -> String {
+        sha256_hex(pubkey)
+    }
+
+    #[derive(Debug, Clone)]
+    pub struct TrustedKey {
+        pub key_id: String,
+        /// Raw 32-byte Ed25519 public key.
+        pub pubkey: [u8; 32],
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Asset {
+        pub name: String,
+        pub sha256_hex: String,
+        pub size: u64,
+        pub url: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Manifest {
+        pub seq: u64,
+        pub version: String,
+        pub issued_at: i64,
+        pub expires_at: i64,
+        pub key_id: String,
+        pub assets: Vec<Asset>,
+        /// sha256 hex of the exact signed bytes.
+        pub manifest_sha256_hex: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Reject {
+        TooLarge,
+        BadJson,
+        BadField(&'static str),
+        UnknownKey,
+        RevokedKey,
+        BadSignature,
+        Expired,
+        IssuedInFuture,
+        Rollback { offered: u64, accepted: u64 },
+        SeqReuse { seq: u64 },
+        NotNewer { offered: String },
+        StateCorrupt,
+        StateIo(String),
+    }
+    impl std::fmt::Display for Reject {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{self:?}")
         }
     }
-    let b = s.trim().as_bytes();
-    if b.is_empty() || !b.len().is_multiple_of(4) {
-        return None;
-    }
-    let pad = b.iter().rev().take_while(|&&c| c == b'=').count();
-    if pad > 2 {
-        return None;
-    }
-    // Padding only at the very end: any interior '=' is rejected
-    // (e.g. "QQ==QQ==" must not decode as two padded groups).
-    if b[..b.len() - pad].contains(&b'=') {
-        return None;
-    }
-    // Canonical pad bits: the bits discarded by padding must be zero,
-    // else two encodings decode to the same signature bytes
-    // ("QR==" vs "QQ==").
-    if pad == 2 && val(b[b.len() - 3])? & 0x0f != 0 {
-        return None;
-    }
-    if pad == 1 && val(b[b.len() - 2])? & 0x03 != 0 {
-        return None;
-    }
-    let mut out = Vec::with_capacity(b.len() / 4 * 3);
-    for chunk in b.chunks(4) {
-        let mut acc: u32 = 0;
-        for (i, &c) in chunk.iter().enumerate() {
-            acc <<= 6;
-            if c == b'=' {
-                if i < 2 {
-                    return None;
+    impl std::error::Error for Reject {}
+
+    /// Minimal strict base64 (standard alphabet, padding required) so the
+    /// .sig wire form matches A-Box without another dependency.
+    pub fn b64_decode(s: &str) -> Option<Vec<u8>> {
+        fn val(c: u8) -> Option<u32> {
+            match c {
+                b'A'..=b'Z' => Some((c - b'A') as u32),
+                b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+                b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+                b'+' => Some(62),
+                b'/' => Some(63),
+                _ => None,
+            }
+        }
+        let b = s.trim().as_bytes();
+        if b.is_empty() || !b.len().is_multiple_of(4) {
+            return None;
+        }
+        let pad = b.iter().rev().take_while(|&&c| c == b'=').count();
+        if pad > 2 {
+            return None;
+        }
+        // Padding only at the very end: any interior '=' is rejected
+        // (e.g. "QQ==QQ==" must not decode as two padded groups).
+        if b[..b.len() - pad].contains(&b'=') {
+            return None;
+        }
+        // Canonical pad bits: the bits discarded by padding must be zero,
+        // else two encodings decode to the same signature bytes
+        // ("QR==" vs "QQ==").
+        if pad == 2 && val(b[b.len() - 3])? & 0x0f != 0 {
+            return None;
+        }
+        if pad == 1 && val(b[b.len() - 2])? & 0x03 != 0 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(b.len() / 4 * 3);
+        for chunk in b.chunks(4) {
+            let mut acc: u32 = 0;
+            for (i, &c) in chunk.iter().enumerate() {
+                acc <<= 6;
+                if c == b'=' {
+                    if i < 2 {
+                        return None;
+                    }
+                } else {
+                    acc |= val(c)?;
                 }
-            } else {
-                acc |= val(c)?;
+            }
+            out.push((acc >> 16) as u8);
+            out.push((acc >> 8) as u8);
+            out.push(acc as u8);
+        }
+        out.truncate(out.len() - pad);
+        Some(out)
+    }
+
+    pub fn b64_encode(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in data.chunks(3) {
+            let mut acc: u32 = 0;
+            for i in 0..3 {
+                acc = (acc << 8) | chunk.get(i).copied().unwrap_or(0) as u32;
+            }
+            for i in 0..4 {
+                if i < chunk.len() + 1 {
+                    out.push(T[((acc >> (18 - 6 * i)) & 63) as usize] as char);
+                } else {
+                    out.push('=');
+                }
             }
         }
-        out.push((acc >> 16) as u8);
-        out.push((acc >> 8) as u8);
-        out.push(acc as u8);
+        out
     }
-    out.truncate(out.len() - pad);
-    Some(out)
-}
 
-pub fn b64_encode(data: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in data.chunks(3) {
-        let mut acc: u32 = 0;
-        for i in 0..3 {
-            acc = (acc << 8) | chunk.get(i).copied().unwrap_or(0) as u32;
+    fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Reject> {
+        if bytes.len() > MAX_MANIFEST_BYTES {
+            return Err(Reject::TooLarge);
         }
-        for i in 0..4 {
-            if i < chunk.len() + 1 {
-                out.push(T[((acc >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
+        let v: Value = serde_json::from_slice(bytes).map_err(|_| Reject::BadJson)?;
+        let o = v.as_object().ok_or(Reject::BadJson)?;
+        if o.get("format_version").and_then(Value::as_u64) != Some(1) {
+            return Err(Reject::BadField("format_version"));
         }
-    }
-    out
-}
-
-fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Reject> {
-    if bytes.len() > MAX_MANIFEST_BYTES {
-        return Err(Reject::TooLarge);
-    }
-    let v: Value = serde_json::from_slice(bytes).map_err(|_| Reject::BadJson)?;
-    let o = v.as_object().ok_or(Reject::BadJson)?;
-    if o.get("format_version").and_then(Value::as_u64) != Some(1) {
-        return Err(Reject::BadField("format_version"));
-    }
-    let seq = o
-        .get("seq")
-        .and_then(Value::as_u64)
-        .filter(|&s| s > 0)
-        .ok_or(Reject::BadField("seq"))?;
-    let version = o
-        .get("version")
-        .and_then(Value::as_str)
-        .filter(|s| parse_version(s).is_some())
-        .ok_or(Reject::BadField("version"))?
-        .to_string();
-    let issued_at = o
-        .get("issued_at")
-        .and_then(Value::as_i64)
-        .ok_or(Reject::BadField("issued_at"))?;
-    let expires_at = o
-        .get("expires_at")
-        .and_then(Value::as_i64)
-        .filter(|&e| e > issued_at)
-        .ok_or(Reject::BadField("expires_at"))?;
-    let key_id = o
-        .get("key_id")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty() && s.len() <= 64)
-        .ok_or(Reject::BadField("key_id"))?
-        .to_string();
-    let raw_assets = o
-        .get("assets")
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty() && a.len() <= 64)
-        .ok_or(Reject::BadField("assets"))?;
-    let mut assets = Vec::new();
-    for a in raw_assets {
-        let a = a.as_object().ok_or(Reject::BadField("assets[]"))?;
-        let name = a
-            .get("name")
+        let seq = o
+            .get("seq")
+            .and_then(Value::as_u64)
+            .filter(|&s| s > 0)
+            .ok_or(Reject::BadField("seq"))?;
+        let version = o
+            .get("version")
             .and_then(Value::as_str)
-            .filter(|s| {
-                !s.is_empty()
-                    && s.len() <= 128
-                    && !s.contains('/')
-                    && !s.contains('\\')
-                    && !s.contains("..")
-                    && *s != "."
-                    && !s.ends_with('.')
-                    && !s.ends_with(' ')
-                    && !s.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
-                    && !matches!(
-                        s.split('.')
-                            .next()
-                            .unwrap_or("")
-                            .to_ascii_uppercase()
-                            .as_str(),
-                        "CON"
-                            | "PRN"
-                            | "AUX"
-                            | "NUL"
-                            | "COM1"
-                            | "COM2"
-                            | "COM3"
-                            | "COM4"
-                            | "COM5"
-                            | "COM6"
-                            | "COM7"
-                            | "COM8"
-                            | "COM9"
-                            | "LPT1"
-                            | "LPT2"
-                            | "LPT3"
-                            | "LPT4"
-                            | "LPT5"
-                            | "LPT6"
-                            | "LPT7"
-                            | "LPT8"
-                            | "LPT9"
-                    )
-            })
-            .ok_or(Reject::BadField("assets[].name"))?
+            .filter(|s| parse_version(s).is_some())
+            .ok_or(Reject::BadField("version"))?
             .to_string();
-        let sha = a
-            .get("sha256")
+        let issued_at = o
+            .get("issued_at")
+            .and_then(Value::as_i64)
+            .ok_or(Reject::BadField("issued_at"))?;
+        let expires_at = o
+            .get("expires_at")
+            .and_then(Value::as_i64)
+            .filter(|&e| e > issued_at)
+            .ok_or(Reject::BadField("expires_at"))?;
+        let key_id = o
+            .get("key_id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .ok_or(Reject::BadField("key_id"))?
+            .to_string();
+        let raw_assets = o
+            .get("assets")
+            .and_then(Value::as_array)
+            .filter(|a| !a.is_empty() && a.len() <= 64)
+            .ok_or(Reject::BadField("assets"))?;
+        let mut assets = Vec::new();
+        for a in raw_assets {
+            let a = a.as_object().ok_or(Reject::BadField("assets[]"))?;
+            let name = a
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 128
+                        && !s.contains('/')
+                        && !s.contains('\\')
+                        && !s.contains("..")
+                        && *s != "."
+                        && !s.ends_with('.')
+                        && !s.ends_with(' ')
+                        && !s.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f)
+                        && !matches!(
+                            s.split('.')
+                                .next()
+                                .unwrap_or("")
+                                .to_ascii_uppercase()
+                                .as_str(),
+                            "CON"
+                                | "PRN"
+                                | "AUX"
+                                | "NUL"
+                                | "COM1"
+                                | "COM2"
+                                | "COM3"
+                                | "COM4"
+                                | "COM5"
+                                | "COM6"
+                                | "COM7"
+                                | "COM8"
+                                | "COM9"
+                                | "LPT1"
+                                | "LPT2"
+                                | "LPT3"
+                                | "LPT4"
+                                | "LPT5"
+                                | "LPT6"
+                                | "LPT7"
+                                | "LPT8"
+                                | "LPT9"
+                        )
+                })
+                .ok_or(Reject::BadField("assets[].name"))?
+                .to_string();
+            let sha = a
+                .get("sha256")
+                .and_then(Value::as_str)
+                .filter(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
+                .ok_or(Reject::BadField("assets[].sha256"))?
+                .to_string();
+            let size = a
+                .get("size")
+                .and_then(Value::as_u64)
+                .filter(|&s| s > 0)
+                .ok_or(Reject::BadField("assets[].size"))?;
+            let url = a
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with("https://") && s.len() <= 2048)
+                .ok_or(Reject::BadField("assets[].url"))?
+                .to_string();
+            assets.push(Asset {
+                name,
+                sha256_hex: sha,
+                size,
+                url,
+            });
+        }
+        Ok(Manifest {
+            seq,
+            version,
+            issued_at,
+            expires_at,
+            key_id,
+            assets,
+            manifest_sha256_hex: sha256_hex(bytes),
+        })
+    }
+
+    /// Verify signature + freshness only (no seq/version policy). Split out
+    /// so status tooling can inspect a manifest without accepting it.
+    pub fn verify_manifest_signature(
+        bytes: &[u8],
+        sig_b64: &str,
+        keyring: &[TrustedKey],
+        revoked_fps: &[String],
+        now_unix: i64,
+    ) -> Result<Manifest, Reject> {
+        let m = parse_manifest(bytes)?;
+        let key = keyring
+            .iter()
+            .find(|k| k.key_id == m.key_id)
+            .ok_or(Reject::UnknownKey)?;
+        if revoked_fps.contains(&pubkey_fingerprint(&key.pubkey)) {
+            return Err(Reject::RevokedKey);
+        }
+        let sig = b64_decode(sig_b64).ok_or(Reject::BadSignature)?;
+        if sig.len() != 64 {
+            return Err(Reject::BadSignature);
+        }
+        UnparsedPublicKey::new(&ED25519, &key.pubkey)
+            .verify(bytes, &sig)
+            .map_err(|_| Reject::BadSignature)?;
+        if now_unix >= m.expires_at {
+            return Err(Reject::Expired);
+        }
+        if m.issued_at > now_unix.saturating_add(CLOCK_SKEW_SECS) {
+            return Err(Reject::IssuedInFuture);
+        }
+        Ok(m)
+    }
+
+    /// Persisted anti-rollback state: highest accepted seq + its manifest
+    /// hash. Missing file = nothing accepted yet (seq 0). Corrupt file =
+    /// fail-closed `StateCorrupt`, never a silent reset.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SeqState {
+        pub accepted_seq: u64,
+        pub manifest_sha256_hex: String,
+    }
+
+    pub fn load_seq_state(path: &Path) -> Result<Option<SeqState>, Reject> {
+        // Bounded read: a replaced state path (symlink to /dev/zero, huge
+        // file) must fail closed, not buffer unboundedly before the cap.
+        use std::io::Read as _;
+        let mut f = match fs::File::open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(Reject::StateIo(e.to_string())),
+        };
+        let mut raw = Vec::new();
+        std::io::Read::take(&mut f, 64 * 1024 + 1)
+            .read_to_end(&mut raw)
+            .map_err(|e| Reject::StateIo(e.to_string()))?;
+        if raw.len() > 64 * 1024 {
+            return Err(Reject::StateCorrupt);
+        }
+        let v: Value = serde_json::from_slice(&raw).map_err(|_| Reject::StateCorrupt)?;
+        let seq = v
+            .get("accepted_seq")
+            .and_then(Value::as_u64)
+            .filter(|&s| s > 0)
+            .ok_or(Reject::StateCorrupt)?;
+        let hash = v
+            .get("manifest_sha256")
             .and_then(Value::as_str)
             .filter(|s| {
                 s.len() == 64
                     && s.bytes()
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
             })
-            .ok_or(Reject::BadField("assets[].sha256"))?
+            .ok_or(Reject::StateCorrupt)?
             .to_string();
-        let size = a
-            .get("size")
-            .and_then(Value::as_u64)
-            .filter(|&s| s > 0)
-            .ok_or(Reject::BadField("assets[].size"))?;
-        let url = a
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|s| s.starts_with("https://") && s.len() <= 2048)
-            .ok_or(Reject::BadField("assets[].url"))?
-            .to_string();
-        assets.push(Asset {
-            name,
-            sha256_hex: sha,
-            size,
-            url,
-        });
+        Ok(Some(SeqState {
+            accepted_seq: seq,
+            manifest_sha256_hex: hash,
+        }))
     }
-    Ok(Manifest {
-        seq,
-        version,
-        issued_at,
-        expires_at,
-        key_id,
-        assets,
-        manifest_sha256_hex: sha256_hex(bytes),
-    })
-}
 
-/// Verify signature + freshness only (no seq/version policy). Split out
-/// so status tooling can inspect a manifest without accepting it.
-pub fn verify_manifest_signature(
-    bytes: &[u8],
-    sig_b64: &str,
-    keyring: &[TrustedKey],
-    revoked_fps: &[String],
-    now_unix: i64,
-) -> Result<Manifest, Reject> {
-    let m = parse_manifest(bytes)?;
-    let key = keyring
-        .iter()
-        .find(|k| k.key_id == m.key_id)
-        .ok_or(Reject::UnknownKey)?;
-    if revoked_fps.contains(&pubkey_fingerprint(&key.pubkey)) {
-        return Err(Reject::RevokedKey);
-    }
-    let sig = b64_decode(sig_b64).ok_or(Reject::BadSignature)?;
-    if sig.len() != 64 {
-        return Err(Reject::BadSignature);
-    }
-    UnparsedPublicKey::new(&ED25519, &key.pubkey)
-        .verify(bytes, &sig)
-        .map_err(|_| Reject::BadSignature)?;
-    if now_unix >= m.expires_at {
-        return Err(Reject::Expired);
-    }
-    if m.issued_at > now_unix.saturating_add(CLOCK_SKEW_SECS) {
-        return Err(Reject::IssuedInFuture);
-    }
-    Ok(m)
-}
-
-/// Persisted anti-rollback state: highest accepted seq + its manifest
-/// hash. Missing file = nothing accepted yet (seq 0). Corrupt file =
-/// fail-closed `StateCorrupt`, never a silent reset.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SeqState {
-    pub accepted_seq: u64,
-    pub manifest_sha256_hex: String,
-}
-
-pub fn load_seq_state(path: &Path) -> Result<Option<SeqState>, Reject> {
-    // Bounded read: a replaced state path (symlink to /dev/zero, huge
-    // file) must fail closed, not buffer unboundedly before the cap.
-    use std::io::Read as _;
-    let mut f = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(Reject::StateIo(e.to_string())),
-    };
-    let mut raw = Vec::new();
-    std::io::Read::take(&mut f, 64 * 1024 + 1)
-        .read_to_end(&mut raw)
-        .map_err(|e| Reject::StateIo(e.to_string()))?;
-    if raw.len() > 64 * 1024 {
-        return Err(Reject::StateCorrupt);
-    }
-    let v: Value = serde_json::from_slice(&raw).map_err(|_| Reject::StateCorrupt)?;
-    let seq = v
-        .get("accepted_seq")
-        .and_then(Value::as_u64)
-        .filter(|&s| s > 0)
-        .ok_or(Reject::StateCorrupt)?;
-    let hash = v
-        .get("manifest_sha256")
-        .and_then(Value::as_str)
-        .filter(|s| {
-            s.len() == 64
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
-        .ok_or(Reject::StateCorrupt)?
-        .to_string();
-    Ok(Some(SeqState {
-        accepted_seq: seq,
-        manifest_sha256_hex: hash,
-    }))
-}
-
-/// Atomic save under the seq-state lock (public entry; cannot
-/// bypass the lock). accept_and_persist holds the lock across
-/// load/check/save and calls the unlocked inner save.
-pub fn save_seq_state(path: &Path, state: &SeqState) -> Result<(), Reject> {
-    let _lock = SeqStateLock::acquire(path)?;
-    // Anti-rollback is enforced here, not just in accept_and_persist:
-    // a direct save must never lower the accepted seq or reuse it
-    // for a different manifest (equal seq + same hash is idempotent).
-    if let Some(existing) = load_seq_state(path)? {
-        if state.accepted_seq < existing.accepted_seq {
-            return Err(Reject::Rollback {
-                offered: state.accepted_seq,
-                accepted: existing.accepted_seq,
-            });
+    /// Atomic save under the seq-state lock (public entry; cannot
+    /// bypass the lock). accept_and_persist holds the lock across
+    /// load/check/save and calls the unlocked inner save.
+    pub fn save_seq_state(path: &Path, state: &SeqState) -> Result<(), Reject> {
+        let _lock = SeqStateLock::acquire(path)?;
+        // Anti-rollback is enforced here, not just in accept_and_persist:
+        // a direct save must never lower the accepted seq or reuse it
+        // for a different manifest (equal seq + same hash is idempotent).
+        if let Some(existing) = load_seq_state(path)? {
+            if state.accepted_seq < existing.accepted_seq {
+                return Err(Reject::Rollback {
+                    offered: state.accepted_seq,
+                    accepted: existing.accepted_seq,
+                });
+            }
+            if state.accepted_seq == existing.accepted_seq
+                && state.manifest_sha256_hex != existing.manifest_sha256_hex
+            {
+                return Err(Reject::SeqReuse {
+                    seq: state.accepted_seq,
+                });
+            }
         }
-        if state.accepted_seq == existing.accepted_seq
-            && state.manifest_sha256_hex != existing.manifest_sha256_hex
+        save_seq_state_locked(path, state)
+    }
+
+    fn save_seq_state_locked(path: &Path, state: &SeqState) -> Result<(), Reject> {
+        // Never write a state load_seq_state would refuse (seq 0 or a
+        // non-lowercase-hex hash): that bricks future updates fail-closed.
+        if state.accepted_seq == 0
+            || state.manifest_sha256_hex.len() != 64
+            || !state
+                .manifest_sha256_hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         {
-            return Err(Reject::SeqReuse {
-                seq: state.accepted_seq,
-            });
+            return Err(Reject::StateCorrupt);
         }
-    }
-    save_seq_state_locked(path, state)
-}
-
-fn save_seq_state_locked(path: &Path, state: &SeqState) -> Result<(), Reject> {
-    // Never write a state load_seq_state would refuse (seq 0 or a
-    // non-lowercase-hex hash): that bricks future updates fail-closed.
-    if state.accepted_seq == 0
-        || state.manifest_sha256_hex.len() != 64
-        || !state
-            .manifest_sha256_hex
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    {
-        return Err(Reject::StateCorrupt);
-    }
-    let dir = path.parent().ok_or(Reject::StateCorrupt)?;
-    fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
-    // Random O_EXCL temp (never follow a pre-planted symlink).
-    let mut tmp = PathBuf::new();
-    let mut tmp_file = None;
-    for _ in 0..64 {
-        let mut buf = [0u8; 12];
-        if getrandom::getrandom(&mut buf).is_err() {
-            return Err(Reject::StateIo("no strong randomness".into()));
-        }
-        let suffix: String = buf.iter().map(|b| format!("{b:02x}")).collect();
-        tmp = dir.join(format!(".update-state-{suffix}.tmp"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
-            Ok(f) => {
-                tmp_file = Some(f);
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(Reject::StateIo(e.to_string())),
-        }
-    }
-    let tmp_file = match tmp_file {
-        Some(f) => f,
-        None => return Err(Reject::StateIo("temp collisions".into())),
-    };
-    let body = serde_json::json!({
-        "accepted_seq": state.accepted_seq,
-        "manifest_sha256": state.manifest_sha256_hex,
-    })
-    .to_string();
-    let mut tmp_file = Some(tmp_file);
-    let write = (|| -> std::io::Result<()> {
-        let mut f = tmp_file.take().expect("tmp file present");
-        f.write_all(body.as_bytes())?;
-        f.write_all(b"\n")?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&tmp, path)?;
-        #[cfg(unix)]
-        fs::File::open(dir)?.sync_all()?;
-        Ok(())
-    })();
-    if write.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    write.map_err(|e| Reject::StateIo(e.to_string()))
-}
-
-/// Full acceptance policy. On success the caller must persist the new
-/// seq (via `accept_and_persist`) before trusting/downloading assets;
-/// this function alone does not mutate state.
-pub fn check_acceptance(
-    m: &Manifest,
-    current_version: &str,
-    state: Option<&SeqState>,
-) -> Result<(), Reject> {
-    if let Some(s) = state {
-        if m.seq < s.accepted_seq {
-            return Err(Reject::Rollback {
-                offered: m.seq,
-                accepted: s.accepted_seq,
-            });
-        }
-        if m.seq == s.accepted_seq {
-            if m.manifest_sha256_hex != s.manifest_sha256_hex {
-                return Err(Reject::SeqReuse { seq: m.seq });
-            }
-            // Idempotent re-check of the already-accepted manifest:
-            // its version may now equal the running version (we
-            // installed it), so NotNewer must not reject it.
-            return Ok(());
-        }
-    }
-    let offered = parse_version(&m.version).ok_or(Reject::BadField("version"))?;
-    let current = parse_version(current_version).ok_or(Reject::BadField("current"))?;
-    if cmp_version(&offered, &current) != std::cmp::Ordering::Greater {
-        return Err(Reject::NotNewer {
-            offered: m.version.clone(),
-        });
-    }
-    Ok(())
-}
-
-/// Verify + accept + persist seq, in that order. Persisting before the
-/// download is deliberate: a crash mid-download must not reopen the
-/// rollback window for an older signed manifest.
-pub fn accept_and_persist(
-    bytes: &[u8],
-    sig_b64: &str,
-    keyring: &[TrustedKey],
-    revoked_fps: &[String],
-    now_unix: i64,
-    current_version: &str,
-    state_path: &Path,
-) -> Result<Manifest, Reject> {
-    let m = verify_manifest_signature(bytes, sig_b64, keyring, revoked_fps, now_unix)?;
-    // Serialize load -> check -> save across processes: without the
-    // lock two concurrent accepts could both pass the seq check
-    // (equal seq, different manifest) and the later save would
-    // silently bless a reuse.
-    let _lock = SeqStateLock::acquire(state_path)?;
-    let state = load_seq_state(state_path)?;
-    check_acceptance(&m, current_version, state.as_ref())?;
-    save_seq_state_locked(
-        state_path,
-        &SeqState {
-            accepted_seq: m.seq,
-            manifest_sha256_hex: m.manifest_sha256_hex.clone(),
-        },
-    )?;
-    Ok(m)
-}
-
-/// Cross-process lock for the seq-state critical section (Neon5
-/// Supp6). OS-held lock on `<state>.lock` everywhere: unix flock,
-/// windows LockFileEx byte 0 (same scheme as the geo publish lock).
-/// The old windows O_EXCL sentinel wedged forever when a crash left
-/// the .lock file behind; an OS lock is released by the kernel on
-/// process death and a pre-existing file is simply re-locked.
-/// Bounded wait ~5s, then fail closed (never steal). The lock file
-/// itself is never unlinked while held (unlink+recreate would split
-/// the lock across inodes/handles).
-struct SeqStateLock {
-    #[cfg(any(unix, windows))]
-    _file: fs::File,
-    #[cfg(windows)]
-    _win_locked: bool,
-    #[cfg(not(any(unix, windows)))]
-    path: PathBuf,
-}
-#[cfg(windows)]
-#[repr(C)]
-struct SeqOverlapped {
-    internal: usize,
-    internal_high: usize,
-    offset: u32,
-    offset_high: u32,
-    event: *mut std::ffi::c_void,
-}
-#[cfg(windows)]
-impl SeqOverlapped {
-    fn zeroed() -> Self {
-        Self {
-            internal: 0,
-            internal_high: 0,
-            offset: 0,
-            offset_high: 0,
-            event: std::ptr::null_mut(),
-        }
-    }
-}
-#[cfg(windows)]
-#[link(name = "kernel32")]
-extern "system" {
-    fn LockFileEx(
-        h: *mut std::ffi::c_void,
-        flags: u32,
-        reserved: u32,
-        low: u32,
-        high: u32,
-        overlapped: *mut SeqOverlapped,
-    ) -> i32;
-    fn UnlockFileEx(
-        h: *mut std::ffi::c_void,
-        reserved: u32,
-        low: u32,
-        high: u32,
-        overlapped: *mut SeqOverlapped,
-    ) -> i32;
-}
-#[cfg(windows)]
-impl Drop for SeqStateLock {
-    fn drop(&mut self) {
-        if self._win_locked {
-            use std::os::windows::io::AsRawHandle;
-            let mut ov = SeqOverlapped::zeroed();
-            unsafe {
-                UnlockFileEx(self._file.as_raw_handle(), 0, 1, 0, &mut ov);
-            }
-        }
-    }
-}
-impl SeqStateLock {
-    fn acquire(state_path: &Path) -> Result<Self, Reject> {
-        let dir = state_path.parent().ok_or(Reject::StateCorrupt)?;
+        let dir = path.parent().ok_or(Reject::StateCorrupt)?;
         fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
-        let lock_path = PathBuf::from(format!("{}.lock", state_path.display()));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-            use std::os::unix::io::AsRawFd;
-            // Bounded wait ~5s (same as windows), then fail closed;
-            // re-verify the path still names the held inode after the
-            // wait (an unlink+recreate while waiting would otherwise
-            // split the lock across inodes).
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
+        // Random O_EXCL temp (never follow a pre-planted symlink).
+        let mut tmp = PathBuf::new();
+        let mut tmp_file = None;
+        for _ in 0..64 {
+            let mut buf = [0u8; 12];
+            if getrandom::getrandom(&mut buf).is_err() {
+                return Err(Reject::StateIo("no strong randomness".into()));
+            }
+            let suffix: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+            tmp = dir.join(format!(".update-state-{suffix}.tmp"));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+            {
+                Ok(f) => {
+                    tmp_file = Some(f);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(Reject::StateIo(e.to_string())),
+            }
+        }
+        let tmp_file = match tmp_file {
+            Some(f) => f,
+            None => return Err(Reject::StateIo("temp collisions".into())),
+        };
+        let body = serde_json::json!({
+            "accepted_seq": state.accepted_seq,
+            "manifest_sha256": state.manifest_sha256_hex,
+        })
+        .to_string();
+        let mut tmp_file = Some(tmp_file);
+        let write = (|| -> std::io::Result<()> {
+            let mut f = tmp_file.take().expect("tmp file present");
+            f.write_all(body.as_bytes())?;
+            f.write_all(b"\n")?;
+            f.sync_all()?;
+            drop(f);
+            fs::rename(&tmp, path)?;
+            #[cfg(unix)]
+            fs::File::open(dir)?.sync_all()?;
+            Ok(())
+        })();
+        if write.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        write.map_err(|e| Reject::StateIo(e.to_string()))
+    }
+
+    /// Full acceptance policy. On success the caller must persist the new
+    /// seq (via `accept_and_persist`) before trusting/downloading assets;
+    /// this function alone does not mutate state.
+    pub fn check_acceptance(
+        m: &Manifest,
+        current_version: &str,
+        state: Option<&SeqState>,
+    ) -> Result<(), Reject> {
+        if let Some(s) = state {
+            if m.seq < s.accepted_seq {
+                return Err(Reject::Rollback {
+                    offered: m.seq,
+                    accepted: s.accepted_seq,
+                });
+            }
+            if m.seq == s.accepted_seq {
+                if m.manifest_sha256_hex != s.manifest_sha256_hex {
+                    return Err(Reject::SeqReuse { seq: m.seq });
+                }
+                // Idempotent re-check of the already-accepted manifest:
+                // its version may now equal the running version (we
+                // installed it), so NotNewer must not reject it.
+                return Ok(());
+            }
+        }
+        let offered = parse_version(&m.version).ok_or(Reject::BadField("version"))?;
+        let current = parse_version(current_version).ok_or(Reject::BadField("current"))?;
+        if cmp_version(&offered, &current) != std::cmp::Ordering::Greater {
+            return Err(Reject::NotNewer {
+                offered: m.version.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Verify + accept + persist seq, in that order. Persisting before the
+    /// download is deliberate: a crash mid-download must not reopen the
+    /// rollback window for an older signed manifest.
+    pub fn accept_and_persist(
+        bytes: &[u8],
+        sig_b64: &str,
+        keyring: &[TrustedKey],
+        revoked_fps: &[String],
+        now_unix: i64,
+        current_version: &str,
+        state_path: &Path,
+    ) -> Result<Manifest, Reject> {
+        let m = verify_manifest_signature(bytes, sig_b64, keyring, revoked_fps, now_unix)?;
+        // Serialize load -> check -> save across processes: without the
+        // lock two concurrent accepts could both pass the seq check
+        // (equal seq, different manifest) and the later save would
+        // silently bless a reuse.
+        let _lock = SeqStateLock::acquire(state_path)?;
+        let state = load_seq_state(state_path)?;
+        check_acceptance(&m, current_version, state.as_ref())?;
+        save_seq_state_locked(
+            state_path,
+            &SeqState {
+                accepted_seq: m.seq,
+                manifest_sha256_hex: m.manifest_sha256_hex.clone(),
+            },
+        )?;
+        Ok(m)
+    }
+
+    /// Cross-process lock for the seq-state critical section (Neon5
+    /// Supp6). OS-held lock on `<state>.lock` everywhere: unix flock,
+    /// windows LockFileEx byte 0 (same scheme as the geo publish lock).
+    /// The old windows O_EXCL sentinel wedged forever when a crash left
+    /// the .lock file behind; an OS lock is released by the kernel on
+    /// process death and a pre-existing file is simply re-locked.
+    /// Bounded wait ~5s, then fail closed (never steal). The lock file
+    /// itself is never unlinked while held (unlink+recreate would split
+    /// the lock across inodes/handles).
+    pub struct SeqStateLock {
+        #[cfg(any(unix, windows))]
+        _file: fs::File,
+        #[cfg(windows)]
+        _win_locked: bool,
+        #[cfg(not(any(unix, windows)))]
+        path: PathBuf,
+    }
+    #[cfg(windows)]
+    #[repr(C)]
+    struct SeqOverlapped {
+        internal: usize,
+        internal_high: usize,
+        offset: u32,
+        offset_high: u32,
+        event: *mut std::ffi::c_void,
+    }
+    #[cfg(windows)]
+    impl SeqOverlapped {
+        fn zeroed() -> Self {
+            Self {
+                internal: 0,
+                internal_high: 0,
+                offset: 0,
+                offset_high: 0,
+                event: std::ptr::null_mut(),
+            }
+        }
+    }
+    #[cfg(windows)]
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LockFileEx(
+            h: *mut std::ffi::c_void,
+            flags: u32,
+            reserved: u32,
+            low: u32,
+            high: u32,
+            overlapped: *mut SeqOverlapped,
+        ) -> i32;
+        fn UnlockFileEx(
+            h: *mut std::ffi::c_void,
+            reserved: u32,
+            low: u32,
+            high: u32,
+            overlapped: *mut SeqOverlapped,
+        ) -> i32;
+    }
+    #[cfg(windows)]
+    impl Drop for SeqStateLock {
+        fn drop(&mut self) {
+            if self._win_locked {
+                use std::os::windows::io::AsRawHandle;
+                let mut ov = SeqOverlapped::zeroed();
+                unsafe {
+                    UnlockFileEx(self._file.as_raw_handle(), 0, 1, 0, &mut ov);
+                }
+            }
+        }
+    }
+    impl SeqStateLock {
+        pub fn acquire(state_path: &Path) -> Result<Self, Reject> {
+            let dir = state_path.parent().ok_or(Reject::StateCorrupt)?;
+            fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
+            let lock_path = PathBuf::from(format!("{}.lock", state_path.display()));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+                use std::os::unix::io::AsRawFd;
+                // Bounded wait ~5s (same as windows), then fail closed;
+                // re-verify the path still names the held inode after the
+                // wait (an unlink+recreate while waiting would otherwise
+                // split the lock across inodes).
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                loop {
+                    let f = fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .create(true)
+                        .truncate(false)
+                        .custom_flags(libc::O_NOFOLLOW)
+                        .open(&lock_path)
+                        .map_err(|e| Reject::StateIo(e.to_string()))?;
+                    if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                        return Err(Reject::StateIo("seq state lock not a file".into()));
+                    }
+                    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+                        let same = match (fs::symlink_metadata(&lock_path), f.metadata()) {
+                            (Ok(a), Ok(b)) => a.ino() == b.ino() && a.dev() == b.dev(),
+                            _ => false,
+                        };
+                        if same {
+                            return Ok(Self { _file: f });
+                        }
+                        unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(Reject::StateIo("seq state lock timeout".into()));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                use std::os::windows::io::AsRawHandle;
+                const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x2;
+                const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x1;
+                // Open the reparse point itself: a planted symlink/
+                // junction at the lock path is refused, not followed.
+                const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
                 let f = fs::OpenOptions::new()
                     .read(true)
                     .write(true)
                     .create(true)
                     .truncate(false)
-                    .custom_flags(libc::O_NOFOLLOW)
+                    .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
                     .open(&lock_path)
                     .map_err(|e| Reject::StateIo(e.to_string()))?;
-                if !f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+                let md = f.metadata().map_err(|e| Reject::StateIo(e.to_string()))?;
+                if !md.is_file() || md.file_type().is_symlink() {
                     return Err(Reject::StateIo("seq state lock not a file".into()));
                 }
-                if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                    let same = match (fs::symlink_metadata(&lock_path), f.metadata()) {
-                        (Ok(a), Ok(b)) => a.ino() == b.ino() && a.dev() == b.dev(),
-                        _ => false,
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                loop {
+                    let mut ov = SeqOverlapped::zeroed();
+                    let rc = unsafe {
+                        LockFileEx(
+                            f.as_raw_handle(),
+                            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                            0,
+                            1,
+                            0,
+                            &mut ov,
+                        )
                     };
-                    if same {
-                        return Ok(Self { _file: f });
+                    if rc != 0 {
+                        return Ok(Self {
+                            _file: f,
+                            _win_locked: true,
+                        });
                     }
-                    unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_UN) };
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(Reject::StateIo("seq state lock timeout".into()));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use std::os::windows::io::AsRawHandle;
-            const LOCKFILE_EXCLUSIVE_LOCK: u32 = 0x2;
-            const LOCKFILE_FAIL_IMMEDIATELY: u32 = 0x1;
-            // Open the reparse point itself: a planted symlink/
-            // junction at the lock path is refused, not followed.
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            let f = fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&lock_path)
-                .map_err(|e| Reject::StateIo(e.to_string()))?;
-            let md = f.metadata().map_err(|e| Reject::StateIo(e.to_string()))?;
-            if !md.is_file() || md.file_type().is_symlink() {
-                return Err(Reject::StateIo("seq state lock not a file".into()));
-            }
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            loop {
-                let mut ov = SeqOverlapped::zeroed();
-                let rc = unsafe {
-                    LockFileEx(
-                        f.as_raw_handle(),
-                        LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
-                        0,
-                        1,
-                        0,
-                        &mut ov,
-                    )
-                };
-                if rc != 0 {
-                    return Ok(Self {
-                        _file: f,
-                        _win_locked: true,
-                    });
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Err(Reject::StateIo("seq state lock timeout".into()));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
-        #[cfg(not(any(unix, windows)))]
-        {
-            for _ in 0..500 {
-                match fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&lock_path)
-                {
-                    Ok(_) => return Ok(Self { path: lock_path }),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    if std::time::Instant::now() >= deadline {
+                        return Err(Reject::StateIo("seq state lock timeout".into()));
                     }
-                    Err(e) => return Err(Reject::StateIo(e.to_string())),
+                    std::thread::sleep(std::time::Duration::from_millis(10));
                 }
             }
-            Err(Reject::StateIo("seq state lock timeout".into()))
+            #[cfg(not(any(unix, windows)))]
+            {
+                for _ in 0..500 {
+                    match fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&lock_path)
+                    {
+                        Ok(_) => return Ok(Self { path: lock_path }),
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                        Err(e) => return Err(Reject::StateIo(e.to_string())),
+                    }
+                }
+                Err(Reject::StateIo("seq state lock timeout".into()))
+            }
         }
     }
-}
-#[cfg(not(any(unix, windows)))]
-impl Drop for SeqStateLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+    #[cfg(not(any(unix, windows)))]
+    impl Drop for SeqStateLock {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    /// Asset bytes must match manifest size+sha256 before any use.
+    pub fn verify_asset(asset: &Asset, bytes: &[u8]) -> bool {
+        bytes.len() as u64 == asset.size && sha256_hex(bytes) == asset.sha256_hex
     }
 }
+#[cfg(any(feature = "signed-update", test))]
+pub use signed::*;
 
-/// Asset bytes must match manifest size+sha256 before any use.
-pub fn verify_asset(asset: &Asset, bytes: &[u8]) -> bool {
-    bytes.len() as u64 == asset.size && sha256_hex(bytes) == asset.sha256_hex
-}
-
-#[cfg(test)]
+#[cfg(all(test, feature = "signed-update"))]
 mod seq_lock_tests {
     use super::*;
 

@@ -1,11 +1,38 @@
 //! System info + disk IO (baseline get_system_info / disk_io_test).
 use super::*;
 
-fn run_cmd(prog: &str, args: &[&str]) -> String {
-    std::process::Command::new(prog)
+/// Run a helper command with a hard timeout (ML-05): a hung or
+/// PATH-shadowed sysctl/scutil/ipconfig must not hang the menu.
+/// Returns stdout text, or None on spawn failure/timeout.
+pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<String> {
+    let mut child = std::process::Command::new(prog)
         .args(args)
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return None,
+        }
+    }
+    let out = child.wait_with_output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn run_cmd(prog: &str, args: &[&str]) -> String {
+    run_cmd_timeout(prog, args, 4)
+        .map(|s| s.trim().to_string())
         .unwrap_or_default()
 }
 

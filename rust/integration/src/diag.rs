@@ -128,6 +128,7 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egres
     let (e_asn, e_org, e_cc) = ip_asn_org(app, &egress, left(deadline));
     let mut rows = Vec::new();
     let mut mismatch = false;
+    let mut public_dns = false;
     let mut unknown = e_asn.is_none();
     for rip in &resolvers {
         let (r_asn, r_org, r_cc) = ip_asn_org(app, rip, left(deadline));
@@ -140,7 +141,17 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egres
                     same = false;
                 }
                 if !same {
-                    mismatch = true;
+                    // Three-state: known public-DNS ASN in the same
+                    // country as egress = custom public DNS, not a leak.
+                    let asn_num = a
+                        .as_u64()
+                        .or_else(|| a.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
+                    let is_public = matches!(asn_num, Some(13335 | 15169 | 19281 | 36692 | 209242));
+                    if is_public && !ec.is_empty() && ec == rc {
+                        public_dns = true;
+                    } else {
+                        mismatch = true;
+                    }
                 }
                 Some(same)
             }
@@ -160,7 +171,16 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egres
     } else {
         json!(mismatch)
     };
-    json!({"asn_mismatch": asn_mismatch,
+    let verdict = if mismatch {
+        "mismatch"
+    } else if unknown {
+        "unknown"
+    } else if public_dns {
+        "public_dns"
+    } else {
+        "consistent"
+    };
+    json!({"asn_mismatch": asn_mismatch, "verdict": verdict,
         "detail": {"egress": egress,
             "egress_asn": e_asn.unwrap_or(Value::Null),
             "egress_org": e_org.map(|v| json!(v)).unwrap_or(Value::Null),

@@ -1,9 +1,9 @@
-# acheck-rs — Phase2 集成腿
+# acheck-rs — 集成腿
 
-四腿组装的统一二进制，与旧版 `acheck.py` v4.16.0 并行，**未切默认**。
+四腿组装的统一二进制，与旧版 `acheck.py` v4.16.1 并行，**已切默认（Rust 默认、Python 回退）**。
 
 ## 结构
-- `Cargo.toml`：package `acheck-rs` 4.16.0（workspace 根在上一级），path 依赖 `../leg-{scoring,i18n,network,update-pack}`；reqwest 0.12 blocking+rustls（平台根、webpki 兜底、严格验证）、mimalloc；release opt=s/LTO fat/strip/panic=abort。MSRV 1.88（见根 README）。
+- `Cargo.toml`：package `acheck-rs` 4.16.1（workspace 根在上一级），path 依赖 `../leg-{scoring,i18n,network,update-pack}`；reqwest 0.12 blocking+rustls（平台根、webpki 兜底、严格验证）、mimalloc；release opt=s/LTO fat/strip/panic=abort。MSRV 1.88（见根 README）。
 - `src/main.rs`：CLI 全参数解析（argparse 语义：不缩写、--flag=value、冲突/优先级告警六语原文）、菜单 1–13、active/speed/proxy/batch/shortcut/update 分发、被动并发池 14 worker/30s 截止、coordgeo、PTR、离线 Geo 更新、system/disk_io、streaming/DNS/mail/speed 接线。
 - `src/providers.rs`：provider 适配薄层（实现在 leg-network）。
 - `src/transport.rs`：reqwest+rustls Transport（族钉栈、env proxy/direct、body cap）+ ReplayTransport。
@@ -32,7 +32,7 @@ cargo zigbuild --release --locked --target aarch64-unknown-linux-musl
 4. 已修复：`ACHECK_REPLAY_FILE` 改 Cargo feature `replay`（默认关）；正式构建 strings 无开关，回放用 feature 构建。
 5. 已修复：skipped 区分迟到 timeout/未启动；sources 完成序。
 6. 真网络全模式已在 S1 实跑（passive/active/speed/proxy mock/batch/shortcut/update 只读/streaming/DNS/mail/v4/v6/json/文本/六语抽样）；本机沙箱直连受限。残留：streaming 分类 unknown 覆盖、proxy chunked 计数、direct latency 串行探、mac/win 真机/签名公证/生产 keyring/aarch64 真机未验。
-7. 未切默认、未发 Release（Rust 树已入仓 `rust/` + rust-ci 五腿，用户 2026-12-11 批准）。
+7. 已切默认（Rust 默认、Python 回退）、未发 Release（Rust 树已入仓 `rust/` + rust-ci 五腿，用户 2026-12-11 批准）。
 
 ## 切默认判据
 单一真源：仓库 `docs/release-process.md` 的

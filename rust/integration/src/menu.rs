@@ -255,16 +255,19 @@ impl EchoGuard {
                 return None;
             }
             let saved = term;
-            term.c_lflag &= !libc::ECHO;
-            if libc::tcsetattr(fd, libc::TCSANOW, &term) != 0 {
-                return None;
-            }
+            // L-15: dup+register BEFORE disabling echo, so a signal
+            // in between can always restore the terminal.
             let owned = libc::dup(fd);
             if owned < 0 {
-                libc::tcsetattr(fd, libc::TCSANOW, &saved);
                 return None;
             }
             echo_register(owned, &saved);
+            term.c_lflag &= !libc::ECHO;
+            if libc::tcsetattr(fd, libc::TCSANOW, &term) != 0 {
+                echo_unregister();
+                libc::close(owned);
+                return None;
+            }
             Some(Self {
                 saved: Some((owned, saved)),
             })
@@ -300,9 +303,6 @@ impl EchoGuard {
                     Some(Self { saved: None })
                 };
             }
-            if SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT) == 0 {
-                return None;
-            }
             extern "system" {
                 fn GetCurrentProcess() -> isize;
                 fn DuplicateHandle(
@@ -319,10 +319,14 @@ impl EchoGuard {
             let mut owned: isize = 0;
             let proc_h = GetCurrentProcess();
             if DuplicateHandle(proc_h, h, proc_h, &mut owned, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
-                SetConsoleMode(h, mode);
                 return None;
             }
+            // L-15: register before disabling echo (signal race).
             echo_register(owned, mode);
+            if SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT) == 0 {
+                echo_unregister();
+                return None;
+            }
             Some(Self {
                 saved: Some((owned, mode)),
             })
@@ -1016,29 +1020,34 @@ pub(crate) fn run_batch_nodes(app: &App) {
 pub(crate) fn run_dnsleak_only(app: &App) {
     let egress_ip = egress::get_egress_ip(&app.client, None);
     let leak = dns_leak_check(app, egress_ip, false);
-    match leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
-        Some(true) => {
-            println!("  {}", report::red(t(app.lang, "diag_dns_leaked")));
-            if let Some(rows) = leak.pointer("/detail/resolvers").and_then(|v| v.as_array()) {
-                for r in rows {
-                    // Upstream text: strip_cc against terminal escape injection.
-                    let org = r.get("org").and_then(|v| v.as_str()).unwrap_or("?");
-                    let asn = r
-                        .get("asn")
-                        .filter(|v| !v.is_null())
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "?".into());
-                    println!(
-                        "    {} ({}, AS{})",
-                        report::strip_cc(r.get("resolver").and_then(|v| v.as_str()).unwrap_or("")),
-                        report::strip_cc(org),
-                        report::strip_cc(&asn)
-                    );
+    match leak.get("verdict").and_then(|v| v.as_str()) {
+        Some("public_dns") => println!("  {}", report::dim(t(app.lang, "diag_dns_public"))),
+        _ => match leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
+            Some(true) => {
+                println!("  {}", report::red(t(app.lang, "diag_dns_leaked")));
+                if let Some(rows) = leak.pointer("/detail/resolvers").and_then(|v| v.as_array()) {
+                    for r in rows {
+                        // Upstream text: strip_cc against terminal escape injection.
+                        let org = r.get("org").and_then(|v| v.as_str()).unwrap_or("?");
+                        let asn = r
+                            .get("asn")
+                            .filter(|v| !v.is_null())
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "?".into());
+                        println!(
+                            "    {} ({}, AS{})",
+                            report::strip_cc(
+                                r.get("resolver").and_then(|v| v.as_str()).unwrap_or("")
+                            ),
+                            report::strip_cc(org),
+                            report::strip_cc(&asn)
+                        );
+                    }
                 }
             }
-        }
-        Some(false) => println!("  {}", report::green(t(app.lang, "diag_dns_clean"))),
-        None => println!("  {}", report::dim(t(app.lang, "diag_dns_unknown"))),
+            Some(false) => println!("  {}", report::green(t(app.lang, "diag_dns_clean"))),
+            None => println!("  {}", report::dim(t(app.lang, "diag_dns_unknown"))),
+        },
     }
 }
 

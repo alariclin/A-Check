@@ -1,13 +1,13 @@
 # Backtest set / 回测集框架
 
-Decided 2026-12-11 (Neon strategy). A labelled 100-sample set for
+Decided 2026-12-11 (Neon strategy). A labelled 120-sample set for
 offline evaluation of scoring changes: before changing weights or
 thresholds, run the evaluator against the set and compare verdict
 accuracy instead of eyeballing single IPs.
 
 ## Layout
 
-- `samples.jsonl` — one JSON object per line, 100 slots. Schema:
+- `samples.jsonl` — one JSON object per line, 120 slots. Schema:
 
   ```json
   {"id": "bt-001", "ip": "203.0.113.10", "kind": "residential",
@@ -17,15 +17,23 @@ accuracy instead of eyeballing single IPs.
   ```
 
   - `kind`: residential / datacenter / mobile / vpn / proxy / tor /
-    malicious / clean-other (the known-type buckets to cover).
+    malicious / clean-other / education / broadcast (the known-type
+    buckets to cover; education = university ranges, broadcast =
+    anycast/public-DNS infra whose proxy/hosting flags are often
+    false).
   - `expected_verdict`: clean / low / medium / high / insufficient.
   - `status`: `labelled` or `placeholder` （待填充）. Placeholder rows
     carry a documentation-range IP and an intended `kind` only; they
     are skipped by the evaluator until a real, verified IP replaces
-    them. **Current state: 5 rows labelled** (bt-026..030, public anycast DNS
-    IPs, type-only labels with operator-published sources, 2026-12-11);
-    the other 95 remain placeholders — filling them needs verified real
-    IPs per bucket, which is follow-up work, not something to fabricate.
+    them. **Current state (2026-12-15): 78/120 rows labelled**, every
+    bucket covered (residential 8 incl. 38.2.235.68, datacenter 15,
+    mobile 10, vpn 5, proxy 5, tor 5, malicious 5, clean-other 5,
+    education 10, broadcast 10), all type-only with first-hand
+    label sources (operator-published ranges/APIs, Tor bulk exit
+    list, abuse.ch Feodo, RDAP registry org). The other 42 remain
+    placeholders. Labels are range/infra-level for ISP/carrier/
+    university buckets (the individual address may be CPE/infra);
+    re-verify after 90 days — IPs change hands.
 
 - `evaluate.py` — offline evaluator skeleton. It reads `samples.jsonl`
   plus a results file (`--results results.jsonl`, one

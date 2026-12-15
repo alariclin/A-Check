@@ -250,3 +250,18 @@ fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
 6. sign-manifest/Ed25519 更新签名层：**NOT ENABLED**（leg-update-pack
    有脚本与校验，release-process 未启用；启用须单独决定并补
    密钥管理与客户端验签，当前更新检查只读比对版本号）。
+
+## Release assets / Release 资产（2026-12-15）
+
+- Tagging `vX.Y.Z` runs `.github/workflows/release.yml`: a verify job
+  (tag == acheck.py VERSION == Cargo version == Formula version ==
+  Info.plist version, plus `cargo test --workspace`) gates five
+  platform zips and a universal `A-Check-vX.Y.Z-mac-app.zip`
+  (`lipo` arm64+x86_64 `acheck-rs` inside `A-Check.app`, ad-hoc
+  re-signed; **not** Developer-ID signed or notarized — Gatekeeper
+  first-open instructions stay in the README). Zips are packed
+  deterministically (fixed timestamps, explicit exec bits) and
+  `SHA256SUMS.txt` covers every asset.
+- After tagging, download the tag tarball, record its real sha256
+  into `Formula/a-check.rb`, and land that as a follow-up commit;
+  CI enforces the match once the tag is on origin.

@@ -1,6 +1,6 @@
 # A-Check Rust 版（rust/）
 
-与 Python 版 `../acheck.py` 并行的 Rust 重写，**未切默认、未发 Release**；
+与 Python 版 `../acheck.py` 并行的 Rust 重写，**已切默认（Rust 默认、Python 回退）、未发 Release**；
 默认入口仍是 Python 版。切默认判据见 `../docs/release-process.md`
 「Rust cutover criteria」节，未达标不切、不删旧版。
 

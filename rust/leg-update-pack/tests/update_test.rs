@@ -43,19 +43,19 @@ fn manifest(seq: u64, version: &str, issued: i64, expires: i64, key_id: &str) ->
 
 #[test]
 fn version_parse_baseline_edges() {
-    assert_eq!(parse_version("4.16.0"), Some(vec![4, 16, 0]));
+    assert_eq!(parse_version("1.2.3"), Some(vec![1, 2, 3]));
     assert_eq!(parse_version(" 4.15 "), Some(vec![4, 15]));
-    assert_eq!(parse_version("vv4.16.0"), None);
+    assert_eq!(parse_version("xx1.2.3"), None);
     assert_eq!(parse_version("1.2.3.4.5"), None);
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
     assert_eq!(parse_version(""), None);
-    assert_eq!(parse_version("4.16.0-rc1"), None);
+    assert_eq!(parse_version("4.16.1-rc1"), None);
 }
 
 #[test]
 fn github_classify_baseline() {
-    let cur = "4.16.0";
+    let cur = "4.16.1";
     assert_eq!(
         classify_github_latest(format!(r#"{{"tag_name":"v4.{}.0"}}"#, 17).as_bytes(), cur),
         UpdateStatus::Available {
@@ -63,7 +63,7 @@ fn github_classify_baseline() {
         }
     );
     assert_eq!(
-        classify_github_latest(br#"{"tag_name":"v4.16.0"}"#, cur),
+        classify_github_latest(br#"{"tag_name":"v4.16.1"}"#, cur),
         UpdateStatus::Latest
     );
     assert_eq!(

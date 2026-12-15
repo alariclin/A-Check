@@ -30,9 +30,41 @@ fn parse_resolv_conf(path: &str) -> Vec<IpAddr> {
     out
 }
 
-fn ns_usable(ip: IpAddr) -> bool {
-    // Drop site-local / unscoped link-local / unspecified / multicast.
+fn ns_is_global(ip: IpAddr) -> bool {
     match ip {
+        IpAddr::V4(v4) => {
+            !v4.is_private()
+                && !v4.is_loopback()
+                && !v4.is_link_local()
+                && !v4.is_unspecified()
+                && !v4.is_multicast()
+                && !v4.is_broadcast()
+                && !v4.is_documentation()
+        }
+        IpAddr::V6(v6) => {
+            !v6.is_loopback()
+                && !v6.is_unspecified()
+                && !v6.is_multicast()
+                && (v6.segments()[0] & 0xfe00) != 0xfc00
+                && (v6.segments()[0] & 0xffc0) != 0xfe80
+                && (v6.segments()[0] & 0xffc0) != 0xfec0
+        }
+    }
+}
+
+/// Route probe (ML-04, parity with Python _has_route_to): UDP
+/// connect only does a routing lookup, sends nothing.
+fn has_route_to(ip: IpAddr) -> bool {
+    let bind: &str = if ip.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    std::net::UdpSocket::bind(bind)
+        .and_then(|s| s.connect((ip, 53)))
+        .is_ok()
+}
+
+fn ns_usable(ip: IpAddr) -> bool {
+    // Drop site-local / unscoped link-local / unspecified / multicast,
+    // and global NS with no local route to that address itself.
+    let basic = match ip {
         IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_multicast() && !v4.is_link_local(),
         IpAddr::V6(v6) => {
             !v6.is_unspecified()
@@ -40,7 +72,8 @@ fn ns_usable(ip: IpAddr) -> bool {
                 && (v6.segments()[0] & 0xffc0) != 0xfe80
                 && (v6.segments()[0] & 0xffc0) != 0xfec0
         }
-    }
+    };
+    basic && (!ns_is_global(ip) || has_route_to(ip))
 }
 
 pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
@@ -48,8 +81,7 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
     let mut ns: Vec<IpAddr> = Vec::new();
     #[cfg(windows)]
     {
-        if let Ok(out) = std::process::Command::new("ipconfig").arg("/all").output() {
-            let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(text) = run_cmd_timeout("ipconfig", &["/all"], 4) {
             let mut in_dns = false;
             for line in text.lines() {
                 if line.contains("DNS") {
@@ -97,8 +129,7 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
         }
         #[cfg(target_os = "macos")]
         if ns.is_empty() {
-            if let Ok(out) = std::process::Command::new("scutil").arg("--dns").output() {
-                let text = String::from_utf8_lossy(&out.stdout);
+            if let Some(text) = run_cmd_timeout("scutil", &["--dns"], 4) {
                 for line in text.lines() {
                     let line = line.trim();
                     if line.starts_with("nameserver[") {
@@ -119,7 +150,9 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
         ns.retain(|ip| seen.insert(*ip));
     }
     if ns.is_empty() {
-        if v6_mode {
+        // Pure-IPv6 host (no IPv4 route): IPv4 public DNS is
+        // unreachable, fall back to IPv6 public DNS (ML-04).
+        if v6_mode || !has_route_to("1.1.1.1".parse().unwrap()) {
             return vec![
                 "2606:4700:4700::1111".parse().unwrap(),
                 "2001:4860:4860::8888".parse().unwrap(),
@@ -370,12 +403,16 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             .map(|g| g as &dyn acheck_leg_scoring::profile::GeoLookup),
     );
     let prof_j = profile_json(&prof);
-    // coordgeo in parallel-ish (after profile, 4s cap inside fetch)
-    let coordgeo = match (prof.latitude, prof.longitude) {
-        (Some(lat), Some(lon)) => fetch_coordgeo(app, lat, lon),
-        _ => None,
-    };
-    let peeringdb = prof.asn.and_then(|a| fetch_peeringdb(app, a));
+    // coordgeo + PeeringDB in parallel (ML-09; Python submits both
+    // to its pool). Each has its own 4s cap inside fetch.
+    let (coordgeo, peeringdb) = std::thread::scope(|s| {
+        let cg = s.spawn(|| match (prof.latitude, prof.longitude) {
+            (Some(lat), Some(lon)) => fetch_coordgeo(app, lat, lon),
+            _ => None,
+        });
+        let pdb = s.spawn(|| prof.asn.and_then(|a| fetch_peeringdb(app, a)));
+        (cg.join().unwrap_or(None), pdb.join().unwrap_or(None))
+    });
     let avail: Vec<ProviderRef> = defs
         .iter()
         .map(|d| ProviderRef {
@@ -435,6 +472,10 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     // Agent-facing structured summary (additive, schema v1): stable
     // enum codes instead of localized verdict text, so AI agents do
     // not parse display strings. Existing keys are unchanged.
+    out.insert(
+        "env_proxy_detected".into(),
+        json!(crate::transport::env_proxy_detected()),
+    );
     out.insert("schema_version".into(), json!(1));
     out.insert("tool_version".into(), json!(VERSION));
     out.insert("ip_version".into(), json!(if ip.is_ipv6() { 6 } else { 4 }));

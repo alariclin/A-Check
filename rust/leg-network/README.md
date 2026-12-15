@@ -1,6 +1,6 @@
-# A-Check Phase2 腿C 网络/Providers（独立 crate）
+# A-Check 腿C 网络/Providers（独立 crate）
 
-基线 `acheck.py` v4.16.0 + 契约 `acheck-cli.md`/`acheck-egress.md`。
+基线 `acheck.py` v4.16.1 + 契约 `acheck-cli.md`/`acheck-egress.md`。
 唯一依赖 serde_json。HTTPS/TLS 开流经 `transport::Transport` 注入
 （集成腿接 Phase1 reqwest+rustls：严格验证、地址族钉栈、环境代理分流）；
 DNS-UDP、SOCKS5、TCP ping、邮件 TCP/25 为本 crate 真 socket 代码。

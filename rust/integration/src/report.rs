@@ -2192,6 +2192,9 @@ pub fn print_passive_opts(lang: Lang, res: &Value, v6: bool, opts: &ReportOpts) 
             bold(&cyan(&gs(res, "ip"))),
             res.get("ts").map(py_str).unwrap_or_else(|| "?".into())
         );
+        if res.get("env_proxy_detected").and_then(|v| v.as_bool()) == Some(true) {
+            println!("  {}", dim(t(lang, "env_proxy_note")));
+        }
     }
     print_basic_block(lang, res, &prof, opts.fetch);
     if let Some((si, io)) = opts.sysinfo {

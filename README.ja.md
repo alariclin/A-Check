@@ -105,42 +105,47 @@ A-Check は単一ファイルの Python スクリプト（`acheck.py`、標準�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+```
+
+macOS アプリ（ユニバーサル、ダブルクリック）：
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 任意のシステム（単一ファイル、Python 3.8+）：
 ```
-curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **CDN ミラー：GitHub へ直接つながりにくい地域（中国本土など）向け。単一ファイル版、機能は同一です：**
 gh-proxy（中国本土から直接）：
 ```
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr：
 ```
-curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 スクリプトを直接実行することもできます（Python 3.8+）：
 
@@ -188,7 +193,7 @@ python3 acheck.py [IP] [オプション]
 
 ## プライバシー
 
-A-Check にはアカウントもテレメトリも解析もありません。対話メニューを開くと、機能を選ぶ前にバナーが自分の出口を調べます：出口 IP エコーサービス（api4.ipify.org / api6.ipify.org、4.ipw.cn / 6.ipw.cn、ipv4.icanhazip.com / ipv6.icanhazip.com、checkip.amazonaws.com、ipinfo.io）を照会し、次に ipwho.is で出口の所在地を調べ、オフライン位置情報データベースが DB-IP / RIR ミラーからバックグラウンドで更新される場合があります（`--no-geo-update` で無効化）。レポート生成のため、照会対象の IP アドレスを上記の第三者データソース（位置情報・評判・脅威リストの API）へ送信します。セルフチェックでは自分の出口 IP が対象となり、探査するストリーミング・DNS・速度テストの各エンドポイントからも見えます。パッシブ照会は対象 IP へパケットを送りませんが、自分の出口 IP は送信元アドレスとして照会先の各 API から見えます。それらのソースが返す座標は Nominatim（OpenStreetMap）で逆ジオコーディングされ、地名は Wikidata で照会される場合があります。機能別の通信：DNS 出口チェックはシステムリゾルバで whoami.akamai.net を解決し、プロキシ診断はプロキシ経由で clients3.google.com:80 へ接続し、セルフチェックは DNSBL ゾーン（反転した出口 IP を各ブラックリストゾーンの下に置いた DNS 照会）を調べ、メール事業者の MX サーバーの 25 番ポートへ TCP 接続します。更新チェックは GitHub Releases API を読み取りバージョン番号を比較するだけで、何もダウンロードもインストールもしません。外部への送信は以上がすべてです——開示が問題になる IP は照会しないでください。
+A-Check にはアカウントもテレメトリも解析もありません。対話メニューを開くと、機能を選ぶ前にバナーが自分の出口を調べます：出口 IP エコーサービス（api4.ipify.org / api6.ipify.org、4.ipw.cn / 6.ipw.cn、ipv4.icanhazip.com / ipv6.icanhazip.com、checkip.amazonaws.com、ipinfo.io）を照会し、次に ipwho.is で出口の所在地を調べ、オフライン位置情報データベースが DB-IP / RIR ミラーからバックグラウンドで更新される場合があります（`--no-geo-update` で無効化）。レポート生成のため、照会対象の IP アドレスを上記の第三者データソース（位置情報・評判・脅威リストの API）へ送信します。セルフチェックでは自分の出口 IP が対象となり、探査するストリーミング・DNS・速度テストの各エンドポイントからも見えます。パッシブ照会は対象 IP へパケットを送りませんが、自分の出口 IP は送信元アドレスとして照会先の各 API から見えます。それらのソースが返す座標は Nominatim（OpenStreetMap）で逆ジオコーディングされ、地名は Wikidata で照会される場合があります。機能別の通信：DNS 出口チェックはシステムリゾルバで whoami.akamai.net を解決し、プロキシ診断はプロキシ経由で clients3.google.com:80 へ接続し、セルフチェックは DNSBL ゾーン（反転した出口 IP を各ブラックリストゾーンの下に置いた DNS 照会）を調べ、メール事業者の MX サーバーの 25 番ポートへ TCP 接続します。更新チェックは GitHub Releases API を読み取りバージョン番号を比較するだけで、何もダウンロードもインストールもしません。外部への送信は以上がすべてです——開示が問題になる IP は照会しないでください。 対象 IP の ASN はネットワーク種別判定のため PeeringDB（peeringdb.com）にも送信されます。自分で指定した対象（バッチノード、プロキシホスト、TCP ping ホスト）と DoH/DoT/システム nameserver へは各機能で接続します。
 
 ## 注意事項
 

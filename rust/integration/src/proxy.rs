@@ -971,36 +971,39 @@ pub(crate) fn run_proxy_diag(
     note(t(lang, "diag_dns_testing").to_string());
     note(report::dim(t(lang, "diag_dns_scope")));
     let dns_leak = dns_leak_json(app, egress_ip, egress_profile.as_ref());
-    match dns_leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
-        Some(true) => {
-            note(report::red(t(lang, "diag_dns_leaked")));
-            if let Some(rows) = dns_leak
-                .pointer("/detail/resolvers")
-                .and_then(|v| v.as_array())
-            {
-                for r in rows {
-                    // Upstream text: strip_cc against terminal injection.
-                    let resolver = r.get("resolver").and_then(|v| v.as_str()).unwrap_or("?");
-                    let org = r.get("org").and_then(|v| v.as_str()).unwrap_or("?");
-                    let asn = r
-                        .get("asn")
-                        .map(|v| match v {
-                            Value::String(s) => s.clone(),
-                            Value::Null => "?".to_string(),
-                            other => other.to_string(),
-                        })
-                        .unwrap_or_else(|| "?".to_string());
-                    note(format!(
-                        "    {} ({}, AS{})",
-                        report::strip_cc(resolver),
-                        report::strip_cc(org),
-                        report::strip_cc(&asn)
-                    ));
+    match dns_leak.get("verdict").and_then(|v| v.as_str()) {
+        Some("public_dns") => note(report::dim(t(lang, "diag_dns_public"))),
+        _ => match dns_leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
+            Some(true) => {
+                note(report::red(t(lang, "diag_dns_leaked")));
+                if let Some(rows) = dns_leak
+                    .pointer("/detail/resolvers")
+                    .and_then(|v| v.as_array())
+                {
+                    for r in rows {
+                        // Upstream text: strip_cc against terminal injection.
+                        let resolver = r.get("resolver").and_then(|v| v.as_str()).unwrap_or("?");
+                        let org = r.get("org").and_then(|v| v.as_str()).unwrap_or("?");
+                        let asn = r
+                            .get("asn")
+                            .map(|v| match v {
+                                Value::String(s) => s.clone(),
+                                Value::Null => "?".to_string(),
+                                other => other.to_string(),
+                            })
+                            .unwrap_or_else(|| "?".to_string());
+                        note(format!(
+                            "    {} ({}, AS{})",
+                            report::strip_cc(resolver),
+                            report::strip_cc(org),
+                            report::strip_cc(&asn)
+                        ));
+                    }
                 }
             }
-        }
-        Some(false) => note(report::green(t(lang, "diag_dns_clean"))),
-        None => note(report::dim(t(lang, "diag_dns_unknown"))),
+            Some(false) => note(report::green(t(lang, "diag_dns_clean"))),
+            None => note(report::dim(t(lang, "diag_dns_unknown"))),
+        },
     }
     let tcp = tcp_ping::tcp_ping_stats(host, port, 10, Duration::from_secs(2), 0);
     let tcp_j = tcp_ping_json(&tcp);

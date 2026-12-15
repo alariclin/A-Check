@@ -27,9 +27,10 @@ artifacts.
 
 ## Notes
 
-- The formula installs the single-file `acheck.py` plus a small
-  `a-check` launcher shim; it depends on Homebrew's `python@3.13`
-  (any Python 3.8+ works — the pin is only to guarantee a runtime).
+- The formula builds the Rust binary (`acheck-rs`, the default) and
+  installs `acheck.py` into libexec as the fallback; `bin/a-check` is
+  a sh wrapper that execs the Rust build when runnable and otherwise
+  falls back to Homebrew's `python@3.13` running `acheck.py`.
 - This is a CLI formula, not a cask: it does not install the unsigned
   `A-Check.app`. The .app remains a direct download; see the README
   for the Gatekeeper/quarantine (`xattr`) instructions.
@@ -37,4 +38,8 @@ artifacts.
   check is the tarball `sha256` recorded in the tap. The
   version-consistency gate positively asserts the formula's
   url/version match acheck.py VERSION (including a newer-major
-  formula running ahead), and CI fails on a zero sha256.
+  formula running ahead), and CI fails on a zero sha256. Once the
+  release tag exists on origin, CI also downloads the tag tarball
+  and fails unless its real sha256 equals the formula value
+  (warning-only while the tag is not yet pushed, so a version bump
+  can land before tagging).

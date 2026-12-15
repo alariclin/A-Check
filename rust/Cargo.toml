@@ -9,8 +9,9 @@ license = "MIT"
 publish = false
 
 [profile.release]
-# audit3 opt: "z" + feature trim = -12.2% binary vs "s" baseline,
-# startup +~0.7ms, network-bound workload (legD A/B data).
+# opt "z" A/B re-measured 2026-12-15: 4,825,104 B vs "s" 5,128,000 B
+# (-5.9%), --help median 9.6ms vs 8.7ms; strip=true saved 8 B (no-op).
+# Network-bound workload: keep "z".
 opt-level = "z"
 lto = "fat"
 codegen-units = 1

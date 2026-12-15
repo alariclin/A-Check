@@ -33,9 +33,11 @@ pub fn shared_root_store() -> Arc<rustls::RootCertStore> {
                     added += 1;
                 }
             }
-            if added == 0 {
-                roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-            }
+            // Always supplement with webpki roots (L-07): a partial
+            // or damaged native store must not strand HTTPS. Native
+            // roots stay first, so enterprise/private CAs still work.
+            let _ = added;
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             Arc::new(roots)
         })
         .clone()
@@ -241,6 +243,15 @@ fn origin(url: &reqwest::Url) -> (String, String, u16) {
 /// target; hostname validation here would be a TOCTOU-prone second
 /// resolution). No proxy / NO_PROXY hit => direct client with the
 /// validating resolver, even when env_proxy_allowed is true.
+/// True when an environment proxy would apply to HTTPS targets
+/// (presence only; the URL, which may carry credentials, is never
+/// echoed). Invalid-but-present also counts as detected.
+pub(crate) fn env_proxy_detected() -> bool {
+    match reqwest::Url::parse("https://example.com/") {
+        Ok(u) => !matches!(env_proxy_url(&u), Ok(None)),
+        Err(_) => false,
+    }
+}
 fn env_proxy_url(url: &reqwest::Url) -> Result<Option<String>, String> {
     env_proxy_url_with(url, &|k| std::env::var(k).ok())
 }
@@ -317,7 +328,8 @@ fn env_proxy_url_with(
         return Err("invalid environment proxy URL".into());
     }
     // socks5h without a port defaults to 1080 (curl semantics);
-    // http/https proxies without a port are ambiguous: refuse.
+    // http/https proxies without a port use the scheme default
+    // port 80/443 (port_or_known_default), like Python urllib.
     let normalized = if parsed.port().is_none() {
         if parsed.scheme() == "socks5h" {
             let mut u = parsed.clone();
@@ -863,7 +875,7 @@ impl Transport for ReqwestTransport {
             status: o.status,
             final_url: o.final_url,
             headers: o.headers,
-            body: o.body,
+            body: o.body.into(),
             complete: o.complete,
         })
     }
@@ -998,7 +1010,7 @@ impl Transport for ReplayTransport {
                     status: *status,
                     final_url: final_url.clone().unwrap_or_else(|| req.url.clone()),
                     headers: headers.clone(),
-                    body: body.clone(),
+                    body: body.clone().into(),
                     complete: *complete,
                 });
             }
@@ -1350,7 +1362,7 @@ mod tests {
         let o = loopback_transport()
             .fetch(&loopback_req(port, "/"), Sink::Collect)
             .unwrap();
-        assert_eq!(o.body, b"hello");
+        assert_eq!(&*o.body, b"hello");
         assert!(o.complete);
         // identity encoding is a no-op.
         let (port, _) = serve_once(http_resp(
@@ -1361,7 +1373,7 @@ mod tests {
         let o = loopback_transport()
             .fetch(&loopback_req(port, "/"), Sink::Collect)
             .unwrap();
-        assert_eq!(o.body, b"ok");
+        assert_eq!(&*o.body, b"ok");
         assert!(o.complete);
         // Stacked / unknown Content-Encoding: body cleared, incomplete.
         for ce in ["gzip, gzip", "br", "gzip, identity, deflate"] {
@@ -1392,7 +1404,7 @@ mod tests {
         let o = loopback_transport()
             .fetch(&loopback_req(port, "/"), Sink::Collect)
             .unwrap();
-        assert_eq!(o.body, b"hello world");
+        assert_eq!(&*o.body, b"hello world");
         assert!(o.complete);
         // Count sink: non-2xx never counted.
         let (port, _) = serve_once(http_resp(
@@ -1429,7 +1441,7 @@ mod tests {
         let o = loopback_transport()
             .fetch(&loopback_req(port, "/"), Sink::Collect)
             .unwrap();
-        assert_eq!(o.body, b"zlib-body");
+        assert_eq!(&*o.body, b"zlib-body");
         assert!(o.complete);
         // Unit: reader that yields 1 byte at a time (sniff must loop).
         struct Drip(std::io::Cursor<Vec<u8>>);
@@ -1461,7 +1473,7 @@ mod tests {
             req.cap_bytes = 5;
             req.sample_cap = sample;
             let o = loopback_transport().fetch(&req, Sink::Collect).unwrap();
-            assert_eq!(o.body, b"12345");
+            assert_eq!(&*o.body, b"12345");
             assert_eq!(o.complete, want_complete, "sample={sample}");
         }
     }
@@ -1480,7 +1492,7 @@ mod tests {
         req.headers.push(("Cookie".into(), "sid=1".into()));
         req.headers.push(("X-Keep".into(), "yes".into()));
         let o = loopback_transport().fetch(&req, Sink::Collect).unwrap();
-        assert_eq!(o.body, b"ok");
+        assert_eq!(&*o.body, b"ok");
         let head_b = rx_b
             .recv_timeout(Duration::from_secs(5))
             .unwrap()
@@ -1712,7 +1724,7 @@ mod tests {
         let o = loopback_transport()
             .fetch(&loopback_req(port, "/"), Sink::Collect)
             .unwrap();
-        assert_eq!(o.body, b"raw-body");
+        assert_eq!(&*o.body, b"raw-body");
         assert!(o.complete);
         // Truncated / corrupt gzip and deflate: incomplete, never
         // silently complete with partial text.
@@ -1844,7 +1856,7 @@ mod tests {
             .push(("Authorization".into(), "Bearer <redacted>".into()));
         req.headers.push(("Cookie".into(), "sid=1".into()));
         let o = loopback_transport().fetch(&req, Sink::Collect).unwrap();
-        assert_eq!(o.body, b"ok");
+        assert_eq!(&*o.body, b"ok");
         let _first = rx.recv_timeout(Duration::from_secs(5)).unwrap();
         let second = rx
             .recv_timeout(Duration::from_secs(5))
