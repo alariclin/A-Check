@@ -43,19 +43,19 @@ fn manifest(seq: u64, version: &str, issued: i64, expires: i64, key_id: &str) ->
 
 #[test]
 fn version_parse_baseline_edges() {
-    assert_eq!(parse_version("4.15.2"), Some(vec![4, 15, 2]));
+    assert_eq!(parse_version("4.16.0"), Some(vec![4, 15, 2]));
     assert_eq!(parse_version(" 4.15 "), Some(vec![4, 15]));
-    assert_eq!(parse_version("vv4.15.2"), None);
+    assert_eq!(parse_version("vv4.16.0"), None);
     assert_eq!(parse_version("1.2.3.4.5"), None);
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
     assert_eq!(parse_version(""), None);
-    assert_eq!(parse_version("4.15.2-rc1"), None);
+    assert_eq!(parse_version("4.16.0-rc1"), None);
 }
 
 #[test]
 fn github_classify_baseline() {
-    let cur = "4.15.2";
+    let cur = "4.16.0";
     assert_eq!(
         classify_github_latest(format!(r#"{{"tag_name":"v4.{}.0"}}"#, 16).as_bytes(), cur),
         UpdateStatus::Available {
@@ -63,7 +63,7 @@ fn github_classify_baseline() {
         }
     );
     assert_eq!(
-        classify_github_latest(br#"{"tag_name":"v4.15.2"}"#, cur),
+        classify_github_latest(br#"{"tag_name":"v4.16.0"}"#, cur),
         UpdateStatus::Latest
     );
     assert_eq!(
@@ -110,7 +110,7 @@ fn signed_manifest_accept_then_rollback_rejected() {
         "release-2026",
     );
     let sig2 = b64_encode(s.kp.sign(&m2).as_ref());
-    let accepted = accept_and_persist(&m2, &sig2, &ring, &[], now, "4.15.2", &state).unwrap();
+    let accepted = accept_and_persist(&m2, &sig2, &ring, &[], now, "4.16.0", &state).unwrap();
     assert_eq!(accepted.seq, 2);
     assert!(verify_asset(&accepted.assets[0], b"asset-bytes"));
     assert!(!verify_asset(&accepted.assets[0], b"asset-bytex"));
@@ -120,7 +120,7 @@ fn signed_manifest_accept_then_rollback_rejected() {
     let m1 = manifest(1, "9.9.9", now - 60, now + 86400, "release-2026");
     let sig1 = b64_encode(s.kp.sign(&m1).as_ref());
     assert_eq!(
-        accept_and_persist(&m1, &sig1, &ring, &[], now, "4.15.2", &state),
+        accept_and_persist(&m1, &sig1, &ring, &[], now, "4.16.0", &state),
         Err(Reject::Rollback {
             offered: 1,
             accepted: 2
@@ -136,7 +136,7 @@ fn signed_manifest_accept_then_rollback_rejected() {
     );
     let sig2b = b64_encode(s.kp.sign(&m2b).as_ref());
     assert_eq!(
-        accept_and_persist(&m2b, &sig2b, &ring, &[], now, "4.15.2", &state),
+        accept_and_persist(&m2b, &sig2b, &ring, &[], now, "4.16.0", &state),
         Err(Reject::SeqReuse { seq: 2 })
     );
     // Same seq, identical bytes: idempotent re-check succeeds even when
@@ -221,7 +221,7 @@ fn corrupt_seq_state_fail_closed() {
     let m = manifest(1, &format!("4.{}.0", 16), now - 60, now + 86400, "k1");
     let sig = b64_encode(s.kp.sign(&m).as_ref());
     assert_eq!(
-        accept_and_persist(&m, &sig, &[s.key], &[], now, "4.15.2", &state),
+        accept_and_persist(&m, &sig, &[s.key], &[], now, "4.16.0", &state),
         Err(Reject::StateCorrupt)
     );
 }

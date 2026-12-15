@@ -153,8 +153,8 @@ fn inline_entries_complete() {
 fn help_and_explain_six_languages() {
     for lang in Lang::ALL {
         assert_eq!(fields_of(help_template(lang)), vec!["title", "version"]);
-        let rendered = help(lang, "4.15.2");
-        assert!(rendered.contains("v4.15.2"), "help {} version", lang.code());
+        let rendered = help(lang, "4.16.0");
+        assert!(rendered.contains("v4.16.0"), "help {} version", lang.code());
         assert!(
             rendered.contains(t(lang, "title")),
             "help {} title",
@@ -163,7 +163,7 @@ fn help_and_explain_six_languages() {
         assert!(!rendered.contains("{title}") && !rendered.contains("{version}"));
         assert!(explain(lang).len() > 1000, "explain {}", lang.code());
     }
-    assert!(help(Lang::En, "4.15.2").contains("Usage: python3 acheck.py"));
+    assert!(help(Lang::En, "4.16.0").contains("Usage: python3 acheck.py"));
     // baseline SCORING_RULES texts start with a leading newline, kept verbatim
     assert!(explain(Lang::En).starts_with("\nScoring rules (v4.16.0"));
 }
