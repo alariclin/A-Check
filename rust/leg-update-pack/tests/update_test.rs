@@ -110,7 +110,8 @@ fn signed_manifest_accept_then_rollback_rejected() {
         "release-2026",
     );
     let sig2 = b64_encode(s.kp.sign(&m2).as_ref());
-    let accepted = accept_and_persist(&m2, &sig2, &ring, &[], now, &format!("4.{}.0", 15), &state).unwrap();
+    let accepted =
+        accept_and_persist(&m2, &sig2, &ring, &[], now, &format!("4.{}.0", 15), &state).unwrap();
     assert_eq!(accepted.seq, 2);
     assert!(verify_asset(&accepted.assets[0], b"asset-bytes"));
     assert!(!verify_asset(&accepted.assets[0], b"asset-bytex"));
@@ -136,7 +137,15 @@ fn signed_manifest_accept_then_rollback_rejected() {
     );
     let sig2b = b64_encode(s.kp.sign(&m2b).as_ref());
     assert_eq!(
-        accept_and_persist(&m2b, &sig2b, &ring, &[], now, &format!("4.{}.0", 15), &state),
+        accept_and_persist(
+            &m2b,
+            &sig2b,
+            &ring,
+            &[],
+            now,
+            &format!("4.{}.0", 15),
+            &state
+        ),
         Err(Reject::SeqReuse { seq: 2 })
     );
     // Same seq, identical bytes: idempotent re-check succeeds even when

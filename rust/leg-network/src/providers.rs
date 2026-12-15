@@ -955,12 +955,21 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             let cls = cs(&d, "classification").to_lowercase();
             if !matches!(
                 cls.as_str(),
-                "residential" | "mobile" | "hosting" | "vpn" | "tor"
-                    | "business" | "privacy_relay" | "bogon" | "unknown"
+                "residential"
+                    | "mobile"
+                    | "hosting"
+                    | "vpn"
+                    | "tor"
+                    | "business"
+                    | "privacy_relay"
+                    | "bogon"
+                    | "unknown"
             ) {
                 return err("unexpected response");
             }
-            let conf = d.get("confidence").and_then(|v| v.as_f64())
+            let conf = d
+                .get("confidence")
+                .and_then(|v| v.as_f64())
                 .filter(|f| f.is_finite() && (0.0..=1.0).contains(f));
             json!({"ok":true,"classification":cls,"confidence":conf,"ts":ts})
         }

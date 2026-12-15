@@ -499,7 +499,10 @@ pub fn residential_assessment_parts(
         let conf = field(bb, "confidence")
             .and_then(|v| v.as_f64())
             .filter(|f| f.is_finite() && (0.0..=1.0).contains(f));
-        if matches!(cls.as_str(), "residential" | "mobile" | "hosting" | "vpn" | "tor") {
+        if matches!(
+            cls.as_str(),
+            "residential" | "mobile" | "hosting" | "vpn" | "tor"
+        ) {
             ev.push(match conf {
                 Some(c) => format!("blackbox={cls}({c:.2})"),
                 None => format!("blackbox={cls}"),
