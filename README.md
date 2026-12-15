@@ -1,14 +1,25 @@
-# A-Check
-
-![A-Check](icon.webp)
-
-A-Check checks how clean an IP address is — residential or datacenter, proxy/VPN/Tor, risk score — and tests your own network's egress quality. Two modes: check yourself, or look up any IP.
+<div align="center">
+  <img src="icon.webp" width="230" alt="A-Check">
+  <h1>A-Check</h1>
+  <p><b>IP cleanliness &amp; egress quality checker</b> — residential or datacenter, proxy/VPN/Tor, risk score · self-check or look up any IP</p>
+  <p>
+    <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
+    <img src="https://img.shields.io/badge/script-Python-green" alt="python">
+    <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
+  </p>
+  <p>
+    <a href="README.md">English</a> ·
+    <a href="README.zh.md">简体中文</a> ·
+    <a href="README.zh-TW.md">繁體中文</a> ·
+    <a href="README.ja.md">日本語</a> ·
+    <a href="README.ru.md">Русский</a> ·
+    <a href="README.fa.md">فارسی</a>
+  </p>
+</div>
 
 - **Multi-source**: 30+ public sources cross-checked, conflicts shown, not hidden
 - **Dual mode**: self-check (streaming, DNS, speed) or passive lookup (no packets to target)
 - **Six languages**, macOS / Windows / Linux, zero dependencies
-
-[English](README.md) · [简体中文](README.zh.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [Русский](README.ru.md) · [فارسی](README.fa.md)
 
 ---
 
