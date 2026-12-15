@@ -437,10 +437,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     // not parse display strings. Existing keys are unchanged.
     out.insert("schema_version".into(), json!(1));
     out.insert("tool_version".into(), json!(VERSION));
-    out.insert(
-        "ip_version".into(),
-        json!(if ip.is_ipv6() { 6 } else { 4 }),
-    );
+    out.insert("ip_version".into(), json!(if ip.is_ipv6() { 6 } else { 4 }));
     out.insert("verdict_code".into(), json!(report.verdict.code()));
     out.insert(
         "summary".into(),

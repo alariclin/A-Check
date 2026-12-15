@@ -954,8 +954,14 @@ fn ip_adopt_blackbox_half_vote_x4bdc_certainty() {
 #[test]
 fn verdict_code_stable_enum() {
     // --json schema v1: agent-facing codes, never localized.
-    assert_eq!(verdict_label(0, 0, 100, false, false).code(), "insufficient");
-    assert_eq!(verdict_label(10, 4, 100, false, true).code(), "strong_signal");
+    assert_eq!(
+        verdict_label(0, 0, 100, false, false).code(),
+        "insufficient"
+    );
+    assert_eq!(
+        verdict_label(10, 4, 100, false, true).code(),
+        "strong_signal"
+    );
     assert_eq!(verdict_label(10, 4, 100, false, false).code(), "clean");
     assert_eq!(verdict_label(30, 4, 100, false, false).code(), "low");
     assert_eq!(verdict_label(60, 4, 100, false, false).code(), "medium");
