@@ -239,6 +239,23 @@ pub const PROVIDERS: &[ProviderDef] = &[
         Kind::ThreatList,
         &["https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv{v}.txt"],
     ),
+    // 2026-12-14 adoption: datacenter ranges, same source/format;
+    // hit = strong signal, miss = abstain (high precision, low recall).
+    p(
+        "x4bdc",
+        "X4BNet Datacenter Ranges",
+        Kind::ThreatList,
+        &["https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/datacenter/ipv{v}.txt"],
+    ),
+    // Blackbox v3beta: 13/14 exact on 2026-12-14 samples but beta
+    // (GA turns paid, fields may drift) -> 0.5-weight assessment
+    // vote only, silent abstain on failure/drift.
+    p(
+        "blackbox",
+        "Blackbox (beta)",
+        Kind::PerIpJson,
+        &["https://blackbox.ipinfo.app/api/v3beta/{ip}"],
+    ),
     p(
         "hackertarget",
         "HackerTarget",
@@ -278,6 +295,8 @@ pub const V6_PROVIDER_KEYS: &[&str] = &[
     "rdap",
     "hackertarget",
     "x4bvpn",
+    "x4bdc",
+    "blackbox",
     "countryis",
     "blocklistde",
 ];
@@ -764,7 +783,7 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 Value::Object(o)
             }
         },
-        "feodo" | "et_compromised" | "tor_exit" | "spamhaus" | "ipsum" | "x4bvpn" => {
+        "feodo" | "et_compromised" | "tor_exit" | "spamhaus" | "ipsum" | "x4bvpn" | "x4bdc" => {
             threat(ctx, def, ip, &ts)
         }
         "ipwhoisapp" => {
@@ -921,6 +940,29 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 "proxy":sb(&risk,"is_proxy"),"vpn":sb(&risk,"is_vpn"),"tor":sb(&risk,"is_tor"),
                 "datacenter":sb(&risk,"is_datacenter"),"mobile":sb(&risk,"is_mobile"),
                 "risk_score":score_v(risk.get("risk_score")),"ts":ts})
+        }
+        "blackbox" => {
+            let d = match ctx.json(
+                &format!("https://blackbox.ipinfo.app/api/v3beta/{q}"),
+                false,
+            ) {
+                Ok(v) => v,
+                Err(e) => return e,
+            };
+            if !d.is_object() || truthy(d.get("error")) {
+                return err("unexpected response");
+            }
+            let cls = cs(&d, "classification").to_lowercase();
+            if !matches!(
+                cls.as_str(),
+                "residential" | "mobile" | "hosting" | "vpn" | "tor"
+                    | "business" | "privacy_relay" | "bogon" | "unknown"
+            ) {
+                return err("unexpected response");
+            }
+            let conf = d.get("confidence").and_then(|v| v.as_f64())
+                .filter(|f| f.is_finite() && (0.0..=1.0).contains(f));
+            json!({"ok":true,"classification":cls,"confidence":conf,"ts":ts})
         }
         "ipapico" => {
             let d = match ctx.json(&format!("https://ipapi.co/{q}/json/"), false) {
@@ -2361,7 +2403,7 @@ fn csv_first_row(s: &str) -> Vec<String> {
 fn threat_min_entries(key: &str) -> usize {
     match key {
         "spamhaus" => 50,
-        "feodo" | "et_compromised" | "tor_exit" | "x4bvpn" => 10,
+        "feodo" | "et_compromised" | "tor_exit" | "x4bvpn" | "x4bdc" => 10,
         _ => 1,
     }
 }

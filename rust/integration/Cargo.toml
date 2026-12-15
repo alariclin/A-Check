@@ -1,11 +1,11 @@
 [package]
 name = "acheck-rs"
-version = "4.15.2"
+version = "4.16.0"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "A-Check v4.15.2 Rust integration binary (Phase2, parallel to Python, not default)"
+description = "A-Check v4.16.0 Rust integration binary (Phase2, Rust default, Python fallback)"
 
 [[bin]]
 name = "acheck-rs"

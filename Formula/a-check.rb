@@ -1,25 +1,23 @@
 # Prepared Homebrew formula (see docs/homebrew-tap.md).
 # The tap repository does not exist yet; creating it needs a separate
-# user decision. sha256 is the real v4.15.2 release tarball digest
+# user decision. sha256 is the real v4.16.0 release tarball digest
 # (CI fails on an all-zero placeholder -- M5); recompute it on every
 # version bump before copying this file into the tap.
 class ACheck < Formula
-  desc "IP reputation and network quality checker (single-file Python)"
+  desc "IP reputation and network quality checker (Rust default, Python fallback)"
   homepage "https://github.com/alariclin/A-Check"
-  url "https://github.com/alariclin/A-Check/archive/refs/tags/v4.15.2.tar.gz"
-  version "4.15.2"
+  url "https://github.com/alariclin/A-Check/archive/refs/tags/v4.16.0.tar.gz"
+  version "4.16.0"
   sha256 "ee2820d4474355ac6403a4ecfc3a42be6c40b2c87cbbddd36c0468d7518bb97c"
   license "MIT"
 
-  depends_on "python@3.13"
+  depends_on "rust" => :build
+  depends_on "python@3.13" # fallback only
 
   def install
-    libexec.install "acheck.py"
-    (bin/"a-check").write <<~EOS
-      #!/bin/sh
-      exec "#{Formula["python@3.13"].opt_bin}/python3" "#{libexec}/acheck.py" "$@"
-    EOS
-    chmod 0755, bin/"a-check"
+    system "cargo", "build", "--release", "--locked", "--manifest-path", "rust/Cargo.toml", "-p", "acheck-rs"
+    bin.install "rust/target/release/acheck-rs" => "a-check"
+    libexec.install "acheck.py" # Python fallback/backup
   end
 
   test do

@@ -412,6 +412,8 @@ pub struct Assessment {
     pub evidence: Vec<String>,
     pub conflict: bool,
     pub operator: String,
+    pub certainty: Option<i64>,
+    pub uncertain: bool,
 }
 
 /// `_residential_assessment`: multi-layer residential/native verdict
@@ -444,10 +446,10 @@ pub fn residential_assessment_parts(
         String::new()
     };
     if at == "isp" {
-        res_votes += 1;
+        res_votes += 2;
         ev.push("asn_type=isp".into());
     } else if at == "hosting" {
-        dc_votes += 1;
+        dc_votes += 2;
         ev.push("asn_type=hosting".into());
     } else if !at.is_empty() {
         ev.push(format!("asn_type={at}"));
@@ -458,10 +460,10 @@ pub fn residential_assessment_parts(
         String::new()
     };
     if ut == "residential" {
-        res_votes += 1;
+        res_votes += 2;
         ev.push("usage=residential".into());
     } else if ut.contains("hosting") {
-        dc_votes += 1;
+        dc_votes += 2;
         ev.push("usage=hosting".into());
     } else if !ut.is_empty() {
         ev.push(format!("usage={ut}"));
@@ -477,10 +479,10 @@ pub fn residential_assessment_parts(
         };
         let tl: Vec<String> = types.iter().map(|t| t.to_lowercase()).collect();
         if tl.iter().any(|t| t.contains("cable/dsl/isp")) {
-            res_votes += 2;
+            res_votes += 4;
             ev.push("peeringdb=Cable/DSL/ISP".into());
         } else if tl.iter().any(|t| t == "content") {
-            dc_votes += 2;
+            dc_votes += 4;
             ev.push("peeringdb=Content".into());
         } else if !types.is_empty() {
             ev.push(format!(
@@ -488,6 +490,36 @@ pub fn residential_assessment_parts(
                 types[..types.len().min(3)].join("/")
             ));
         }
+    }
+    // Blackbox beta 0.5 weight = 1 half-vote; confidence <0.6 or
+    // neutral class abstains (evidence token only).
+    let bb = get(s, "blackbox");
+    if src_ok(bb) {
+        let cls = clean_str(field(bb, "classification")).to_lowercase();
+        let conf = field(bb, "confidence")
+            .and_then(|v| v.as_f64())
+            .filter(|f| f.is_finite() && (0.0..=1.0).contains(f));
+        if matches!(cls.as_str(), "residential" | "mobile" | "hosting" | "vpn" | "tor") {
+            ev.push(match conf {
+                Some(c) => format!("blackbox={cls}({c:.2})"),
+                None => format!("blackbox={cls}"),
+            });
+            if conf.map(|c| c >= 0.6) == Some(true) {
+                if matches!(cls.as_str(), "residential" | "mobile") {
+                    res_votes += 1;
+                } else {
+                    dc_votes += 1;
+                }
+            }
+        } else if !cls.is_empty() {
+            ev.push(format!("blackbox={cls}"));
+        }
+    }
+    // X4B datacenter list: hit = 1 vote, miss abstains (low recall).
+    let xd = get(s, "x4bdc");
+    if src_ok(xd) && strict_bool(field(xd, "listed")) == Some(true) {
+        dc_votes += 2;
+        ev.push("x4b_dc=listed".into());
     }
     let mut host: Vec<bool> = Vec::new();
     for (d, f) in [
@@ -511,10 +543,10 @@ pub fn residential_assessment_parts(
         ));
     }
     if is_datacenter_heuristic(isp, org).0 {
-        dc_votes += 1;
+        dc_votes += 2;
         ev.push("isp_keyword=datacenter".into());
     } else if is_residential_isp(isp, org) {
-        res_votes += 1;
+        res_votes += 2;
         ev.push("isp_keyword=residential".into());
     }
     let mut low_risk = false;
@@ -538,6 +570,16 @@ pub fn residential_assessment_parts(
     } else {
         "unknown"
     };
+    let tot = res_votes + dc_votes;
+    let certainty = if tot > 0 {
+        Some((100.0 * res_votes.max(dc_votes) as f64 / tot as f64).round() as i64)
+    } else {
+        None
+    };
+    let uncertain = certainty.map(|c| c < 60) == Some(true);
+    if let Some(c) = certainty {
+        ev.push(format!("certainty={c}%"));
+    }
     let reg = if src_ok(rd) {
         clean_str(field(rd, "country")).to_uppercase()
     } else {
@@ -572,6 +614,8 @@ pub fn residential_assessment_parts(
         evidence: ev,
         conflict: label == "residential" && !operator.is_empty(),
         operator,
+        certainty,
+        uncertain,
     }
 }
 
@@ -600,6 +644,7 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
     let iq = get(s, "ipquery");
     let ti = get(s, "twoip");
     let xv = get(s, "x4bvpn");
+    let xd = get(s, "x4bdc");
     let te = get(s, "tor_exit");
 
     let (dc, pat) = is_datacenter_heuristic(&prof.isp, &prof.org);
@@ -660,6 +705,12 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
             il_host,
             vote(iq, "datacenter"),
             vote(ti, "hosting"),
+            // X4B DC hit = strong-signal vote; miss abstains.
+            if src_ok(xd) && strict_bool(field(xd, "listed")) == Some(true) {
+                Some(true)
+            } else {
+                None
+            },
         ]) {
             pts += 30;
             ev.push("Hosting/DC trait +30".to_string());

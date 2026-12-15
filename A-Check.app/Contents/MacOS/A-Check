@@ -22,6 +22,9 @@ _py_ok() {  # $1=解释器路径：存在、可执行且版本 >= 3.8 即真
 
 PY=""
 _FOUND_ANY=""
+# Rust default: bundled binary wins; Python search below is fallback only.
+if [ -x "$APP_DIR/acheck-rs" ]; then PY="$APP_DIR/acheck-rs"; _FOUND_ANY=1; fi
+if [ -z "$PY" ]; then
 for _cand in /opt/homebrew/bin/python3 /usr/local/bin/python3 \
     /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
     if [ -x "$_cand" ]; then
@@ -32,6 +35,7 @@ for _cand in /opt/homebrew/bin/python3 /usr/local/bin/python3 \
         fi
     fi
 done
+fi
 if [ -z "$PY" ]; then
     _pv="$(command -v python3 || true)"
     if [ -n "$_pv" ]; then
@@ -89,7 +93,11 @@ on run argv
     else
         set envPart to envPart & " LANG=" & quoted form of langVal
     end if
-    set innerCmd to "cd " & quoted form of appDir & " && " & langPrefix & envPart & " " & quoted form of pyBin & " acheck.py"
+    if pyBin ends with "acheck-rs" then
+        set innerCmd to "cd " & quoted form of appDir & " && " & langPrefix & envPart & " " & quoted form of pyBin
+    else
+        set innerCmd to "cd " & quoted form of appDir & " && " & langPrefix & envPart & " " & quoted form of pyBin & " acheck.py"
+    end if
     tell application "Terminal"
         activate
         -- Neon M2: Terminal runs the login shell, which may be

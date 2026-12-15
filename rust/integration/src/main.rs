@@ -1,4 +1,4 @@
-//! acheck-rs — A-Check v4.15.2 Rust integration binary (Phase2).
+//! acheck-rs — A-Check v4.16.0 Rust integration binary (Phase2).
 //! Parallel to Python acheck.py; NOT the default entry (stop before switch).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]

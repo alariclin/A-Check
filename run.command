@@ -81,4 +81,6 @@ if [ -z "$PY" ]; then
     exit 1
 fi
 
+if [ -x "$PWD/acheck-rs" ]; then exec "$PWD/acheck-rs" "$@"; fi
+echo "acheck-rs not found, falling back to Python backup" >&2
 exec "$PY" "$PWD/acheck.py" "$@"
