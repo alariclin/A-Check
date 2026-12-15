@@ -279,6 +279,17 @@ STR = {
         "verdict_medium": "● 中等风险",
         "verdict_high": "● 高风险",
         "verdict_insufficient": "● 证据不足",
+        "verdict_strong": "● 发现单源强信号待核实（其余源未证实）",
+        "attr_residential": "住宅属性",
+        "attr_native": "原生属性",
+        "attr_broadcast": "广播",
+        "attr_evidence": "证据",
+        "attr_conflict": "⚠ 归因冲突: proxycheck 报告代理运营商 {op}，与住宅网络属性并存，待核实",
+        "pc_operator": "代理运营商",
+        "pc_seen": "目击 {n} 次",
+        "pc_last_seen": "最近目击 {d}",
+        "pc_device": "设备估计 {a}/{b}",
+        "pc_more_ops": "另 {n} 家",
         "purity": "纯净度",
         "purity_best": "极度纯净",
         "purity_good": "比较纯净",
@@ -500,6 +511,17 @@ STR = {
         "verdict_medium": "● Moderate risk",
         "verdict_high": "● High risk",
         "verdict_insufficient": "● Insufficient evidence",
+        "verdict_strong": "● Single-source strong signal, unverified by other sources",
+        "attr_residential": "Residential attr",
+        "attr_native": "Native attr",
+        "attr_broadcast": "broadcast",
+        "attr_evidence": "Evidence",
+        "attr_conflict": "⚠ Attribution conflict: proxycheck reports proxy operator {op} on a residential network; unverified",
+        "pc_operator": "Proxy operator",
+        "pc_seen": "seen {n}x",
+        "pc_last_seen": "last seen {d}",
+        "pc_device": "devices est. {a}/{b}",
+        "pc_more_ops": "+{n} more",
         "purity": "Purity",
         "purity_best": "Very clean",
         "purity_good": "Fairly clean",
@@ -721,6 +743,17 @@ STR = {
         "verdict_medium": "● 中等風險",
         "verdict_high": "● 高風險",
         "verdict_insufficient": "● 證據不足",
+        "verdict_strong": "● 發現單源強訊號待核實（其餘源未證實）",
+        "attr_residential": "住宅屬性",
+        "attr_native": "原生屬性",
+        "attr_broadcast": "廣播",
+        "attr_evidence": "證據",
+        "attr_conflict": "⚠ 歸因衝突: proxycheck 報告代理營運商 {op}，與住宅網路屬性並存，待核實",
+        "pc_operator": "代理營運商",
+        "pc_seen": "目擊 {n} 次",
+        "pc_last_seen": "最近目擊 {d}",
+        "pc_device": "設備估計 {a}/{b}",
+        "pc_more_ops": "另 {n} 家",
         "purity": "純淨度",
         "purity_best": "極度純淨",
         "purity_good": "比較純淨",
@@ -942,6 +975,17 @@ STR = {
         "verdict_medium": "● 中程度のリスク",
         "verdict_high": "● 高リスク",
         "verdict_insufficient": "● 証拠不十分",
+        "verdict_strong": "● 単一ソースの強い信号（他ソース未確認）",
+        "attr_residential": "住宅属性",
+        "attr_native": "ネイティブ属性",
+        "attr_broadcast": "ブロードキャスト",
+        "attr_evidence": "根拠",
+        "attr_conflict": "⚠ 帰属の矛盾: proxycheck は住宅網にプロキシ事業者 {op} を報告、未確認",
+        "pc_operator": "プロキシ事業者",
+        "pc_seen": "観測 {n} 回",
+        "pc_last_seen": "最終観測 {d}",
+        "pc_device": "デバイス推定 {a}/{b}",
+        "pc_more_ops": "他 {n} 社",
         "purity": "純度",
         "purity_best": "極めてクリーン",
         "purity_good": "比較的クリーン",
@@ -1163,6 +1207,17 @@ STR = {
         "verdict_medium": "● Средний риск",
         "verdict_high": "● Высокий риск",
         "verdict_insufficient": "● Недостаточно данных",
+        "verdict_strong": "● Сильный сигнал одного источника, другими не подтверждён",
+        "attr_residential": "Жилой атрибут",
+        "attr_native": "Нативный атрибут",
+        "attr_broadcast": "широковещательный",
+        "attr_evidence": "Основания",
+        "attr_conflict": "⚠ Конфликт атрибуции: proxycheck сообщает оператора прокси {op} в жилой сети; не подтверждено",
+        "pc_operator": "Оператор прокси",
+        "pc_seen": "наблюдений: {n}",
+        "pc_last_seen": "последнее: {d}",
+        "pc_device": "устройств ~{a}/{b}",
+        "pc_more_ops": "ещё {n}",
         "purity": "Чистота",
         "purity_best": "Очень чистая",
         "purity_good": "Довольно чистая",
@@ -1384,6 +1439,17 @@ STR = {
         "verdict_medium": "● ریسک متوسط",
         "verdict_high": "● ریسک بالا",
         "verdict_insufficient": "● شواهد ناکافی",
+        "verdict_strong": "● سیگنال قوی تک‌منبعی، توسط منابع دیگر تأیید نشده",
+        "attr_residential": "ویژگی مسکونی",
+        "attr_native": "ویژگی بومی",
+        "attr_broadcast": "پخشی",
+        "attr_evidence": "شواهد",
+        "attr_conflict": "⚠ تعارض انتساب: proxycheck اپراتور پروکسی {op} را در شبکه مسکونی گزارش می‌کند؛ تأیید نشده",
+        "pc_operator": "اپراتور پروکسی",
+        "pc_seen": "{n} بار دیده شده",
+        "pc_last_seen": "آخرین مشاهده {d}",
+        "pc_device": "برآورد دستگاه {a}/{b}",
+        "pc_more_ops": "{n} مورد دیگر",
         "purity": "خلوص",
         "purity_best": "بسیار پاک",
         "purity_good": "نسبتاً پاک",
@@ -5619,6 +5685,32 @@ class ProxyCheck(Provider):
             if not det and not net and not loc:
                 # 三者皆空：无有效字段可保，沿用旧口径 ok=False（v3 test_missing_detections）。
                 return {"ok": False, "err": "missing detections"}
+            # 运营商归因层（2026-12-14 样本修复）：operator 段与
+            # detections 内的 times_seen/first_seen/last_seen、
+            # 顶层 device_estimate 是区分住宅代理使用记录与段级
+            # 先验的关键证据，此前全部丢弃。operator 可为 null；
+            # additional_operators 实测为字符串数组（亦兼容对象
+            # 数组取 name）。全部清洗+限长，错型一律弃权。
+            _op = d.get("operator") if isinstance(d.get("operator"), dict) else {}
+            _dev = d.get("device_estimate") \
+                if isinstance(d.get("device_estimate"), dict) else {}
+
+            def _op_names(v, cap):
+                out = []
+                if isinstance(v, list):
+                    for _it in v[:cap]:
+                        _nm = _clean_str(_it.get("name")) \
+                            if isinstance(_it, dict) else _clean_str(_it)
+                        if _nm:
+                            out.append(_nm)
+                return out
+
+            def _count(v):
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    return None
+                if v != v or v in (float("inf"), float("-inf")) or v < 0:
+                    return None
+                return int(v)
 
             def _yn3(v):
                 # F09 三态解析（v3 布尔值版）: True->True、False->False,
@@ -5685,6 +5777,17 @@ class ProxyCheck(Provider):
                 # fix441 C4-01：confidence/detection_history/attack_history
                 # 无下游消费方、无约定类型，保留上游原值（仅随 --json 透传）。
                 "confidence": det.get("confidence"),
+                "operator": _clean_str(_op.get("name")),
+                "operator_services": _op_names(_op.get("services"), 16),
+                "additional_operators": _op_names(
+                    _op.get("additional_operators"), 32),
+                "times_seen": _count(det.get("times_seen")),
+                "first_seen": _clean_str(det.get("first_seen")),
+                "last_seen": _clean_str(det.get("last_seen")),
+                "device_estimate": (
+                    {"address": _count(_dev.get("address")),
+                     "subnet": _count(_dev.get("subnet"))}
+                    if _dev else None),
                 "detection_history": d.get("detection_history"),
                 "attack_history": d.get("attack_history"),
                 # fix441 C4-01：自由文本字段走 _clean_str（F4 同机制残留）。
@@ -6140,6 +6243,8 @@ class IPGuide(Provider):
                 "latitude": _clean_coord(loc.get("latitude"), -90, 90),
                 "longitude": _clean_coord(loc.get("longitude"), -180, 180),
                 "timezone": _clean_str(loc.get("timezone")),
+                # AS 注册国（原生判定回退：ARIN RDAP 常无 country）。
+                "reg_country": _clean_str(asys.get("country")).upper(),
                 "range": _clean_str(net.get("cidr")),
                 "ts": now_iso(),
             }
@@ -7032,28 +7137,68 @@ def _build_unified_profile(s, ip=None):
                 return _v
         return ""
 
-    region = _first_consistent([(wi, _clean_str(wi.get("region"))), (ii, _clean_str(ii.get("region"))),
-                                (db, _clean_str(db.get("state"))), (wa, _clean_str(wa.get("region"))),
-                                (ai, _clean_str(ai.get("region"))), (il, _clean_str(il.get("region"))),
-                                (iq, _clean_str(iq.get("region"))), (co, _clean_str(co.get("region"))),
-                                (ti, _clean_str(ti.get("region"))), (ht, _clean_str(ht.get("region"))),
-                                (gj, _clean_str(gj.get("region")))])
-    city = _first_consistent([(wi, _clean_str(wi.get("city"))), (ii, _clean_str(ii.get("city"))),
-                              (db, _clean_str(db.get("city"))), (pc, _clean_str(pc.get("city"))),
-                              (fp, _clean_str(fp.get("city"))), (wa, _clean_str(wa.get("city"))),
-                              (ai, _clean_str(ai.get("city"))), (gu, _clean_str(gu.get("city"))),
-                              (gj, _clean_str(gj.get("city"))), (il, _clean_str(il.get("city"))),
-                              (iq, _clean_str(iq.get("city"))), (co, _clean_str(co.get("city"))),
-                              (ti, _clean_str(ti.get("city"))), (ht, _clean_str(ht.get("city"))),
-                              (ox, _clean_str(ox.get("city")))])
+    # 位置多数投票（2026-12-14 样本修复）：city/region/坐标不再取
+    # 首个非空源（ipwho.is 少数派 Dallas 曾压过 8 源 Sedalia），改
+    # 同国约束下多源投票；平票按原优先级链取胜组内最高优先级源的
+    # 原文。投票键归一化：小写、折叠空白、剥离尾部括注（freeipapi/
+    # proxycheck 的 "Berkeley (North Berkeley)" 与 "Berkeley" 同城）。
+    def _vote_key(_v):
+        _k = " ".join(_v.strip().lower().split())
+        if _k.endswith(")") and " (" in _k:
+            _k = _k[:_k.rfind(" (")].strip()
+        return _k
+
+    def _vote(_pairs):
+        _groups = {}
+        _total = 0
+        for _idx, (_src, _v) in enumerate(_pairs):
+            if not _v or not _same_country(_src):
+                continue
+            _total += 1
+            _k = _vote_key(_v)
+            if _k in _groups:
+                _groups[_k][0] += 1
+            else:
+                _groups[_k] = [1, _idx, _v]
+        if not _groups:
+            return "", 0, 0
+        _win = max(_groups.values(), key=lambda g: (g[0], -g[1]))
+        return _win[2], _win[0], _total
+
+    region, _region_votes, _region_total = _vote(
+        [(wi, _clean_str(wi.get("region"))), (ii, _clean_str(ii.get("region"))),
+         (db, _clean_str(db.get("state"))), (wa, _clean_str(wa.get("region"))),
+         (ai, _clean_str(ai.get("region"))), (il, _clean_str(il.get("region"))),
+         (iq, _clean_str(iq.get("region"))), (co, _clean_str(co.get("region"))),
+         (ti, _clean_str(ti.get("region"))), (ht, _clean_str(ht.get("region"))),
+         (gj, _clean_str(gj.get("region")))])
+    city, _city_votes, _city_total = _vote(
+        [(wi, _clean_str(wi.get("city"))), (ii, _clean_str(ii.get("city"))),
+         (db, _clean_str(db.get("city"))), (pc, _clean_str(pc.get("city"))),
+         (fp, _clean_str(fp.get("city"))), (wa, _clean_str(wa.get("city"))),
+         (ai, _clean_str(ai.get("city"))), (gu, _clean_str(gu.get("city"))),
+         (gj, _clean_str(gj.get("city"))), (il, _clean_str(il.get("city"))),
+         (iq, _clean_str(iq.get("city"))), (co, _clean_str(co.get("city"))),
+         (ti, _clean_str(ti.get("city"))), (ht, _clean_str(ht.get("city"))),
+         (ox, _clean_str(ox.get("city")))])
+    # 坐标投票：按整度格分组（同城各源坐标小数差异不拆票），胜组
+    # 内取优先级最高源的精确坐标；平票同上按优先级链。
     _lat, _lon = None, None
-    for _src in (wi, wa, ai, gu, gj, il, iq, co, ti, ht):
+    _coord_groups = {}
+    for _idx, _src in enumerate((wi, wa, ai, gu, gj, il, iq, co, ti, ht)):
         # H-10: 经纬度须有限且在范围内才采纳；非法源跳过、由后源补位，不取半截值。
         _la = _clean_coord(_src.get("latitude"), -90, 90)
         _lo = _clean_coord(_src.get("longitude"), -180, 180)
-        if _la is not None and _lo is not None and _same_country(_src):
-            _lat, _lon = _la, _lo
-            break
+        if _la is None or _lo is None or not _same_country(_src):
+            continue
+        _k = (math.floor(_la + 0.5), math.floor(_lo + 0.5))
+        if _k in _coord_groups:
+            _coord_groups[_k][0] += 1
+        else:
+            _coord_groups[_k] = [1, _idx, _la, _lo]
+    if _coord_groups:
+        _win = max(_coord_groups.values(), key=lambda g: (g[0], -g[1]))
+        _lat, _lon = _win[2], _win[3]
     # 04-04：离线 Geo/ASN 兜底——只填在线源留空的字段，永不覆盖在线值。
     # 惰性加载：仅真正需要兜底时才建实例、读盘；城市级离线不做。
     # 一次画像只取一个快照：country/asn 都查同一代 GeoDB（G62-05），
@@ -7108,6 +7253,10 @@ def _build_unified_profile(s, ip=None):
         "country_code": country_code,
         "region": region,
         "city": city,
+        "city_votes": _city_votes,
+        "city_total": _city_total,
+        "region_votes": _region_votes,
+        "region_total": _region_total,
         "latitude": _lat,
         "longitude": _lon,
         "timezone": _first_consistent([(wi, _clean_str(wi.get("timezone"))), (wa, _clean_str(wa.get("timezone"))), (ai, _clean_str(ai.get("timezone"))), (gu, _clean_str(gu.get("timezone"))), (gj, _clean_str(gj.get("timezone"))), (il, _clean_str(il.get("timezone"))), (iq, _clean_str(iq.get("timezone"))), (co, _clean_str(co.get("timezone"))), (ti, _clean_str(ti.get("timezone")))]),
@@ -7620,6 +7769,173 @@ def is_residential_isp(isp, org):
     return False
 
 
+def _strong_signal(s):
+    """单源强信号（2026-12-14 样本修复）：任一源 risk>=90，或
+    proxycheck proxy=true 且 confidence>=90。risk 取解析后口径
+    （proxycheck 无阳性检出时 risk 已置 0）——原始 risk 对
+    8.8.8.8 亦为 100（anonymous 标记），用原始值会误报干净
+    公共 DNS（2026-12-14 S2 实测）。强信号不改分，只改结论
+    措辞：不得再写「未发现明确风险信号」把分歧稀释掉。"""
+    s = _source_dicts(s)
+    pc = s.get("proxycheck", {})
+    if pc.get("ok"):
+        _r = _clamp_score(pc.get("risk"))
+        if _r is not None and _r >= 90:
+            return True
+        _cf = _clamp_score(pc.get("confidence"))
+        if _strict_bool(pc.get("proxy")) is True \
+                and _cf is not None and _cf >= 90:
+            return True
+    iq = s.get("ipquery", {})
+    if iq.get("ok"):
+        _r = _clamp_score(iq.get("risk_score"))
+        if _r is not None and _r >= 90:
+            return True
+    sc = s.get("scamalytics", {})
+    if sc.get("ok"):
+        _r = _clamp_score(sc.get("fraud_score"))
+        if _r is not None and _r >= 90:
+            return True
+    return False
+
+
+def _fetch_peeringdb(asn):
+    """PeeringDB ASN 类型补充源（借鉴 ipmint 五层交叉验证，
+    2026-12-14 实测：AS4581=Cable/DSL/ISP 与 Google/Cloudflare
+    =Content 判别干净）。按 coordgeo 先例在画像建成后单次查询、
+    不计完整度分母；失败返 None 不影响主流程。匿名只读单 ASN，
+    遵守 PeeringDB AUP（非商业、故障排查/研究用途）。"""
+    try:
+        _asn = _parse_asn(asn)
+        if not _asn:
+            return None
+        ok, raw = http_get(
+            f"https://www.peeringdb.com/api/net?asn={_asn}",
+            use_cache=False)
+        if not ok:
+            return None
+        d = json.loads(raw)
+        rows = d.get("data") if isinstance(d, dict) else None
+        if not isinstance(rows, list) or not rows \
+                or not isinstance(rows[0], dict):
+            return None
+        r = rows[0]
+        _types = r.get("info_types")
+        _types = [_clean_str(t) for t in _types[:8]
+                  if _clean_str(t)] if isinstance(_types, list) else []
+        if not _types and _clean_str(r.get("info_type")):
+            _types = [_clean_str(r.get("info_type"))]
+        if not _types:
+            return None
+        return {"ok": True, "name": _clean_str(r.get("name")),
+                "info_types": _types,
+                "info_scope": _clean_str(r.get("info_scope")),
+                "ts": now_iso()}
+    except Exception:
+        return None
+
+
+def _residential_assessment(s, prof):
+    """住宅/原生多层判定（借鉴 ipmint Carrier Reality 五层 +
+    ipqc 四关 + IPure flagAgreement 分歧显式，2026-12-14 多样本
+    实测后采纳）：ASN 类型、PeeringDB 自述类型、托管旗标投票、
+    ISP 关键词、RDAP 注册国 vs 定位国五层证据并列展示，任一层
+    强反证不被其余层盖掉。label: residential/datacenter/unknown；
+    native: True/False/None（注册国=定位国）；conflict: 住宅
+    网络与 proxycheck 代理运营商归因并存。"""
+    s = _source_dicts(s)
+    prof = prof or {}
+    ev = []
+    il = s.get("iplocate", {})
+    iq = s.get("ipquery", {})
+    pc = s.get("proxycheck", {})
+    wi = s.get("ipwhois", {})
+    ti = s.get("twoip", {})
+    pdb = s.get("peeringdb", {})
+    rd = s.get("rdap", {})
+    res_votes = 0
+    dc_votes = 0
+    _at = _clean_str(il.get("asn_type")).lower() if il.get("ok") else ""
+    if _at == "isp":
+        res_votes += 1
+        ev.append("asn_type=isp")
+    elif _at == "hosting":
+        dc_votes += 1
+        ev.append("asn_type=hosting")
+    elif _at:
+        ev.append(f"asn_type={_at}")
+    _ut = _clean_str(pc.get("usage_type")).lower() if pc.get("ok") else ""
+    if _ut == "residential":
+        res_votes += 1
+        ev.append("usage=residential")
+    elif "hosting" in _ut:
+        dc_votes += 1
+        ev.append("usage=hosting")
+    elif _ut:
+        ev.append(f"usage={_ut}")
+    if pdb.get("ok"):
+        _types = pdb.get("info_types") or []
+        _tl = [str(t).lower() for t in _types]
+        if any("cable/dsl/isp" in t for t in _tl):
+            res_votes += 2
+            ev.append("peeringdb=Cable/DSL/ISP")
+        elif any(t == "content" for t in _tl):
+            dc_votes += 2
+            ev.append("peeringdb=Content")
+        elif _types:
+            ev.append("peeringdb=" + "/".join(str(t) for t in _types[:3]))
+    _host = []
+    for _d, _f in ((wi, "hosting"), (il, "hosting"),
+                   (iq, "datacenter"), (pc, "hosting"), (ti, "hosting")):
+        if _d.get("ok"):
+            _b = _strict_bool(_d.get(_f))
+            if _b is not None:
+                _host.append(_b)
+    if _host:
+        ev.append(f"hosting {sum(_host)}/{len(_host)}")
+    _isp, _org = prof.get("isp", ""), prof.get("org", "")
+    _dc_kw, _ = is_datacenter_heuristic(_isp, _org)
+    if _dc_kw:
+        dc_votes += 1
+        ev.append("isp_keyword=datacenter")
+    elif is_residential_isp(_isp, _org):
+        res_votes += 1
+        ev.append("isp_keyword=residential")
+    _low_risk = False
+    for _d, _f in ((iq, "risk_score"), (s.get("scamalytics", {}),
+                                        "fraud_score")):
+        if _d.get("ok"):
+            _r = _clamp_score(_d.get(_f))
+            if _r is not None and _r < 25:
+                _low_risk = True
+    if _low_risk:
+        ev.append("risk=low")
+    if dc_votes > 0 and dc_votes >= res_votes:
+        label = "datacenter"
+    elif not any(_host) and ((res_votes > 0 and len(_host) >= 2)
+                              or res_votes > dc_votes):
+        # 住宅须组合成立：接入型证据 + 托管双 false 以上 + 无托管
+        # 阳性票（样本: asn_type=isp + peeringdb + hosting 0/3），
+        # 或接入票严格多于机房票且无托管阳性票。
+        label = "residential"
+    else:
+        label = "unknown"
+    _reg = _clean_str(rd.get("country")).upper() if rd.get("ok") else ""
+    if len(_reg) != 2:
+        _gu = s.get("ipguide") or {}
+        _reg = _clean_str(_gu.get("reg_country")).upper() if _gu.get("ok") else ""
+    _loc = _clean_str(prof.get("country_code")).upper()
+    if len(_reg) == 2 and len(_loc) == 2:
+        native = _reg == _loc
+        ev.append(f"registry={_reg} geo={_loc}")
+    else:
+        native = None
+    _op = _clean_str(pc.get("operator")) if pc.get("ok") else ""
+    conflict = bool(label == "residential" and _op)
+    return {"label": label, "native": native, "evidence": ev,
+            "conflict": conflict, "operator": _op}
+
+
 def score_platform(s):
     s = _source_dicts(s)
     pts, ev = 0, []
@@ -7804,11 +8120,16 @@ def _good_bar(v, width=30):
 # ============================================================
 # 被动检测主流程 (多线程并发 + 严格单调进度条 + 满分 100 置信度)
 # ============================================================
-def _verdict_label(combined, core_ok, completeness, malicious_listed):
+def _verdict_label(combined, core_ok, completeness, malicious_listed,
+                   strong_signal=False):
     """综合 verdict：显式恶意名单命中（feodo/et/spamhaus）不得判 clean——
-    分数权重稀释（feodo 30×0.4=12）不能掩盖名单事实；其余按原档位。"""
+    分数权重稀释（feodo 30×0.4=12）不能掩盖名单事实；单源强信号
+    （risk>=90 或 proxy+confidence>=90）同理不得判 clean，改明示
+    待核实；其余按原档位。"""
     if core_ok == 0 or completeness < 50:
         return T("verdict_insufficient")
+    if combined < 25 and not malicious_listed and strong_signal:
+        return T("verdict_strong")
     if combined < 25 and not malicious_listed:
         return T("verdict_clean")
     if combined < 50:
@@ -8379,6 +8700,10 @@ def run_passive(ip, json_mode=False):
         # G-G1：提交点起算 4 秒绝对截止，传入 helper 并用于回收超时。
         _cg_deadline = time.monotonic() + 4
         _cg_fut = _ex.submit(_fetch_coordgeo, _prof["latitude"], _prof["longitude"], _cg_deadline)
+    # PeeringDB ASN 类型补充源与 coordgeo 同口径并行提交、回收后
+    # 入 sources（不计完整度）；失败不入 sources、不影响评分。
+    _pdb_fut = _ex.submit(_fetch_peeringdb, _prof.get("asn")) \
+        if _prof.get("asn") else None
 
     t_pts, t_ev = score_threat(sources)
     f_pts, f_ev = score_fraud(sources)
@@ -8437,7 +8762,9 @@ def run_passive(ip, json_mode=False):
         sum(1 for k in _threat_keys if sources.get(k, {}).get("ok")),
         len(_threat_keys))
 
-    verdict = _verdict_label(combined, core_ok, completeness, _malicious_listed)
+    _strong = _strong_signal(sources)
+    verdict = _verdict_label(combined, core_ok, completeness,
+                             _malicious_listed, _strong)
 
     # OPT-4 回收：逆地理与评分并行跑完后取回（_prof 已在评分前建成，
     # 见上；score_* 不读 coordgeo，回收点不影响评分与 verdict）。
@@ -8454,6 +8781,14 @@ def run_passive(ip, json_mode=False):
             _cg = None
         if _cg:
             sources["coordgeo"] = _cg
+    if _pdb_fut is not None:
+        try:
+            _pdb = _pdb_fut.result(timeout=4)
+        except Exception:
+            _pdb_fut.cancel()
+            _pdb = None
+        if _pdb:
+            sources["peeringdb"] = _pdb
 
     return {
         "ip": ip_s,
@@ -8476,6 +8811,8 @@ def run_passive(ip, json_mode=False):
             "confidence": confidence,
         },
         "verdict": verdict,
+        "strong_signal": _strong,
+        "assessment": _residential_assessment(sources, _prof),
         "ts": now_iso(),
     }
 
@@ -9207,7 +9544,12 @@ def _print_basic_block(s, prof):
         if _loc_str:
             # L9：长城市名会撑破 80 列，按显示宽截断。
             _loc_disp = _truncate_disp(_loc_str, max(0, 80 - 2 - 5 - _disp_width(T("location") + ":") - 1))
-            print(f"  {_fl(_pcc)}{_c(C.dim, T('location') + ':')} {_loc_disp}")
+            # 主画像标票数（多数投票胜出票/投票源总数），单源时不标。
+            _votes_sfx = ""
+            _ct = prof.get("city_total") or 0
+            if isinstance(_ct, int) and _ct > 1:
+                _votes_sfx = f" ({prof.get('city_votes') or 0}/{_ct})"
+            print(f"  {_fl(_pcc)}{_c(C.dim, T('location') + ':')} {_loc_disp}{_c(C.dim, _votes_sfx)}")
         if prof.get("timezone"):
             print(f"  {_fl(_pcc)}{_c(C.dim, T('timezone') + ':')} {_loc_tz(prof['timezone'])}")
         if prof.get("latitude") is not None and prof.get("longitude") is not None:
@@ -9456,6 +9798,42 @@ def _factor_rows(s, wi_server, v6=False):
     return rows
 
 
+def _print_assessment(s, prof, res):
+    """住宅/原生多层判定 + proxycheck 运营商归因展示（v4/v6 共用）。
+    证据 token 为源字段名（语言无关），标签走 i18n。"""
+    pc = (s.get("proxycheck") or {})
+    if pc.get("ok") and _clean_str(pc.get("operator")):
+        _parts = [_clean_str(pc.get("operator"))]
+        _add = pc.get("additional_operators") or []
+        if isinstance(_add, list) and _add:
+            _parts.append(T("pc_more_ops", n=len(_add)))
+        if isinstance(pc.get("times_seen"), int):
+            _parts.append(T("pc_seen", n=pc["times_seen"]))
+        _ls = _clean_str(pc.get("last_seen"))
+        if _ls:
+            _parts.append(T("pc_last_seen", d=_ls[:10]))
+        _dev = pc.get("device_estimate")
+        if isinstance(_dev, dict) and isinstance(_dev.get("address"), int) \
+                and isinstance(_dev.get("subnet"), int):
+            _parts.append(T("pc_device", a=_dev["address"],
+                            b=_dev["subnet"]))
+        print(f"  {_c(C.dim, T('pc_operator') + ':')} "
+              f"{_c(C.yellow, ' · '.join(_parts))}")
+    _asm = res.get("assessment") or _residential_assessment(s, prof)
+    _lbl = {"residential": T("residential"), "datacenter": T("dc")}.get(
+        _asm.get("label"), T("unknown"))
+    _nat = _asm.get("native")
+    _nat_s = T("native") if _nat is True else (
+        T("attr_broadcast") if _nat is False else T("unknown"))
+    _ev = " · ".join(str(e) for e in (_asm.get("evidence") or []))
+    print(f"  {_c(C.dim, T('attr_residential') + ':')} {_c(C.bold, _lbl)}"
+          f"  {_c(C.dim, T('attr_native') + ':')} {_c(C.bold, _nat_s)}")
+    if _ev:
+        print(f"  {_c(C.dim, T('attr_evidence') + ':')} {_c(C.dim, _ev)}")
+    if _asm.get("conflict"):
+        print(f"  {_c(C.yellow, T('attr_conflict', op=_asm.get('operator') or ''))}")
+
+
 def print_report(res, include_streaming_inference=True, sysinfo=None,
                  tail_completeness=True, dns_rec=False, footnote="passive"):
     try:
@@ -9532,6 +9910,7 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
             print("  " + _pad(_truncate_disp(T("usage_type"), 12), 12) + "".join(cells))
         else:
             print(f"  {T('no_type_data')}")
+        _print_assessment(s, prof, res)
 
         # [2] 风险因子矩阵 (威胁情报与因子矩阵融合: 源为行, 因子为列, 细节作脚注)
         _section(T("sec_matrix"))
@@ -9783,6 +10162,10 @@ def run_passive6(ip, json_mode=False):
         # G-G1：提交点起算 4 秒绝对截止，传入 helper 并用于回收超时。
         _cg_deadline = time.monotonic() + 4
         _cg_fut = _ex.submit(_fetch_coordgeo, _prof["latitude"], _prof["longitude"], _cg_deadline)
+    # PeeringDB ASN 类型补充源与 coordgeo 同口径并行提交、回收后
+    # 入 sources（不计完整度）；失败不入 sources、不影响评分。
+    _pdb_fut = _ex.submit(_fetch_peeringdb, _prof.get("asn")) \
+        if _prof.get("asn") else None
 
     t_pts, t_ev = score_threat(sources)
     f_pts, f_ev = score_fraud(sources)
@@ -9817,7 +10200,9 @@ def run_passive6(ip, json_mode=False):
         completeness, _core_ok6, len(_core_checks6),
         sum(1 for k in _threat_keys6 if sources.get(k, {}).get("ok")),
         len(_threat_keys6))
-    _verdict6 = _verdict_label(combined6, _core_ok6, completeness, _malicious6)
+    _strong6 = _strong_signal(sources)
+    _verdict6 = _verdict_label(combined6, _core_ok6, completeness,
+                               _malicious6, _strong6)
 
     # OPT-4 回收（v6）：见 run_passive 同款注释。
     if _cg_fut is not None:
@@ -9833,6 +10218,14 @@ def run_passive6(ip, json_mode=False):
             _cg = None
         if _cg:
             sources["coordgeo"] = _cg
+    if _pdb_fut is not None:
+        try:
+            _pdb = _pdb_fut.result(timeout=4)
+        except Exception:
+            _pdb_fut.cancel()
+            _pdb = None
+        if _pdb:
+            sources["peeringdb"] = _pdb
 
     return {
         "ip": ip_s,
@@ -9856,6 +10249,8 @@ def run_passive6(ip, json_mode=False):
             "confidence": _confidence6,
         },
         "verdict": _verdict6,
+        "strong_signal": _strong6,
+        "assessment": _residential_assessment(sources, _prof),
         "ts": now_iso(),
     }
 
@@ -9957,6 +10352,7 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
             print("  " + _pad(_truncate_disp(T("usage_type"), 12), 12) + "".join(_cells6))
         else:
             print(f"  {T('no_type_data')}")
+        _print_assessment(s, prof, res)
 
         # [2] 因子聚合 (仅 v6 有效源; 前缀粒度)
         _section(T("sec_matrix"))

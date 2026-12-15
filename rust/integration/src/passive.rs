@@ -198,6 +198,48 @@ pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64) -> Option<Value> {
         .to_uppercase();
     Some(json!({"ok": true, "country": country, "cc": cc}))
 }
+/// PeeringDB ASN-type supplement (ipmint five-layer borrowing,
+/// 2026-12-14 measured: AS4581=Cable/DSL/ISP vs Content for
+/// Google/Cloudflare). Coordgeo precedent: single post-profile
+/// lookup, excluded from completeness, failure returns None.
+/// Anonymous read-only single ASN per PeeringDB AUP.
+pub(crate) fn fetch_peeringdb(app: &App, asn: u32) -> Option<Value> {
+    let url = format!("https://www.peeringdb.com/api/net?asn={asn}");
+    let mut req =
+        HttpRequest::get(url).header("User-Agent", &acheck_leg_network::transport::ua_tool());
+    req.timeout = Duration::from_secs(4);
+    req.attempts = 1;
+    let resp = app.client.get_raw(&req).ok()?;
+    if resp.status != 200 || !resp.complete {
+        return None;
+    }
+    let d: Value = serde_json::from_slice(&resp.body).ok()?;
+    let r = d.get("data")?.as_array()?.first()?;
+    let mut types: Vec<String> = match r.get("info_types") {
+        Some(Value::Array(a)) => a
+            .iter()
+            .take(8)
+            .map(|t| acheck_leg_scoring::value::clean_str(Some(t)))
+            .filter(|t| !t.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
+    if types.is_empty() {
+        let t = acheck_leg_scoring::value::clean_str(r.get("info_type"));
+        if !t.is_empty() {
+            types.push(t);
+        }
+    }
+    if types.is_empty() {
+        return None;
+    }
+    Some(json!({"ok": true,
+        "name": acheck_leg_scoring::value::clean_str(r.get("name")),
+        "info_types": types,
+        "info_scope": acheck_leg_scoring::value::clean_str(r.get("info_scope")),
+        "ts": providers::now_iso()}))
+}
+
 pub(crate) fn fmt_coord(x: f64) -> String {
     // Python str(float)
     if x == x.trunc() && x.abs() < 1e16 {
@@ -333,6 +375,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         (Some(lat), Some(lon)) => fetch_coordgeo(app, lat, lon),
         _ => None,
     };
+    let peeringdb = prof.asn.and_then(|a| fetch_peeringdb(app, a));
     let avail: Vec<ProviderRef> = defs
         .iter()
         .map(|d| ProviderRef {
@@ -351,6 +394,13 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             o.insert("coordgeo".into(), cg);
         }
     }
+    if let Some(pdb) = peeringdb {
+        if let Some(o) = sources_final.as_object_mut() {
+            o.insert("peeringdb".into(), pdb);
+        }
+    }
+    let assessment =
+        acheck_leg_scoring::scoring::residential_assessment(&sources_final, &prof);
     let score_pair = |pts: Value, ev: &Vec<String>| json!([pts, ev]);
     let fraud_pts = match report.fraud.0 {
         Score::Int(i) => json!(i),
@@ -383,6 +433,15 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         }),
     );
     out.insert("verdict".into(), json!(t(app.lang, report.verdict.key())));
+    out.insert("strong_signal".into(), json!(report.strong_signal));
+    out.insert(
+        "assessment".into(),
+        json!({"label": assessment.label,
+               "native": assessment.native.map(|b| json!(b)).unwrap_or(Value::Null),
+               "evidence": assessment.evidence,
+               "conflict": assessment.conflict,
+               "operator": assessment.operator}),
+    );
     out.insert("ts".into(), json!(providers::now_iso()));
     Value::Object(out)
 }

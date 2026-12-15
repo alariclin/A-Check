@@ -37,14 +37,14 @@ fn embedded_resource_matches_asset_and_is_compressed() {
     assert_eq!(resource()["source"]["version"].as_str(), Some("4.15.2"));
     assert_eq!(
         resource()["source"]["sha256"].as_str(),
-        Some("f757034f66fa73c9c68aae1ab9863c4cce541f0758f6b96d40f1732840fd8cff")
+        Some("e2027299c481c89cdb5b3ad6728c9f105025509ce5c5563164e6675e5e400914")
     );
 }
 
 #[test]
 fn str_key_sets_equal_across_six_languages() {
     let keys = str_keys();
-    assert_eq!(keys.len(), 219);
+    assert_eq!(keys.len(), 230);
     let want: BTreeSet<&str> = keys.iter().copied().collect();
     for lang in Lang::ALL {
         let table = resource()["strings"][lang.code()].as_object().unwrap();
@@ -59,7 +59,7 @@ fn str_key_sets_equal_across_six_languages() {
 #[test]
 fn t_call_coverage() {
     let t_calls = resource()["t_calls"].as_object().unwrap();
-    assert_eq!(t_calls.len(), 218, "literal T() keys");
+    assert_eq!(t_calls.len(), 229, "literal T() keys");
     let unused: Vec<&str> = str_keys()
         .into_iter()
         .filter(|k| !t_calls.contains_key(*k))

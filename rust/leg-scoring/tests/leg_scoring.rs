@@ -329,16 +329,18 @@ fn confidence_and_calibration() {
 
 #[test]
 fn verdict_thresholds() {
-    assert_eq!(verdict_label(0, 0, 100, false), Verdict::Insufficient);
-    assert_eq!(verdict_label(0, 4, 49, false), Verdict::Insufficient);
-    assert_eq!(verdict_label(24, 4, 50, false), Verdict::Clean);
-    assert_eq!(verdict_label(24, 4, 50, true), Verdict::Low);
-    assert_eq!(verdict_label(25, 4, 50, false), Verdict::Low);
-    assert_eq!(verdict_label(49, 4, 100, false), Verdict::Low);
-    assert_eq!(verdict_label(50, 4, 100, false), Verdict::Medium);
-    assert_eq!(verdict_label(74, 4, 100, false), Verdict::Medium);
-    assert_eq!(verdict_label(75, 4, 100, false), Verdict::High);
+    assert_eq!(verdict_label(0, 0, 100, false, false), Verdict::Insufficient);
+    assert_eq!(verdict_label(0, 4, 49, false, false), Verdict::Insufficient);
+    assert_eq!(verdict_label(24, 4, 50, false, false), Verdict::Clean);
+    assert_eq!(verdict_label(24, 4, 50, true, false), Verdict::Low);
+    assert_eq!(verdict_label(25, 4, 50, false, false), Verdict::Low);
+    assert_eq!(verdict_label(49, 4, 100, false, false), Verdict::Low);
+    assert_eq!(verdict_label(50, 4, 100, false, false), Verdict::Medium);
+    assert_eq!(verdict_label(74, 4, 100, false, false), Verdict::Medium);
+    assert_eq!(verdict_label(75, 4, 100, false, false), Verdict::High);
     assert_eq!(Verdict::Clean.key(), "verdict_clean");
+    assert_eq!(verdict_label(16, 4, 90, false, true), Verdict::Strong);
+    assert_eq!(Verdict::Strong.key(), "verdict_strong");
     assert_eq!(Verdict::High.key(), "verdict_high");
 }
 
