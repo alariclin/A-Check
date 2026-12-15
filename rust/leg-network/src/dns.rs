@@ -182,11 +182,35 @@ pub fn idna_encode(domain: &str) -> Result<String, String> {
         {
             return Err("invalid DNS label".into());
         }
+        // Nameprep mapping (L-01, parity with Python IDNA2003 for
+        // the common cases): ß->ss, fullwidth forms, ligatures.
+        let mapped: String = label
+            .chars()
+            .flat_map(|c| match c {
+                'ß' | 'ẞ' => "ss".chars().collect::<Vec<_>>(),
+                'ﬀ' => "ff".chars().collect(),
+                'ﬁ' => "fi".chars().collect(),
+                'ﬂ' => "fl".chars().collect(),
+                'ﬃ' => "ffi".chars().collect(),
+                'ﬄ' => "ffl".chars().collect(),
+                'ﬅ' | 'ﬆ' => "st".chars().collect(),
+                '\u{ff01}'..='\u{ff5e}' => {
+                    vec![char::from_u32(c as u32 - 0xfee0).unwrap_or(c)]
+                }
+                _ => vec![c],
+            })
+            .collect();
+        let orig_ascii = label.is_ascii();
+        let label = mapped.as_str();
         if label.is_ascii() {
             if label.len() > 63 {
                 return Err("DNS label too long".into());
             }
-            out_labels.push(label.to_string());
+            out_labels.push(if orig_ascii {
+                label.to_string()
+            } else {
+                label.to_lowercase()
+            });
         } else {
             // Each codepoint emits >=1 punycode char, so >59 chars
             // cannot fit a 63-byte label; reject before the encoder

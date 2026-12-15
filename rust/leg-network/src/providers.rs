@@ -1,4 +1,4 @@
-//! Passive providers: 33 registered, 32 enabled (ipapi disabled, zero egress
+//! Passive providers: 35 registered, 34 enabled (ipapi disabled, zero egress
 //! because its free endpoint is HTTP-only). 25 per-IP APIs disclose target IP;
 //! 6 threat lists download whole and match locally (target IP never sent);
 //! PTR/FCrDNS goes through DNS. URLs verbatim from baseline/egress contract.

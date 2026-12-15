@@ -105,42 +105,47 @@ A-Check یک اسکریپت تک‌فایل پایتون است (`acheck.py`، �
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+```
+
+برنامه macOS (یونیورسال، دوبار کلیک):
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 هر سیستم (تک‌فایل، Python 3.8+ لازم است):
 ```
-curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **آینهٔ CDN — برای مناطقی که دسترسی مستقیم به GitHub دشوار است (مانند چین). نسخهٔ تک‌فایل، با امکانات کامل:**
 gh-proxy (دسترسی مستقیم از چین):
 ```
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr:
 ```
-curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 یا اسکریپت را مستقیم اجرا کنید (Python 3.8+ لازم است):
 
@@ -188,7 +193,7 @@ python3 acheck.py [IP] [گزینه‌ها]
 
 ## حریم خصوصی
 
-A-Check حساب کاربری، تله‌متری یا آمارگیری ندارد. باز کردن منوی تعاملی، پیش از انتخاب هر قابلیت، خروجی خودتان را بررسی می‌کند: بنر از سرویس‌های بازتاب IP خروجی (api4.ipify.org / api6.ipify.org، ‏4.ipw.cn / 6.ipw.cn، ‏ipv4.icanhazip.com / ipv6.icanhazip.com، ‏checkip.amazonaws.com، ‏ipinfo.io) و سپس از ipwho.is برای موقعیت خروجی استعلام می‌گیرد و پایگاه دادهٔ جغرافیایی آفلاین ممکن است در پس‌زمینه از آینه‌های DB-IP / RIR به‌روز شود (با `--no-geo-update` غیرفعال می‌شود). برای ساخت گزارش، نشانی IP مورد استعلام به منابع دادهٔ شخص ثالث بالا (APIهای موقعیت جغرافیایی، اعتبار و فهرست تهدید) فرستاده می‌شود؛ در حالت خودآزمایی این همان IP خروجی شماست که نقاط پایانی استریمینگ، DNS و آزمون سرعتِ بررسی‌شده نیز آن را می‌بینند. استعلام غیرفعال هیچ بسته‌ای به IP هدف نمی‌فرستد، اما IP خروجی خودتان همچنان به‌عنوان نشانی مبدأ برای هر API مورد استعلام دیده می‌شود. مختصاتی که آن منابع برمی‌گردانند با Nominatim (OpenStreetMap) به‌صورت معکوس کدگذاری جغرافیایی می‌شوند و نام مکان‌ها ممکن است در Wikidata استعلام شوند. ترافیک به تفکیک قابلیت: بررسی خروجی DNS نام whoami.akamai.net را از طریق حل‌کنندهٔ سیستم حل می‌کند، تشخیص پروکسی از طریق پروکسی به clients3.google.com:80 وصل می‌شود و خودآزمایی زون‌های DNSBL را استعلام می‌گیرد (IP خروجی وارونه زیر هر زون فهرست سیاه، از طریق DNS) و به سرورهای MX ارائه‌دهندگان ایمیل روی پورت ۲۵ اتصال TCP باز می‌کند. بررسی به‌روزرسانی فقط GitHub Releases API را می‌خواند و شمارهٔ نسخه‌ها را مقایسه می‌کند — چیزی دانلود یا نصب نمی‌کند. این فهرست کامل ترافیک خروجی است — اگر افشای IP برایتان مهم است، آن را استعلام نکنید.
+A-Check حساب کاربری، تله‌متری یا آمارگیری ندارد. باز کردن منوی تعاملی، پیش از انتخاب هر قابلیت، خروجی خودتان را بررسی می‌کند: بنر از سرویس‌های بازتاب IP خروجی (api4.ipify.org / api6.ipify.org، ‏4.ipw.cn / 6.ipw.cn، ‏ipv4.icanhazip.com / ipv6.icanhazip.com، ‏checkip.amazonaws.com، ‏ipinfo.io) و سپس از ipwho.is برای موقعیت خروجی استعلام می‌گیرد و پایگاه دادهٔ جغرافیایی آفلاین ممکن است در پس‌زمینه از آینه‌های DB-IP / RIR به‌روز شود (با `--no-geo-update` غیرفعال می‌شود). برای ساخت گزارش، نشانی IP مورد استعلام به منابع دادهٔ شخص ثالث بالا (APIهای موقعیت جغرافیایی، اعتبار و فهرست تهدید) فرستاده می‌شود؛ در حالت خودآزمایی این همان IP خروجی شماست که نقاط پایانی استریمینگ، DNS و آزمون سرعتِ بررسی‌شده نیز آن را می‌بینند. استعلام غیرفعال هیچ بسته‌ای به IP هدف نمی‌فرستد، اما IP خروجی خودتان همچنان به‌عنوان نشانی مبدأ برای هر API مورد استعلام دیده می‌شود. مختصاتی که آن منابع برمی‌گردانند با Nominatim (OpenStreetMap) به‌صورت معکوس کدگذاری جغرافیایی می‌شوند و نام مکان‌ها ممکن است در Wikidata استعلام شوند. ترافیک به تفکیک قابلیت: بررسی خروجی DNS نام whoami.akamai.net را از طریق حل‌کنندهٔ سیستم حل می‌کند، تشخیص پروکسی از طریق پروکسی به clients3.google.com:80 وصل می‌شود و خودآزمایی زون‌های DNSBL را استعلام می‌گیرد (IP خروجی وارونه زیر هر زون فهرست سیاه، از طریق DNS) و به سرورهای MX ارائه‌دهندگان ایمیل روی پورت ۲۵ اتصال TCP باز می‌کند. بررسی به‌روزرسانی فقط GitHub Releases API را می‌خواند و شمارهٔ نسخه‌ها را مقایسه می‌کند — چیزی دانلود یا نصب نمی‌کند. این فهرست کامل ترافیک خروجی است — اگر افشای IP برایتان مهم است، آن را استعلام نکنید. ASN آی‌پی مورد بررسی برای تشخیص نوع شبکه به PeeringDB (peeringdb.com) نیز ارسال می‌شود؛ هدف‌هایی که خودتان مشخص می‌کنید (گره‌های دسته‌ای، میزبان پروکسی، میزبان TCP ping) و سرورهای DoH/DoT/nameserver سیستمی در چارچوب همان قابلیت‌ها تماس گرفته می‌شوند.
 
 ## نکات
 

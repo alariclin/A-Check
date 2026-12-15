@@ -56,6 +56,7 @@ jobs:
       # members' targets were never linted under the feature).
       - run: cargo clippy --workspace --all-targets --features replay --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - run: cargo test -p leg-update-pack --features signed-update --locked
 
   msrv:
     timeout-minutes: 30

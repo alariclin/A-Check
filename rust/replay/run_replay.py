@@ -29,8 +29,8 @@ def load_baseline(fixture, lang="zh"):
                 status = r.get("status", 200)
                 body = r["body"] if isinstance(r["body"], str) else json.dumps(r["body"])
                 if status >= 400:
-                    n = 120 if (status >= 500 or status == 429) else 200
-                    return False, f"HTTP {status}: {body[:n]}"
+                    # parity: upstream error bodies never enter err strings
+                    return False, f"HTTP {status}"
                 return True, body
         return False, f"replay: no route for {url}"
     m.http_get = http_get

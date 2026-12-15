@@ -211,6 +211,11 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--proxy" => a.proxy = Some(take_value("--proxy", &mut i)?),
             "--proxy-user" => a.proxy_user = Some(take_value("--proxy-user", &mut i)?),
             "--proxy-pass" => a.proxy_pass = Some(take_value("--proxy-pass", &mut i)?),
+            // ML-08: password via env var, never in argv/ps/history.
+            "--proxy-pass-env" => {
+                let var = take_value("--proxy-pass-env", &mut i)?;
+                a.proxy_pass = std::env::var(&var).ok();
+            }
             "--batch" => a.batch = Some(take_value("--batch", &mut i)?),
             f if Lang::from_flag(f).is_some() => {
                 no_inline(&flag, &inline_val)?;

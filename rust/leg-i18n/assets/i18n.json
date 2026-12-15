@@ -2,9 +2,9 @@
  "schema_version": 1,
  "source": {
   "file": "acheck.py",
-  "version": "4.16.0",
-  "sha256": "3b77b196806ea73d360af6f533af40520dbe08af66441911d078ac47461b9704",
-  "lines": 25366
+  "version": "4.16.1",
+  "sha256": "1aeeffa17369c94f74f135b994d10c4754650dcc99fffd588a3ba52b26b30835",
+  "lines": 25452
  },
  "languages": [
   "zh",
@@ -165,6 +165,8 @@
   "diag_dns_testing",
   "diag_dns_leaked",
   "diag_dns_clean",
+  "diag_dns_public",
+  "env_proxy_note",
   "diag_dns_unknown",
   "diag_dns_scope",
   "diag_tcp_testing",
@@ -398,6 +400,8 @@
    "diag_dns_testing": "正在检测 DNS 出口一致性...",
    "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN/国家 ≠ 出口 ASN/国家（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
    "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/国家 与出口 ASN/国家 相同",
+   "diag_dns_public": "○ DNS 出口为自设公共 DNS（解析器 ASN 属已知公共 DNS 且与出口同国），不判泄漏",
+   "env_proxy_note": "※ 检测到环境代理：被动查询经代理、出口/测速/DNS 为直连，两者出口可能不同",
    "diag_dns_unknown": "[无法核实] DNS 出口一致性检测失败",
    "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与国家/地区和代理出口 ASN 与国家/地区；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
    "diag_tcp_testing": "正在测试 TCP 延迟 %s:%s...",
@@ -630,6 +634,8 @@
    "diag_dns_testing": "正在檢測 DNS 出口一致性...",
    "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN/國家 ≠ 出口 ASN/國家（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
    "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/國家 與出口 ASN/國家 相同",
+   "diag_dns_public": "○ DNS 出口為自設公共 DNS（解析器 ASN 屬已知公共 DNS 且與出口同國），不判洩漏",
+   "env_proxy_note": "※ 偵測到環境代理：被動查詢經代理、出口/測速/DNS 為直連，兩者出口可能不同",
    "diag_dns_unknown": "[無法核實] DNS 出口一致性檢測失敗",
    "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與國家/地區和代理出口 ASN 與國家/地區；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
    "diag_tcp_testing": "正在測試 TCP 延遲 %s:%s...",
@@ -862,6 +868,8 @@
    "diag_dns_testing": "Checking DNS egress consistency...",
    "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN/country ≠ egress ASN/country (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
    "diag_dns_clean": "✓ DNS egress consistent: resolver ASN/country matches egress ASN/country",
+   "diag_dns_public": "○ DNS egress is a custom public DNS (known public-DNS ASN, same country as egress); not counted as a leak",
+   "env_proxy_note": "※ Environment proxy detected: passive queries go via the proxy while egress/speed/DNS are direct; the two egress IPs may differ",
    "diag_dns_unknown": "[Unverifiable] DNS egress consistency check failed",
    "diag_dns_scope": "※ Scope: this step only compares the ASN and country of the host's IPv4 system DNS resolver egress with the proxy egress ASN and country; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
    "diag_tcp_testing": "Testing TCP latency %s:%s...",
@@ -1094,6 +1102,8 @@
    "diag_dns_testing": "DNS 出口一致性を確認中...",
    "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN/国 ≠ 出口 ASN/国（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
    "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN/国 と出口 ASN/国 が一致",
+   "diag_dns_public": "○ DNS 出口は独自パブリック DNS（既知のパブリック DNS ASN、出口と同国）のためリークと判定しません",
+   "env_proxy_note": "※ 環境プロキシを検出：受動クエリはプロキシ経由、出口/速度/DNS は直接接続のため、出口 IP が異なる場合があります",
    "diag_dns_unknown": "[確認不可] DNS 出口一致性確認失敗",
    "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口の ASN と国をプロキシ出口の ASN と国のみと比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
    "diag_tcp_testing": "TCP遅延をテスト中 %s:%s...",
@@ -1326,6 +1336,8 @@
    "diag_dns_testing": "Проверка согласованности DNS-выхода...",
    "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN/страна резолвера ≠ ASN/стране выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
    "diag_dns_clean": "✓ DNS-выход согласован: ASN/страна резолвера совпадает с ASN/страной выхода",
+   "diag_dns_public": "○ DNS-выход — собственный публичный DNS (известный ASN публичного DNS, та же страна, что и выход); утечкой не считается",
+   "env_proxy_note": "※ Обнаружен прокси окружения: пассивные запросы идут через прокси, а выход/скорость/DNS — напрямую; выходные IP могут различаться",
    "diag_dns_unknown": "[Не проверено] Ошибка проверки согласованности DNS-выхода",
    "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN и страну выхода системного DNS-резолвера IPv4 хоста с ASN и страной выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
    "diag_tcp_testing": "Тестирование задержки TCP %s:%s...",
@@ -1558,6 +1570,8 @@
    "diag_dns_testing": "در حال بررسی سازگاری خروجی DNS...",
    "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN/کشور حل‌کننده ≠ ASN/کشور خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
    "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN/کشور حل‌کننده با ASN/کشور خروجی مطابقت دارد",
+   "diag_dns_public": "○ خروجی DNS یک DNS عمومی سفارشی است (ASN شناخته‌شدهٔ DNS عمومی، هم‌کشور با خروجی)؛ نشت محسوب نمی‌شود",
+   "env_proxy_note": "※ پروکسی محیطی شناسایی شد: پرس‌وجوهای غیرفعال از پروکسی و خروجی/سرعت/DNS مستقیم‌اند؛ IPهای خروجی ممکن است متفاوت باشند",
    "diag_dns_unknown": "[غیرقابل تأیید] خطا در بررسی سازگاری خروجی DNS",
    "diag_dns_scope": "※ دامنه: این گام فقط ASN و کشور خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN و کشور خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
    "diag_tcp_testing": "در حال تست تأخیر TCP %s:%s...",
@@ -5745,6 +5759,58 @@
     "pct": []
    }
   },
+  "diag_dns_public": {
+   "zh": {
+    "fields": [],
+    "pct": []
+   },
+   "zh-TW": {
+    "fields": [],
+    "pct": []
+   },
+   "en": {
+    "fields": [],
+    "pct": []
+   },
+   "ja": {
+    "fields": [],
+    "pct": []
+   },
+   "ru": {
+    "fields": [],
+    "pct": []
+   },
+   "fa": {
+    "fields": [],
+    "pct": []
+   }
+  },
+  "env_proxy_note": {
+   "zh": {
+    "fields": [],
+    "pct": []
+   },
+   "zh-TW": {
+    "fields": [],
+    "pct": []
+   },
+   "en": {
+    "fields": [],
+    "pct": []
+   },
+   "ja": {
+    "fields": [],
+    "pct": []
+   },
+   "ru": {
+    "fields": [],
+    "pct": []
+   },
+   "fa": {
+    "fields": [],
+    "pct": []
+   }
+  },
   "diag_dns_unknown": {
    "zh": {
     "fields": [],
@@ -7997,29 +8063,29 @@
    "count": 2,
    "kwargs": [],
    "lines": [
-    15746,
-    15760
+    15792,
+    15806
    ]
   },
   "active_ip_ignored": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24957
+    25040
    ]
   },
   "active_mode": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15896
+    15942
    ]
   },
   "attr_broadcast": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9989
+    10024
    ]
   },
   "attr_conflict": {
@@ -8028,1044 +8094,1060 @@
     "op"
    ],
    "lines": [
-    9996
+    10031
    ]
   },
   "attr_evidence": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9994
+    10029
    ]
   },
   "attr_native": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9992
+    10027
    ]
   },
   "attr_residential": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9991
+    10026
    ]
   },
   "back": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    22300,
-    25163
+    22373,
+    25249
    ]
   },
   "batch_best": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17786
+    17848
    ]
   },
   "batch_col_avg": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17747
+    17809
    ]
   },
   "batch_col_jitter": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17747
+    17809
    ]
   },
   "batch_col_loss": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17748
+    17810
    ]
   },
   "batch_col_node": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17746
+    17808
    ]
   },
   "batch_col_proto": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17748
+    17810
    ]
   },
   "batch_dead": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17789
+    17851
    ]
   },
   "batch_echo_unavailable": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17970
+    18032
    ]
   },
   "batch_hint": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17960
+    18022
    ]
   },
   "batch_tp_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17847
+    17909
    ]
   },
   "batch_tp_no_usable": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17850
+    17912
    ]
   },
   "batch_tp_ok": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17843
+    17905
    ]
   },
   "batch_tp_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17816
+    17878
    ]
   },
   "bgp_first": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9472
+    9507
    ]
   },
   "bgp_visibility": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9472
+    9507
    ]
   },
   "blocked": {
    "count": 29,
    "kwargs": [],
    "lines": [
-    12597,
-    12677,
-    12683,
-    12689,
-    12875,
-    12879,
-    12909,
-    12917,
-    12939,
-    12958,
+    12637,
+    12717,
+    12723,
+    12729,
+    12915,
+    12919,
+    12949,
+    12957,
     12979,
-    13009,
-    13079,
-    13088,
+    12998,
+    13019,
+    13049,
     13119,
-    13123,
-    13150,
-    13154,
-    13178,
-    13215,
-    13236,
-    13261,
-    13282,
-    13303,
-    13324,
-    13345,
-    13365,
-    13372,
-    15671
+    13128,
+    13159,
+    13163,
+    13190,
+    13194,
+    13218,
+    13255,
+    13276,
+    13301,
+    13322,
+    13343,
+    13364,
+    13385,
+    13405,
+    13412,
+    15717
    ]
   },
   "bn_cores": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18677
+    18739
    ]
   },
   "bn_fault": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18716
+    18778
    ]
   },
   "bn_hardware": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18680,
-    18689
+    18742,
+    18751
    ]
   },
   "bn_network": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    18696,
-    18700,
-    18711
+    18758,
+    18762,
+    18773
    ]
   },
   "bn_none": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18699,
-    18710
+    18761,
+    18772
    ]
   },
   "bn_ok": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17770,
-    18715
+    17832,
+    18777
    ]
   },
   "bn_status": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18717
+    18779
    ]
   },
   "bn_system": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18675,
-    18676
+    18737,
+    18738
    ]
   },
   "bn_untested": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18708,
-    18716
+    18770,
+    18778
    ]
   },
   "cancelled": {
    "count": 4,
    "kwargs": [],
    "lines": [
-    25266,
-    25351,
-    25360,
-    25364
+    25352,
+    25437,
+    25446,
+    25450
    ]
   },
   "cat_ai": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9407,
-    15642
+    9442,
+    15688
    ]
   },
   "cat_social": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9408,
-    15654
+    9443,
+    15700
    ]
   },
   "cat_video": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9406,
-    15630
+    9441,
+    15676
    ]
   },
   "checking": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    1956
+    1969
    ]
   },
   "combined": {
    "count": 5,
    "kwargs": [],
    "lines": [
-    8170,
-    10143,
-    10146,
-    10637,
-    10640
+    8191,
+    10180,
+    10183,
+    10677,
+    10680
    ]
   },
   "confidence": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9438,
-    10448
+    9473,
+    10486
    ]
   },
   "coord_country": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9703
+    9738
    ]
   },
   "coords": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9700
+    9735
    ]
   },
   "current_egress": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15939,
-    18920
+    15985,
+    18982
    ]
   },
   "current_egress6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15941
+    15987
    ]
   },
   "database": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10066,
-    10519
+    10103,
+    10559
    ]
   },
   "dc": {
    "count": 14,
    "kwargs": [],
    "lines": [
-    9000,
-    9104,
-    9983,
-    10032,
-    10036,
-    10044,
-    10052,
-    10062,
-    10485,
-    10489,
-    10497,
-    10505,
-    10515,
-    18352
+    9035,
+    9139,
+    10018,
+    10069,
+    10073,
+    10081,
+    10089,
+    10099,
+    10525,
+    10529,
+    10537,
+    10545,
+    10555,
+    18414
    ]
   },
   "detecting_egress": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15898,
-    18907
+    15944,
+    18969
    ]
   },
   "diag_dns_clean": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17469,
-    18936
+    17531,
+    19000
    ]
   },
   "diag_dns_leaked": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17462,
-    18928
+    17522,
+    18990
+   ]
+  },
+  "diag_dns_public": {
+   "count": 2,
+   "kwargs": [],
+   "lines": [
+    17529,
+    18998
    ]
   },
   "diag_dns_scope": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17458
+    17517
    ]
   },
   "diag_dns_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17454
+    17513
    ]
   },
   "diag_dns_unknown": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17471,
-    18938
+    17533,
+    19002
    ]
   },
   "diag_egress_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17431
+    17490
    ]
   },
   "diag_egress_ok": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17428
+    17487
    ]
   },
   "diag_egress_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17423
+    17482
    ]
   },
   "diag_reputation_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17451
+    17510
    ]
   },
   "diag_reputation_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17436
+    17495
    ]
   },
   "diag_socks5_auth_unused": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17418,
-    17793
+    17477,
+    17855
    ]
   },
   "diag_socks5_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17420
+    17479
    ]
   },
   "diag_socks5_ok": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17416
+    17475
    ]
   },
   "diag_socks5_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17411
+    17470
    ]
   },
   "diag_speed_fail": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17512
+    17574
    ]
   },
   "diag_speed_ok": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17509
+    17571
    ]
   },
   "diag_speed_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17484
+    17546
    ]
   },
   "diag_tcp_fail": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17481,
-    18961
+    17543,
+    19025
    ]
   },
   "diag_tcp_ok": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17478,
-    18955
+    17540,
+    19019
    ]
   },
   "diag_tcp_testing": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    17474
+    17536
    ]
   },
   "dim_fraud": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8169,
-    10122,
-    10616
+    8190,
+    10159,
+    10656
    ]
   },
   "dim_platform": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8170,
-    10124,
-    10618
+    8191,
+    10161,
+    10658
    ]
   },
   "dim_reputation": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8169,
-    10123,
-    10617
+    8190,
+    10160,
+    10657
    ]
   },
   "dim_threat": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8169,
-    10121,
-    10616
+    8190,
+    10158,
+    10656
    ]
   },
   "disclaimer": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9441,
-    10451
+    9476,
+    10489
    ]
   },
   "done": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10174,
-    17517
+    10211,
+    17579
    ]
   },
   "egress6_fail": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15932,
-    15934
+    15978,
+    15980
    ]
   },
   "egress_fail": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    15925,
-    15927,
-    18916
+    15971,
+    15973,
+    18978
    ]
   },
   "egress_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15943
+    15989
+   ]
+  },
+  "env_proxy_note": {
+   "count": 2,
+   "kwargs": [],
+   "lines": [
+    10048,
+    10507
    ]
   },
   "f_blacklist": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8168,
-    10097,
-    10547
+    8189,
+    10134,
+    10587
    ]
   },
   "f_malicious": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8168,
-    10097,
-    10547
+    8189,
+    10134,
+    10587
    ]
   },
   "f_proxy": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8167,
-    10096,
-    10546
+    8188,
+    10133,
+    10586
    ]
   },
   "f_server": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8167,
-    10096,
-    10546
+    8188,
+    10133,
+    10586
    ]
   },
   "f_tor": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8167,
-    10096,
-    10546
+    8188,
+    10133,
+    10586
    ]
   },
   "f_vpn": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8167,
-    10096,
-    10546
+    8188,
+    10133,
+    10586
    ]
   },
   "fail_note": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9435,
-    10445
+    9470,
+    10483
    ]
   },
   "failed": {
    "count": 22,
    "kwargs": [],
    "lines": [
-    11596,
-    12583,
-    12669,
-    12828,
-    12859,
-    12885,
-    12923,
-    12964,
-    12987,
-    13016,
-    13103,
-    13138,
-    13160,
+    11636,
+    12623,
+    12709,
+    12868,
+    12899,
+    12925,
+    12963,
+    13004,
+    13027,
+    13056,
+    13143,
+    13178,
     13200,
-    13221,
-    13242,
-    13267,
-    13288,
-    13309,
-    13330,
-    13351,
-    15691
+    13240,
+    13261,
+    13282,
+    13307,
+    13328,
+    13349,
+    13370,
+    13391,
+    15737
    ]
   },
   "failed_sources": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9434,
-    10441
+    9469,
+    10479
    ]
   },
   "geo_group": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9684
+    9719
    ]
   },
   "grp_ip": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18729
+    18791
    ]
   },
   "grp_net": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18729
+    18791
    ]
   },
   "grp_sys": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18733
+    18795
    ]
   },
   "grp_tools": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18733
+    18795
    ]
   },
   "heuristic": {
    "count": 14,
    "kwargs": [],
    "lines": [
-    10036,
-    10038,
-    10040,
-    10046,
-    10056,
-    10062,
-    10064,
-    10489,
-    10491,
-    10493,
-    10499,
-    10509,
-    10515,
-    10517
+    10073,
+    10075,
+    10077,
+    10083,
+    10093,
+    10099,
+    10101,
+    10529,
+    10531,
+    10533,
+    10539,
+    10549,
+    10555,
+    10557
    ]
   },
   "hosting": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9000
+    9035
    ]
   },
   "infer_avail": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    9272,
-    9273,
-    9392
+    9307,
+    9308,
+    9427
    ]
   },
   "infer_block": {
    "count": 14,
    "kwargs": [],
    "lines": [
-    9277,
-    9282,
-    9284,
-    9290,
-    9297,
-    9303,
-    9306,
-    9315,
-    9321,
-    9324,
-    9333,
-    9339,
-    9353,
-    9394
+    9312,
+    9317,
+    9319,
+    9325,
+    9332,
+    9338,
+    9341,
+    9350,
+    9356,
+    9359,
+    9368,
+    9374,
+    9388,
+    9429
    ]
   },
   "infer_limit": {
    "count": 9,
    "kwargs": [],
    "lines": [
-    9298,
-    9308,
-    9316,
-    9326,
-    9334,
-    9342,
-    9344,
-    9354,
-    9396
+    9333,
+    9343,
+    9351,
+    9361,
+    9369,
+    9377,
+    9379,
+    9389,
+    9431
    ]
   },
   "invalid_input": {
    "count": 9,
    "kwargs": [],
    "lines": [
-    15886,
-    17984,
-    18950,
-    20408,
-    22407,
-    25045,
-    25181,
-    25183,
-    25263
+    15932,
+    18046,
+    19014,
+    20481,
+    22480,
+    25131,
+    25267,
+    25269,
+    25349
    ]
   },
   "invalid_ip": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    25253
+    25339
    ]
   },
   "invalid_proxy_format": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    24987,
-    25226
+    25070,
+    25312
    ]
   },
   "ip_range": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9492,
-    9496
+    9527,
+    9531
    ]
   },
   "ipv4_ipv6_conflict": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24775
+    24856
    ]
   },
   "isp": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9460,
-    9461
+    9495,
+    9496
    ]
   },
   "location": {
    "count": 4,
    "kwargs": [],
    "lines": [
-    9098,
-    9687,
-    9693,
-    14741
+    9133,
+    9722,
+    9728,
+    14787
    ]
   },
   "m_batch": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18735
+    18797
    ]
   },
   "m_dnsleak": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18731
+    18793
    ]
   },
   "m_explain": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18734
+    18796
    ]
   },
   "m_lang": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18735
+    18797
    ]
   },
   "m_proxy": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18730
+    18792
    ]
   },
   "m_query": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18731
+    18793
    ]
   },
   "m_quit": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18753
+    18815
    ]
   },
   "m_self": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18730
+    18792
    ]
   },
   "m_shortcut": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18737
+    18799
    ]
   },
   "m_speed": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18736
+    18798
    ]
   },
   "m_stream": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18732
+    18794
    ]
   },
   "m_sysinfo": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18734
+    18796
    ]
   },
   "m_tcpping": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18732
+    18794
    ]
   },
   "m_update": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18736
+    18798
    ]
   },
   "map": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9701
+    9736
    ]
   },
   "mobile": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    9003,
-    10054,
-    10507
+    9038,
+    10091,
+    10547
    ]
   },
   "mx_port25": {
    "count": 4,
    "kwargs": [],
    "lines": [
-    15753,
-    15756,
-    15760,
-    15762
+    15799,
+    15802,
+    15806,
+    15808
    ]
   },
   "native": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9988,
-    12246
+    10023,
+    12286
    ]
   },
   "no_loc_data": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9741,
-    9743
+    9776,
+    9778
    ]
   },
   "no_speed_with_speed_conflict": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    24790
+    24871
    ]
   },
   "no_tty": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    25135
+    25221
    ]
   },
   "no_type_data": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10074,
-    10527
+    10111,
+    10567
    ]
   },
   "no_valid_nodes": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    25030
+    25116
    ]
   },
   "none": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10600
+    10640
    ]
   },
   "normal": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15744,
-    15753
+    15790,
+    15799
    ]
   },
   "pc_device": {
@@ -9075,7 +9157,7 @@
     "b"
    ],
    "lines": [
-    9978
+    10013
    ]
   },
   "pc_last_seen": {
@@ -9084,7 +9166,7 @@
     "d"
    ],
    "lines": [
-    9974
+    10009
    ]
   },
   "pc_more_ops": {
@@ -9093,14 +9175,14 @@
     "n"
    ],
    "lines": [
-    9969
+    10004
    ]
   },
   "pc_operator": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9980
+    10015
    ]
   },
   "pc_seen": {
@@ -9109,871 +9191,871 @@
     "n"
    ],
    "lines": [
-    9971
+    10006
    ]
   },
   "platform_note": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10165,
-    10660
+    10202,
+    10700
    ]
   },
   "port25": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15744,
-    15746
+    15790,
+    15792
    ]
   },
   "prompt_choice2": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    25146
+    25232
    ]
   },
   "prompt_ip": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    25244
+    25330
    ]
   },
   "prompt_proxy": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    25214
+    25300
    ]
   },
   "prompt_proxy_pass": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17372,
-    25237
+    17431,
+    25323
    ]
   },
   "prompt_proxy_user": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    17377,
-    25233
+    17436,
+    25319
    ]
   },
   "prompt_tcp": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18944
+    19008
    ]
   },
   "proxy": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9006,
-    9100
+    9041,
+    9135
    ]
   },
   "proxy_auth_one_sided": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    17395,
-    17400,
-    25001
+    17454,
+    17459,
+    25087
    ]
   },
   "ptr_none": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9487
+    9522
    ]
   },
   "purity": {
    "count": 7,
    "kwargs": [],
    "lines": [
-    8170,
-    10144,
-    10147,
-    10152,
-    10638,
-    10641,
-    10646
+    8191,
+    10181,
+    10184,
+    10189,
+    10678,
+    10681,
+    10686
    ]
   },
   "purity_bad": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10142,
-    10636
+    10179,
+    10676
    ]
   },
   "purity_best": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10134,
-    10628
+    10171,
+    10668
    ]
   },
   "purity_fair": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10138,
-    10632
+    10175,
+    10672
    ]
   },
   "purity_good": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10136,
-    10630
+    10173,
+    10670
    ]
   },
   "purity_note": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10161,
-    10656
+    10198,
+    10696
    ]
   },
   "purity_poor": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10140,
-    10634
+    10177,
+    10674
    ]
   },
   "rate_limit_hint": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9437,
-    10447
+    9472,
+    10485
    ]
   },
   "reachable": {
    "count": 5,
    "kwargs": [],
    "lines": [
-    12954,
-    13278,
-    13341,
-    13368,
-    15669
+    12994,
+    13318,
+    13381,
+    13408,
+    15715
    ]
   },
   "residential": {
    "count": 12,
    "kwargs": [],
    "lines": [
-    9009,
-    9106,
-    9983,
-    10038,
-    10046,
-    10056,
-    10064,
-    10491,
-    10499,
-    10509,
-    10517,
-    18354
+    9044,
+    9141,
+    10018,
+    10075,
+    10083,
+    10093,
+    10101,
+    10531,
+    10539,
+    10549,
+    10557,
+    18416
    ]
   },
   "risk_high": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8199
+    8220
    ]
   },
   "risk_low": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8193
+    8214
    ]
   },
   "risk_medium": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8197
+    8218
    ]
   },
   "risk_minor": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8195
+    8216
    ]
   },
   "sec_basic": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9450
+    9485
    ]
   },
   "sec_complete": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9424
+    9459
    ]
   },
   "sec_complete6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10433
+    10471
    ]
   },
   "sec_dns": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    14277,
-    15780,
-    16027
+    14323,
+    15826,
+    16073
    ]
   },
   "sec_dns_rec": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14740
+    14786
    ]
   },
   "sec_fraud": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10108,
-    10604
+    10145,
+    10644
    ]
   },
   "sec_ipv6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16017
+    16063
    ]
   },
   "sec_loc": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9705
+    9740
    ]
   },
   "sec_mail": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    15799,
-    15984,
-    16044
+    15845,
+    16030,
+    16090
    ]
   },
   "sec_matrix": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10078,
-    10531
+    10115,
+    10571
    ]
   },
   "sec_signals6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10558
+    10598
    ]
   },
   "sec_speed": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    14802,
-    14807
+    14848,
+    14853
    ]
   },
   "sec_stream": {
    "count": 4,
    "kwargs": [],
    "lines": [
-    15782,
-    15956,
-    16029,
-    18918
+    15828,
+    16002,
+    16075,
+    18980
    ]
   },
   "sec_stream_passive": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9018
+    9053
    ]
   },
   "sec_sys": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15470
+    15516
    ]
   },
   "sec_type": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10022,
-    10476
+    10059,
+    10516
    ]
   },
   "speed6_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14841
+    14887
    ]
   },
   "speed_ask": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14777
+    14823
    ]
   },
   "speed_budget_hit": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14853
+    14899
    ]
   },
   "speed_budget_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14823
+    14869
    ]
   },
   "speed_col_down": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14827
+    14873
    ]
   },
   "speed_col_latency": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14827
+    14873
    ]
   },
   "speed_col_region": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14826
+    14872
    ]
   },
   "speed_max_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14819
+    14865
    ]
   },
   "speed_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14843
+    14889
    ]
   },
   "speed_skipped": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    14803,
-    17484,
-    17802
+    14849,
+    17546,
+    17864
    ]
   },
   "speed_traffic": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    14847
+    14893
    ]
   },
   "stack_auto": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15872
+    15918
    ]
   },
   "stack_prompt": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15876
+    15922
    ]
   },
   "stack_title": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15871
+    15917
    ]
   },
   "stack_v4": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15873
+    15919
    ]
   },
   "stack_v6": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15874
+    15920
    ]
   },
   "success_query": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    9429,
-    10437
+    9464,
+    10475
    ]
   },
   "sys_disk": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15475,
-    18684
+    15521,
+    18746
    ]
   },
   "sys_io": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15483
+    15529
    ]
   },
   "sys_mem": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    15474,
-    18683
+    15520,
+    18745
    ]
   },
   "sys_os": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15476
+    15522
    ]
   },
   "sys_read": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15483
+    15529
    ]
   },
   "sys_virt": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15477
+    15523
    ]
   },
   "sys_write": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15483
+    15529
    ]
   },
   "timezone": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9695
+    9730
    ]
   },
   "title": {
    "count": 9,
    "kwargs": [],
    "lines": [
-    10010,
-    10466,
-    15896,
-    22685,
-    22734,
-    22784,
-    22833,
-    22882,
-    22931
+    10045,
+    10504,
+    15942,
+    22758,
+    22807,
+    22857,
+    22906,
+    22955,
+    23004
    ]
   },
   "unknown": {
    "count": 93,
    "kwargs": [],
    "lines": [
-    8983,
-    9108,
-    9270,
-    9296,
-    9314,
-    9332,
-    9352,
-    9390,
-    9413,
-    9984,
-    9989,
-    10040,
-    10048,
-    10058,
-    10493,
-    10501,
-    10511,
-    11598,
-    11600,
-    12247,
-    12585,
-    12587,
-    12589,
-    12671,
-    12673,
-    12681,
-    12830,
-    12832,
-    12838,
-    12861,
-    12863,
-    12865,
-    12887,
-    12889,
-    12895,
-    12925,
+    9018,
+    9143,
+    9305,
+    9331,
+    9349,
+    9367,
+    9387,
+    9425,
+    9448,
+    10019,
+    10024,
+    10077,
+    10085,
+    10095,
+    10533,
+    10541,
+    10551,
+    11638,
+    11640,
+    12287,
+    12625,
+    12627,
+    12629,
+    12711,
+    12713,
+    12721,
+    12870,
+    12872,
+    12878,
+    12901,
+    12903,
+    12905,
     12927,
-    12930,
-    12950,
-    12966,
-    12968,
+    12929,
+    12935,
+    12965,
+    12967,
     12970,
-    12974,
-    12985,
-    12991,
+    12990,
     13006,
-    13012,
+    13008,
+    13010,
     13014,
-    13018,
-    13084,
-    13105,
-    13107,
-    13114,
-    13140,
-    13142,
-    13144,
-    13162,
-    13164,
-    13170,
-    13173,
+    13025,
+    13031,
+    13046,
+    13052,
+    13054,
+    13058,
+    13124,
+    13145,
+    13147,
+    13154,
+    13180,
+    13182,
+    13184,
     13202,
     13204,
-    13207,
-    13209,
-    13223,
-    13225,
-    13228,
-    13230,
+    13210,
+    13213,
+    13242,
     13244,
-    13246,
+    13247,
     13249,
-    13253,
-    13255,
-    13269,
-    13271,
-    13274,
-    13277,
-    13290,
-    13292,
+    13263,
+    13265,
+    13268,
+    13270,
+    13284,
+    13286,
+    13289,
+    13293,
     13295,
-    13297,
+    13309,
     13311,
-    13313,
-    13316,
-    13318,
+    13314,
+    13317,
+    13330,
     13332,
-    13334,
+    13335,
     13337,
-    13340,
+    13351,
     13353,
-    13355,
+    13356,
     13358,
-    13367
+    13372,
+    13374,
+    13377,
+    13380,
+    13393,
+    13395,
+    13398,
+    13407
    ]
   },
   "unlocked": {
    "count": 16,
    "kwargs": [],
    "lines": [
-    12593,
-    12685,
-    12843,
-    12871,
-    12913,
-    12975,
-    13020,
-    13116,
-    13146,
-    13174,
-    13211,
-    13232,
-    13257,
-    13299,
-    13320,
-    15667
+    12633,
+    12725,
+    12883,
+    12911,
+    12953,
+    13015,
+    13060,
+    13156,
+    13186,
+    13214,
+    13251,
+    13272,
+    13297,
+    13339,
+    13360,
+    15713
    ]
   },
   "unverifiable": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    9467,
-    9489,
-    15756
+    9502,
+    9524,
+    15802
    ]
   },
   "upd_ahead": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18885
+    18947
    ]
   },
   "upd_available": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18881
+    18943
    ]
   },
   "upd_failed": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    18867,
-    18874
+    18929,
+    18936
    ]
   },
   "upd_latest": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    18883
+    18945
    ]
   },
   "usage": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9109
+    9144
    ]
   },
   "usage_type": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10072,
-    10525
+    10109,
+    10565
    ]
   },
   "v6_leak_warn": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16021
+    16067
    ]
   },
   "v6_listed": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10583
+    10623
    ]
   },
   "v6_not_listed": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10585
+    10625
    ]
   },
   "v6_op_est": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10565
+    10605
    ]
   },
   "v6_prefix_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10532
+    10572
    ]
   },
   "v6_same_exit": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    16023
+    16069
    ]
   },
   "v6_score_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10655
+    10695
    ]
   },
   "v6_stream_note": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    10449
+    10487
    ]
   },
   "verdict": {
    "count": 2,
    "kwargs": [],
    "lines": [
-    10160,
-    10654
+    10197,
+    10694
    ]
   },
   "verdict_clean": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8227
+    8248
    ]
   },
   "verdict_high": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8232
+    8253
    ]
   },
   "verdict_insufficient": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    8223,
-    10129,
-    10622
+    8244,
+    10166,
+    10662
    ]
   },
   "verdict_low": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8229
+    8250
    ]
   },
   "verdict_medium": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8231
+    8252
    ]
   },
   "verdict_strong": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    8225
+    8246
    ]
   },
   "virt_container": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15006
+    15052
    ]
   },
   "virt_phys": {
    "count": 3,
    "kwargs": [],
    "lines": [
-    15082,
-    15094,
-    15148
+    15128,
+    15140,
+    15194
    ]
   },
   "virt_vm": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    15005
+    15051
    ]
   },
   "vpn": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9100
+    9135
    ]
   },
   "years": {
    "count": 1,
    "kwargs": [],
    "lines": [
-    9465
+    9500
    ]
   }
  },
  "dynamic_t_calls": [
   {
-   "line": 25089,
+   "line": 25175,
    "expr": "T(ver)"
   },
   {
-   "line": 25255,
+   "line": 25341,
    "expr": "T(ver)"
   }
  ],
  "inline": [
   {
    "id": "L0001",
-   "line": 9378,
+   "line": 9413,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10021,7 +10103,7 @@
   },
   {
    "id": "L0002",
-   "line": 9387,
+   "line": 9422,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10069,7 +10151,7 @@
   },
   {
    "id": "L0003",
-   "line": 10179,
+   "line": 10216,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10117,7 +10199,7 @@
   },
   {
    "id": "L0004",
-   "line": 10181,
+   "line": 10218,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10165,7 +10247,7 @@
   },
   {
    "id": "L0005",
-   "line": 10182,
+   "line": 10219,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10213,7 +10295,7 @@
   },
   {
    "id": "L0006",
-   "line": 12869,
+   "line": 12909,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10261,7 +10343,7 @@
   },
   {
    "id": "L0007",
-   "line": 14280,
+   "line": 14326,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10309,7 +10391,7 @@
   },
   {
    "id": "L0008",
-   "line": 14303,
+   "line": 14349,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10357,7 +10439,7 @@
   },
   {
    "id": "L0009",
-   "line": 14600,
+   "line": 14646,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10405,7 +10487,7 @@
   },
   {
    "id": "L0010",
-   "line": 14742,
+   "line": 14788,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10453,7 +10535,7 @@
   },
   {
    "id": "L0011",
-   "line": 14746,
+   "line": 14792,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10501,7 +10583,7 @@
   },
   {
    "id": "L0012",
-   "line": 14808,
+   "line": 14854,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10549,7 +10631,7 @@
   },
   {
    "id": "L0013",
-   "line": 15749,
+   "line": 15795,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10597,7 +10679,7 @@
   },
   {
    "id": "L0014",
-   "line": 15765,
+   "line": 15811,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10645,7 +10727,7 @@
   },
   {
    "id": "L0015",
-   "line": 15801,
+   "line": 15847,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10693,7 +10775,7 @@
   },
   {
    "id": "L0016",
-   "line": 15803,
+   "line": 15849,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10741,7 +10823,7 @@
   },
   {
    "id": "L0017",
-   "line": 15804,
+   "line": 15850,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -10789,7 +10871,7 @@
   },
   {
    "id": "L0018",
-   "line": 15805,
+   "line": 15851,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10837,7 +10919,7 @@
   },
   {
    "id": "L0019",
-   "line": 15806,
+   "line": 15852,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10885,7 +10967,7 @@
   },
   {
    "id": "L0020",
-   "line": 15813,
+   "line": 15859,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10933,7 +11015,7 @@
   },
   {
    "id": "L0021",
-   "line": 15987,
+   "line": 16033,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -10981,7 +11063,7 @@
   },
   {
    "id": "L0022",
-   "line": 15992,
+   "line": 16038,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -11029,7 +11111,7 @@
   },
   {
    "id": "L0023",
-   "line": 15993,
+   "line": 16039,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -11077,7 +11159,7 @@
   },
   {
    "id": "L0024",
-   "line": 15994,
+   "line": 16040,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11125,7 +11207,7 @@
   },
   {
    "id": "L0025",
-   "line": 15995,
+   "line": 16041,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11173,7 +11255,7 @@
   },
   {
    "id": "L0026",
-   "line": 16003,
+   "line": 16049,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11221,7 +11303,7 @@
   },
   {
    "id": "L0027",
-   "line": 16050,
+   "line": 16096,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -11269,7 +11351,7 @@
   },
   {
    "id": "L0028",
-   "line": 16051,
+   "line": 16097,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -11317,7 +11399,7 @@
   },
   {
    "id": "L0029",
-   "line": 16052,
+   "line": 16098,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11365,7 +11447,7 @@
   },
   {
    "id": "L0030",
-   "line": 16053,
+   "line": 16099,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11413,7 +11495,7 @@
   },
   {
    "id": "L0031",
-   "line": 16060,
+   "line": 16106,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11461,7 +11543,7 @@
   },
   {
    "id": "L0032",
-   "line": 18958,
+   "line": 19022,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -11509,7 +11591,7 @@
   },
   {
    "id": "L0033",
-   "line": 18959,
+   "line": 19023,
    "kind": "const",
    "zhtw_fallback_zh": true,
    "templates": {
@@ -11557,7 +11639,7 @@
   },
   {
    "id": "L0034",
-   "line": 19051,
+   "line": 19115,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11605,7 +11687,7 @@
   },
   {
    "id": "L0035",
-   "line": 19082,
+   "line": 19146,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11677,7 +11759,7 @@
   },
   {
    "id": "L0036",
-   "line": 19094,
+   "line": 19158,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11761,7 +11843,7 @@
   },
   {
    "id": "L0037",
-   "line": 19104,
+   "line": 19168,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11833,7 +11915,7 @@
   },
   {
    "id": "L0038",
-   "line": 19115,
+   "line": 19179,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -11917,7 +11999,7 @@
   },
   {
    "id": "L0039",
-   "line": 19129,
+   "line": 19193,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12001,7 +12083,7 @@
   },
   {
    "id": "L0040",
-   "line": 19139,
+   "line": 19203,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12049,7 +12131,7 @@
   },
   {
    "id": "L0041",
-   "line": 19148,
+   "line": 19212,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12121,7 +12203,7 @@
   },
   {
    "id": "L0042",
-   "line": 19156,
+   "line": 19220,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12193,7 +12275,7 @@
   },
   {
    "id": "L0043",
-   "line": 19170,
+   "line": 19234,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12265,7 +12347,7 @@
   },
   {
    "id": "L0044",
-   "line": 19179,
+   "line": 19243,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12337,7 +12419,7 @@
   },
   {
    "id": "L0045",
-   "line": 19201,
+   "line": 19265,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12409,7 +12491,7 @@
   },
   {
    "id": "L0046",
-   "line": 19257,
+   "line": 19321,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12481,7 +12563,7 @@
   },
   {
    "id": "L0047",
-   "line": 19586,
+   "line": 19659,
    "kind": "starred_tuple",
    "source_expr": "SHORTCUT_AC_RISK",
    "templates": {
@@ -12530,7 +12612,7 @@
   },
   {
    "id": "L0048",
-   "line": 19611,
+   "line": 19684,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12602,7 +12684,7 @@
   },
   {
    "id": "L0049",
-   "line": 19721,
+   "line": 19794,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12686,7 +12768,7 @@
   },
   {
    "id": "L0050",
-   "line": 19742,
+   "line": 19815,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12758,7 +12840,7 @@
   },
   {
    "id": "L0051",
-   "line": 19760,
+   "line": 19833,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12830,7 +12912,7 @@
   },
   {
    "id": "L0052",
-   "line": 19772,
+   "line": 19845,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12914,7 +12996,7 @@
   },
   {
    "id": "L0053",
-   "line": 19785,
+   "line": 19858,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -12986,7 +13068,7 @@
   },
   {
    "id": "L0054",
-   "line": 19796,
+   "line": 19869,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13070,7 +13152,7 @@
   },
   {
    "id": "L0055",
-   "line": 19813,
+   "line": 19886,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13154,7 +13236,7 @@
   },
   {
    "id": "L0056",
-   "line": 19861,
+   "line": 19934,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13226,7 +13308,7 @@
   },
   {
    "id": "L0057",
-   "line": 19868,
+   "line": 19941,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13310,7 +13392,7 @@
   },
   {
    "id": "L0058",
-   "line": 19881,
+   "line": 19954,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13394,7 +13476,7 @@
   },
   {
    "id": "L0059",
-   "line": 19895,
+   "line": 19968,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13466,7 +13548,7 @@
   },
   {
    "id": "L0060",
-   "line": 19902,
+   "line": 19975,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13538,7 +13620,7 @@
   },
   {
    "id": "L0061",
-   "line": 19912,
+   "line": 19985,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13610,7 +13692,7 @@
   },
   {
    "id": "L0062",
-   "line": 19960,
+   "line": 20033,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13694,7 +13776,7 @@
   },
   {
    "id": "L0063",
-   "line": 19980,
+   "line": 20053,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13778,7 +13860,7 @@
   },
   {
    "id": "L0064",
-   "line": 20006,
+   "line": 20079,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13862,7 +13944,7 @@
   },
   {
    "id": "L0065",
-   "line": 20111,
+   "line": 20184,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13910,7 +13992,7 @@
   },
   {
    "id": "L0066",
-   "line": 20119,
+   "line": 20192,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -13982,7 +14064,7 @@
   },
   {
    "id": "L0067",
-   "line": 20141,
+   "line": 20214,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14054,7 +14136,7 @@
   },
   {
    "id": "L0068",
-   "line": 20153,
+   "line": 20226,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14126,7 +14208,7 @@
   },
   {
    "id": "L0069",
-   "line": 20168,
+   "line": 20241,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14198,7 +14280,7 @@
   },
   {
    "id": "L0070",
-   "line": 20185,
+   "line": 20258,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14270,7 +14352,7 @@
   },
   {
    "id": "L0071",
-   "line": 20201,
+   "line": 20274,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14354,7 +14436,7 @@
   },
   {
    "id": "L0072",
-   "line": 20281,
+   "line": 20354,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14402,7 +14484,7 @@
   },
   {
    "id": "L0073",
-   "line": 20290,
+   "line": 20363,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14486,7 +14568,7 @@
   },
   {
    "id": "L0074",
-   "line": 20301,
+   "line": 20374,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14534,7 +14616,7 @@
   },
   {
    "id": "L0075",
-   "line": 20315,
+   "line": 20388,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14582,7 +14664,7 @@
   },
   {
    "id": "L0076",
-   "line": 20324,
+   "line": 20397,
    "kind": "conditional",
    "condition": "risk_unconfirmed",
    "templates": {
@@ -14649,7 +14731,7 @@
   },
   {
    "id": "L0077",
-   "line": 20337,
+   "line": 20410,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14697,7 +14779,7 @@
   },
   {
    "id": "L0078",
-   "line": 20363,
+   "line": 20436,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14769,7 +14851,7 @@
   },
   {
    "id": "L0079",
-   "line": 20374,
+   "line": 20447,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14817,7 +14899,7 @@
   },
   {
    "id": "L0080",
-   "line": 20384,
+   "line": 20457,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14889,7 +14971,7 @@
   },
   {
    "id": "L0081",
-   "line": 20411,
+   "line": 20484,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -14961,7 +15043,7 @@
   },
   {
    "id": "L0082",
-   "line": 20431,
+   "line": 20504,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15033,7 +15115,7 @@
   },
   {
    "id": "L0083",
-   "line": 20447,
+   "line": 20520,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15081,7 +15163,7 @@
   },
   {
    "id": "L0084",
-   "line": 20464,
+   "line": 20537,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15153,7 +15235,7 @@
   },
   {
    "id": "L0085",
-   "line": 20482,
+   "line": 20555,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15225,7 +15307,7 @@
   },
   {
    "id": "L0086",
-   "line": 20503,
+   "line": 20576,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15273,7 +15355,7 @@
   },
   {
    "id": "L0087",
-   "line": 20527,
+   "line": 20600,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15345,7 +15427,7 @@
   },
   {
    "id": "L0088",
-   "line": 20562,
+   "line": 20635,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15417,7 +15499,7 @@
   },
   {
    "id": "L0089",
-   "line": 20586,
+   "line": 20659,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15489,7 +15571,7 @@
   },
   {
    "id": "L0090",
-   "line": 20606,
+   "line": 20679,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15561,7 +15643,7 @@
   },
   {
    "id": "L0091",
-   "line": 20629,
+   "line": 20702,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15645,7 +15727,7 @@
   },
   {
    "id": "L0092",
-   "line": 20665,
+   "line": 20738,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15717,7 +15799,7 @@
   },
   {
    "id": "L0093",
-   "line": 20677,
+   "line": 20750,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15813,7 +15895,7 @@
   },
   {
    "id": "L0094",
-   "line": 20721,
+   "line": 20794,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15897,7 +15979,7 @@
   },
   {
    "id": "L0095",
-   "line": 20777,
+   "line": 20850,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -15969,7 +16051,7 @@
   },
   {
    "id": "L0096",
-   "line": 20784,
+   "line": 20857,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16053,7 +16135,7 @@
   },
   {
    "id": "L0097",
-   "line": 20826,
+   "line": 20899,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16137,7 +16219,7 @@
   },
   {
    "id": "L0098",
-   "line": 20865,
+   "line": 20938,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16209,7 +16291,7 @@
   },
   {
    "id": "L0099",
-   "line": 20955,
+   "line": 21028,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16281,7 +16363,7 @@
   },
   {
    "id": "L0100",
-   "line": 20977,
+   "line": 21050,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16353,7 +16435,7 @@
   },
   {
    "id": "L0101",
-   "line": 20983,
+   "line": 21056,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16401,7 +16483,7 @@
   },
   {
    "id": "L0102",
-   "line": 20986,
+   "line": 21059,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16449,7 +16531,7 @@
   },
   {
    "id": "L0103",
-   "line": 20990,
+   "line": 21063,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16497,7 +16579,7 @@
   },
   {
    "id": "L0104",
-   "line": 20997,
+   "line": 21070,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16569,7 +16651,7 @@
   },
   {
    "id": "L0105",
-   "line": 21029,
+   "line": 21102,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16641,7 +16723,7 @@
   },
   {
    "id": "L0106",
-   "line": 21053,
+   "line": 21126,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16689,7 +16771,7 @@
   },
   {
    "id": "L0107",
-   "line": 21058,
+   "line": 21131,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16737,7 +16819,7 @@
   },
   {
    "id": "L0108",
-   "line": 21062,
+   "line": 21135,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16785,7 +16867,7 @@
   },
   {
    "id": "L0109",
-   "line": 21093,
+   "line": 21166,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16833,7 +16915,7 @@
   },
   {
    "id": "L0110",
-   "line": 21113,
+   "line": 21186,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16905,7 +16987,7 @@
   },
   {
    "id": "L0111",
-   "line": 21131,
+   "line": 21204,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -16989,7 +17071,7 @@
   },
   {
    "id": "L0112",
-   "line": 21157,
+   "line": 21230,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17061,7 +17143,7 @@
   },
   {
    "id": "L0113",
-   "line": 21246,
+   "line": 21319,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17133,7 +17215,7 @@
   },
   {
    "id": "L0114",
-   "line": 21258,
+   "line": 21331,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17205,7 +17287,7 @@
   },
   {
    "id": "L0115",
-   "line": 21269,
+   "line": 21342,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17277,7 +17359,7 @@
   },
   {
    "id": "L0116",
-   "line": 21289,
+   "line": 21362,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17325,7 +17407,7 @@
   },
   {
    "id": "L0117",
-   "line": 21296,
+   "line": 21369,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17373,7 +17455,7 @@
   },
   {
    "id": "L0118",
-   "line": 21302,
+   "line": 21375,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17421,7 +17503,7 @@
   },
   {
    "id": "L0119",
-   "line": 21311,
+   "line": 21384,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17469,7 +17551,7 @@
   },
   {
    "id": "L0120",
-   "line": 21319,
+   "line": 21392,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17541,7 +17623,7 @@
   },
   {
    "id": "L0121",
-   "line": 21358,
+   "line": 21431,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17613,7 +17695,7 @@
   },
   {
    "id": "L0122",
-   "line": 21372,
+   "line": 21445,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17661,7 +17743,7 @@
   },
   {
    "id": "L0123",
-   "line": 21382,
+   "line": 21455,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17709,7 +17791,7 @@
   },
   {
    "id": "L0124",
-   "line": 21400,
+   "line": 21473,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17757,7 +17839,7 @@
   },
   {
    "id": "L0125",
-   "line": 21444,
+   "line": 21517,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17805,7 +17887,7 @@
   },
   {
    "id": "L0126",
-   "line": 21452,
+   "line": 21525,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17889,7 +17971,7 @@
   },
   {
    "id": "L0127",
-   "line": 21489,
+   "line": 21562,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -17985,7 +18067,7 @@
   },
   {
    "id": "L0128",
-   "line": 21509,
+   "line": 21582,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18081,7 +18163,7 @@
   },
   {
    "id": "L0129",
-   "line": 21536,
+   "line": 21609,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18153,7 +18235,7 @@
   },
   {
    "id": "L0130",
-   "line": 21552,
+   "line": 21625,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18225,7 +18307,7 @@
   },
   {
    "id": "L0131",
-   "line": 21573,
+   "line": 21646,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18309,7 +18391,7 @@
   },
   {
    "id": "L0132",
-   "line": 21610,
+   "line": 21683,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18381,7 +18463,7 @@
   },
   {
    "id": "L0133",
-   "line": 21619,
+   "line": 21692,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18465,7 +18547,7 @@
   },
   {
    "id": "L0134",
-   "line": 21646,
+   "line": 21719,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18585,7 +18667,7 @@
   },
   {
    "id": "L0135",
-   "line": 21807,
+   "line": 21880,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18657,7 +18739,7 @@
   },
   {
    "id": "L0136",
-   "line": 21826,
+   "line": 21899,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18729,7 +18811,7 @@
   },
   {
    "id": "L0137",
-   "line": 21882,
+   "line": 21955,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18801,7 +18883,7 @@
   },
   {
    "id": "L0138",
-   "line": 21894,
+   "line": 21967,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18873,7 +18955,7 @@
   },
   {
    "id": "L0139",
-   "line": 21909,
+   "line": 21982,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -18921,7 +19003,7 @@
   },
   {
    "id": "L0140",
-   "line": 21924,
+   "line": 21997,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19005,7 +19087,7 @@
   },
   {
    "id": "L0141",
-   "line": 21952,
+   "line": 22025,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19089,7 +19171,7 @@
   },
   {
    "id": "L0142",
-   "line": 21967,
+   "line": 22040,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19173,7 +19255,7 @@
   },
   {
    "id": "L0143",
-   "line": 21982,
+   "line": 22055,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19257,7 +19339,7 @@
   },
   {
    "id": "L0144",
-   "line": 22040,
+   "line": 22113,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19341,7 +19423,7 @@
   },
   {
    "id": "L0145",
-   "line": 22051,
+   "line": 22124,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19413,7 +19495,7 @@
   },
   {
    "id": "L0146",
-   "line": 22070,
+   "line": 22143,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19485,7 +19567,7 @@
   },
   {
    "id": "L0147",
-   "line": 22139,
+   "line": 22212,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19569,7 +19651,7 @@
   },
   {
    "id": "L0148",
-   "line": 22223,
+   "line": 22296,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19641,7 +19723,7 @@
   },
   {
    "id": "L0149",
-   "line": 22250,
+   "line": 22323,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19689,7 +19771,7 @@
   },
   {
    "id": "L0150",
-   "line": 22282,
+   "line": 22355,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19737,7 +19819,7 @@
   },
   {
    "id": "L0151",
-   "line": 22287,
+   "line": 22360,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19785,7 +19867,7 @@
   },
   {
    "id": "L0152",
-   "line": 22293,
+   "line": 22366,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19833,7 +19915,7 @@
   },
   {
    "id": "L0153",
-   "line": 22295,
+   "line": 22368,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19881,7 +19963,7 @@
   },
   {
    "id": "L0154",
-   "line": 22298,
+   "line": 22371,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19929,7 +20011,7 @@
   },
   {
    "id": "L0155",
-   "line": 22302,
+   "line": 22375,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -19977,7 +20059,7 @@
   },
   {
    "id": "L0156",
-   "line": 22316,
+   "line": 22389,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20025,7 +20107,7 @@
   },
   {
    "id": "L0157",
-   "line": 22329,
+   "line": 22402,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20073,7 +20155,7 @@
   },
   {
    "id": "L0158",
-   "line": 22346,
+   "line": 22419,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20121,7 +20203,7 @@
   },
   {
    "id": "L0159",
-   "line": 22358,
+   "line": 22431,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20205,7 +20287,7 @@
   },
   {
    "id": "L0160",
-   "line": 22379,
+   "line": 22452,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20277,7 +20359,7 @@
   },
   {
    "id": "L0161",
-   "line": 22397,
+   "line": 22470,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20325,7 +20407,7 @@
   },
   {
    "id": "L0162",
-   "line": 22413,
+   "line": 22486,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20397,7 +20479,7 @@
   },
   {
    "id": "L0163",
-   "line": 22425,
+   "line": 22498,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20469,7 +20551,7 @@
   },
   {
    "id": "L0164",
-   "line": 22449,
+   "line": 22522,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20517,7 +20599,7 @@
   },
   {
    "id": "L0165",
-   "line": 22466,
+   "line": 22539,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20589,7 +20671,7 @@
   },
   {
    "id": "L0166",
-   "line": 22485,
+   "line": 22558,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20637,7 +20719,7 @@
   },
   {
    "id": "L0167",
-   "line": 22513,
+   "line": 22586,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20709,7 +20791,7 @@
   },
   {
    "id": "L0168",
-   "line": 22546,
+   "line": 22619,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20781,7 +20863,7 @@
   },
   {
    "id": "L0169",
-   "line": 22594,
+   "line": 22667,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20829,7 +20911,7 @@
   },
   {
    "id": "L0170",
-   "line": 22601,
+   "line": 22674,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20877,7 +20959,7 @@
   },
   {
    "id": "L0171",
-   "line": 22608,
+   "line": 22681,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -20925,7 +21007,7 @@
   },
   {
    "id": "L0172",
-   "line": 22626,
+   "line": 22699,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21009,7 +21091,7 @@
   },
   {
    "id": "L0173",
-   "line": 22645,
+   "line": 22718,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21081,7 +21163,7 @@
   },
   {
    "id": "L0174",
-   "line": 22648,
+   "line": 22721,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21129,7 +21211,7 @@
   },
   {
    "id": "L0175",
-   "line": 24779,
+   "line": 24860,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21177,7 +21259,7 @@
   },
   {
    "id": "L0176",
-   "line": 24835,
+   "line": 24916,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21243,7 +21325,7 @@
   },
   {
    "id": "L0177",
-   "line": 24937,
+   "line": 25020,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21309,7 +21391,7 @@
   },
   {
    "id": "L0178",
-   "line": 24947,
+   "line": 25030,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21369,7 +21451,7 @@
   },
   {
    "id": "L0179",
-   "line": 25114,
+   "line": 25200,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21441,7 +21523,7 @@
   },
   {
    "id": "L0180",
-   "line": 25122,
+   "line": 25208,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21489,7 +21571,7 @@
   },
   {
    "id": "L0181",
-   "line": 25275,
+   "line": 25361,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21573,7 +21655,7 @@
   },
   {
    "id": "L0182",
-   "line": 25294,
+   "line": 25380,
    "kind": "const",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21633,7 +21715,7 @@
   },
   {
    "id": "L0183",
-   "line": 25309,
+   "line": 25395,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21717,7 +21799,7 @@
   },
   {
    "id": "L0184",
-   "line": 25330,
+   "line": 25416,
    "kind": "pct_format",
    "zhtw_fallback_zh": false,
    "templates": {
@@ -21801,21 +21883,21 @@
   }
  ],
  "help": {
-  "zh": "用法: python3 acheck.py [选项] [IP 地址]\n\n{title} v{version} — 双模式 IP 信誉与流媒体/网络质量检测工具 (零外部依赖)\n\n位置参数:\n  IP 地址         执行被动模式查询指定公网 IPv4 / IPv6 (不向目标 IP 发包)\n\n选项:\n  -h, --help      显示此帮助信息并退出\n  --active        执行主动模式 (检测本机当前出口 IP、系统硬件、流媒体解锁、DNS、25端口与测速)\n  --ipv4-only     配合 --active: 仅检测 IPv4 (跳过 IPv6)\n  --ipv6-only     配合 --active: 仅检测 IPv6\n  --proxy HOST:PORT\n                  代理诊断模式 (SOCKS5 握手、代理出口 IP、出口 IP 信誉、DNS 出口一致性、TCP 延迟)\n  --proxy-user USER / --proxy-pass PASS （须同时给出）\n                  代理认证 (可选；只给其一会报错退出)\n  --speed         多地区测速 (各地区节点下载, 多连接峰值口径)\n  --no-speed      自检时跳过网速测试\n  --with-speed    自检时强制进行网速测试\n  --no-geo-update  禁用离线 Geo 数据自动更新\n  --geo-update     强制同步刷新一次离线 Geo 数据\n  --batch 节点列表  批量节点测速优选 (逗号分隔 host:port 或 socks5:// 代理)\n  --json          以标准 JSON 格式输出结果 (可单独配合 IP 使用，或与 --active/--proxy/--speed/--batch/--explain 组合使用；--shortcut 仅 status 支持 --json)\n  --explain       输出评分维度与扣分规则说明\n  --shortcut install|status|change|remove\n                  管理命令入口：安装 / 查看状态 / 改名 / 移除（不带值默认为 status）\n  --system        配合 --shortcut 使用系统级位置 (默认用户级)\n  --accept-ac-risk 接受 ac 已知命名风险 (非交互安装 ac 时必填)\n  --names 名称列表  配合 --shortcut install：指定安装的入口名（逗号分隔）\n  --old-name 旧名  配合 --shortcut change：待改名的入口\n  --new-name 新名  配合 --shortcut change：改名后的入口\n  --zh            使用简体中文输出 (默认)\n  --zh-tw         使用繁體中文输出\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\n示例:\n  python3 acheck.py                        # 启动交互式菜单\n  python3 acheck.py 8.8.8.8                # 被动模式评估指定 IP\n  python3 acheck.py --active               # 主动模式全面检测当前本机网络\n  python3 acheck.py --json 8.8.8.8         # 被动模式 JSON 输出\n  python3 acheck.py --active --json        # 主动模式 JSON 输出 (运维自动化巡检)\n  python3 acheck.py --proxy 127.0.0.1:1080              # 代理诊断\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # 代理诊断 JSON 输出\n  python3 acheck.py --speed                             # 多地区测速\n  python3 acheck.py --shortcut install --names acheck,ac  # 安装命令入口\n",
-  "zh-TW": "用法: python3 acheck.py [選項] [IP 位址]\n\n{title} v{version} — 雙模式 IP 信譽與串流/網路品質檢測工具 (零外部依賴)\n\n位置參數:\n  IP 位址         執行被動模式查詢指定公網 IPv4 / IPv6 (不向目標 IP 發包)\n\n選項:\n  -h, --help      顯示此說明訊息並退出\n  --active        執行主動模式 (檢測本機當前出口 IP、系統硬體、串流解鎖、DNS、25 連接埠與測速)\n  --ipv4-only     配合 --active: 僅檢測 IPv4 (跳過 IPv6)\n  --ipv6-only     配合 --active: 僅檢測 IPv6\n  --proxy HOST:PORT\n                  代理診斷模式 (SOCKS5 握手、代理出口 IP、出口 IP 信譽、DNS 出口一致性、TCP 延遲)\n  --proxy-user USER / --proxy-pass PASS （須同時給出）\n                  代理驗證 (可選；只給其一會報錯退出)\n  --speed         多地區測速 (各地區節點下載, 多連接峰值口徑)\n  --no-speed      自檢時跳過網速測試\n  --with-speed    自檢時強制進行網速測試\n  --no-geo-update  停用離線 Geo 資料自動更新\n  --geo-update     強制同步重新整理一次離線 Geo 資料\n  --batch 節點清單  批次節點測速優選 (逗號分隔 host:port 或 socks5:// 代理)\n  --json          以標準 JSON 格式輸出結果 (可單獨配合 IP 使用, 或與 --active/--proxy/--speed/--batch/--explain 組合使用；--shortcut 僅 status 支援 --json)\n  --explain       輸出評分維度與扣分規則說明\n  --shortcut install|status|change|remove\n                  管理命令入口：安裝 / 查看狀態 / 改名 / 移除（不帶值預設為 status）\n  --system        配合 --shortcut 使用系統級位置 (預設使用者級)\n  --accept-ac-risk 接受 ac 已知命名風險 (非互動安裝 ac 時必填)\n  --names 名稱清單  配合 --shortcut install：指定安裝的入口名（逗號分隔）\n  --old-name 舊名  配合 --shortcut change：待改名的入口\n  --new-name 新名  配合 --shortcut change：改名後的入口\n  --zh            使用簡體中文輸出 (預設)\n  --zh-tw         使用繁體中文輸出\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\n範例:\n  python3 acheck.py                        # 啟動互動式選單\n  python3 acheck.py 8.8.8.8                # 被動模式評估指定 IP\n  python3 acheck.py --active               # 主動模式全面檢測當前本機網路\n  python3 acheck.py --json 8.8.8.8         # 被動模式 JSON 輸出\n  python3 acheck.py --active --json        # 主動模式 JSON 輸出\n  python3 acheck.py --proxy 127.0.0.1:1080              # 代理診斷\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # 代理診斷 JSON 輸出\n  python3 acheck.py --speed                             # 多地區測速\n  python3 acheck.py --shortcut install --names acheck,ac  # 安裝命令入口\n",
-  "en": "Usage: python3 acheck.py [OPTIONS] [IP_ADDRESS]\n\n{title} v{version} — Two-mode IP reputation, streaming unlock & network quality checker\n\nPositional arguments:\n  IP_ADDRESS      Run passive OSINT check on a public IPv4 / IPv6 address\n\nOptions:\n  -h, --help      Show this help message and exit\n  --active        Run active self-check on current egress IP (streaming, DNS, port 25, speed)\n  --ipv4-only     With --active: IPv4 only (skip IPv6)\n  --ipv6-only     With --active: IPv6 only\n  --proxy HOST:PORT\n                  Proxy diagnostics (SOCKS5 handshake, proxy egress IP, egress IP reputation, DNS egress consistency, TCP latency)\n  --proxy-user USER / --proxy-pass PASS (both required together)\n                  Proxy authentication (optional; both or neither — one alone is an error)\n  --speed         Multi-region speed test (regional download nodes, multi-connection peak)\n  --no-speed      Skip the speed test during self-check\n  --with-speed    Force the speed test during self-check\n  --no-geo-update  Disable automatic offline geo data updates\n  --geo-update     Force a synchronous offline geo data refresh\n  --batch NODES   Batch node test (comma-separated host:port or socks5:// proxies)\n  --json          Output results in JSON format (works with passive IP, --active, --proxy, --speed, --batch or --explain; for --shortcut, only status supports --json)\n  --explain       Show transparent scoring rules and weights\n  --shortcut install|status|change|remove\n                  Manage command shortcuts: install / status / change / remove (bare --shortcut defaults to status)\n  --system        With --shortcut: use system-wide locations (default is user-level)\n  --accept-ac-risk Accept the known naming risk of ac (required for non-interactive ac install)\n  --names NAMES     With --shortcut install: shortcut names to install (comma-separated)\n  --old-name NAME   With --shortcut change: the shortcut to rename\n  --new-name NAME   With --shortcut change: the new name\n  --zh            Use Simplified Chinese output (default)\n  --zh-tw         Use Traditional Chinese output\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\nExamples:\n  python3 acheck.py                        # Interactive menu\n  python3 acheck.py 8.8.8.8                # Passive check on 8.8.8.8\n  python3 acheck.py --active               # Active check on current connection\n  python3 acheck.py --json 8.8.8.8         # Passive JSON output\n  python3 acheck.py --active --json        # Active JSON output\n  python3 acheck.py --proxy 127.0.0.1:1080              # Proxy diagnostics\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # Proxy diagnostics JSON\n  python3 acheck.py --speed                             # Multi-region speed test\n  python3 acheck.py --shortcut install --names acheck,ac  # Install command shortcuts\n",
-  "ja": "使い方: python3 acheck.py [オプション] [IPアドレス]\n\n{title} v{version} — デュアルモード IP 評価・ストリーミング/ネットワーク品質チェッカー (外部依存ゼロ)\n\n位置引数:\n  IPアドレス      公開 IPv4 / IPv6 をパッシブ照会 (対象 IP へは発信しません)\n\nオプション:\n  -h, --help      このヘルプを表示して終了\n  --active        アクティブモード (現在の出口 IP、システム情報、ストリーミング、DNS、25番ポート、速度を測定)\n  --ipv4-only     --active と併用: IPv4 のみ (IPv6 をスキップ)\n  --ipv6-only     --active と併用: IPv6 のみ\n  --proxy HOST:PORT\n                  プロキシ診断 (SOCKS5 ハンドシェイク、プロキシ出口 IP、出口 IP の評価、DNS 出口一致性、TCP 遅延)\n  --proxy-user USER / --proxy-pass PASS （両方同時に指定）\n                  プロキシ認証 (任意；片方のみはエラー)\n  --speed         多地域スピードテスト (地域別ノードのダウンロード、多重接続のピーク値)\n  --no-speed      セルフチェック時に速度テストをスキップ\n  --with-speed    セルフチェック時に速度テストを強制実行\n  --no-geo-update  オフライン Geo データの自動更新を無効化\n  --geo-update     オフライン Geo データを強制的に同期更新\n  --batch ノード一覧  ノード一括テスト (カンマ区切りの host:port または socks5:// プロキシ)\n  --json          結果を JSON 形式で出力 (IP 単独、--active、--proxy、--speed、--batch、--explain と併用可；--shortcut では status のみ --json に対応)\n  --explain       スコアリングのルールと重みを表示\n  --shortcut install|status|change|remove\n                  コマンド入口の管理：インストール / 状態確認 / 改名 / 削除（値なしは status）\n  --system        --shortcut と併用：システム全体の場所を使用 (既定はユーザー単位)\n  --accept-ac-risk ac の既知の命名リスクを受け入れる (非対話で ac を入れる場合に必須)\n  --names 名前一覧  --shortcut install と併用：インストールする入口名（カンマ区切り）\n  --old-name 旧名  --shortcut change と併用：改名する入口\n  --new-name 新名  --shortcut change と併用：改名後の入口\n  --zh            簡体字中国語で出力 (デフォルト)\n  --zh-tw         繁体字中国語で出力\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\n例:\n  python3 acheck.py                        # 対話メニュー\n  python3 acheck.py 8.8.8.8                # 指定 IP のパッシブ照会\n  python3 acheck.py --active               # 現在の接続をアクティブ測定\n  python3 acheck.py --json 8.8.8.8         # パッシブ JSON 出力\n  python3 acheck.py --active --json        # アクティブ JSON 出力\n  python3 acheck.py --proxy 127.0.0.1:1080              # プロキシ診断\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # プロキシ診断 JSON\n  python3 acheck.py --speed                             # 多地域スピードテスト\n  python3 acheck.py --shortcut install --names acheck,ac  # コマンド入口をインストール\n",
-  "ru": "Использование: python3 acheck.py [ОПЦИИ] [IP_АДРЕС]\n\n{title} v{version} — двухрежимная проверка репутации IP, стриминга и качества сети (без внешних зависимостей)\n\nПозиционные аргументы:\n  IP_АДРЕС        Пассивный запрос публичного IPv4 / IPv6 (пакеты на целевой IP не отправляются)\n\nОпции:\n  -h, --help      Показать эту справку и выйти\n  --active        Активный режим (текущий исходящий IP, система, стриминг, DNS, порт 25, скорость)\n  --ipv4-only     С --active: только IPv4 (без IPv6)\n  --ipv6-only     С --active: только IPv6\n  --proxy HOST:PORT\n                  Диагностика прокси (рукопожатие SOCKS5, выходной IP прокси, репутация выхода, согласованность DNS-выхода, задержка TCP)\n  --proxy-user USER / --proxy-pass PASS (указываются только вместе)\n                  Аутентификация прокси (необязательно; один без другого — ошибка)\n  --speed         Мультирегиональный тест скорости (загрузка с региональных узлов, пиковая многопоточная скорость)\n  --no-speed      Пропустить тест скорости при самопроверке\n  --with-speed    Принудительно выполнять тест скорости при самопроверке\n  --no-geo-update  Отключить автообновление офлайн-геоданных\n  --geo-update     Принудительно синхронно обновить офлайн-геоданные\n  --batch СПИСОК  Пакетный тест узлов (host:port или socks5:// прокси через запятую)\n  --json          Вывод в JSON (с IP, --active, --proxy, --speed, --batch или --explain; для --shortcut --json поддерживает только status)\n  --explain       Правила и веса скоринга\n  --shortcut install|status|change|remove\n                  Управление ярлыками: установка / состояние / переименование / удаление (без значения — status)\n  --system        С --shortcut: системные каталоги (по умолчанию — уровень пользователя)\n  --accept-ac-risk Принять известный риск имени ac (обязательно для неинтерактивной установки ac)\n  --names ИМЕНА     С --shortcut install: имена ярлыков через запятую\n  --old-name СТАРОЕ С --shortcut change: переименовываемый ярлык\n  --new-name НОВОЕ  С --shortcut change: новое имя\n  --zh            Вывод на упрощённом китайском (по умолчанию)\n  --zh-tw         Вывод на традиционном китайском\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\nПримеры:\n  python3 acheck.py                        # Интерактивное меню\n  python3 acheck.py 8.8.8.8                # Пассивная проверка IP\n  python3 acheck.py --active               # Активная проверка текущего подключения\n  python3 acheck.py --json 8.8.8.8         # Пассивный вывод JSON\n  python3 acheck.py --active --json        # Активный вывод JSON\n  python3 acheck.py --proxy 127.0.0.1:1080              # Диагностика прокси\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # Диагностика прокси JSON\n  python3 acheck.py --speed                             # Мультирегиональный тест скорости\n  python3 acheck.py --shortcut install --names acheck,ac  # Установка ярлыков команд\n",
-  "fa": "کاربرد: python3 acheck.py [گزینه‌ها] [نشانی IP]\n\n{title} v{version} — بررسی‌کنندهٔ دوحالتهٔ اعتبار IP، استریمینگ و کیفیت شبکه (بدون وابستگی خارجی)\n\nآرگومان موقعیتی:\n  نشانی IP        استعلام غیرفعال یک IPv4 / IPv6 عمومی (به IP هدف بسته‌ای ارسال نمی‌شود)\n\nگزینه‌ها:\n  -h, --help      نمایش این راهنما و خروج\n  --active        حالت فعال (IP خروجی فعلی، سیستم، استریمینگ، DNS، پورت 25 و سرعت)\n  --ipv4-only     همراه --active: فقط IPv4 (بدون IPv6)\n  --ipv6-only     همراه --active: فقط IPv6\n  --proxy HOST:PORT\n                  عیب‌یابی پروکسی (دست‌دهی SOCKS5، IP خروجی پروکسی، اعتبار خروجی، سازگاری خروجی DNS، تأخیر TCP)\n  --proxy-user USER / --proxy-pass PASS (هر دو با هم)\n                  احراز هویت پروکسی (اختیاری؛ تنها یکی خطاست)\n  --speed         تست سرعت چندمنطقه‌ای (دانلود از گره‌های منطقه‌ای، اوج سرعت با اتصالات همزمان)\n  --no-speed      رد کردن تست سرعت هنگام خودبررسی\n  --with-speed    اجرای اجباری تست سرعت هنگام خودبررسی\n  --no-geo-update  غیرفعال‌کردن به‌روزرسانی خودکار داده‌های جغرافیایی آفلاین\n  --geo-update     به‌روزرسانی همگام اجباری داده‌های جغرافیایی آفلاین\n  --batch فهرست گره‌ها\n                  تست دسته‌ای گره‌ها (host:port یا پروکسی socks5:// جداشده با کاما)\n  --json          خروجی JSON (با IP، --active، --proxy، --speed، --batch یا --explain؛ برای --shortcut فقط status از --json پشتیبانی می‌کند)\n  --explain       نمایش قوانین و وزن‌های امتیازدهی\n  --shortcut install|status|change|remove\n                  مدیریت میانبرهای فرمان: نصب / وضعیت / تغییر نام / حذف (بدون مقدار، status است)\n  --system        همراه --shortcut: استفاده از مسیرهای سیستمی (پیش‌فرض سطح کاربر)\n  --accept-ac-risk پذیرش ریسک شناخته‌شدهٔ نام ac (برای نصب غیرتعاملی ac الزامی است)\n  --names نام‌ها     همراه --shortcut install: نام میانبرها (جدا شده با کاما)\n  --old-name نام قدیمی همراه --shortcut change: میانبری که تغییر نام می‌دهد\n  --new-name نام جدید همراه --shortcut change: نام جدید\n  --zh            خروجی به زبان چینی ساده (پیش‌فرض)\n  --zh-tw         خروجی به زبان چینی سنتی\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\nمثال‌ها:\n  python3 acheck.py                        # منوی تعاملی\n  python3 acheck.py 8.8.8.8                # بررسی غیرفعال یک IP\n  python3 acheck.py --active               # بررسی فعال اتصال فعلی\n  python3 acheck.py --json 8.8.8.8         # خروجی JSON غیرفعال\n  python3 acheck.py --active --json        # خروجی JSON فعال\n  python3 acheck.py --proxy 127.0.0.1:1080              # عیب‌یابی پروکسی\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # عیب‌یابی پروکسی JSON\n  python3 acheck.py --speed                             # تست سرعت چندمنطقه‌ای\n  python3 acheck.py --shortcut install --names acheck,ac  # نصب میانبرهای فرمان\n"
+  "zh": "用法: python3 acheck.py [选项] [IP 地址]\n\n{title} v{version} — 双模式 IP 信誉与流媒体/网络质量检测工具 (零外部依赖)\n\n位置参数:\n  IP 地址         执行被动模式查询指定公网 IPv4 / IPv6 (不向目标 IP 发包)\n\n选项:\n  -h, --help      显示此帮助信息并退出\n  --active        执行主动模式 (检测本机当前出口 IP、系统硬件、流媒体解锁、DNS、25端口与测速)\n  --ipv4-only     配合 --active: 仅检测 IPv4 (跳过 IPv6)\n  --ipv6-only     配合 --active: 仅检测 IPv6\n  --proxy HOST:PORT\n                  代理诊断模式 (SOCKS5 握手、代理出口 IP、出口 IP 信誉、DNS 出口一致性、TCP 延迟)\n  --proxy-user USER / --proxy-pass PASS （须同时给出） / --proxy-pass-env VAR\n                  代理认证 (可选；只给其一会报错退出)\n  --speed         多地区测速 (各地区节点下载, 多连接峰值口径)\n  --no-speed      自检时跳过网速测试\n  --with-speed    自检时强制进行网速测试\n  --no-geo-update  禁用离线 Geo 数据自动更新\n  --geo-update     强制同步刷新一次离线 Geo 数据\n  --batch 节点列表  批量节点测速优选 (逗号分隔 host:port 或 socks5:// 代理)\n  --json          以标准 JSON 格式输出结果 (可单独配合 IP 使用，或与 --active/--proxy/--speed/--batch/--explain 组合使用；--shortcut 仅 status 支持 --json)\n  --explain       输出评分维度与扣分规则说明\n  --shortcut install|status|change|remove\n                  管理命令入口：安装 / 查看状态 / 改名 / 移除（不带值默认为 status）\n  --system        配合 --shortcut 使用系统级位置 (默认用户级)\n  --accept-ac-risk 接受 ac 已知命名风险 (非交互安装 ac 时必填)\n  --names 名称列表  配合 --shortcut install：指定安装的入口名（逗号分隔）\n  --old-name 旧名  配合 --shortcut change：待改名的入口\n  --new-name 新名  配合 --shortcut change：改名后的入口\n  --zh            使用简体中文输出 (默认)\n  --zh-tw         使用繁體中文输出\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\n示例:\n  python3 acheck.py                        # 启动交互式菜单\n  python3 acheck.py 8.8.8.8                # 被动模式评估指定 IP\n  python3 acheck.py --active               # 主动模式全面检测当前本机网络\n  python3 acheck.py --json 8.8.8.8         # 被动模式 JSON 输出\n  python3 acheck.py --active --json        # 主动模式 JSON 输出 (运维自动化巡检)\n  python3 acheck.py --proxy 127.0.0.1:1080              # 代理诊断\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # 代理诊断 JSON 输出\n  python3 acheck.py --speed                             # 多地区测速\n  python3 acheck.py --shortcut install --names acheck,ac  # 安装命令入口\n",
+  "zh-TW": "用法: python3 acheck.py [選項] [IP 位址]\n\n{title} v{version} — 雙模式 IP 信譽與串流/網路品質檢測工具 (零外部依賴)\n\n位置參數:\n  IP 位址         執行被動模式查詢指定公網 IPv4 / IPv6 (不向目標 IP 發包)\n\n選項:\n  -h, --help      顯示此說明訊息並退出\n  --active        執行主動模式 (檢測本機當前出口 IP、系統硬體、串流解鎖、DNS、25 連接埠與測速)\n  --ipv4-only     配合 --active: 僅檢測 IPv4 (跳過 IPv6)\n  --ipv6-only     配合 --active: 僅檢測 IPv6\n  --proxy HOST:PORT\n                  代理診斷模式 (SOCKS5 握手、代理出口 IP、出口 IP 信譽、DNS 出口一致性、TCP 延遲)\n  --proxy-user USER / --proxy-pass PASS （須同時給出） / --proxy-pass-env VAR\n                  代理驗證 (可選；只給其一會報錯退出)\n  --speed         多地區測速 (各地區節點下載, 多連接峰值口徑)\n  --no-speed      自檢時跳過網速測試\n  --with-speed    自檢時強制進行網速測試\n  --no-geo-update  停用離線 Geo 資料自動更新\n  --geo-update     強制同步重新整理一次離線 Geo 資料\n  --batch 節點清單  批次節點測速優選 (逗號分隔 host:port 或 socks5:// 代理)\n  --json          以標準 JSON 格式輸出結果 (可單獨配合 IP 使用, 或與 --active/--proxy/--speed/--batch/--explain 組合使用；--shortcut 僅 status 支援 --json)\n  --explain       輸出評分維度與扣分規則說明\n  --shortcut install|status|change|remove\n                  管理命令入口：安裝 / 查看狀態 / 改名 / 移除（不帶值預設為 status）\n  --system        配合 --shortcut 使用系統級位置 (預設使用者級)\n  --accept-ac-risk 接受 ac 已知命名風險 (非互動安裝 ac 時必填)\n  --names 名稱清單  配合 --shortcut install：指定安裝的入口名（逗號分隔）\n  --old-name 舊名  配合 --shortcut change：待改名的入口\n  --new-name 新名  配合 --shortcut change：改名後的入口\n  --zh            使用簡體中文輸出 (預設)\n  --zh-tw         使用繁體中文輸出\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\n範例:\n  python3 acheck.py                        # 啟動互動式選單\n  python3 acheck.py 8.8.8.8                # 被動模式評估指定 IP\n  python3 acheck.py --active               # 主動模式全面檢測當前本機網路\n  python3 acheck.py --json 8.8.8.8         # 被動模式 JSON 輸出\n  python3 acheck.py --active --json        # 主動模式 JSON 輸出\n  python3 acheck.py --proxy 127.0.0.1:1080              # 代理診斷\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # 代理診斷 JSON 輸出\n  python3 acheck.py --speed                             # 多地區測速\n  python3 acheck.py --shortcut install --names acheck,ac  # 安裝命令入口\n",
+  "en": "Usage: python3 acheck.py [OPTIONS] [IP_ADDRESS]\n\n{title} v{version} — Two-mode IP reputation, streaming unlock & network quality checker\n\nPositional arguments:\n  IP_ADDRESS      Run passive OSINT check on a public IPv4 / IPv6 address\n\nOptions:\n  -h, --help      Show this help message and exit\n  --active        Run active self-check on current egress IP (streaming, DNS, port 25, speed)\n  --ipv4-only     With --active: IPv4 only (skip IPv6)\n  --ipv6-only     With --active: IPv6 only\n  --proxy HOST:PORT\n                  Proxy diagnostics (SOCKS5 handshake, proxy egress IP, egress IP reputation, DNS egress consistency, TCP latency)\n  --proxy-user USER / --proxy-pass PASS (both required together) / --proxy-pass-env VAR\n                  Proxy authentication (optional; both or neither — one alone is an error)\n  --speed         Multi-region speed test (regional download nodes, multi-connection peak)\n  --no-speed      Skip the speed test during self-check\n  --with-speed    Force the speed test during self-check\n  --no-geo-update  Disable automatic offline geo data updates\n  --geo-update     Force a synchronous offline geo data refresh\n  --batch NODES   Batch node test (comma-separated host:port or socks5:// proxies)\n  --json          Output results in JSON format (works with passive IP, --active, --proxy, --speed, --batch or --explain; for --shortcut, only status supports --json)\n  --explain       Show transparent scoring rules and weights\n  --shortcut install|status|change|remove\n                  Manage command shortcuts: install / status / change / remove (bare --shortcut defaults to status)\n  --system        With --shortcut: use system-wide locations (default is user-level)\n  --accept-ac-risk Accept the known naming risk of ac (required for non-interactive ac install)\n  --names NAMES     With --shortcut install: shortcut names to install (comma-separated)\n  --old-name NAME   With --shortcut change: the shortcut to rename\n  --new-name NAME   With --shortcut change: the new name\n  --zh            Use Simplified Chinese output (default)\n  --zh-tw         Use Traditional Chinese output\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\nExamples:\n  python3 acheck.py                        # Interactive menu\n  python3 acheck.py 8.8.8.8                # Passive check on 8.8.8.8\n  python3 acheck.py --active               # Active check on current connection\n  python3 acheck.py --json 8.8.8.8         # Passive JSON output\n  python3 acheck.py --active --json        # Active JSON output\n  python3 acheck.py --proxy 127.0.0.1:1080              # Proxy diagnostics\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # Proxy diagnostics JSON\n  python3 acheck.py --speed                             # Multi-region speed test\n  python3 acheck.py --shortcut install --names acheck,ac  # Install command shortcuts\n",
+  "ja": "使い方: python3 acheck.py [オプション] [IPアドレス]\n\n{title} v{version} — デュアルモード IP 評価・ストリーミング/ネットワーク品質チェッカー (外部依存ゼロ)\n\n位置引数:\n  IPアドレス      公開 IPv4 / IPv6 をパッシブ照会 (対象 IP へは発信しません)\n\nオプション:\n  -h, --help      このヘルプを表示して終了\n  --active        アクティブモード (現在の出口 IP、システム情報、ストリーミング、DNS、25番ポート、速度を測定)\n  --ipv4-only     --active と併用: IPv4 のみ (IPv6 をスキップ)\n  --ipv6-only     --active と併用: IPv6 のみ\n  --proxy HOST:PORT\n                  プロキシ診断 (SOCKS5 ハンドシェイク、プロキシ出口 IP、出口 IP の評価、DNS 出口一致性、TCP 遅延)\n  --proxy-user USER / --proxy-pass PASS （両方同時に指定） / --proxy-pass-env VAR\n                  プロキシ認証 (任意；片方のみはエラー)\n  --speed         多地域スピードテスト (地域別ノードのダウンロード、多重接続のピーク値)\n  --no-speed      セルフチェック時に速度テストをスキップ\n  --with-speed    セルフチェック時に速度テストを強制実行\n  --no-geo-update  オフライン Geo データの自動更新を無効化\n  --geo-update     オフライン Geo データを強制的に同期更新\n  --batch ノード一覧  ノード一括テスト (カンマ区切りの host:port または socks5:// プロキシ)\n  --json          結果を JSON 形式で出力 (IP 単独、--active、--proxy、--speed、--batch、--explain と併用可；--shortcut では status のみ --json に対応)\n  --explain       スコアリングのルールと重みを表示\n  --shortcut install|status|change|remove\n                  コマンド入口の管理：インストール / 状態確認 / 改名 / 削除（値なしは status）\n  --system        --shortcut と併用：システム全体の場所を使用 (既定はユーザー単位)\n  --accept-ac-risk ac の既知の命名リスクを受け入れる (非対話で ac を入れる場合に必須)\n  --names 名前一覧  --shortcut install と併用：インストールする入口名（カンマ区切り）\n  --old-name 旧名  --shortcut change と併用：改名する入口\n  --new-name 新名  --shortcut change と併用：改名後の入口\n  --zh            簡体字中国語で出力 (デフォルト)\n  --zh-tw         繁体字中国語で出力\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\n例:\n  python3 acheck.py                        # 対話メニュー\n  python3 acheck.py 8.8.8.8                # 指定 IP のパッシブ照会\n  python3 acheck.py --active               # 現在の接続をアクティブ測定\n  python3 acheck.py --json 8.8.8.8         # パッシブ JSON 出力\n  python3 acheck.py --active --json        # アクティブ JSON 出力\n  python3 acheck.py --proxy 127.0.0.1:1080              # プロキシ診断\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # プロキシ診断 JSON\n  python3 acheck.py --speed                             # 多地域スピードテスト\n  python3 acheck.py --shortcut install --names acheck,ac  # コマンド入口をインストール\n",
+  "ru": "Использование: python3 acheck.py [ОПЦИИ] [IP_АДРЕС]\n\n{title} v{version} — двухрежимная проверка репутации IP, стриминга и качества сети (без внешних зависимостей)\n\nПозиционные аргументы:\n  IP_АДРЕС        Пассивный запрос публичного IPv4 / IPv6 (пакеты на целевой IP не отправляются)\n\nОпции:\n  -h, --help      Показать эту справку и выйти\n  --active        Активный режим (текущий исходящий IP, система, стриминг, DNS, порт 25, скорость)\n  --ipv4-only     С --active: только IPv4 (без IPv6)\n  --ipv6-only     С --active: только IPv6\n  --proxy HOST:PORT\n                  Диагностика прокси (рукопожатие SOCKS5, выходной IP прокси, репутация выхода, согласованность DNS-выхода, задержка TCP)\n  --proxy-user USER / --proxy-pass PASS (указываются только вместе) / --proxy-pass-env VAR\n                  Аутентификация прокси (необязательно; один без другого — ошибка)\n  --speed         Мультирегиональный тест скорости (загрузка с региональных узлов, пиковая многопоточная скорость)\n  --no-speed      Пропустить тест скорости при самопроверке\n  --with-speed    Принудительно выполнять тест скорости при самопроверке\n  --no-geo-update  Отключить автообновление офлайн-геоданных\n  --geo-update     Принудительно синхронно обновить офлайн-геоданные\n  --batch СПИСОК  Пакетный тест узлов (host:port или socks5:// прокси через запятую)\n  --json          Вывод в JSON (с IP, --active, --proxy, --speed, --batch или --explain; для --shortcut --json поддерживает только status)\n  --explain       Правила и веса скоринга\n  --shortcut install|status|change|remove\n                  Управление ярлыками: установка / состояние / переименование / удаление (без значения — status)\n  --system        С --shortcut: системные каталоги (по умолчанию — уровень пользователя)\n  --accept-ac-risk Принять известный риск имени ac (обязательно для неинтерактивной установки ac)\n  --names ИМЕНА     С --shortcut install: имена ярлыков через запятую\n  --old-name СТАРОЕ С --shortcut change: переименовываемый ярлык\n  --new-name НОВОЕ  С --shortcut change: новое имя\n  --zh            Вывод на упрощённом китайском (по умолчанию)\n  --zh-tw         Вывод на традиционном китайском\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\nПримеры:\n  python3 acheck.py                        # Интерактивное меню\n  python3 acheck.py 8.8.8.8                # Пассивная проверка IP\n  python3 acheck.py --active               # Активная проверка текущего подключения\n  python3 acheck.py --json 8.8.8.8         # Пассивный вывод JSON\n  python3 acheck.py --active --json        # Активный вывод JSON\n  python3 acheck.py --proxy 127.0.0.1:1080              # Диагностика прокси\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # Диагностика прокси JSON\n  python3 acheck.py --speed                             # Мультирегиональный тест скорости\n  python3 acheck.py --shortcut install --names acheck,ac  # Установка ярлыков команд\n",
+  "fa": "کاربرد: python3 acheck.py [گزینه‌ها] [نشانی IP]\n\n{title} v{version} — بررسی‌کنندهٔ دوحالتهٔ اعتبار IP، استریمینگ و کیفیت شبکه (بدون وابستگی خارجی)\n\nآرگومان موقعیتی:\n  نشانی IP        استعلام غیرفعال یک IPv4 / IPv6 عمومی (به IP هدف بسته‌ای ارسال نمی‌شود)\n\nگزینه‌ها:\n  -h, --help      نمایش این راهنما و خروج\n  --active        حالت فعال (IP خروجی فعلی، سیستم، استریمینگ، DNS، پورت 25 و سرعت)\n  --ipv4-only     همراه --active: فقط IPv4 (بدون IPv6)\n  --ipv6-only     همراه --active: فقط IPv6\n  --proxy HOST:PORT\n                  عیب‌یابی پروکسی (دست‌دهی SOCKS5، IP خروجی پروکسی، اعتبار خروجی، سازگاری خروجی DNS، تأخیر TCP)\n  --proxy-user USER / --proxy-pass PASS (هر دو با هم) / --proxy-pass-env VAR\n                  احراز هویت پروکسی (اختیاری؛ تنها یکی خطاست)\n  --speed         تست سرعت چندمنطقه‌ای (دانلود از گره‌های منطقه‌ای، اوج سرعت با اتصالات همزمان)\n  --no-speed      رد کردن تست سرعت هنگام خودبررسی\n  --with-speed    اجرای اجباری تست سرعت هنگام خودبررسی\n  --no-geo-update  غیرفعال‌کردن به‌روزرسانی خودکار داده‌های جغرافیایی آفلاین\n  --geo-update     به‌روزرسانی همگام اجباری داده‌های جغرافیایی آفلاین\n  --batch فهرست گره‌ها\n                  تست دسته‌ای گره‌ها (host:port یا پروکسی socks5:// جداشده با کاما)\n  --json          خروجی JSON (با IP، --active، --proxy، --speed، --batch یا --explain؛ برای --shortcut فقط status از --json پشتیبانی می‌کند)\n  --explain       نمایش قوانین و وزن‌های امتیازدهی\n  --shortcut install|status|change|remove\n                  مدیریت میانبرهای فرمان: نصب / وضعیت / تغییر نام / حذف (بدون مقدار، status است)\n  --system        همراه --shortcut: استفاده از مسیرهای سیستمی (پیش‌فرض سطح کاربر)\n  --accept-ac-risk پذیرش ریسک شناخته‌شدهٔ نام ac (برای نصب غیرتعاملی ac الزامی است)\n  --names نام‌ها     همراه --shortcut install: نام میانبرها (جدا شده با کاما)\n  --old-name نام قدیمی همراه --shortcut change: میانبری که تغییر نام می‌دهد\n  --new-name نام جدید همراه --shortcut change: نام جدید\n  --zh            خروجی به زبان چینی ساده (پیش‌فرض)\n  --zh-tw         خروجی به زبان چینی سنتی\n  --en            Use English output\n  --ja            日本語で出力\n  --ru            Вывод на русском языке\n  --fa            خروجی به زبان فارسی\n\nمثال‌ها:\n  python3 acheck.py                        # منوی تعاملی\n  python3 acheck.py 8.8.8.8                # بررسی غیرفعال یک IP\n  python3 acheck.py --active               # بررسی فعال اتصال فعلی\n  python3 acheck.py --json 8.8.8.8         # خروجی JSON غیرفعال\n  python3 acheck.py --active --json        # خروجی JSON فعال\n  python3 acheck.py --proxy 127.0.0.1:1080              # عیب‌یابی پروکسی\n  python3 acheck.py --proxy 127.0.0.1:1080 --json       # عیب‌یابی پروکسی JSON\n  python3 acheck.py --speed                             # تست سرعت چندمنطقه‌ای\n  python3 acheck.py --shortcut install --names acheck,ac  # نصب میانبرهای فرمان\n"
  },
  "help_note": "template placeholders {title}=T('title'), {version}=VERSION; baseline print() adds one trailing newline",
  "explain": {
-  "zh": "\n评分规则 (v4.16.0 免 Key 公开版):\n  [威胁行为 0-100] 实际恶意行为证据\n    StopForumSpam 垃圾举报命中 (每次+3, 上限25)\n    SANS ISC 蜜罐攻击记录 (5 + count//5, 上限25)\n    Shodan 已知高危漏洞 (每漏洞+5, 上限20)，高危标签另 +15（两项分别累计）\n    Feodo C2 僵尸网络黑名单命中       +30\n    EmergingThreats 被控主机命中      +25\n    Spamhaus DROP 权威滥用名单命中    +25\n    Tor 出口节点命中                  +15\n  [欺诈评分 0-100]\n    Scamalytics 为主分; proxycheck 风险分 Tor 全额、其余半额计入, 取较高者\n  [历史声誉 0-100] 负面历史/关联\n    urlscan.io 恶意扫描记录 (上限15)  +N×5\n    BGP 前缀存活不足 1.0 年           +10\n    无 PTR 反向解析记录               +5\n  [平台兼容 0-100] 机房/代理属性 (非恶意分)\n    ISP/组织含机房关键词, 或多源共识托管属性 (True 票多于 False 票) +30\n    多源共识代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多数认定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多数认定）：True 票多于 False 票即成立，源不可用或字段缺失计弃权票；分别累计\n    Tor 节点                          +30\n  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15; 威胁≤15 时综合最高 49; 命中恶意名单且 (威胁≥50 或 威胁≥25 且欺诈≥85), 或欺诈≥90 且声誉≥25 且平台≥30 时, 综合最低为 50; 封顶优先于保底 (威胁≤15 时保底不适用)\n  [纯净度] = 100 - 综合 (本工具自有换算，非第三方评分)\n  [流媒体解锁方式]\n    原生: 平台直接认可出口 IP 的地区与信誉\n    未知: 未获得明确信号; DNS 解锁与合法多 PoP GeoDNS 无法区分时亦标未知, 不下 DNS 解锁结论\n  [IPv6]\n    被动查询仅做前缀/运营商粒度: 地理/ASN/类型/Spamhaus DROPv6 名单\n    评分与 IPv4 同权重同阈值; IPv6 威胁数据源较少 (原始上限 60), 威胁分按 ×5/3 校准至上限 100; 声誉数据源较少 (原始上限 15), 声誉分按 ×2 校准至与 IPv4 相同的上限 30; 欺诈/平台不校准。属前缀级估计; 信誉信号另逐源透传\n    无地址级信誉数据, 未命中名单不等于干净\n    主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测\n",
-  "zh-TW": "\n評分規則 (v4.16.0 免 Key 公開版):\n  [威脅行為 0-100] 實際惡意行為證據\n    StopForumSpam 垃圾舉報命中 (每次+3, 上限25)\n    SANS ISC 蜜罐攻擊記錄 (5 + count//5, 上限25)\n    Shodan 已知高危漏洞 (每漏洞+5, 上限20)，高危標籤另 +15（兩項分別累計）\n    Feodo C2 殭屍網路黑名單命中       +30\n    EmergingThreats 被控主機命中      +25\n    Spamhaus DROP 權威濫用名單命中    +25\n    Tor 出口節點命中                  +15\n  [欺詐評分 0-100]\n    Scamalytics 為主分; proxycheck 風險分 Tor 全額、其餘半額計入, 取較高者\n  [歷史聲譽 0-100] 負面歷史/關聯\n    urlscan.io 惡意掃描記錄 (上限15)  +N×5\n    BGP 前綴存活不足 1.0 年           +10\n    無 PTR 反向解析記錄               +5\n  [平台相容 0-100] 機房/代理屬性 (非惡意分)\n    ISP/組織含機房關鍵詞, 或多源共識託管屬性 (True 票多於 False 票) +30\n    多源共識代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多數認定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多數認定）：True 票多於 False 票即成立，源不可用或字段缺失計棄權票；分別累計\n    Tor 節點                          +30\n  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15; 威脅≤15 時綜合最高 49; 命中惡意名單且 (威脅≥50 或 威脅≥25 且欺詐≥85), 或欺詐≥90 且聲譽≥25 且平台≥30 時, 綜合最低為 50; 封頂優先於保底 (威脅≤15 時保底不適用)\n  [純淨度] = 100 - 綜合 (本工具自有換算，非第三方評分)\n  [串流解鎖方式]\n    原生: 平台直接認可出口 IP 的地區與信譽\n    未知: 未獲得明確信號; DNS 解鎖與合法多 PoP GeoDNS 無法區分時亦標未知, 不下 DNS 解鎖結論\n  [IPv6]\n    被動查詢僅做前綴/營運商粒度: 地理/ASN/類型/Spamhaus DROPv6 名單\n    評分與 IPv4 同權重同閾值; IPv6 威脅資料源較少 (原始上限 60), 威脅分按 ×5/3 校準至上限 100; 聲譽資料源較少 (原始上限 15), 聲譽分按 ×2 校準至與 IPv4 相同的上限 30; 欺詐/平台不校準。屬前綴級估計; 信譽信號另逐源透傳\n    無位址級信譽資料, 未命中名單不等於乾淨\n    主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測\n",
-  "en": "\nScoring rules (v4.16.0 Keyless Public Edition):\n  [Threat 0-100] Evidence of malicious behavior\n    StopForumSpam abuse hits (+3 each, max 25)\n    SANS ISC honeypot attacks (5 + count//5, max 25)\n    Shodan vulnerabilities (+5 each, max 20), threat tags +15 (accumulate separately)\n    Feodo C2 botnet listed            +30\n    EmergingThreats compromised IP    +25\n    Spamhaus DROP listed              +25\n    Tor exit node                     +15\n  [Fraud 0-100]\n    Scamalytics primary; proxycheck risk counts full for Tor, half otherwise; take the higher\n  [Reputation 0-100] Negative history\n    urlscan.io malicious records (max 15) +N×5\n    BGP prefix < 1.0 year             +10\n    No PTR record                     +5\n  [Platform 0-100] DC/proxy traits (not malice)\n    ISP/Org datacenter keyword, or multi-source consensus hosting trait (True votes outnumber False) +30\n    Multi-source consensus proxy +40, VPN +40 (majority of proxycheck/ipwho.is/freeipapi/iplocate/ipquery for proxy, majority of proxycheck/ipwho.is/iplocate/ipquery/X4BNet for VPN: established when True votes outnumber False votes; unavailable sources or missing fields count as abstentions; accumulate separately)\n    Tor node                          +30\n  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15; capped at 49 when threat ≤15; at least 50 when a malicious list is hit and (threat ≥50, or threat ≥25 with fraud ≥85), or fraud ≥90 with reputation ≥25 and platform ≥30; the cap takes precedence over the floor (the floor does not apply when threat ≤15)\n  [Purity] = 100 - Combined (own conversion, not third-party)\n  [Streaming unlock methods]\n    Native: the platform accepts the egress IP's region and reputation directly\n    Unknown: no clear signal; DNS unlocking cannot be distinguished from legitimate multi-PoP GeoDNS, so it is also reported as unknown, never as DNS unlock\n  [IPv6]\n    Passive lookups are prefix/operator-level only: geo/ASN/type/Spamhaus DROPv6\n    Scores use the IPv4 weights and thresholds; IPv6 has fewer threat\n    sources (raw ceiling 60), so threat is calibrated x5/3 to a 100 ceiling,\n    and fewer reputation sources (raw ceiling 15), so reputation is\n    calibrated x2 to the IPv4 ceiling of 30; fraud/platform are not\n    calibrated. Prefix-level estimates; signals also pass through per source\n    This tool has no per-address reputation data; not listed does not mean clean\n    Active mode is dual-stack: IPv6 egress consistency check, per-stack streaming & speed\n",
-  "ja": "\nスコアリングルール (v4.16.0 キー不要公開版):\n  [脅威行為 0-100] 悪意ある活動の証拠\n    StopForumSpam スパム報告 (+3/件, 最大25)\n    SANS ISC ハニーポット攻撃記録 (5 + count//5, 最大25)\n    Shodan 脆弱性 (+5/件, 最大20)、危険タグは別途 +15（それぞれ加算）\n    Feodo C2 ボットネット登録         +30\n    EmergingThreats 侵害IP登録        +25\n    Spamhaus DROP 登録                +25\n    Tor 出口ノード                    +15\n  [不正スコア 0-100]\n    Scamalytics を主スコアとし、proxycheck のリスクは Tor の場合に全額、それ以外は半額で計入し、高い方を採用\n  [履歴レピュテーション 0-100]\n    urlscan.io 悪意ある記録 (最大15)  +N×5\n    BGP プレフィックス 1.0年未満      +10\n    PTR レコードなし                  +5\n  [プラットフォーム互換性 0-100] DC/プロキシ属性 (非悪意スコア)\n    データセンターキーワード、または複数ソース合意のホスティング属性 (True 票が False 票を上回る) +30\n    複数ソースの合意によるプロキシ +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery の多数決）、VPN 検出 +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet の多数決：True 票が False 票を上回れば成立、ソース利用不可またはフィールド欠損は棄権票；それぞれ加算）\n    Tor ノード                        +30\n  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15; 脅威≤15 のとき総合は最高49; 悪意リストに該当し (脅威≥50、または脅威≥25 かつ不正≥85)、または不正≥90 かつ履歴≥25 かつ互換≥30 のとき総合は最低50; 上限が下限に優先 (脅威≤15 のとき下限は適用されない)\n  [純度] = 100 - 総合 (独自換算、第三者スコアではない)\n  [ストリーミング解除方式]\n    ネイティブ: プラットフォームが出口 IP の地域と評価を直接認める\n    不明: 明確な信号なし。DNS 解除は正当な複数 PoP の GeoDNS と区別できないため不明とし、DNS 解除とは判定しない\n  [IPv6]\n    受動検索はプレフィックス/事業者粒度のみ: 地理/ASN/種別/Spamhaus DROPv6\n    スコアは IPv4 と同じ重み・閾値。IPv6 は脅威ソースが少ない (素の上限 60) ため脅威を ×5/3 で上限 100 に校正し、評判ソースも少ない (素の上限 15) ため評判を ×2 で IPv4 と同じ上限 30 に校正。詐欺/プラットフォームは校正しない。プレフィックスレベルの推定。信号はソースごとにも表示\n    アドレス単位の評価データは存在せず、リスト未掲載は「クリーン」を意味しない\n    アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測\n",
-  "ru": "\nПравила оценки (v4.16.0 Публичная версия без ключей):\n  [Угрозы 0-100] Доказательства вредоносной активности\n    StopForumSpam жалобы (+3 за каждую, макс. 25)\n    SANS ISC атаки (5 + count//5, макс. 25)\n    Shodan уязвимости (+5 за каждую, макс. 20), опасные теги +15 отдельно (суммируются)\n    Feodo C2 ботнет                   +30\n    EmergingThreats скомпрометирован  +25\n    Spamhaus DROP в списке         +25\n    Выходной узел Tor                 +15\n  [Мошенничество 0-100]\n    Основной — Scamalytics; риск proxycheck: для Tor полностью, иначе вполовину; берётся большее\n  [Репутация 0-100] Негативная история\n    urlscan.io вредоносные записи (макс. 15) +N×5\n    Префикс BGP младше 1.0 года       +10\n    Нет PTR-записи                    +5\n  [Совместимость 0-100] Признаки ДЦ/прокси (не оценка вредоносности)\n    Признаки дата-центра, или хостинг по консенсусу источников (True больше False) +30\n    Прокси +40, VPN +40 по консенсусу источников (большинство из proxycheck/ipwho.is/freeipapi/iplocate/ipquery для прокси, большинство из proxycheck/ipwho.is/iplocate/ipquery/X4BNet для VPN: засчитывается при перевесе True над False; недоступные источники или отсутствующие поля — воздержавшиеся; суммируются)\n    Узел Tor                          +30\n  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15; при угрозах ≤15 итого не выше 49; не ниже 50 при попадании в вредоносный список и (угрозы ≥50, или угрозы ≥25 и мошенничество ≥85), либо мошенничество ≥90 при репутации ≥25 и совместимости ≥30; потолок имеет приоритет над полом (пол не применяется при угрозах ≤15)\n  [Чистота] = 100 - Итого (собственный расчёт, не сторонняя оценка)\n  [Способы разблокировки стриминга]\n    Нативная: платформа напрямую принимает регион и репутацию исходящего IP\n    Неизвестно: чёткого сигнала нет; DNS-разблокировку нельзя отличить от легитимного multi-PoP GeoDNS, поэтому она тоже помечается как неизвестно, а не как DNS-разблокировка\n  [IPv6]\n    Пассивные запросы — только на уровне префикса/оператора: гео/ASN/тип/Spamhaus DROPv6\n    Балл — с теми же весами и порогами, что IPv4; источников угроз для IPv6 меньше (сырой потолок 60), поэтому угроза калибруется x5/3 до потолка 100, а источников репутации меньше (сырой потолок 15), поэтому репутация калибруется x2 до потолка IPv4 30; мошенничество/платформа не калибруются. Оценка уровня префикса; сигналы также показываются по источникам\n    У инструмента нет данных о репутации отдельных адресов; отсутствие в списках не означает «чистый»\n    Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам\n",
-  "fa": "\nقوانین امتیازدهی (نسخه عمومی بدون کلید v4.16.0):\n  [رفتار تهدید 0-100] شواهد فعالیت مخرب\n    StopForumSpam گزارش اسپم (+3 هر مورد، حداکثر 25)\n    SANS ISC حملات ثبت‌شده (5 + count//5، حداکثر 25)\n    Shodan آسیب‌پذیری‌ها (+5 هر مورد، حداکثر 20)، تگ خطرناک +15 جداگانه (به‌صورت جداگانه جمع می‌شوند)\n    Feodo C2 لیست سیاه بات‌نت          +30\n    EmergingThreats آی‌پی آلوده        +25\n    Spamhaus DROP ثبت‌شده             +25\n    گره خروجی Tor                     +15\n  [امتیاز تقلب 0-100]\n    امتیاز اصلی Scamalytics است؛ ریسک proxycheck برای Tor کامل و در غیر این صورت نصف محاسبه می‌شود؛ مقدار بیشتر گرفته می‌شود\n  [اعتبار تاریخی 0-100]\n    urlscan.io رکوردهای مخرب (حداکثر 15) +N×5\n    عمر پیشوند BGP کمتر از 1.0 سال    +10\n    نبود رکورد PTR                    +5\n  [سازگاری پلتفرم 0-100] ویژگی دیتاسنتر/پروکسی (امتیاز مخرب نیست)\n    ویژگی دیتاسنتر، یا میزبانی بر اساس اجماع چند منبع (آرای موافق بیشتر از مخالف) +30\n    پروکسی +40، VPN +40 بر اساس اجماع چند منبع (اکثریت proxycheck/ipwho.is/freeipapi/iplocate/ipquery برای پروکسی، اکثریت proxycheck/ipwho.is/iplocate/ipquery/X4BNet برای VPN؛ هرگاه آرای موافق از مخالف بیشتر شود برقرار است؛ منابع در دسترس‌نبوده یا فیلدهای بدون مقدار رأی ممتنع محسوب می‌شوند؛ هر دو جداگانه جمع می‌شوند)\n    گره Tor                           +30\n  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15؛ وقتی تهدید ≤15 است ترکیبی حداکثر 49 است؛ در صورت ثبت در فهرست مخرب و (تهدید ≥50، یا تهدید ≥25 و تقلب ≥85)، یا تقلب ≥90 با اعتبار ≥25 و پلتفرم ≥30، ترکیبی حداقل 50 است؛ سقف بر کف مقدم است (وقتی تهدید ≤15 است کف اعمال نمی‌شود)\n  [خلوص] = 100 - ترکیبی (محاسبه داخلی ابزار، امتیاز شخص ثالث نیست)\n  [روش‌های رفع مسدودیت استریم]\n    بومی: پلتفرم مستقیماً منطقه و اعتبار IP خروجی را می‌پذیرد\n    نامشخص: سیگنال روشنی نیست؛ رفع مسدودیت DNS از GeoDNS چند PoP مشروع قابل تشخیص نیست، پس آن هم نامشخص گزارش می‌شود و هرگز رفع مسدودیت DNS اعلام نمی‌شود\n  [IPv6]\n    جست‌وجوی غیرفعال فقط در سطح پیشوند/اپراتور است: جغرافیا/ASN/نوع/Spamhaus DROPv6\n    امتیاز با همان وزن‌ها و آستانه‌های IPv4 است؛ منابع تهدید IPv6 کمترند (سقف خام 60)، پس تهدید با ×5/3 تا سقف 100 کالیبره می‌شود و منابع اعتبار کمترند (سقف خام 15)، پس اعتبار با ×2 تا سقف IPv4 یعنی 30 کالیبره می‌شود؛ تقلب/پلتفرم کالیبره نمی‌شوند. برآورد سطح پیشوند؛ سیگنال‌ها نیز به تفکیک منبع نمایش داده می‌شوند\n    این ابزار داده اعتبار در سطح تک‌آدرس ندارد؛ نبودن در فهرست به معنای پاک بودن نیست\n    حالت فعال دوپشته است: خروجی IPv6/تشخیص نشت/استریمینگ و سرعت به تفکیک پشته\n"
+  "zh": "\n评分规则 (v4.16.1 免 Key 公开版):\n  [威胁行为 0-100] 实际恶意行为证据\n    StopForumSpam 垃圾举报命中 (每次+3, 上限25)\n    SANS ISC 蜜罐攻击记录 (5 + count//5, 上限25)\n    Shodan 已知高危漏洞 (每漏洞+5, 上限20)，高危标签另 +15（两项分别累计）\n    Feodo C2 僵尸网络黑名单命中       +30\n    EmergingThreats 被控主机命中      +25\n    Spamhaus DROP 权威滥用名单命中    +25\n    Tor 出口节点命中                  +15\n  [欺诈评分 0-100]\n    Scamalytics 为主分; proxycheck 风险分 Tor 全额、其余半额计入, 取较高者\n  [历史声誉 0-100] 负面历史/关联\n    urlscan.io 恶意扫描记录 (上限15)  +N×5\n    BGP 前缀存活不足 1.0 年           +10\n    无 PTR 反向解析记录               +5\n  [平台兼容 0-100] 机房/代理属性 (非恶意分)\n    ISP/组织含机房关键词, 或多源共识托管属性 (True 票多于 False 票) +30\n    多源共识代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多数认定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多数认定）：True 票多于 False 票即成立，源不可用或字段缺失计弃权票；分别累计\n    Tor 节点                          +30\n  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15; 威胁≤15 时综合最高 49; 命中恶意名单且 (威胁≥50 或 威胁≥25 且欺诈≥85), 或欺诈≥90 且声誉≥25 且平台≥30 时, 综合最低为 50; 封顶优先于保底 (威胁≤15 时保底不适用)\n  [纯净度] = 100 - 综合 (本工具自有换算，非第三方评分)\n  [流媒体解锁方式]\n    原生: 平台直接认可出口 IP 的地区与信誉\n    未知: 未获得明确信号; DNS 解锁与合法多 PoP GeoDNS 无法区分时亦标未知, 不下 DNS 解锁结论\n  [IPv6]\n    被动查询仅做前缀/运营商粒度: 地理/ASN/类型/Spamhaus DROPv6 名单\n    评分与 IPv4 同权重同阈值; IPv6 威胁数据源较少 (原始上限 60), 威胁分按 ×5/3 校准至上限 100; 声誉数据源较少 (原始上限 15), 声誉分按 ×2 校准至与 IPv4 相同的上限 30; 欺诈/平台不校准。属前缀级估计; 信誉信号另逐源透传\n    无地址级信誉数据, 未命中名单不等于干净\n    主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测\n",
+  "zh-TW": "\n評分規則 (v4.16.1 免 Key 公開版):\n  [威脅行為 0-100] 實際惡意行為證據\n    StopForumSpam 垃圾舉報命中 (每次+3, 上限25)\n    SANS ISC 蜜罐攻擊記錄 (5 + count//5, 上限25)\n    Shodan 已知高危漏洞 (每漏洞+5, 上限20)，高危標籤另 +15（兩項分別累計）\n    Feodo C2 殭屍網路黑名單命中       +30\n    EmergingThreats 被控主機命中      +25\n    Spamhaus DROP 權威濫用名單命中    +25\n    Tor 出口節點命中                  +15\n  [欺詐評分 0-100]\n    Scamalytics 為主分; proxycheck 風險分 Tor 全額、其餘半額計入, 取較高者\n  [歷史聲譽 0-100] 負面歷史/關聯\n    urlscan.io 惡意掃描記錄 (上限15)  +N×5\n    BGP 前綴存活不足 1.0 年           +10\n    無 PTR 反向解析記錄               +5\n  [平台相容 0-100] 機房/代理屬性 (非惡意分)\n    ISP/組織含機房關鍵詞, 或多源共識託管屬性 (True 票多於 False 票) +30\n    多源共識代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多數認定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多數認定）：True 票多於 False 票即成立，源不可用或字段缺失計棄權票；分別累計\n    Tor 節點                          +30\n  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15; 威脅≤15 時綜合最高 49; 命中惡意名單且 (威脅≥50 或 威脅≥25 且欺詐≥85), 或欺詐≥90 且聲譽≥25 且平台≥30 時, 綜合最低為 50; 封頂優先於保底 (威脅≤15 時保底不適用)\n  [純淨度] = 100 - 綜合 (本工具自有換算，非第三方評分)\n  [串流解鎖方式]\n    原生: 平台直接認可出口 IP 的地區與信譽\n    未知: 未獲得明確信號; DNS 解鎖與合法多 PoP GeoDNS 無法區分時亦標未知, 不下 DNS 解鎖結論\n  [IPv6]\n    被動查詢僅做前綴/營運商粒度: 地理/ASN/類型/Spamhaus DROPv6 名單\n    評分與 IPv4 同權重同閾值; IPv6 威脅資料源較少 (原始上限 60), 威脅分按 ×5/3 校準至上限 100; 聲譽資料源較少 (原始上限 15), 聲譽分按 ×2 校準至與 IPv4 相同的上限 30; 欺詐/平台不校準。屬前綴級估計; 信譽信號另逐源透傳\n    無位址級信譽資料, 未命中名單不等於乾淨\n    主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測\n",
+  "en": "\nScoring rules (v4.16.1 Keyless Public Edition):\n  [Threat 0-100] Evidence of malicious behavior\n    StopForumSpam abuse hits (+3 each, max 25)\n    SANS ISC honeypot attacks (5 + count//5, max 25)\n    Shodan vulnerabilities (+5 each, max 20), threat tags +15 (accumulate separately)\n    Feodo C2 botnet listed            +30\n    EmergingThreats compromised IP    +25\n    Spamhaus DROP listed              +25\n    Tor exit node                     +15\n  [Fraud 0-100]\n    Scamalytics primary; proxycheck risk counts full for Tor, half otherwise; take the higher\n  [Reputation 0-100] Negative history\n    urlscan.io malicious records (max 15) +N×5\n    BGP prefix < 1.0 year             +10\n    No PTR record                     +5\n  [Platform 0-100] DC/proxy traits (not malice)\n    ISP/Org datacenter keyword, or multi-source consensus hosting trait (True votes outnumber False) +30\n    Multi-source consensus proxy +40, VPN +40 (majority of proxycheck/ipwho.is/freeipapi/iplocate/ipquery for proxy, majority of proxycheck/ipwho.is/iplocate/ipquery/X4BNet for VPN: established when True votes outnumber False votes; unavailable sources or missing fields count as abstentions; accumulate separately)\n    Tor node                          +30\n  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15; capped at 49 when threat ≤15; at least 50 when a malicious list is hit and (threat ≥50, or threat ≥25 with fraud ≥85), or fraud ≥90 with reputation ≥25 and platform ≥30; the cap takes precedence over the floor (the floor does not apply when threat ≤15)\n  [Purity] = 100 - Combined (own conversion, not third-party)\n  [Streaming unlock methods]\n    Native: the platform accepts the egress IP's region and reputation directly\n    Unknown: no clear signal; DNS unlocking cannot be distinguished from legitimate multi-PoP GeoDNS, so it is also reported as unknown, never as DNS unlock\n  [IPv6]\n    Passive lookups are prefix/operator-level only: geo/ASN/type/Spamhaus DROPv6\n    Scores use the IPv4 weights and thresholds; IPv6 has fewer threat\n    sources (raw ceiling 60), so threat is calibrated x5/3 to a 100 ceiling,\n    and fewer reputation sources (raw ceiling 15), so reputation is\n    calibrated x2 to the IPv4 ceiling of 30; fraud/platform are not\n    calibrated. Prefix-level estimates; signals also pass through per source\n    This tool has no per-address reputation data; not listed does not mean clean\n    Active mode is dual-stack: IPv6 egress consistency check, per-stack streaming & speed\n",
+  "ja": "\nスコアリングルール (v4.16.1 キー不要公開版):\n  [脅威行為 0-100] 悪意ある活動の証拠\n    StopForumSpam スパム報告 (+3/件, 最大25)\n    SANS ISC ハニーポット攻撃記録 (5 + count//5, 最大25)\n    Shodan 脆弱性 (+5/件, 最大20)、危険タグは別途 +15（それぞれ加算）\n    Feodo C2 ボットネット登録         +30\n    EmergingThreats 侵害IP登録        +25\n    Spamhaus DROP 登録                +25\n    Tor 出口ノード                    +15\n  [不正スコア 0-100]\n    Scamalytics を主スコアとし、proxycheck のリスクは Tor の場合に全額、それ以外は半額で計入し、高い方を採用\n  [履歴レピュテーション 0-100]\n    urlscan.io 悪意ある記録 (最大15)  +N×5\n    BGP プレフィックス 1.0年未満      +10\n    PTR レコードなし                  +5\n  [プラットフォーム互換性 0-100] DC/プロキシ属性 (非悪意スコア)\n    データセンターキーワード、または複数ソース合意のホスティング属性 (True 票が False 票を上回る) +30\n    複数ソースの合意によるプロキシ +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery の多数決）、VPN 検出 +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet の多数決：True 票が False 票を上回れば成立、ソース利用不可またはフィールド欠損は棄権票；それぞれ加算）\n    Tor ノード                        +30\n  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15; 脅威≤15 のとき総合は最高49; 悪意リストに該当し (脅威≥50、または脅威≥25 かつ不正≥85)、または不正≥90 かつ履歴≥25 かつ互換≥30 のとき総合は最低50; 上限が下限に優先 (脅威≤15 のとき下限は適用されない)\n  [純度] = 100 - 総合 (独自換算、第三者スコアではない)\n  [ストリーミング解除方式]\n    ネイティブ: プラットフォームが出口 IP の地域と評価を直接認める\n    不明: 明確な信号なし。DNS 解除は正当な複数 PoP の GeoDNS と区別できないため不明とし、DNS 解除とは判定しない\n  [IPv6]\n    受動検索はプレフィックス/事業者粒度のみ: 地理/ASN/種別/Spamhaus DROPv6\n    スコアは IPv4 と同じ重み・閾値。IPv6 は脅威ソースが少ない (素の上限 60) ため脅威を ×5/3 で上限 100 に校正し、評判ソースも少ない (素の上限 15) ため評判を ×2 で IPv4 と同じ上限 30 に校正。詐欺/プラットフォームは校正しない。プレフィックスレベルの推定。信号はソースごとにも表示\n    アドレス単位の評価データは存在せず、リスト未掲載は「クリーン」を意味しない\n    アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測\n",
+  "ru": "\nПравила оценки (v4.16.1 Публичная версия без ключей):\n  [Угрозы 0-100] Доказательства вредоносной активности\n    StopForumSpam жалобы (+3 за каждую, макс. 25)\n    SANS ISC атаки (5 + count//5, макс. 25)\n    Shodan уязвимости (+5 за каждую, макс. 20), опасные теги +15 отдельно (суммируются)\n    Feodo C2 ботнет                   +30\n    EmergingThreats скомпрометирован  +25\n    Spamhaus DROP в списке         +25\n    Выходной узел Tor                 +15\n  [Мошенничество 0-100]\n    Основной — Scamalytics; риск proxycheck: для Tor полностью, иначе вполовину; берётся большее\n  [Репутация 0-100] Негативная история\n    urlscan.io вредоносные записи (макс. 15) +N×5\n    Префикс BGP младше 1.0 года       +10\n    Нет PTR-записи                    +5\n  [Совместимость 0-100] Признаки ДЦ/прокси (не оценка вредоносности)\n    Признаки дата-центра, или хостинг по консенсусу источников (True больше False) +30\n    Прокси +40, VPN +40 по консенсусу источников (большинство из proxycheck/ipwho.is/freeipapi/iplocate/ipquery для прокси, большинство из proxycheck/ipwho.is/iplocate/ipquery/X4BNet для VPN: засчитывается при перевесе True над False; недоступные источники или отсутствующие поля — воздержавшиеся; суммируются)\n    Узел Tor                          +30\n  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15; при угрозах ≤15 итого не выше 49; не ниже 50 при попадании в вредоносный список и (угрозы ≥50, или угрозы ≥25 и мошенничество ≥85), либо мошенничество ≥90 при репутации ≥25 и совместимости ≥30; потолок имеет приоритет над полом (пол не применяется при угрозах ≤15)\n  [Чистота] = 100 - Итого (собственный расчёт, не сторонняя оценка)\n  [Способы разблокировки стриминга]\n    Нативная: платформа напрямую принимает регион и репутацию исходящего IP\n    Неизвестно: чёткого сигнала нет; DNS-разблокировку нельзя отличить от легитимного multi-PoP GeoDNS, поэтому она тоже помечается как неизвестно, а не как DNS-разблокировка\n  [IPv6]\n    Пассивные запросы — только на уровне префикса/оператора: гео/ASN/тип/Spamhaus DROPv6\n    Балл — с теми же весами и порогами, что IPv4; источников угроз для IPv6 меньше (сырой потолок 60), поэтому угроза калибруется x5/3 до потолка 100, а источников репутации меньше (сырой потолок 15), поэтому репутация калибруется x2 до потолка IPv4 30; мошенничество/платформа не калибруются. Оценка уровня префикса; сигналы также показываются по источникам\n    У инструмента нет данных о репутации отдельных адресов; отсутствие в списках не означает «чистый»\n    Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам\n",
+  "fa": "\nقوانین امتیازدهی (نسخه عمومی بدون کلید v4.16.1):\n  [رفتار تهدید 0-100] شواهد فعالیت مخرب\n    StopForumSpam گزارش اسپم (+3 هر مورد، حداکثر 25)\n    SANS ISC حملات ثبت‌شده (5 + count//5، حداکثر 25)\n    Shodan آسیب‌پذیری‌ها (+5 هر مورد، حداکثر 20)، تگ خطرناک +15 جداگانه (به‌صورت جداگانه جمع می‌شوند)\n    Feodo C2 لیست سیاه بات‌نت          +30\n    EmergingThreats آی‌پی آلوده        +25\n    Spamhaus DROP ثبت‌شده             +25\n    گره خروجی Tor                     +15\n  [امتیاز تقلب 0-100]\n    امتیاز اصلی Scamalytics است؛ ریسک proxycheck برای Tor کامل و در غیر این صورت نصف محاسبه می‌شود؛ مقدار بیشتر گرفته می‌شود\n  [اعتبار تاریخی 0-100]\n    urlscan.io رکوردهای مخرب (حداکثر 15) +N×5\n    عمر پیشوند BGP کمتر از 1.0 سال    +10\n    نبود رکورد PTR                    +5\n  [سازگاری پلتفرم 0-100] ویژگی دیتاسنتر/پروکسی (امتیاز مخرب نیست)\n    ویژگی دیتاسنتر، یا میزبانی بر اساس اجماع چند منبع (آرای موافق بیشتر از مخالف) +30\n    پروکسی +40، VPN +40 بر اساس اجماع چند منبع (اکثریت proxycheck/ipwho.is/freeipapi/iplocate/ipquery برای پروکسی، اکثریت proxycheck/ipwho.is/iplocate/ipquery/X4BNet برای VPN؛ هرگاه آرای موافق از مخالف بیشتر شود برقرار است؛ منابع در دسترس‌نبوده یا فیلدهای بدون مقدار رأی ممتنع محسوب می‌شوند؛ هر دو جداگانه جمع می‌شوند)\n    گره Tor                           +30\n  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15؛ وقتی تهدید ≤15 است ترکیبی حداکثر 49 است؛ در صورت ثبت در فهرست مخرب و (تهدید ≥50، یا تهدید ≥25 و تقلب ≥85)، یا تقلب ≥90 با اعتبار ≥25 و پلتفرم ≥30، ترکیبی حداقل 50 است؛ سقف بر کف مقدم است (وقتی تهدید ≤15 است کف اعمال نمی‌شود)\n  [خلوص] = 100 - ترکیبی (محاسبه داخلی ابزار، امتیاز شخص ثالث نیست)\n  [روش‌های رفع مسدودیت استریم]\n    بومی: پلتفرم مستقیماً منطقه و اعتبار IP خروجی را می‌پذیرد\n    نامشخص: سیگنال روشنی نیست؛ رفع مسدودیت DNS از GeoDNS چند PoP مشروع قابل تشخیص نیست، پس آن هم نامشخص گزارش می‌شود و هرگز رفع مسدودیت DNS اعلام نمی‌شود\n  [IPv6]\n    جست‌وجوی غیرفعال فقط در سطح پیشوند/اپراتور است: جغرافیا/ASN/نوع/Spamhaus DROPv6\n    امتیاز با همان وزن‌ها و آستانه‌های IPv4 است؛ منابع تهدید IPv6 کمترند (سقف خام 60)، پس تهدید با ×5/3 تا سقف 100 کالیبره می‌شود و منابع اعتبار کمترند (سقف خام 15)، پس اعتبار با ×2 تا سقف IPv4 یعنی 30 کالیبره می‌شود؛ تقلب/پلتفرم کالیبره نمی‌شوند. برآورد سطح پیشوند؛ سیگنال‌ها نیز به تفکیک منبع نمایش داده می‌شوند\n    این ابزار داده اعتبار در سطح تک‌آدرس ندارد؛ نبودن در فهرست به معنای پاک بودن نیست\n    حالت فعال دوپشته است: خروجی IPv6/تشخیص نشت/استریمینگ و سرعت به تفکیک پشته\n"
  },
  "explain_note": "SCORING_RULES verbatim; baseline print() adds one trailing newline; --explain --json wraps as {\"explain\": text, \"language\": LANG}"
 }

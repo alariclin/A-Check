@@ -624,6 +624,7 @@ pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
                 "latency_ms": r.latency_ms.map(|x| json!(x)).unwrap_or(Value::Null),
                 "down_mbps": r.down_mbps.map(|x| json!(x)).unwrap_or(Value::Null),
                 "dl_bytes": r.bytes,
+                "down_reason": r.down_reason.map(|x| json!(x)).unwrap_or(Value::Null),
             })
         })
         .collect()

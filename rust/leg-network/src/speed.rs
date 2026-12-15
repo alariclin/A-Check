@@ -161,9 +161,14 @@ pub struct SpeedRow {
     pub latency_ms: Option<f64>,
     pub down_mbps: Option<f64>,
     pub bytes: u64,
+    /// Why down_mbps is None: "budget" / "latency_fail" /
+    /// "min_sample"; None when a value was measured.
+    pub down_reason: Option<&'static str>,
 }
-/// Sequential regional run with segment budget: once 1GiB spent, remaining
-/// nodes are latency-only (down_mbps None), per baseline.
+/// Sequential regional run with segment budget, dynamically shared:
+/// each node gets ceil(remaining / nodes_left) capped at DL_CAP, so
+/// all 28 regions get a download value inside the same 1GiB total
+/// (previously the first ~6 nodes ate the whole budget).
 pub fn regional_run<F>(family: u8, mut measure: F) -> Vec<SpeedRow>
 where
     F: FnMut(&str, &str, u64) -> (Option<f64>, u64, f64),
@@ -181,9 +186,12 @@ where
     };
     let mut spent: u64 = 0;
     let mut rows = Vec::new();
-    for (name, host, url) in targets {
-        let allot = if SPEED_RUN_CAP_BYTES.saturating_sub(spent) >= SPEED_MIN_SAMPLE_BYTES {
-            DL_CAP_BYTES.min(SPEED_RUN_CAP_BYTES - spent)
+    let total = targets.len() as u64;
+    for (idx, (name, host, url)) in targets.into_iter().enumerate() {
+        let remaining = SPEED_RUN_CAP_BYTES.saturating_sub(spent);
+        let nodes_left = total - idx as u64;
+        let allot = if remaining >= SPEED_MIN_SAMPLE_BYTES {
+            DL_CAP_BYTES.min(remaining.div_ceil(nodes_left))
         } else {
             0
         };
@@ -204,6 +212,15 @@ where
                 mbps(bytes, secs)
             },
             bytes,
+            down_reason: if allot == 0 {
+                Some("budget")
+            } else if latency.is_none() {
+                Some("latency_fail")
+            } else if bytes < SPEED_MIN_SAMPLE_BYTES {
+                Some("min_sample")
+            } else {
+                None
+            },
         });
     }
     rows

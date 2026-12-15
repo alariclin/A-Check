@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-IP 信誉检测 v4.16.0 — 全量修复与并发优化公开版 (零 API Key 依赖)
+IP 信誉检测 v4.16.1 — 全量修复与并发优化公开版 (零 API Key 依赖)
 
 被动模式: 仅凭 IP 地址做公开情报查询，不发起任何指向该 IP 的主动连接。
   适用: 评估尚未启用的候选 IP (如 AWS EIP)。
@@ -75,7 +75,7 @@ import atexit
 
 # stdio 编码初始化统一在 _init_console() 内进行 (仅主程序运行时), import 本文件不产生副作用。
 
-VERSION = "4.16.0"
+VERSION = "4.16.1"
 
 
 def _init_console():
@@ -255,6 +255,8 @@ STR = {
         "diag_dns_testing": "正在检测 DNS 出口一致性...",
         "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN/国家 ≠ 出口 ASN/国家（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
         "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/国家 与出口 ASN/国家 相同",
+        "diag_dns_public": "○ DNS 出口为自设公共 DNS（解析器 ASN 属已知公共 DNS 且与出口同国），不判泄漏",
+        "env_proxy_note": "※ 检测到环境代理：被动查询经代理、出口/测速/DNS 为直连，两者出口可能不同",
         "diag_dns_unknown": "[无法核实] DNS 出口一致性检测失败",
         "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与国家/地区和代理出口 ASN 与国家/地区；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在测试 TCP 延迟 %s:%s...",
@@ -487,6 +489,8 @@ STR = {
         "diag_dns_testing": "Checking DNS egress consistency...",
         "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN/country ≠ egress ASN/country (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
         "diag_dns_clean": "✓ DNS egress consistent: resolver ASN/country matches egress ASN/country",
+        "diag_dns_public": "○ DNS egress is a custom public DNS (known public-DNS ASN, same country as egress); not counted as a leak",
+        "env_proxy_note": "※ Environment proxy detected: passive queries go via the proxy while egress/speed/DNS are direct; the two egress IPs may differ",
         "diag_dns_unknown": "[Unverifiable] DNS egress consistency check failed",
         "diag_dns_scope": "※ Scope: this step only compares the ASN and country of the host's IPv4 system DNS resolver egress with the proxy egress ASN and country; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
         "diag_tcp_testing": "Testing TCP latency %s:%s...",
@@ -719,6 +723,8 @@ STR = {
         "diag_dns_testing": "正在檢測 DNS 出口一致性...",
         "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN/國家 ≠ 出口 ASN/國家（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
         "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/國家 與出口 ASN/國家 相同",
+        "diag_dns_public": "○ DNS 出口為自設公共 DNS（解析器 ASN 屬已知公共 DNS 且與出口同國），不判洩漏",
+        "env_proxy_note": "※ 偵測到環境代理：被動查詢經代理、出口/測速/DNS 為直連，兩者出口可能不同",
         "diag_dns_unknown": "[無法核實] DNS 出口一致性檢測失敗",
         "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與國家/地區和代理出口 ASN 與國家/地區；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
         "diag_tcp_testing": "正在測試 TCP 延遲 %s:%s...",
@@ -951,6 +957,8 @@ STR = {
         "diag_dns_testing": "DNS 出口一致性を確認中...",
         "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN/国 ≠ 出口 ASN/国（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
         "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN/国 と出口 ASN/国 が一致",
+        "diag_dns_public": "○ DNS 出口は独自パブリック DNS（既知のパブリック DNS ASN、出口と同国）のためリークと判定しません",
+        "env_proxy_note": "※ 環境プロキシを検出：受動クエリはプロキシ経由、出口/速度/DNS は直接接続のため、出口 IP が異なる場合があります",
         "diag_dns_unknown": "[確認不可] DNS 出口一致性確認失敗",
         "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口の ASN と国をプロキシ出口の ASN と国のみと比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
         "diag_tcp_testing": "TCP遅延をテスト中 %s:%s...",
@@ -1183,6 +1191,8 @@ STR = {
         "diag_dns_testing": "Проверка согласованности DNS-выхода...",
         "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN/страна резолвера ≠ ASN/стране выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
         "diag_dns_clean": "✓ DNS-выход согласован: ASN/страна резолвера совпадает с ASN/страной выхода",
+        "diag_dns_public": "○ DNS-выход — собственный публичный DNS (известный ASN публичного DNS, та же страна, что и выход); утечкой не считается",
+        "env_proxy_note": "※ Обнаружен прокси окружения: пассивные запросы идут через прокси, а выход/скорость/DNS — напрямую; выходные IP могут различаться",
         "diag_dns_unknown": "[Не проверено] Ошибка проверки согласованности DNS-выхода",
         "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN и страну выхода системного DNS-резолвера IPv4 хоста с ASN и страной выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
         "diag_tcp_testing": "Тестирование задержки TCP %s:%s...",
@@ -1415,6 +1425,8 @@ STR = {
         "diag_dns_testing": "در حال بررسی سازگاری خروجی DNS...",
         "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN/کشور حل‌کننده ≠ ASN/کشور خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
         "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN/کشور حل‌کننده با ASN/کشور خروجی مطابقت دارد",
+        "diag_dns_public": "○ خروجی DNS یک DNS عمومی سفارشی است (ASN شناخته‌شدهٔ DNS عمومی، هم‌کشور با خروجی)؛ نشت محسوب نمی‌شود",
+        "env_proxy_note": "※ پروکسی محیطی شناسایی شد: پرس‌وجوهای غیرفعال از پروکسی و خروجی/سرعت/DNS مستقیم‌اند؛ IPهای خروجی ممکن است متفاوت باشند",
         "diag_dns_unknown": "[غیرقابل تأیید] خطا در بررسی سازگاری خروجی DNS",
         "diag_dns_scope": "※ دامنه: این گام فقط ASN و کشور خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN و کشور خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
         "diag_tcp_testing": "در حال تست تأخیر TCP %s:%s...",
@@ -1631,7 +1643,8 @@ def _ru_plural(n, one, few, many):
 def _use_color():
     if os.environ.get("NO_COLOR"):
         return False
-    if os.environ.get("FORCE_COLOR"):
+    _fc = os.environ.get("FORCE_COLOR")
+    if _fc and _fc.strip().lower() not in ("0", "false", "no", "off"):
         return True
     return hasattr(sys.stdout, "isatty") and sys.stdout.isatty()
 
@@ -2578,12 +2591,20 @@ def _http_fetch_uncached(url, h, timeout, retries, cap=None):
                         "utf-8", errors="replace")
                 except Exception:
                     data = ""
-                # 5xx/429 可重试
+                # 5xx/429 可重试；尊重 Retry-After（ML-06），
+                # 上游错误体不进 err（L-09）
                 if e.code >= 500 or e.code == 429:
-                    last_err = f"HTTP {e.code}: {data[:120]}"
-                    time.sleep(0.5)
+                    last_err = f"HTTP {e.code}"
+                    _ra = None
+                    try:
+                        _ra = int(str(e.headers.get("Retry-After")).strip())
+                    except Exception:
+                        _ra = None
+                    if _ra is not None and _ra > 10:
+                        return False, last_err
+                    time.sleep(_ra if _ra is not None and _ra >= 0 else 0.5)
                     continue
-                return False, f"HTTP {e.code}: {data[:200]}"
+                return False, f"HTTP {e.code}"
             finally:
                 # 读走 _read_timed 守护线程：先 shutdown 唤醒 stuck 读者再关，
                 # 否则 close() 会等读者（B5 实测），重试/返回皆被拖住
@@ -3088,14 +3109,14 @@ def _get_system_nameservers():
                 with open("/etc/resolv.conf", encoding="utf-8", errors="replace") as f:
                     for line in f:
                         line = line.strip()
-                        if line.startswith("nameserver"):
-                            parts = line.split()
-                            if len(parts) >= 2:
-                                try:
-                                    ip = ipaddress.ip_address(parts[1])
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[0] == "nameserver":
+                            try:
+                                ip = ipaddress.ip_address(parts[1])
+                                if str(ip) not in ns:
                                     ns.append(str(ip))
-                                except ValueError:
-                                    pass
+                            except ValueError:
+                                pass
             except Exception:
                 pass
         # systemd-resolved 本地 stub (127.0.0.53) 时读取真实上游；
@@ -3108,15 +3129,15 @@ def _get_system_nameservers():
                         with open(rp, encoding="utf-8", errors="replace") as f:
                             for line in f:
                                 line = line.strip()
-                                if line.startswith("nameserver"):
-                                    parts = line.split()
-                                    if len(parts) >= 2:
-                                        try:
-                                            ip = ipaddress.ip_address(parts[1])
-                                            if not str(ip).startswith("127.") and str(ip) != "::1":
-                                                ns.append(str(ip))
-                                        except ValueError:
-                                            pass
+                                parts = line.split()
+                                if len(parts) >= 2 and parts[0] == "nameserver":
+                                    try:
+                                        ip = ipaddress.ip_address(parts[1])
+                                        if not str(ip).startswith("127.") and str(ip) != "::1" \
+                                                and str(ip) not in ns:
+                                            ns.append(str(ip))
+                                    except ValueError:
+                                        pass
                         if len(ns) > 1 or (ns and not ns[0].startswith("127.")):
                             break
                 except Exception:
@@ -7323,7 +7344,7 @@ def _build_unified_profile(s, ip=None):
 
 SCORING_RULES = {
     "zh": """
-评分规则 (v4.16.0 免 Key 公开版):
+评分规则 (v4.16.1 免 Key 公开版):
   [威胁行为 0-100] 实际恶意行为证据
     StopForumSpam 垃圾举报命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻击记录 (5 + count//5, 上限25)
@@ -7354,7 +7375,7 @@ SCORING_RULES = {
     主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测
 """,
     "zh-TW": """
-評分規則 (v4.16.0 免 Key 公開版):
+評分規則 (v4.16.1 免 Key 公開版):
   [威脅行為 0-100] 實際惡意行為證據
     StopForumSpam 垃圾舉報命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻擊記錄 (5 + count//5, 上限25)
@@ -7385,7 +7406,7 @@ SCORING_RULES = {
     主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測
 """,
     "en": """
-Scoring rules (v4.16.0 Keyless Public Edition):
+Scoring rules (v4.16.1 Keyless Public Edition):
   [Threat 0-100] Evidence of malicious behavior
     StopForumSpam abuse hits (+3 each, max 25)
     SANS ISC honeypot attacks (5 + count//5, max 25)
@@ -7420,7 +7441,7 @@ Scoring rules (v4.16.0 Keyless Public Edition):
     Active mode is dual-stack: IPv6 egress consistency check, per-stack streaming & speed
 """,
     "ja": """
-スコアリングルール (v4.16.0 キー不要公開版):
+スコアリングルール (v4.16.1 キー不要公開版):
   [脅威行為 0-100] 悪意ある活動の証拠
     StopForumSpam スパム報告 (+3/件, 最大25)
     SANS ISC ハニーポット攻撃記録 (5 + count//5, 最大25)
@@ -7451,7 +7472,7 @@ Scoring rules (v4.16.0 Keyless Public Edition):
     アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測
 """,
     "ru": """
-Правила оценки (v4.16.0 Публичная версия без ключей):
+Правила оценки (v4.16.1 Публичная версия без ключей):
   [Угрозы 0-100] Доказательства вредоносной активности
     StopForumSpam жалобы (+3 за каждую, макс. 25)
     SANS ISC атаки (5 + count//5, макс. 25)
@@ -7482,7 +7503,7 @@ Scoring rules (v4.16.0 Keyless Public Edition):
     Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам
 """,
     "fa": """
-قوانین امتیازدهی (نسخه عمومی بدون کلید v4.16.0):
+قوانین امتیازدهی (نسخه عمومی بدون کلید v4.16.1):
   [رفتار تهدید 0-100] شواهد فعالیت مخرب
     StopForumSpam گزارش اسپم (+3 هر مورد، حداکثر 25)
     SANS ISC حملات ثبت‌شده (5 + count//5، حداکثر 25)
@@ -7691,7 +7712,7 @@ def _calibrate_v6_dims(t_pts, r_pts):
 
 
 def _combined_score(t_pts, f_pts, r_pts, p_pts, malicious_listed):
-    """综合分 (v4.16.0 清零 A 腿 A/B/C 比选胜者 C: GPT 候选 + 名单地板;
+    """综合分 (v4.16.1 清零 A 腿 A/B/C 比选胜者 C: GPT 候选 + 名单地板;
     评分集与分数见 finalcheck/v4150/leg-A.md)。四维权重不重调:
     威胁≤15 时封顶 49 (单欺诈源不得独推中档); 命中恶意名单且
     (威胁≥50 或 威胁≥25 且欺诈≥85) 或欺诈≥90 且声誉≥25 且平台≥30
@@ -8730,6 +8751,19 @@ def _failed_display_names(c):
             for n in _source_names(c.get("failed"))]
 
 
+def _env_proxy_detected():
+    """环境代理是否存在（只报存在、不回显 URL，URL 可能含凭据）。"""
+    try:
+        # getproxies() also surfaces no_proxy/node_use_env as keys; only
+        # real proxy schemes count.
+        return any(v for k, v in urllib.request.getproxies().items()
+                   if v and k in ("http", "https", "all", "ftp", "socks"))
+    except Exception:
+        return any(os.environ.get(k) for k in
+                   ("https_proxy", "HTTPS_PROXY", "http_proxy",
+                    "HTTP_PROXY", "all_proxy", "ALL_PROXY"))
+
+
 def run_passive(ip, json_mode=False):
     ip_s = str(ip)
     sources = {}
@@ -8945,6 +8979,7 @@ def run_passive(ip, json_mode=False):
             "confidence": confidence,
         },
         "verdict": verdict,
+        "env_proxy_detected": _env_proxy_detected(),
         "schema_version": 1,
         "tool_version": VERSION,
         "ip_version": 4,
@@ -10009,6 +10044,8 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
 
         print(f"\n{_c(C.bold, T('title') + f' v{VERSION}')}")
         print(f"  {_c(C.bold, _c(C.cyan, ip))}  |  {res.get('ts', '?')}")
+        if res.get("env_proxy_detected"):
+            print(f"  {_c(C.dim, T('env_proxy_note'))}")
 
         # [1] 基础信息 (支持多源融合兜底)
         _print_basic_block(s, prof)
@@ -10415,6 +10452,7 @@ def run_passive6(ip, json_mode=False):
             "confidence": _confidence6,
         },
         "verdict": _verdict6,
+        "env_proxy_detected": _env_proxy_detected(),
         "schema_version": 1,
         "tool_version": VERSION,
         "ip_version": 6,
@@ -10465,6 +10503,8 @@ def print_report6(res, embedded=False, sysinfo=None, tail_completeness=True):
         if not embedded:
             print(f"\n{_c(C.bold, T('title') + f' v{VERSION}')}")
             print(f"  {_c(C.bold, _c(C.cyan, ip))}  |  {res.get('ts', '?')}")
+            if res.get("env_proxy_detected"):
+                print(f"  {_c(C.dim, T('env_proxy_note'))}")
 
         _print_basic_block(s, prof)
 
@@ -13807,22 +13847,28 @@ def regional_speed_test(duration=5, on_result=None, family=0):
     with _DaemonThreadPoolExecutor(max_workers=14) as _ex:
         _tps = list(_ex.map(_probe, _targets))
     _spent = 0  # fix441 E-12：本段累计已下载字节
-    for (name, host, _url), tp in zip(_targets, _tps):
+    for _idx, ((name, host, _url), tp) in enumerate(zip(_targets, _tps)):
         lat = tp["avg_ms"] if tp.get("ok") else None
-        # G-R5-14：剩余额度不足一个最小有效样本时跳过下载（只保留延迟），
-        # 不给下一节点分配 1 字节之类的无意义尾部配额。
-        if (tp.get("ok") and _SPEED_RUN_CAP_BYTES - _spent
-                >= _SPEED_MIN_SAMPLE_BYTES):
-            # 每节点配额 = min(单节点上限, 剩余预算)，总和精确触顶预算
-            _allot = min(DL_CAP_BYTES, _SPEED_RUN_CAP_BYTES - _spent)
+        # 动态均分：每节点配额 = min(单节点上限, ceil(剩余/剩余节点数))，
+        # 28 地区在同一 1GiB 总预算内全有下载值（此前前 6 个吃满）。
+        _remaining = _SPEED_RUN_CAP_BYTES - _spent
+        _reason = None
+        if not tp.get("ok"):
+            mbps, nbytes, _reason = None, 0, "latency_fail"
+        elif _remaining < _SPEED_MIN_SAMPLE_BYTES:
+            mbps, nbytes, _reason = None, 0, "budget"
+        else:
+            _allot = min(DL_CAP_BYTES,
+                         -(-_remaining // (len(_targets) - _idx)))
             mbps, nbytes = measure_download_direct(_url,
                                                    duration=duration, streams=3,
                                                    family=family, cap_bytes=_allot)
             _spent += nbytes
-        else:
-            mbps, nbytes = None, 0
+            if mbps is None:
+                _reason = "min_sample"
         row = {"region": name, "host": host,
-               "latency_ms": lat, "down_mbps": mbps, "dl_bytes": nbytes}
+               "latency_ms": lat, "down_mbps": mbps, "dl_bytes": nbytes,
+               "down_reason": _reason}
         rows.append(row)
         if on_result:
             on_result(row)
@@ -14869,7 +14915,7 @@ def _cgroup_shows_container():
 
 
 def _winreg_str(subkey, name):
-    """读 HKLM\\<subkey> 的字符串值（v4.16.0 W-O1/O-6）；winreg 延迟导入
+    """读 HKLM\\<subkey> 的字符串值（v4.16.1 W-O1/O-6）；winreg 延迟导入
     （非 Windows 平台 import 本模块不得触碰 winreg），任一失败/非字符串/
     空值一律返 ""，由调用方回退原有探测链。值经 _clean_str 剥控制字符。"""
     try:
@@ -17260,6 +17306,7 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
     e_asn, e_org, e_cc = info[egress]
     results = []
     asn_mismatch = False
+    _public_dns = False
     unknown = e_asn is None
     for rip in resolvers:
         r_asn, r_org, r_cc = info[rip]
@@ -17276,16 +17323,28 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
             if same and _e_cc and _r_cc and _e_cc != _r_cc:
                 same = False
             if not same:
-                asn_mismatch = True
+                # 三态：已知公共 DNS ASN 且与出口同国 = 自设公共 DNS
+                try:
+                    _asn_num = int(str(r_asn).strip())
+                except Exception:
+                    _asn_num = None
+                if _asn_num in (13335, 15169, 19281, 36692, 209242) \
+                        and _e_cc and _e_cc == _r_cc:
+                    _public_dns = True
+                else:
+                    asn_mismatch = True
         results.append({"resolver": rip, "asn": r_asn, "org": r_org,
                         "country": r_cc, "same_as_egress": same})
+    _verdict = ("mismatch" if asn_mismatch else
+                "unknown" if unknown else
+                "public_dns" if _public_dns else "consistent")
     if unknown and not asn_mismatch:
         return None, {"egress": egress, "egress_asn": e_asn,
                       "egress_org": e_org, "egress_country": e_cc,
-                      "resolvers": results}
+                      "verdict": _verdict, "resolvers": results}
     return asn_mismatch, {"egress": egress, "egress_asn": e_asn,
                     "egress_org": e_org, "egress_country": e_cc,
-                    "resolvers": results}
+                    "verdict": _verdict, "resolvers": results}
 
 
 def tcp_ping_stats(host, port, count=10, timeout=3, family=0):
@@ -17457,7 +17516,8 @@ def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
     # 不得读作完整的 DNS 泄漏结论。
     _note(_c(C.dim, T("diag_dns_scope")))
     asn_mismatch, dinfo = dns_leak_check(egress_ip=eip, require_egress=True)
-    out["dns_leak"] = {"asn_mismatch": asn_mismatch, "detail": dinfo}
+    out["dns_leak"] = {"asn_mismatch": asn_mismatch,
+                       "verdict": dinfo.get("verdict"), "detail": dinfo}
     if asn_mismatch is True:
         _note(_c(C.red, T("diag_dns_leaked")))
         for r in dinfo.get("resolvers", []):
@@ -17465,6 +17525,8 @@ def run_proxy_diag(proxy_host, proxy_port, username=None, password=None,
             # 插值前须 _strip_cc，防终端转义注入。
             _note("    %s (%s, AS%s)" % (_strip_cc(r["resolver"]), _strip_cc(r.get("org") or "?"),
                                         _strip_cc(r.get("asn") or "?")))
+    elif dinfo.get("verdict") == "public_dns":
+        _note(_c(C.dim, T("diag_dns_public")))
     elif asn_mismatch is False:
         _note(_c(C.green, T("diag_dns_clean")))
     else:
@@ -18854,8 +18916,8 @@ def check_update():
         cause = "unknown"
     if not isinstance(tag, str):
         tag = ""
-    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.16.0" 剥成
-    # "4.16.0" 当作新版本；留一个 "v" 后 _parse_version 失败，走
+    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.16.1" 剥成
+    # "4.16.1" 当作新版本；留一个 "v" 后 _parse_version 失败，走
     # cause 'response'（响应侧错误）。
     latest = tag[1:] if tag.startswith("v") else tag
     if latest and _parse_version(latest) is None:
@@ -18932,6 +18994,8 @@ def run_dnsleak_only():
             print("    %s (%s, AS%s)" % (_strip_cc(r["resolver"]),
                                          _strip_cc(r.get("org") or "?"),
                                          _strip_cc(r.get("asn") or "?")))
+    elif dinfo.get("verdict") == "public_dns":
+        print(f"  {_c(C.dim, T('diag_dns_public'))}")
     elif asn_mismatch is False:
         print(f"  {_c(C.green, T('diag_dns_clean'))}")
     else:
@@ -19355,12 +19419,18 @@ def _shortcut_parse_launcher(text, instance_id):
         parts = shlex.split(_exec_text[:-1])
     except ValueError:
         return None
+    if len(parts) == 3 and parts[0] == "exec" and parts[2] == "$@":
+        # Rust launcher: exec '<managed acheck-bin>' "$@" (ML-03:
+        # Python status must recognize it as ours, not CHANGED).
+        return {"interp": "", "script": parts[1], "src_sha": "",
+                "pyc_sha": "", "pyc_path": "", "old_format": True,
+                "rust_format": True}
     if len(parts) == 4 and parts[0] == "exec" and parts[3] == "$@":
         return {"interp": parts[1], "script": parts[2], "src_sha": "",
                 "pyc_sha": "", "pyc_path": "", "old_format": True}
     if len(parts) == 8 and parts[0] == "exec" and parts[2] == "-c" \
             and parts[7] == "$@":
-        # v4.16.0 pre-F bootstrap format (no -I, import-by-name):
+        # v4.16.1 pre-F bootstrap format (no -I, import-by-name):
         # parse only so install migrates/overwrites it as a fork.
         return {"interp": parts[1], "script": parts[4],
                 "src_sha": parts[5], "pyc_sha": parts[6],
@@ -19380,6 +19450,9 @@ def _shortcut_parse_launcher(text, instance_id):
 def _shortcut_launcher_canon(parsed, instance_id):
     """Rebuild the canonical launcher text for a parsed launcher
     (GPT-H2 byte-equality check in fork detection)."""
+    if parsed.get("rust_format"):
+        return ("#!/bin/sh\n# acheck-managed: %s\nexec %s \"$@\"\n"
+                % (instance_id, shlex.quote(parsed["script"])))
     if parsed["old_format"]:
         return ("#!/bin/sh\n# acheck-managed: %s\nexec %s %s \"$@\"\n"
                 % (instance_id, shlex.quote(parsed["interp"]),
@@ -22694,7 +22767,7 @@ def _print_cli_help():
   --ipv6-only     配合 --active: 仅检测 IPv6
   --proxy HOST:PORT
                   代理诊断模式 (SOCKS5 握手、代理出口 IP、出口 IP 信誉、DNS 出口一致性、TCP 延迟)
-  --proxy-user USER / --proxy-pass PASS （须同时给出）
+  --proxy-user USER / --proxy-pass PASS （须同时给出） / --proxy-pass-env VAR
                   代理认证 (可选；只给其一会报错退出)
   --speed         多地区测速 (各地区节点下载, 多连接峰值口径)
   --no-speed      自检时跳过网速测试
@@ -22743,7 +22816,7 @@ Options:
   --ipv6-only     With --active: IPv6 only
   --proxy HOST:PORT
                   Proxy diagnostics (SOCKS5 handshake, proxy egress IP, egress IP reputation, DNS egress consistency, TCP latency)
-  --proxy-user USER / --proxy-pass PASS (both required together)
+  --proxy-user USER / --proxy-pass PASS (both required together) / --proxy-pass-env VAR
                   Proxy authentication (optional; both or neither — one alone is an error)
   --speed         Multi-region speed test (regional download nodes, multi-connection peak)
   --no-speed      Skip the speed test during self-check
@@ -22793,7 +22866,7 @@ Examples:
   --ipv6-only     配合 --active: 僅檢測 IPv6
   --proxy HOST:PORT
                   代理診斷模式 (SOCKS5 握手、代理出口 IP、出口 IP 信譽、DNS 出口一致性、TCP 延遲)
-  --proxy-user USER / --proxy-pass PASS （須同時給出）
+  --proxy-user USER / --proxy-pass PASS （須同時給出） / --proxy-pass-env VAR
                   代理驗證 (可選；只給其一會報錯退出)
   --speed         多地區測速 (各地區節點下載, 多連接峰值口徑)
   --no-speed      自檢時跳過網速測試
@@ -22842,7 +22915,7 @@ Examples:
   --ipv6-only     --active と併用: IPv6 のみ
   --proxy HOST:PORT
                   プロキシ診断 (SOCKS5 ハンドシェイク、プロキシ出口 IP、出口 IP の評価、DNS 出口一致性、TCP 遅延)
-  --proxy-user USER / --proxy-pass PASS （両方同時に指定）
+  --proxy-user USER / --proxy-pass PASS （両方同時に指定） / --proxy-pass-env VAR
                   プロキシ認証 (任意；片方のみはエラー)
   --speed         多地域スピードテスト (地域別ノードのダウンロード、多重接続のピーク値)
   --no-speed      セルフチェック時に速度テストをスキップ
@@ -22891,7 +22964,7 @@ Examples:
   --ipv6-only     С --active: только IPv6
   --proxy HOST:PORT
                   Диагностика прокси (рукопожатие SOCKS5, выходной IP прокси, репутация выхода, согласованность DNS-выхода, задержка TCP)
-  --proxy-user USER / --proxy-pass PASS (указываются только вместе)
+  --proxy-user USER / --proxy-pass PASS (указываются только вместе) / --proxy-pass-env VAR
                   Аутентификация прокси (необязательно; один без другого — ошибка)
   --speed         Мультирегиональный тест скорости (загрузка с региональных узлов, пиковая многопоточная скорость)
   --no-speed      Пропустить тест скорости при самопроверке
@@ -22940,7 +23013,7 @@ Examples:
   --ipv6-only     همراه --active: فقط IPv6
   --proxy HOST:PORT
                   عیب‌یابی پروکسی (دست‌دهی SOCKS5، IP خروجی پروکسی، اعتبار خروجی، سازگاری خروجی DNS، تأخیر TCP)
-  --proxy-user USER / --proxy-pass PASS (هر دو با هم)
+  --proxy-user USER / --proxy-pass PASS (هر دو با هم) / --proxy-pass-env VAR
                   احراز هویت پروکسی (اختیاری؛ تنها یکی خطاست)
   --speed         تست سرعت چندمنطقه‌ای (دانلود از گره‌های منطقه‌ای، اوج سرعت با اتصالات همزمان)
   --no-speed      رد کردن تست سرعت هنگام خودبررسی
@@ -23582,7 +23655,8 @@ def _fetch_worker(url, deadline, box):
                 "non-http(s) URL refused: %s" % url)
         req = urllib.request.Request(url, headers={"User-Agent": _GEO_UA})
         _opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
+            urllib.request.ProxyHandler()
+            if box.get("use_env_proxy") else urllib.request.ProxyHandler({}),
             _GeoRedirectHandler(deadline, box),
             _GeoHTTPHandler(box, deadline),
             _GeoHTTPSHandler(box, deadline))
@@ -23676,7 +23750,7 @@ def _fetch_worker(url, deadline, box):
                 box["err"] = e
 
 
-def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
+def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None, _via_env=False):
     """带总时限的下载；任何失败都以异常形式交给调用方（更新器会吞掉）。
     有效截止取 min(now + timeout_total, deadline)，且覆盖全部阶段
     （建连/响应头/读体/关闭）：I/O 在守护工作线程里跑，协调方 join
@@ -23691,7 +23765,8 @@ def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
         _deadline = min(_deadline, deadline)
     if _deadline <= _now:
         raise TimeoutError("geo update total budget exceeded for %s" % url)
-    box = {"lock": threading.Lock(), "cancelled": False}
+    box = {"lock": threading.Lock(), "cancelled": False,
+           "use_env_proxy": _via_env}
     _t = threading.Thread(target=_fetch_worker,
                           args=(url, _deadline, box), daemon=True)
     _t.start()
@@ -23720,6 +23795,10 @@ def _fetch(url, timeout_total=READ_TIMEOUT, deadline=None):
     data = box.pop("data", None)
     del box
     if err is not None:
+        # L-05: direct failed; retry once via environment proxy.
+        if not _via_env and _env_proxy_detected():
+            return _fetch(url, timeout_total=timeout_total,
+                          deadline=deadline, _via_env=True)
         raise err
     if data is None:
         raise TimeoutError("read timeout for %s" % url)
@@ -24715,6 +24794,8 @@ def _main_impl():
                         help="proxy diagnostics via SOCKS5 (e.g. --proxy 127.0.0.1:1080)")
     parser.add_argument("--proxy-user", default=None)
     parser.add_argument("--proxy-pass", default=None)
+    parser.add_argument("--proxy-pass-env", default=None, dest="proxy_pass_env",
+                        help="read proxy password from environment variable VAR (keeps it out of argv)")
     parser.add_argument("--speed", action="store_true",
                         help="multi-region download speed test")
     parser.add_argument("--no-speed", action="store_true", dest="no_speed",
@@ -24879,6 +24960,8 @@ def _main_impl():
         _irrelevant.append("--proxy-user")
     if ns.proxy is None and ns.proxy_pass is not None:
         _irrelevant.append("--proxy-pass")
+    if ns.proxy is None and ns.proxy_pass_env is not None:
+        _irrelevant.append("--proxy-pass-env")
     if _irrelevant:
         print(_irrelevant_flags_msg(", ".join(_irrelevant)),
               file=sys.stderr)
@@ -24991,7 +25074,10 @@ def _main_impl():
             print(_c(C.yellow, _ip_ignored_tpl % "--proxy"))
         # M-08(a)：单边账密不得静默降级为无认证；交互追问、非交互报参数错误。
         try:
-            _pu, _ppw = _resolve_proxy_auth(ns.proxy_user, ns.proxy_pass)
+            _pp = ns.proxy_pass
+            if _pp is None and ns.proxy_pass_env:
+                _pp = os.environ.get(ns.proxy_pass_env)
+            _pu, _ppw = _resolve_proxy_auth(ns.proxy_user, _pp)
         except ValueError:
             if ns.json:
                 print(json.dumps({"error": "proxy auth needs both "

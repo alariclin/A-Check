@@ -34,17 +34,17 @@ fn embedded_resource_matches_asset_and_is_compressed() {
         "zst {EMBEDDED_ZST_LEN} vs raw {}",
         asset.len()
     );
-    assert_eq!(resource()["source"]["version"].as_str(), Some("4.16.0"));
+    assert_eq!(resource()["source"]["version"].as_str(), Some("4.16.1"));
     assert_eq!(
         resource()["source"]["sha256"].as_str(),
-        Some("3b77b196806ea73d360af6f533af40520dbe08af66441911d078ac47461b9704")
+        Some("1aeeffa17369c94f74f135b994d10c4754650dcc99fffd588a3ba52b26b30835")
     );
 }
 
 #[test]
 fn str_key_sets_equal_across_six_languages() {
     let keys = str_keys();
-    assert_eq!(keys.len(), 230);
+    assert_eq!(keys.len(), 232);
     let want: BTreeSet<&str> = keys.iter().copied().collect();
     for lang in Lang::ALL {
         let table = resource()["strings"][lang.code()].as_object().unwrap();
@@ -59,7 +59,7 @@ fn str_key_sets_equal_across_six_languages() {
 #[test]
 fn t_call_coverage() {
     let t_calls = resource()["t_calls"].as_object().unwrap();
-    assert_eq!(t_calls.len(), 229, "literal T() keys");
+    assert_eq!(t_calls.len(), 231, "literal T() keys");
     let unused: Vec<&str> = str_keys()
         .into_iter()
         .filter(|k| !t_calls.contains_key(*k))
@@ -153,8 +153,8 @@ fn inline_entries_complete() {
 fn help_and_explain_six_languages() {
     for lang in Lang::ALL {
         assert_eq!(fields_of(help_template(lang)), vec!["title", "version"]);
-        let rendered = help(lang, "4.16.0");
-        assert!(rendered.contains("v4.16.0"), "help {} version", lang.code());
+        let rendered = help(lang, "4.16.1");
+        assert!(rendered.contains("v4.16.1"), "help {} version", lang.code());
         assert!(
             rendered.contains(t(lang, "title")),
             "help {} title",
@@ -163,9 +163,9 @@ fn help_and_explain_six_languages() {
         assert!(!rendered.contains("{title}") && !rendered.contains("{version}"));
         assert!(explain(lang).len() > 1000, "explain {}", lang.code());
     }
-    assert!(help(Lang::En, "4.16.0").contains("Usage: python3 acheck.py"));
+    assert!(help(Lang::En, "4.16.1").contains("Usage: python3 acheck.py"));
     // baseline SCORING_RULES texts start with a leading newline, kept verbatim
-    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.16.0"));
+    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.16.1"));
 }
 
 #[test]

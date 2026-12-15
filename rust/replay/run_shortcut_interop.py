@@ -71,12 +71,11 @@ def main():
         state = json.loads((data / "shortcut-state.json").read_text())
         check("legacy hash recorded", bool(state.get("legacy_managed_sha256")), str(state.keys()))
         rc, doc = status_json(py, home)
-        # Python entry_intact only parses Python-format launchers:
-        # migrated entry reads CHANGED there, legacy entry stays OK.
-        # Fail-safe (nothing deleted), documented residual.
+        # Python recognizes Rust-format launchers too (ML-03):
+        # both entries read OK after a partial migrate.
         by_name = {e["name"]: e["status"] for e in doc.get("entries", [])}
-        check("py status after partial migrate (legacy OK, migrated CHANGED)",
-              by_name.get("ac") == "OK" and by_name.get("acheck") == "CHANGED",
+        check("py status after partial migrate (both OK)",
+              by_name.get("ac") == "OK" and by_name.get("acheck") == "OK",
               str(by_name))
         rc, out, err = rs(home, "--shortcut", "install", "--accept-ac-risk", "--en")
         check("rs full migrate", rc == 0, f"rc={rc} {out} {err}")
@@ -96,8 +95,8 @@ def main():
         check("rs install", rc == 0, f"rc={rc} {out} {err}")
         rc, doc = status_json(py, home)
         by_name = {e["name"]: e["status"] for e in doc.get("entries", [])}
-        check("py status of rs install (entries CHANGED, fail-safe)",
-              len(by_name) == 2 and all(v == "CHANGED" for v in by_name.values()),
+        check("py status of rs install (entries OK, ML-03)",
+              len(by_name) == 2 and all(v == "OK" for v in by_name.values()),
               str(by_name))
         rc, out, err = py(home, "--shortcut", "remove", "--en")
         check("py remove refuses rust launchers, keeps state",

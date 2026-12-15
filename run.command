@@ -31,6 +31,9 @@ case "${LANG:-}" in
     ""|C|POSIX) export LANG="en_US.UTF-8" ;;
 esac
 
+# Rust default: bundled acheck-rs needs no Python (fallback below).
+if [ -x "$PWD/acheck-rs" ]; then exec "$PWD/acheck-rs" "$@"; fi
+
 # 候选解释器（按序，与 A-Check.app 启动器同款）：Homebrew (Apple Silicon)、
 # Homebrew (Intel)、python.org 框架版，最后取 PATH 中的 python3。
 # 只认 >= 3.8 的解释器。注意：/usr/bin/python3 在未装 CLT 时是 xcrun 桩，
@@ -81,5 +84,4 @@ if [ -z "$PY" ]; then
     exit 1
 fi
 
-if [ -x "$PWD/acheck-rs" ]; then exec "$PWD/acheck-rs" "$@"; fi
 exec "$PY" "$PWD/acheck.py" "$@"

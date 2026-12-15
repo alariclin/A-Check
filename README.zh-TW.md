@@ -105,42 +105,47 @@ A-Check 是一個單檔案 Python 腳本（`acheck.py`，僅標準庫、零外�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+```
+
+macOS 應用程式（通用二進位，雙擊執行）：
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 任意系統（單一檔案，需 Python 3.8+）：
 ```
-curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **CDN 鏡像——GitHub 直連困難的地區（如中國大陸）可用。單文件版，功能完整：**
 gh-proxy（大陸直連）：
 ```
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr：
 ```
-curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 也可以直接執行腳本本體（需 Python 3.8+）：
 
@@ -188,7 +193,7 @@ python3 acheck.py [IP] [選項]
 
 ## 隱私
 
-A-Check 無帳號、無遙測、無分析統計。打開互動選單、在選功能之前，橫幅就會探測你自己的出口：先查出口 IP 回顯服務（api4.ipify.org / api6.ipify.org、4.ipw.cn / 6.ipw.cn、ipv4.icanhazip.com / ipv6.icanhazip.com、checkip.amazonaws.com、ipinfo.io），再向 ipwho.is 查出口歸屬地；離線地理資料庫還可能在背景從 DB-IP / RIR 鏡像刷新（可用 `--no-geo-update` 禁用）。產生報告時，它會把被查詢的 IP 位址傳送給上列第三方資料來源（地理定位、信譽與威脅名單 API）；自檢模式下傳送的是你自己的出口 IP，該 IP 同樣會被它探測的串流、DNS 與測速端點看到。被動查詢不向目標 IP 發任何封包，但你自己的出口 IP 仍會作為源位址被它查詢的每個 API 看到。這些來源給出的座標會經 Nominatim（OpenStreetMap）逆地理編碼，地名可能向 Wikidata 查詢。分功能的外發：DNS 出口一致性檢查經系統解析器解析 whoami.akamai.net，代理診斷經代理連接 clients3.google.com:80，本機自檢會查 DNSBL 黑名單區（把反轉的出口 IP 拼到各黑名單區下經 DNS 查詢）並向各郵件服務商 MX 伺服器的 25 連接埠發起 TCP 連接。檢查更新只讀 GitHub Releases API 比對版本號，不下載、不安裝任何東西。以上就是全部外發流量——若某個 IP 不宜如此揭露，就不要查詢它。
+A-Check 無帳號、無遙測、無分析統計。打開互動選單、在選功能之前，橫幅就會探測你自己的出口：先查出口 IP 回顯服務（api4.ipify.org / api6.ipify.org、4.ipw.cn / 6.ipw.cn、ipv4.icanhazip.com / ipv6.icanhazip.com、checkip.amazonaws.com、ipinfo.io），再向 ipwho.is 查出口歸屬地；離線地理資料庫還可能在背景從 DB-IP / RIR 鏡像刷新（可用 `--no-geo-update` 禁用）。產生報告時，它會把被查詢的 IP 位址傳送給上列第三方資料來源（地理定位、信譽與威脅名單 API）；自檢模式下傳送的是你自己的出口 IP，該 IP 同樣會被它探測的串流、DNS 與測速端點看到。被動查詢不向目標 IP 發任何封包，但你自己的出口 IP 仍會作為源位址被它查詢的每個 API 看到。這些來源給出的座標會經 Nominatim（OpenStreetMap）逆地理編碼，地名可能向 Wikidata 查詢。分功能的外發：DNS 出口一致性檢查經系統解析器解析 whoami.akamai.net，代理診斷經代理連接 clients3.google.com:80，本機自檢會查 DNSBL 黑名單區（把反轉的出口 IP 拼到各黑名單區下經 DNS 查詢）並向各郵件服務商 MX 伺服器的 25 連接埠發起 TCP 連接。檢查更新只讀 GitHub Releases API 比對版本號，不下載、不安裝任何東西。被查詢 IP 的 ASN 還會傳送給 PeeringDB（peeringdb.com）做網路類型判定；你自己指定的目標（批次節點、代理主機、TCP ping 主機）以及 DoH/DoT/系統 nameserver 會在對應功能中被聯繫。以上就是全部外發流量——若某個 IP 不宜如此揭露，就不要查詢它。
 
 ## 注意事項
 

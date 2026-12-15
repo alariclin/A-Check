@@ -5,11 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "A-Check Rust Phase2 leg D: signed update check (seq anti-rollback + expires), shortcut management, desktop packaging"
+description = "A-Check Rust leg D: update check, shortcut management, desktop packaging (signed-manifest layer behind the signed-update feature, not enabled)"
 
 # ring: already in skeleton stack (rustls ring provider); Ed25519 verify + SHA-256.
 # serde_json: manifest/state/status JSON. No network dep: fetch is injected
 # (integration leg wires reqwest with the request spec in update.rs).
+[features]
+# Signed-manifest verification layer; off by default and not
+# enabled by the integration binary (no production keyring yet).
+signed-update = []
+
 [dependencies]
 ring = "0.17"
 getrandom = "0.2" # cross-platform CSPRNG (Windows: BCryptGenRandom); no /dev/urandom
@@ -21,3 +26,7 @@ libc = "0.2"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
+
+[[test]]
+name = "update_test"
+required-features = ["signed-update"]

@@ -105,42 +105,47 @@ Download the package for your system from [Releases](https://github.com/alaricli
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+```
+
+macOS app (universal, double-click):
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Any system (single file, Python 3.8+):
 ```
-curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **CDN mirror — for regions where GitHub is hard to reach (e.g. mainland China). Single file, full features:**
 gh-proxy (mainland China direct):
 ```
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr:
 ```
-curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 Or run the script directly (Python 3.8+):
 
@@ -192,7 +197,7 @@ Factors and scores are multi-source aggregates, with one deliberate exception: a
 
 ## Privacy
 
-A-Check has no account, telemetry, or analytics. Opening the interactive menu already probes your own egress before you pick a feature: the banner queries egress-IP echo services (api4.ipify.org / api6.ipify.org, 4.ipw.cn / 6.ipw.cn, ipv4.icanhazip.com / ipv6.icanhazip.com, checkip.amazonaws.com, ipinfo.io) and then ipwho.is for the egress location, and the offline geo database may be refreshed in the background from DB-IP / RIR mirrors (disable with `--no-geo-update`). To build a report it sends the looked-up IP address to the third-party data sources listed above (geolocation, reputation, and threat-list APIs); in self-check mode that is your own egress IP, which is also visible to the streaming, DNS, and speed-test endpoints it probes. Passive lookup sends no packets to the target IP, but your own egress IP is still visible as the source address to every API it queries. Coordinates from those sources are reverse-geocoded via Nominatim (OpenStreetMap) and place names may be looked up on Wikidata. Feature-specific traffic: the DNS egress check resolves whoami.akamai.net through your system resolver, proxy diagnostics connect through the proxy to clients3.google.com:80, and self-check queries DNSBL zones (the reversed egress IP under each blacklist zone, via DNS) and opens TCP connections to mail providers' MX servers on port 25. The update check only reads the GitHub Releases API and compares version numbers — it downloads and installs nothing. That is the complete list of outbound traffic — if that disclosure matters for an IP, do not look it up.
+A-Check has no account, telemetry, or analytics. Opening the interactive menu already probes your own egress before you pick a feature: the banner queries egress-IP echo services (api4.ipify.org / api6.ipify.org, 4.ipw.cn / 6.ipw.cn, ipv4.icanhazip.com / ipv6.icanhazip.com, checkip.amazonaws.com, ipinfo.io) and then ipwho.is for the egress location, and the offline geo database may be refreshed in the background from DB-IP / RIR mirrors (disable with `--no-geo-update`). To build a report it sends the looked-up IP address to the third-party data sources listed above (geolocation, reputation, and threat-list APIs); in self-check mode that is your own egress IP, which is also visible to the streaming, DNS, and speed-test endpoints it probes. Passive lookup sends no packets to the target IP, but your own egress IP is still visible as the source address to every API it queries. Coordinates from those sources are reverse-geocoded via Nominatim (OpenStreetMap) and place names may be looked up on Wikidata. Feature-specific traffic: the DNS egress check resolves whoami.akamai.net through your system resolver, proxy diagnostics connect through the proxy to clients3.google.com:80, and self-check queries DNSBL zones (the reversed egress IP under each blacklist zone, via DNS) and opens TCP connections to mail providers' MX servers on port 25. The update check only reads the GitHub Releases API and compares version numbers — it downloads and installs nothing. The ASN of the looked-up IP is also sent to PeeringDB (peeringdb.com) for network-type classification; targets you specify yourself (batch nodes, proxy host, TCP-ping host) and the DoH/DoT/system nameservers are contacted as part of those features. That is the complete list of outbound traffic — if that disclosure matters for an IP, do not look it up.
 
 ## Notes
 

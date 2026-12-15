@@ -15,4 +15,14 @@ for _ in $(seq 1 40); do
     esac
 done
 DIR="$(cd "$(dirname "$SOURCE")" && pwd)"
-exec "$DIR/acheck" "$@"
+# Rust default, Python fallback (same semantics as root run.sh).
+for _bin in acheck-rs acheck; do
+    if [ -x "$DIR/$_bin" ]; then exec "$DIR/$_bin" "$@"; fi
+done
+for _py in python3 python; do
+    if command -v "$_py" >/dev/null 2>&1 && "$_py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; then
+        exec "$_py" "$DIR/acheck.py" "$@"
+    fi
+done
+echo "未找到 acheck-rs/acheck 二进制或 Python 3.8+ / no Rust binary or Python 3.8+ found" >&2
+exit 1

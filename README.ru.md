@@ -105,42 +105,47 @@ A-Check — однофайловый Python-скрипт (`acheck.py`, толь�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+```
+
+Приложение macOS (универсальное, двойной щелчок):
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.1/A-Check-v4.16.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Любая система (один файл, нужен Python 3.8+):
 ```
-curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 
 **Зеркало CDN — для регионов, где GitHub труднодоступен (например, материковый Китай). Один файл, полный функционал:**
 gh-proxy (прямой доступ из Китая):
 ```
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 jsDelivr:
 ```
-curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.0/acheck.py -o acheck.py && python3 acheck.py
+curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.1/acheck.py -o acheck.py && python3 acheck.py
 ```
 Или запустите скрипт напрямую (нужен Python 3.8+):
 
@@ -188,7 +193,7 @@ python3 acheck.py [IP] [опции]
 
 ## Конфиденциальность
 
-У A-Check нет аккаунтов, телеметрии и аналитики. Открытие интерактивного меню ещё до выбора функции проверяет ваш собственный выход: баннер запрашивает сервисы эха выходного IP (api4.ipify.org / api6.ipify.org, 4.ipw.cn / 6.ipw.cn, ipv4.icanhazip.com / ipv6.icanhazip.com, checkip.amazonaws.com, ipinfo.io), затем ipwho.is для местоположения выхода, а офлайн-база геоданных может обновляться в фоне с зеркал DB-IP / RIR (отключается `--no-geo-update`). Для построения отчёта запрашиваемый IP-адрес отправляется перечисленным выше сторонним источникам данных (API геолокации, репутации и списков угроз); в режиме самопроверки это ваш собственный выходной IP, который также виден проверяемым стриминговым, DNS- и speed-test-эндпоинтам. Пассивный запрос не отправляет пакетов целевому IP, но ваш собственный выходной IP всё равно виден как адрес источника каждому запрашиваемому API. Координаты из этих источников обратно геокодируются через Nominatim (OpenStreetMap), названия мест могут запрашиваться в Wikidata. Трафик по функциям: проверка DNS-выхода разрешает whoami.akamai.net через системный резолвер, диагностика прокси подключается через прокси к clients3.google.com:80, а самопроверка запрашивает зоны DNSBL (обращённый выходной IP под каждой зоной блоклиста, через DNS) и открывает TCP-соединения к MX-серверам почтовых провайдеров на порт 25. Проверка обновлений только читает GitHub Releases API и сравнивает номера версий — ничего не скачивает и не устанавливает. Это полный список исходящего трафика — если такое раскрытие для IP недопустимо, не запрашивайте его.
+У A-Check нет аккаунтов, телеметрии и аналитики. Открытие интерактивного меню ещё до выбора функции проверяет ваш собственный выход: баннер запрашивает сервисы эха выходного IP (api4.ipify.org / api6.ipify.org, 4.ipw.cn / 6.ipw.cn, ipv4.icanhazip.com / ipv6.icanhazip.com, checkip.amazonaws.com, ipinfo.io), затем ipwho.is для местоположения выхода, а офлайн-база геоданных может обновляться в фоне с зеркал DB-IP / RIR (отключается `--no-geo-update`). Для построения отчёта запрашиваемый IP-адрес отправляется перечисленным выше сторонним источникам данных (API геолокации, репутации и списков угроз); в режиме самопроверки это ваш собственный выходной IP, который также виден проверяемым стриминговым, DNS- и speed-test-эндпоинтам. Пассивный запрос не отправляет пакетов целевому IP, но ваш собственный выходной IP всё равно виден как адрес источника каждому запрашиваемому API. Координаты из этих источников обратно геокодируются через Nominatim (OpenStreetMap), названия мест могут запрашиваться в Wikidata. Трафик по функциям: проверка DNS-выхода разрешает whoami.akamai.net через системный резолвер, диагностика прокси подключается через прокси к clients3.google.com:80, а самопроверка запрашивает зоны DNSBL (обращённый выходной IP под каждой зоной блоклиста, через DNS) и открывает TCP-соединения к MX-серверам почтовых провайдеров на порт 25. Проверка обновлений только читает GitHub Releases API и сравнивает номера версий — ничего не скачивает и не устанавливает. Это полный список исходящего трафика — если такое раскрытие для IP недопустимо, не запрашивайте его. ASN проверяемого IP также отправляется в PeeringDB (peeringdb.com) для определения типа сети; указанные вами цели (узлы пакета, хост прокси, хост TCP-ping) и серверы DoH/DoT/системные nameserver контактируются в рамках соответствующих функций.
 
 ## Примечания
 

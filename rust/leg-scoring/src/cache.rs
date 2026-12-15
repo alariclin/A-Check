@@ -90,6 +90,12 @@ impl HttpCache {
     /// entries behind an unexpired head survive until they reach the head,
     /// and a full cache evicts down to MAX-1 before inserting.)
     pub fn put(&mut self, key: CacheKey, data: String, now: f64) {
+        // Updating an existing key never evicts (L-10).
+        if let std::collections::hash_map::Entry::Occupied(mut e) = self.entries.entry(key.clone())
+        {
+            e.insert((now + CACHE_TTL_SECS, data));
+            return;
+        }
         while let Some(oldest) = self.order.front().cloned() {
             let expires = self.entries[&oldest].0;
             if expires > now && self.entries.len() < CACHE_MAX_ENTRIES {

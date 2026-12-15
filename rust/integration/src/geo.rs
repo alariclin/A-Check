@@ -186,14 +186,26 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
         r.timeout = Duration::from_secs(60).min(remaining);
         r.cap_bytes = FETCH_MAX_BYTES;
         r.attempts = 1;
-        let resp = client.get_raw(&r)?;
+        // L-05: direct first; on failure retry via environment
+        // proxy (proxy-only networks could never update geo data).
+        let resp = match client.get_raw(&r) {
+            Ok(resp) => resp,
+            Err(e) => {
+                if !crate::transport::env_proxy_detected() {
+                    return Err(e);
+                }
+                let mut r2 = r.clone();
+                r2.env_proxy_allowed = true;
+                client.get_raw(&r2)?
+            }
+        };
         if !resp.complete {
             return Err(format!("incomplete response from {url}"));
         }
         if std::time::Instant::now() > deadline {
             return Err("geo update budget exhausted".into());
         }
-        Ok((resp.status, resp.body))
+        Ok((resp.status, resp.body.to_vec()))
     };
     let (year, month) = current_ym();
     // DB-IP attempt: 404 -> previous month; other failure aborts DB-IP.

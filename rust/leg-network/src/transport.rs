@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "4.16.0";
+pub const VERSION: &str = "4.16.1";
 pub const UA_BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub fn ua_tool() -> String {
     format!("A-Check/{VERSION} (+https://github.com/alariclin/A-Check)")
@@ -82,7 +82,7 @@ pub struct HttpResponse {
     pub status: u16,
     pub final_url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    pub body: std::sync::Arc<[u8]>,
     /// False when body was truncated by cap/deadline (baseline `complete`).
     pub complete: bool,
 }
@@ -201,10 +201,15 @@ impl Flight {
 /// transport errors (0.5s/0.3s sleeps in baseline; injectable here, default
 /// real), other HTTP errors fail immediately, body cap enforced, optional
 /// TTL-300s / 256-entry FIFO cache keyed by (url, sorted headers, cap).
+/// (key -> (url, expiry, response), FIFO insertion order)
+type HttpCache = (
+    HashMap<String, (String, Instant, HttpResponse)>,
+    std::collections::VecDeque<String>,
+);
 pub struct HttpClient<T: Transport> {
     pub inner: T,
     pub retry_sleep: Duration,
-    cache: Mutex<Vec<(String, String, Instant, HttpResponse)>>,
+    cache: Mutex<HttpCache>,
     /// _per_key_lock singleflight registry: same-key concurrent
     /// cached fetches serialize on one leader; waiters re-check the
     /// cache instead of duplicating the download. Waiters honour
@@ -218,7 +223,7 @@ impl<T: Transport> HttpClient<T> {
         Self {
             inner,
             retry_sleep: Duration::from_millis(300),
-            cache: Mutex::new(Vec::new()),
+            cache: Mutex::new((HashMap::new(), std::collections::VecDeque::new())),
             inflight: Mutex::new(HashMap::new()),
         }
     }
@@ -312,36 +317,43 @@ impl<T: Transport> HttpClient<T> {
             }
         }
     }
+    fn cache_prune(c: &mut HttpCache) {
+        let now = Instant::now();
+        c.0.retain(|_, (_, exp, _)| *exp > now);
+        let keys: std::collections::HashSet<String> = c.0.keys().cloned().collect();
+        c.1.retain(|k| keys.contains(k));
+    }
     fn cache_get(&self, key: &str) -> Option<HttpResponse> {
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        c.retain(|(_, _, exp, _)| *exp > Instant::now());
-        c.iter()
-            .find(|(k, _, _, _)| k == key)
-            .map(|(_, _, _, r)| r.clone())
+        Self::cache_prune(&mut c);
+        c.0.get(key).map(|(_, _, r)| r.clone())
     }
     fn get_inner(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
         let key = Self::cache_key(req);
         {
             // prune expired entries on every call, not only cache reads
             let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            c.retain(|(_, _, exp, _)| *exp > Instant::now());
+            Self::cache_prune(&mut c);
         }
         if req.use_cache {
-            let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            c.retain(|(_, _, exp, _)| *exp > Instant::now());
-            if let Some((_, _, _, r)) = c.iter().find(|(k, _, _, _)| *k == key) {
-                return Ok(r.clone());
+            if let Some(r) = self.cache_get(&key) {
+                return Ok(r);
             }
         }
         let mut last = String::new();
+        let mut retry_after: Option<Duration> = None;
         for attempt in 0..req.attempts.max(1) {
-            if attempt > 0 && !self.retry_sleep.is_zero() {
-                std::thread::sleep(self.retry_sleep);
+            if attempt > 0 {
+                // ML-06: honor Retry-After over the fixed backoff.
+                let wait = retry_after.take().unwrap_or(self.retry_sleep);
+                if !wait.is_zero() {
+                    std::thread::sleep(wait);
+                }
             }
             match self.inner.get(req) {
                 Ok(mut r) => {
                     if r.body.len() > req.cap_bytes {
-                        r.body.truncate(req.cap_bytes);
+                        r.body = r.body[..req.cap_bytes].into();
                         if !req.sample_cap {
                             r.complete = false;
                         }
@@ -353,11 +365,24 @@ impl<T: Transport> HttpClient<T> {
                         continue;
                     }
                     if r.status == 429 || r.status >= 500 {
-                        last = format!("HTTP {}: {}", r.status, truncate(&r.text(), 120));
+                        // L-09: upstream body never enters the error
+                        // string (JSON err / terminal noise).
+                        last = format!("HTTP {}", r.status);
+                        if let Some(secs) = r
+                            .header("retry-after")
+                            .and_then(|v| v.trim().parse::<u64>().ok())
+                        {
+                            if secs > 10 {
+                                // Respect a long Retry-After by not
+                                // retrying inside this call at all.
+                                return Err(last);
+                            }
+                            retry_after = Some(Duration::from_secs(secs));
+                        }
                         continue;
                     }
                     if r.status >= 400 {
-                        return Err(format!("HTTP {}: {}", r.status, truncate(&r.text(), 200)));
+                        return Err(format!("HTTP {}", r.status));
                     }
                     if (300..400).contains(&r.status) {
                         // Redirect residue (3xx without a followed
@@ -368,15 +393,25 @@ impl<T: Transport> HttpClient<T> {
                     }
                     if req.use_cache {
                         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                        while c.len() >= 256 {
-                            c.remove(0);
+                        if !c.0.contains_key(&key) {
+                            while c.0.len() >= 256 {
+                                match c.1.pop_front() {
+                                    Some(old) => {
+                                        c.0.remove(&old);
+                                    }
+                                    None => break,
+                                }
+                            }
+                            c.1.push_back(key.clone());
                         }
-                        c.push((
+                        c.0.insert(
                             key,
-                            req.url.clone(),
-                            Instant::now() + Duration::from_secs(300),
-                            r.clone(),
-                        ));
+                            (
+                                req.url.clone(),
+                                Instant::now() + Duration::from_secs(300),
+                                r.clone(),
+                            ),
+                        );
                     }
                     return Ok(r);
                 }
@@ -393,12 +428,15 @@ impl<T: Transport> HttpClient<T> {
     pub fn evict(&self, url: &str) {
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         // Exact URL match: prefix matching evicted ".../a|b" on evict(".../a").
-        c.retain(|(_, u, exp, _)| *exp > Instant::now() && u != url);
+        let now = Instant::now();
+        c.0.retain(|_, (u, exp, _)| *exp > now && u != url);
+        let keys: std::collections::HashSet<String> = c.0.keys().cloned().collect();
+        c.1.retain(|k| keys.contains(k));
     }
     pub fn cache_len(&self) -> usize {
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        c.retain(|(_, _, exp, _)| *exp > Instant::now());
-        c.len()
+        Self::cache_prune(&mut c);
+        c.0.len()
     }
 }
 /// _decode_body: charset parameter must start at a parameter
@@ -622,7 +660,7 @@ impl MockTransport {
                 status,
                 final_url: url.into(),
                 headers: vec![],
-                body: body.as_bytes().to_vec(),
+                body: body.as_bytes().to_vec().into(),
                 complete: true,
             }),
         );
@@ -859,7 +897,7 @@ mod audit3_singleflight_tests {
                 status: 200,
                 final_url: req.url.clone(),
                 headers: vec![],
-                body: b"ok".to_vec(),
+                body: b"ok".to_vec().into(),
                 complete: true,
             })
         }
@@ -883,7 +921,7 @@ mod audit3_singleflight_tests {
         let r = client
             .get(&req)
             .expect("same key must recover after leader panic");
-        assert_eq!(r.body, b"ok");
+        assert_eq!(&*r.body, b"ok");
         assert!(
             t0.elapsed() < Duration::from_millis(300),
             "recovery waited out the waiter budget: {:?}",
