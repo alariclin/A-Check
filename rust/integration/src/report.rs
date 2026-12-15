@@ -1017,7 +1017,11 @@ fn print_assessment(lang: Lang, res: &Value, prof: &Value) {
         let mut parts = vec![gs(&pc, "operator")];
         if let Some(Value::Array(a)) = pc.get("additional_operators") {
             if !a.is_empty() {
-                parts.push(t_format(lang, "pc_more_ops", &[("n", &a.len().to_string())]));
+                parts.push(t_format(
+                    lang,
+                    "pc_more_ops",
+                    &[("n", &a.len().to_string())],
+                ));
             }
         }
         if let Some(n) = pc.get("times_seen").and_then(|v| v.as_i64()) {

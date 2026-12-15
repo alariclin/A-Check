@@ -399,8 +399,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             o.insert("peeringdb".into(), pdb);
         }
     }
-    let assessment =
-        acheck_leg_scoring::scoring::residential_assessment(&sources_final, &prof);
+    let assessment = acheck_leg_scoring::scoring::residential_assessment(&sources_final, &prof);
     let score_pair = |pts: Value, ev: &Vec<String>| json!([pts, ev]);
     let fraud_pts = match report.fraud.0 {
         Score::Int(i) => json!(i),

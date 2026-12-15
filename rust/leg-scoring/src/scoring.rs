@@ -8,11 +8,11 @@
 //! Evidence strings are byte-identical to the Python originals.
 
 use crate::profile::build_unified_profile;
-use crate::tables::{DATACENTER_KEYWORDS, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
 use crate::profile::Profile;
+use crate::tables::{DATACENTER_KEYWORDS, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
 use crate::value::{
-    clamp_score, clean_str, coerce_score, field, py_round, py_str, safe_nonneg_int, source,
-    src_ok, strict_bool, truthy, Score,
+    clamp_score, clean_str, coerce_score, field, py_round, py_str, safe_nonneg_int, source, src_ok,
+    strict_bool, truthy, Score,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -397,14 +397,12 @@ pub fn strong_signal(s: &Value) -> bool {
         }
     }
     let iq = get(s, "ipquery");
-    if src_ok(iq)
-        && clamp_score(field(iq, "risk_score")).map(|r| r.as_f64() >= 90.0) == Some(true)
+    if src_ok(iq) && clamp_score(field(iq, "risk_score")).map(|r| r.as_f64() >= 90.0) == Some(true)
     {
         return true;
     }
     let sc = get(s, "scamalytics");
-    src_ok(sc)
-        && clamp_score(field(sc, "fraud_score")).map(|r| r.as_f64() >= 90.0) == Some(true)
+    src_ok(sc) && clamp_score(field(sc, "fraud_score")).map(|r| r.as_f64() >= 90.0) == Some(true)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -534,8 +532,7 @@ pub fn residential_assessment_parts(
     }
     let label = if dc_votes > 0 && dc_votes >= res_votes {
         "datacenter"
-    } else if !host.contains(&true)
-        && ((res_votes > 0 && host.len() >= 2) || res_votes > dc_votes)
+    } else if !host.contains(&true) && ((res_votes > 0 && host.len() >= 2) || res_votes > dc_votes)
     {
         "residential"
     } else {

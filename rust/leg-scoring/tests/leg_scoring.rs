@@ -329,7 +329,10 @@ fn confidence_and_calibration() {
 
 #[test]
 fn verdict_thresholds() {
-    assert_eq!(verdict_label(0, 0, 100, false, false), Verdict::Insufficient);
+    assert_eq!(
+        verdict_label(0, 0, 100, false, false),
+        Verdict::Insufficient
+    );
     assert_eq!(verdict_label(0, 4, 49, false, false), Verdict::Insufficient);
     assert_eq!(verdict_label(24, 4, 50, false, false), Verdict::Clean);
     assert_eq!(verdict_label(24, 4, 50, true, false), Verdict::Low);
