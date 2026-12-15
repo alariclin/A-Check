@@ -3,10 +3,7 @@
   <h1>A-Check</h1>
   <p><b>IP レピュテーションとネットワーク品質のチェックツール</b> — マルチソース集約 · デュアルモード · 依存ゼロの単一ファイル</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v4.16.0-blue" alt="version">
-    <img src="https://img.shields.io/badge/python-3.8+-green" alt="python">
 
-> **v4.16.0：Rust 版がデフォルト**（`acheck-rs` バイナリ）；Python スクリプトはフォールバックとして残ります。
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="license">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
   </p>

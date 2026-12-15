@@ -3,10 +3,7 @@
   <h1>A-Check</h1>
   <p><b>Проверка репутации IP и качества сети</b> — агрегация многих источников · два режима · один файл без зависимостей</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v4.16.0-blue" alt="version">
-    <img src="https://img.shields.io/badge/python-3.8+-green" alt="python">
 
-> **v4.16.0: Rust теперь по умолчанию** (бинарник `acheck-rs`); Python-скрипт остаётся запасным вариантом.
     <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="license">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
   </p>
