@@ -86,30 +86,35 @@ Measured streaming coverage spans 18 platforms: AI (ChatGPT / Gemini / Claude / 
 
 Download the package for your system from [Releases](https://github.com/alariclin/A-Check/releases), unzip, and run the launcher:
 
-- **macOS**: double-click `run.command` (or `bash run.command`); alternatively download the mac-app package, unzip and double-click `A-Check.app`. The app is unsigned; alternatively remove the quarantine attribute in Terminal: `xattr -dr com.apple.quarantine A-Check.app` and then open it.
+- **macOS**: double-click `run.command` (or `bash run.command`)
 - **Windows**: double-click `run.bat`
 - **Linux / VPS**: `bash run.sh`
 
 **One-click run** (copy & paste — downloads the current release package and starts it):
 
-macOS:
+macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
-```
-
-macOS (script package):
-```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
-Linux / VPS:
+macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+```
+
+Linux / VPS (x64):
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+```
+
+Linux / VPS (arm64):
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Any system (single file, Python 3.8+):

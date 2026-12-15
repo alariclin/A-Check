@@ -86,30 +86,35 @@ A-Check 是一個單檔案 Python 腳本（`acheck.py`，僅標準庫、零外�
 
 從 [Releases](https://github.com/alariclin/A-Check/releases) 下載對應系統的壓縮包，解壓後執行啟動器：
 
-- **macOS**：雙擊 `run.command`（或終端 `bash run.command`）；也可下載 mac-app 包，解壓後雙擊 `A-Check.app`。該 App 未簽名；也可在終端機移除隔離屬性： `xattr -dr com.apple.quarantine A-Check.app` 後再打開。
+- **macOS**：雙擊 `run.command`（或終端 `bash run.command`）
 - **Windows**：雙擊 `run.bat`
 - **Linux / VPS**：`bash run.sh`
 
 **一鍵運行**（複製貼上即可，自動下載目前發行包並啟動）：
 
-macOS：
+macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && chmod +x A-Check.app/Contents/MacOS/* && open A-Check.app
-```
-
-macOS（指令碼包）：
-```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
-Linux / VPS：
+macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+```
+
+Linux / VPS (x64):
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+```
+
+Linux / VPS (arm64):
+```
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-win; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.0/A-Check-v4.16.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 任意系統（單一檔案，需 Python 3.8+）：
