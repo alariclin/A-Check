@@ -822,7 +822,8 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             json!({"ok":true,"isp":isp,"org":isp,"asn":asn_v(asys.get("asn")),
                 "country":cs(&loc,"country"),"country_code":"","region":"","city":cs(&loc,"city"),
                 "latitude":coord(&loc,"latitude",-90.0,90.0),"longitude":coord(&loc,"longitude",-180.0,180.0),
-                "timezone":cs(&loc,"timezone"),"range":cs(&net,"cidr"),"ts":ts})
+                "timezone":cs(&loc,"timezone"),"reg_country":cs(&asys,"country").to_uppercase(),
+                "range":cs(&net,"cidr"),"ts":ts})
         }
         "geojs" => {
             let d = match ctx.json(&format!("https://get.geojs.io/v1/ip/geo/{q}.json"), false) {
@@ -1616,10 +1617,51 @@ fn proxycheck<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value
         },
     };
     let bv = |x: Option<bool>| x.map(|b| json!(b)).unwrap_or(Value::Null);
+    // Operator attribution layer (2026-12-14 sample fix, mirrors
+    // Python): operator may be null; additional_operators is a
+    // string array (object array with name also accepted).
+    let op = as_dict(inner.get("operator"));
+    let dev = as_dict(inner.get("device_estimate"));
+    let op_names = |v: Option<&Value>, cap: usize| -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(Value::Array(a)) = v {
+            for it in a.iter().take(cap) {
+                let nm = match it {
+                    Value::Object(_) => cs(&as_dict(Some(it)), "name"),
+                    _ => clean_str(Some(it)),
+                };
+                if !nm.is_empty() {
+                    out.push(nm);
+                }
+            }
+        }
+        out
+    };
+    let count = |v: Option<&Value>| -> Value {
+        match v {
+            Some(Value::Number(n)) => match n.as_f64() {
+                Some(f) if f.is_finite() && f >= 0.0 => json!(f as i64),
+                _ => Value::Null,
+            },
+            _ => Value::Null,
+        }
+    };
+    let device_estimate = if dev.as_object().map(|o| !o.is_empty()).unwrap_or(false) {
+        json!({"address": count(dev.get("address")),
+               "subnet": count(dev.get("subnet"))})
+    } else {
+        Value::Null
+    };
     json!({"ok":true,"proxy":bv(proxy),"vpn":bv(vpn),"type":typ,"tor":bv(tor),
         "hosting":bv(hosting),"scraper":bv(scraper),"compromised":bv(compromised),
         "anonymous":bv(anonymous),"risk":risk,
         "confidence":det.get("confidence").cloned().unwrap_or(Value::Null),
+        "operator":cs(&op,"name"),
+        "operator_services":op_names(op.get("services"),16),
+        "additional_operators":op_names(op.get("additional_operators"),32),
+        "times_seen":count(det.get("times_seen")),
+        "first_seen":cs(&det,"first_seen"),"last_seen":cs(&det,"last_seen"),
+        "device_estimate":device_estimate,
         "detection_history":inner.get("detection_history").cloned().unwrap_or(Value::Null),
         "attack_history":inner.get("attack_history").cloned().unwrap_or(Value::Null),
         "usage_type":cs(&net,"type"),"asn":asn_v(net.get("asn")),

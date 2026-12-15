@@ -574,6 +574,10 @@ fn profile_json(p: &acheck_leg_scoring::profile::Profile) -> Value {
     o.insert("country_code".into(), json!(p.country_code));
     o.insert("region".into(), json!(p.region));
     o.insert("city".into(), json!(p.city));
+    o.insert("city_votes".into(), json!(p.city_votes));
+    o.insert("city_total".into(), json!(p.city_total));
+    o.insert("region_votes".into(), json!(p.region_votes));
+    o.insert("region_total".into(), json!(p.region_total));
     o.insert(
         "latitude".into(),
         p.latitude.map(|x| json!(x)).unwrap_or(Value::Null),

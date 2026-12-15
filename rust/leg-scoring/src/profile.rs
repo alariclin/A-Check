@@ -29,6 +29,10 @@ pub struct Profile {
     pub country_code: String,
     pub region: String,
     pub city: String,
+    pub city_votes: i64,
+    pub city_total: i64,
+    pub region_votes: i64,
+    pub region_total: i64,
     pub latitude: Option<f64>,
     pub longitude: Option<f64>,
     pub timezone: String,
@@ -269,7 +273,50 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         String::new()
     };
 
-    let region = first_consistent(&[
+    // Location majority vote (2026-12-14 sample fix, mirrors Python
+    // _vote): same-country sources vote; ties break by the original
+    // priority chain; vote key lowercases, collapses whitespace and
+    // strips a trailing parenthetical ("Berkeley (North Berkeley)").
+    let vote_key = |v: &str| -> String {
+        let mut k = v
+            .trim()
+            .to_lowercase()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if k.ends_with(')') {
+            if let Some(i) = k.rfind(" (") {
+                k = k[..i].trim().to_string();
+            }
+        }
+        k
+    };
+    let vote = |pairs: &[(Src, String)]| -> (String, i64, i64) {
+        // groups: key -> (count, first_idx, value)
+        let mut groups: Vec<(String, i64, usize, String)> = Vec::new();
+        let mut total = 0i64;
+        for (idx, (src, v)) in pairs.iter().enumerate() {
+            if v.is_empty() || !same_country(*src) {
+                continue;
+            }
+            total += 1;
+            let k = vote_key(v);
+            if let Some(g) = groups.iter_mut().find(|g| g.0 == k) {
+                g.1 += 1;
+            } else {
+                groups.push((k, 1, idx, v.clone()));
+            }
+        }
+        match groups
+            .into_iter()
+            .max_by(|a, b| (a.1, std::cmp::Reverse(a.2)).cmp(&(b.1, std::cmp::Reverse(b.2))))
+        {
+            Some(g) => (g.3, g.1, total),
+            None => (String::new(), 0, 0),
+        }
+    };
+
+    let (region, region_votes, region_total) = vote(&[
         (wi, cs(wi, "region")),
         (ii, cs(ii, "region")),
         (db, cs(db, "state")),
@@ -282,7 +329,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         (ht, cs(ht, "region")),
         (gj, cs(gj, "region")),
     ]);
-    let city = first_consistent(&[
+    let (city, city_votes, city_total) = vote(&[
         (wi, cs(wi, "city")),
         (ii, cs(ii, "city")),
         (db, cs(db, "city")),
@@ -299,16 +346,36 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         (ht, cs(ht, "city")),
         (ox, cs(ox, "city")),
     ]);
+    // Coordinate vote: whole-degree cells group same-city sources;
+    // the winning cell yields its highest-priority exact coords.
     let (mut latitude, mut longitude) = (None, None);
-    for src in [wi, wa, ai, gu, gj, il, iq, co, ti, ht] {
-        let la = clean_coord(field(src, "latitude"), -90.0, 90.0);
-        let lo = clean_coord(field(src, "longitude"), -180.0, 180.0);
-        if let (Some(la), Some(lo)) = (la, lo) {
-            if same_country(src) {
-                latitude = Some(la);
-                longitude = Some(lo);
-                break;
+    {
+        #[allow(clippy::type_complexity)]
+        let mut cells: Vec<((i64, i64), i64, usize, f64, f64)> = Vec::new();
+        for (idx, src) in [wi, wa, ai, gu, gj, il, iq, co, ti, ht]
+            .into_iter()
+            .enumerate()
+        {
+            let la = clean_coord(field(src, "latitude"), -90.0, 90.0);
+            let lo = clean_coord(field(src, "longitude"), -180.0, 180.0);
+            if let (Some(la), Some(lo)) = (la, lo) {
+                if !same_country(src) {
+                    continue;
+                }
+                let k = ((la + 0.5).floor() as i64, (lo + 0.5).floor() as i64);
+                if let Some(g) = cells.iter_mut().find(|g| g.0 == k) {
+                    g.1 += 1;
+                } else {
+                    cells.push((k, 1, idx, la, lo));
+                }
             }
+        }
+        if let Some(g) = cells
+            .into_iter()
+            .max_by(|a, b| (a.1, std::cmp::Reverse(a.2)).cmp(&(b.1, std::cmp::Reverse(b.2))))
+        {
+            latitude = Some(g.3);
+            longitude = Some(g.4);
         }
     }
     let timezone = first_consistent(&[
@@ -376,6 +443,10 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         country_code,
         region,
         city,
+        city_votes,
+        city_total,
+        region_votes,
+        region_total,
         latitude,
         longitude,
         timezone,

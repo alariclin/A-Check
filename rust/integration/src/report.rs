@@ -821,11 +821,22 @@ fn print_basic_block(
         if !loc_str.is_empty() {
             let budget = 80usize
                 .saturating_sub(2 + 5 + disp_width(&format!("{}:", t(lang, "location"))) + 1);
+            let city_total = prof.get("city_total").and_then(|v| v.as_i64()).unwrap_or(0);
+            let votes_sfx = if city_total > 1 {
+                format!(
+                    " ({}/{})",
+                    prof.get("city_votes").and_then(|v| v.as_i64()).unwrap_or(0),
+                    city_total
+                )
+            } else {
+                String::new()
+            };
             println!(
-                "  {}{} {}",
+                "  {}{} {}{}",
                 fl(&pcc),
                 dim(&format!("{}:", t(lang, "location"))),
-                truncate_disp(&loc_str, budget)
+                truncate_disp(&loc_str, budget),
+                dim(&votes_sfx)
             );
         }
         if !gs(prof, "timezone").is_empty() {
@@ -979,22 +990,106 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
     }
     if rows.is_empty() {
         println!("  {}", t(lang, "no_type_data"));
-        return;
+    } else {
+        println!(
+            "  {}{}",
+            pad(&truncate_disp(t(lang, "database"), 12), 12),
+            rows.iter()
+                .map(|(n, _)| pad(&truncate_disp(n, 16), 16))
+                .collect::<String>()
+        );
+        println!(
+            "  {}{}",
+            pad(&truncate_disp(t(lang, "usage_type"), 12), 12),
+            rows.iter()
+                .map(|(_, ty)| pad(&truncate_disp(&type_block(lang, ty), 16), 16))
+                .collect::<String>()
+        );
     }
-    println!(
-        "  {}{}",
-        pad(&truncate_disp(t(lang, "database"), 12), 12),
-        rows.iter()
-            .map(|(n, _)| pad(&truncate_disp(n, 16), 16))
-            .collect::<String>()
+    print_assessment(lang, res, prof);
+}
+
+/// Residential/native multi-layer verdict + proxycheck operator
+/// attribution (mirrors Python `_print_assessment`).
+fn print_assessment(lang: Lang, res: &Value, prof: &Value) {
+    let pc = src(res, "proxycheck").clone();
+    if ok(&pc) && !gs(&pc, "operator").is_empty() {
+        let mut parts = vec![gs(&pc, "operator")];
+        if let Some(Value::Array(a)) = pc.get("additional_operators") {
+            if !a.is_empty() {
+                parts.push(t_format(
+                    lang,
+                    "pc_more_ops",
+                    &[("n", &a.len().to_string())],
+                ));
+            }
+        }
+        if let Some(n) = pc.get("times_seen").and_then(|v| v.as_i64()) {
+            parts.push(t_format(lang, "pc_seen", &[("n", &n.to_string())]));
+        }
+        let ls = gs(&pc, "last_seen");
+        if !ls.is_empty() {
+            parts.push(t_format(
+                lang,
+                "pc_last_seen",
+                &[("d", &ls.chars().take(10).collect::<String>())],
+            ));
+        }
+        if let Some(dev) = pc.get("device_estimate") {
+            if let (Some(a), Some(b)) = (
+                dev.get("address").and_then(|v| v.as_i64()),
+                dev.get("subnet").and_then(|v| v.as_i64()),
+            ) {
+                parts.push(t_format(
+                    lang,
+                    "pc_device",
+                    &[("a", &a.to_string()), ("b", &b.to_string())],
+                ));
+            }
+        }
+        println!(
+            "  {} {}",
+            dim(&format!("{}:", t(lang, "pc_operator"))),
+            yellow(&parts.join(" · "))
+        );
+    }
+    let sources = res.get("sources").cloned().unwrap_or(Value::Null);
+    let asm = acheck_leg_scoring::scoring::residential_assessment_parts(
+        &sources,
+        &gs(prof, "isp"),
+        &gs(prof, "org"),
+        &gs(prof, "country_code"),
     );
+    let lbl = match asm.label {
+        "residential" => t(lang, "residential"),
+        "datacenter" => t(lang, "dc"),
+        _ => t(lang, "unknown"),
+    };
+    let nat_s = match asm.native {
+        Some(true) => t(lang, "native"),
+        Some(false) => t(lang, "attr_broadcast"),
+        None => t(lang, "unknown"),
+    };
     println!(
-        "  {}{}",
-        pad(&truncate_disp(t(lang, "usage_type"), 12), 12),
-        rows.iter()
-            .map(|(_, ty)| pad(&truncate_disp(&type_block(lang, ty), 16), 16))
-            .collect::<String>()
+        "  {} {}  {} {}",
+        dim(&format!("{}:", t(lang, "attr_residential"))),
+        bold(lbl),
+        dim(&format!("{}:", t(lang, "attr_native"))),
+        bold(nat_s)
     );
+    if !asm.evidence.is_empty() {
+        println!(
+            "  {} {}",
+            dim(&format!("{}:", t(lang, "attr_evidence"))),
+            dim(&asm.evidence.join(" · "))
+        );
+    }
+    if asm.conflict {
+        println!(
+            "  {}",
+            yellow(&t_format(lang, "attr_conflict", &[("op", &asm.operator)]))
+        );
+    }
 }
 
 // ---- factor rows ----

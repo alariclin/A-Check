@@ -8,10 +8,11 @@
 //! Evidence strings are byte-identical to the Python originals.
 
 use crate::profile::build_unified_profile;
+use crate::profile::Profile;
 use crate::tables::{DATACENTER_KEYWORDS, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
 use crate::value::{
-    coerce_score, field, py_round, py_str, safe_nonneg_int, source, src_ok, strict_bool, truthy,
-    Score,
+    clamp_score, clean_str, coerce_score, field, py_round, py_str, safe_nonneg_int, source, src_ok,
+    strict_bool, truthy, Score,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -379,6 +380,201 @@ pub fn is_residential_isp(isp: &str, org: &str) -> bool {
     RESIDENTIAL_ISPS.iter().any(|w| term_in(w, &text))
 }
 
+/// `_strong_signal`: any source risk>=90 (parsed/gated口径 — raw
+/// proxycheck risk is 100 even for 8.8.8.8 via the anonymous flag,
+/// measured 2026-12-14), or proxycheck proxy=true with
+/// confidence>=90. Changes verdict wording only, never the score.
+pub fn strong_signal(s: &Value) -> bool {
+    let pc = get(s, "proxycheck");
+    if src_ok(pc) {
+        if clamp_score(field(pc, "risk")).map(|r| r.as_f64() >= 90.0) == Some(true) {
+            return true;
+        }
+        if strict_bool(field(pc, "proxy")) == Some(true)
+            && clamp_score(field(pc, "confidence")).map(|c| c.as_f64() >= 90.0) == Some(true)
+        {
+            return true;
+        }
+    }
+    let iq = get(s, "ipquery");
+    if src_ok(iq) && clamp_score(field(iq, "risk_score")).map(|r| r.as_f64() >= 90.0) == Some(true)
+    {
+        return true;
+    }
+    let sc = get(s, "scamalytics");
+    src_ok(sc) && clamp_score(field(sc, "fraud_score")).map(|r| r.as_f64() >= 90.0) == Some(true)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Assessment {
+    pub label: &'static str, // residential | datacenter | unknown
+    pub native: Option<bool>,
+    pub evidence: Vec<String>,
+    pub conflict: bool,
+    pub operator: String,
+}
+
+/// `_residential_assessment`: multi-layer residential/native verdict
+/// (ipmint five-layer + ipqc gates + IPure flag-agreement, adopted
+/// after 2026-12-14 multi-sample measurement). Evidence tokens are
+/// language-neutral source field names, byte-identical to Python.
+pub fn residential_assessment(s: &Value, prof: &Profile) -> Assessment {
+    residential_assessment_parts(s, &prof.isp, &prof.org, &prof.country_code)
+}
+
+/// Same, from loose profile fields (report rendering path).
+pub fn residential_assessment_parts(
+    s: &Value,
+    isp: &str,
+    org: &str,
+    country_code: &str,
+) -> Assessment {
+    let mut ev: Vec<String> = Vec::new();
+    let il = get(s, "iplocate");
+    let iq = get(s, "ipquery");
+    let pc = get(s, "proxycheck");
+    let wi = get(s, "ipwhois");
+    let ti = get(s, "twoip");
+    let pdb = get(s, "peeringdb");
+    let rd = get(s, "rdap");
+    let (mut res_votes, mut dc_votes) = (0i64, 0i64);
+    let at = if src_ok(il) {
+        clean_str(field(il, "asn_type")).to_lowercase()
+    } else {
+        String::new()
+    };
+    if at == "isp" {
+        res_votes += 1;
+        ev.push("asn_type=isp".into());
+    } else if at == "hosting" {
+        dc_votes += 1;
+        ev.push("asn_type=hosting".into());
+    } else if !at.is_empty() {
+        ev.push(format!("asn_type={at}"));
+    }
+    let ut = if src_ok(pc) {
+        clean_str(field(pc, "usage_type")).to_lowercase()
+    } else {
+        String::new()
+    };
+    if ut == "residential" {
+        res_votes += 1;
+        ev.push("usage=residential".into());
+    } else if ut.contains("hosting") {
+        dc_votes += 1;
+        ev.push("usage=hosting".into());
+    } else if !ut.is_empty() {
+        ev.push(format!("usage={ut}"));
+    }
+    if src_ok(pdb) {
+        let types: Vec<String> = match field(pdb, "info_types") {
+            Some(Value::Array(a)) => a
+                .iter()
+                .map(|t| clean_str(Some(t)))
+                .filter(|t| !t.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let tl: Vec<String> = types.iter().map(|t| t.to_lowercase()).collect();
+        if tl.iter().any(|t| t.contains("cable/dsl/isp")) {
+            res_votes += 2;
+            ev.push("peeringdb=Cable/DSL/ISP".into());
+        } else if tl.iter().any(|t| t == "content") {
+            dc_votes += 2;
+            ev.push("peeringdb=Content".into());
+        } else if !types.is_empty() {
+            ev.push(format!(
+                "peeringdb={}",
+                types[..types.len().min(3)].join("/")
+            ));
+        }
+    }
+    let mut host: Vec<bool> = Vec::new();
+    for (d, f) in [
+        (wi, "hosting"),
+        (il, "hosting"),
+        (iq, "datacenter"),
+        (pc, "hosting"),
+        (ti, "hosting"),
+    ] {
+        if src_ok(d) {
+            if let Some(b) = strict_bool(field(d, f)) {
+                host.push(b);
+            }
+        }
+    }
+    if !host.is_empty() {
+        ev.push(format!(
+            "hosting {}/{}",
+            host.iter().filter(|b| **b).count(),
+            host.len()
+        ));
+    }
+    if is_datacenter_heuristic(isp, org).0 {
+        dc_votes += 1;
+        ev.push("isp_keyword=datacenter".into());
+    } else if is_residential_isp(isp, org) {
+        res_votes += 1;
+        ev.push("isp_keyword=residential".into());
+    }
+    let mut low_risk = false;
+    for (d, f) in [(iq, "risk_score"), (get(s, "scamalytics"), "fraud_score")] {
+        if src_ok(d) {
+            if let Some(r) = clamp_score(field(d, f)) {
+                if r.as_f64() < 25.0 {
+                    low_risk = true;
+                }
+            }
+        }
+    }
+    if low_risk {
+        ev.push("risk=low".into());
+    }
+    let label = if dc_votes > 0 && dc_votes >= res_votes {
+        "datacenter"
+    } else if !host.contains(&true) && ((res_votes > 0 && host.len() >= 2) || res_votes > dc_votes)
+    {
+        "residential"
+    } else {
+        "unknown"
+    };
+    let reg = if src_ok(rd) {
+        clean_str(field(rd, "country")).to_uppercase()
+    } else {
+        String::new()
+    };
+    // 原生判定回退：ARIN RDAP 常无 country，用 ip.guide AS 注册国。
+    let reg = if reg.len() != 2 {
+        let gu = get(s, "ipguide");
+        if src_ok(gu) {
+            clean_str(field(gu, "reg_country")).to_uppercase()
+        } else {
+            String::new()
+        }
+    } else {
+        reg
+    };
+    let loc = country_code.trim().to_uppercase();
+    let native = if reg.len() == 2 && loc.len() == 2 {
+        ev.push(format!("registry={reg} geo={loc}"));
+        Some(reg == loc)
+    } else {
+        None
+    };
+    let operator = if src_ok(pc) {
+        clean_str(field(pc, "operator"))
+    } else {
+        String::new()
+    };
+    Assessment {
+        label,
+        native,
+        evidence: ev,
+        conflict: label == "residential" && !operator.is_empty(),
+        operator,
+    }
+}
+
 fn consensus(vals: &[Option<bool>]) -> bool {
     vals.iter().filter(|v| **v == Some(true)).count()
         > vals.iter().filter(|v| **v == Some(false)).count()
@@ -520,6 +716,7 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     Insufficient,
+    Strong,
     Clean,
     Low,
     Medium,
@@ -530,6 +727,7 @@ impl Verdict {
     pub fn key(self) -> &'static str {
         match self {
             Verdict::Insufficient => "verdict_insufficient",
+            Verdict::Strong => "verdict_strong",
             Verdict::Clean => "verdict_clean",
             Verdict::Low => "verdict_low",
             Verdict::Medium => "verdict_medium",
@@ -544,9 +742,13 @@ pub fn verdict_label(
     core_ok: i64,
     completeness: i64,
     malicious_listed: bool,
+    strong: bool,
 ) -> Verdict {
     if core_ok == 0 || completeness < 50 {
         return Verdict::Insufficient;
+    }
+    if combined < 25 && !malicious_listed && strong {
+        return Verdict::Strong;
     }
     if combined < 25 && !malicious_listed {
         return Verdict::Clean;
@@ -596,6 +798,7 @@ pub struct ScoreReport {
     pub malicious_listed: bool,
     pub completeness: Completeness,
     pub verdict: Verdict,
+    pub strong_signal: bool,
 }
 
 fn core_ok(s: &Value) -> i64 {
@@ -691,7 +894,8 @@ pub fn score_all_v4(
         t_ev.push(format!("Combined floor/cap: {} -> {}", base, combined));
     }
     let comp = completeness(s, avail, cancelled_keys, true, THREAT_KEYS_V4);
-    let verdict = verdict_label(combined, comp.core_ok, comp.pct, malicious_listed);
+    let strong = strong_signal(s);
+    let verdict = verdict_label(combined, comp.core_ok, comp.pct, malicious_listed, strong);
     ScoreReport {
         threat: (t_pts, t_ev),
         fraud,
@@ -701,6 +905,7 @@ pub fn score_all_v4(
         malicious_listed,
         completeness: comp,
         verdict,
+        strong_signal: strong,
     }
 }
 
@@ -741,7 +946,8 @@ pub fn score_all_v6(
         t_ev.push(format!("Combined floor/cap: {} -> {}", base, combined));
     }
     let comp = completeness(s, avail, cancelled_keys, false, THREAT_KEYS_V6);
-    let verdict = verdict_label(combined, comp.core_ok, comp.pct, malicious_listed);
+    let strong = strong_signal(s);
+    let verdict = verdict_label(combined, comp.core_ok, comp.pct, malicious_listed, strong);
     ScoreReport {
         threat: (t_pts, t_ev),
         fraud,
@@ -751,5 +957,6 @@ pub fn score_all_v6(
         malicious_listed,
         completeness: comp,
         verdict,
+        strong_signal: strong,
     }
 }
