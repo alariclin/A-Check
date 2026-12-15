@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "A-Check Rust rewrite Phase2 leg A: scoring + http cache + GeoDB pure-computation layer (port of acheck.py v4.15.2)"
+description = "A-Check Rust rewrite Phase2 leg A: scoring + http cache + GeoDB pure-computation layer (port of acheck.py v4.16.0)"
 
 # Phase0 selection: Tokio + rustls, opt=s. This leg is the pure
 # computation layer: it performs no I/O, so Tokio/rustls belong to the

@@ -81,4 +81,5 @@ if [ -z "$PY" ]; then
     exit 1
 fi
 
+if [ -x "$PWD/acheck-rs" ]; then exec "$PWD/acheck-rs" "$@"; fi
 exec "$PY" "$PWD/acheck.py" "$@"

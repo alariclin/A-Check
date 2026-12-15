@@ -1060,10 +1060,19 @@ fn print_assessment(lang: Lang, res: &Value, prof: &Value) {
         &gs(prof, "org"),
         &gs(prof, "country_code"),
     );
-    let lbl = match asm.label {
-        "residential" => t(lang, "residential"),
-        "datacenter" => t(lang, "dc"),
-        _ => t(lang, "unknown"),
+    let lbl_owned;
+    let lbl = {
+        let base = match asm.label {
+            "residential" => t(lang, "residential"),
+            "datacenter" => t(lang, "dc"),
+            _ => t(lang, "unknown"),
+        };
+        if asm.uncertain {
+            lbl_owned = format!("{base}?");
+            &lbl_owned
+        } else {
+            base
+        }
     };
     let nat_s = match asm.native {
         Some(true) => t(lang, "native"),
@@ -1115,7 +1124,7 @@ fn num(v: Option<&Value>) -> Option<f64> {
 }
 fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, Cell6)> {
     let g = |k: &str| src(res, k).clone();
-    let (sf, us, sa, gn, fe, et, sp, te, pc, wi, fp, il, iq, ti, xv, isum, bd, ox) = (
+    let (sf, us, sa, gn, fe, et, sp, te, pc, wi, fp, il, iq, ti, xv, xd, bb, isum, bd, ox) = (
         g("stopforumspam"),
         g("urlscan"),
         g("sansisc"),
@@ -1131,6 +1140,8 @@ fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, C
         g("ipquery"),
         g("twoip"),
         g("x4bvpn"),
+        g("x4bdc"),
+        g("blackbox"),
         g("ipsum"),
         g("blocklistde"),
         g("otx"),
@@ -1292,6 +1303,57 @@ fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, C
         (
             "X4BNet VPN".into(),
             [n, hb(&xv, xv.get("listed")), n, n, n, n],
+        ),
+        // Asymmetric votes: positive only, miss/neutral abstains.
+        (
+            "X4BNet DC".into(),
+            [
+                n,
+                n,
+                n,
+                h(
+                    &xd,
+                    if strict_bool(xd.get("listed")) == Some(true) {
+                        Some(true)
+                    } else {
+                        None
+                    },
+                ),
+                n,
+                n,
+            ],
+        ),
+        (
+            "Blackbox".into(),
+            [
+                n,
+                h(
+                    &bb,
+                    if bb.get("classification").and_then(|v| v.as_str()) == Some("vpn") {
+                        Some(true)
+                    } else {
+                        None
+                    },
+                ),
+                h(
+                    &bb,
+                    if bb.get("classification").and_then(|v| v.as_str()) == Some("tor") {
+                        Some(true)
+                    } else {
+                        None
+                    },
+                ),
+                h(
+                    &bb,
+                    match bb.get("classification").and_then(|v| v.as_str()) {
+                        Some("hosting") => Some(true),
+                        Some("residential") | Some("mobile") => Some(false),
+                        _ => None,
+                    },
+                ),
+                n,
+                n,
+            ],
         ),
         (
             "IPsum".into(),

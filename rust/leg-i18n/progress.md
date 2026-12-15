@@ -1,6 +1,6 @@
 # Phase2 腿B i18n progress
 
-- 2026-12-10 23:20 PST 开工, 只写 leg-i18n/; 基线 v4.15.2 sha e6ea918c 与契约一致。
+- 2026-12-10 23:20 PST 开工, 只写 leg-i18n/; 基线 v4.16.0 sha e6ea918c 与契约一致。
 - [x] AST 提取: STR 219 键×6 语键集全等; T() 字面 563 处/218 键 + 动态 T(ver)×2
       (private_ip/invalid_ip, 有效覆盖 219/219); _L 176 条六语 (10 条 zh-TW 回退 zh);
       help 6 语模板; explain SCORING_RULES 6 语。

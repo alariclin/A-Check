@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.15.2) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.16.0) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::cache::*;
@@ -907,4 +907,46 @@ fn audit3_term_in_unicode_boundary() {
     assert!(term_in("lg u+", "lg u+"));
     assert!(term_in("lg u+", "isp lg u+ telecom"));
     assert!(!term_in("vps", "vpshost"));
+}
+
+#[test]
+fn ip_adopt_blackbox_half_vote_x4bdc_certainty() {
+    // 2026-12-14 adoption fixtures (mirror Python _residential_assessment).
+    let prof = |s: &serde_json::Value| residential_assessment_parts(s, "", "", "US");
+    // Blackbox hosting (1 half-vote) + X4B DC listed (2) -> datacenter 100%.
+    let a = prof(
+        &json!({"blackbox": {"ok": true, "classification": "hosting", "confidence": 0.889},
+                         "x4bdc": {"ok": true, "listed": true}}),
+    );
+    assert_eq!(a.label, "datacenter");
+    assert_eq!(a.certainty, Some(100));
+    assert!(!a.uncertain);
+    assert!(a.evidence.iter().any(|e| e == "blackbox=hosting(0.89)"));
+    assert!(a.evidence.iter().any(|e| e == "x4b_dc=listed"));
+    // Half-vote cannot overturn a full hosting vote: dc 2 vs res 1 -> 67%.
+    let a = prof(
+        &json!({"blackbox": {"ok": true, "classification": "residential", "confidence": 1.0},
+                         "iplocate": {"ok": true, "asn_type": "hosting", "hosting": true}}),
+    );
+    assert_eq!(a.label, "datacenter");
+    assert_eq!(a.certainty, Some(67));
+    // Tie res 2 / dc 2 -> certainty 50% -> uncertain (?) label.
+    let a = prof(
+        &json!({"iplocate": {"ok": true, "asn_type": "isp", "hosting": false},
+                         "x4bdc": {"ok": true, "listed": true}}),
+    );
+    assert_eq!(a.certainty, Some(50));
+    assert!(a.uncertain);
+    // Low-confidence Blackbox abstains; X4B DC miss abstains; no votes.
+    let a = prof(
+        &json!({"blackbox": {"ok": true, "classification": "hosting", "confidence": 0.5},
+                         "x4bdc": {"ok": true, "listed": false}}),
+    );
+    assert_eq!(a.label, "unknown");
+    assert_eq!(a.certainty, None);
+    // Platform: X4B DC listed is a hosting-consensus vote (miss abstains).
+    let (pts, _) = score_platform(&json!({"x4bdc": {"ok": true, "listed": true}}));
+    assert_eq!(pts, 30);
+    let (pts, _) = score_platform(&json!({"x4bdc": {"ok": true, "listed": false}}));
+    assert_eq!(pts, 0);
 }

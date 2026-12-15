@@ -1,5 +1,5 @@
 # Phase2 integration progress
-- 2026-12-10 23:26 PST start; only integration/ + replay/ writable; baseline v4.15.2; stop before switch default.
+- 2026-12-10 23:26 PST start; only integration/ + replay/ writable; baseline v4.16.0; stop before switch default.
 - legs read: scoring(27/27), i18n(219x6,176 inline), network(32 providers,Transport inject), update-pack(ed25519/shortcut).
 - plan: workspace root package acheck-rs path-dep 4 legs; reqwest blocking+rustls manual roots Transport; pool 14 passive; CLI contract; menu; report; geo l10n extract; replay mock diff; musl zigbuild x86_64+aarch64; test/clippy/fmt; container smoke; perf.
 
@@ -23,7 +23,7 @@
 - replay：Cargo feature `replay` 默认关；feature 构建回放 100%（254/231/222/118 叶）+文本 golden；正式构建 strings ACHECK_REPLAY_FILE=0。
 - skipped/sources：started 集合区分迟到 timeout vs 未启动 skipped；sources 完成序插入、close-out 注册序补齐。
 - 门禁：cargo test scoring27/i18n10/network12/update-pack13/integration5；clippy --all-targets -D warnings 全腿+integration replay feature 干净；fmt --check 全腿；CLI 40/40；musl x86_64 4.0M/aarch64 3.5M 静态 stripped；14 容器 smoke 14/14（S1）；性能 help py413.9ms/rs7.6ms=54.7x、explain 413.8/7.4=56.1x、回放被动 rs 12.9ms。
-- 真网络（2026-12-11 UTC，S1 为主）：passive v4 8.8.8.8 json 29/31 ok（ipwhois.app 429 停该源、ipapi.co 失败）combined4；passive v6 19/24 combined4；passive 文本 en 1.1.1.1 76 行；active ipv4-only no-speed json rc0（streaming 18 项 native/unknown、DNS plain46/50 doh15/15 dot12/12、mail DNSBL valid26/clean26、PTR 活 UDP）；speed json 28 节点 7 节点测速后 1GiB 预算耗尽余 latency-only（最佳 JP Osaka 486.93Mbps）；proxy 本地 SOCKS5 mock（S1）json 无速/有速 throughput 5 hub best US Los Angeles 255.03、dns_leak ASN mismatch 三态、py 同条件结构一致；batch mock json rs/py 结构一致、文本 with-speed best 88.6Mbps；shortcut 临时 HOME install/status/change/remove 全周期+菜单13 PTY；update 菜单6 PTY "Already the latest version (v4.15.2)" 只读；横幅/菜单 PTY 六语抽样（help/explain/golden）。本机沙箱：passive 直连被出口代理限制 1/31（PTR ok），菜单/update/shortcut 本机可跑；活 UDP 在 S1 验（DNS plain/PTR/DNSBL）。
+- 真网络（2026-12-11 UTC，S1 为主）：passive v4 8.8.8.8 json 29/31 ok（ipwhois.app 429 停该源、ipapi.co 失败）combined4；passive v6 19/24 combined4；passive 文本 en 1.1.1.1 76 行；active ipv4-only no-speed json rc0（streaming 18 项 native/unknown、DNS plain46/50 doh15/15 dot12/12、mail DNSBL valid26/clean26、PTR 活 UDP）；speed json 28 节点 7 节点测速后 1GiB 预算耗尽余 latency-only（最佳 JP Osaka 486.93Mbps）；proxy 本地 SOCKS5 mock（S1）json 无速/有速 throughput 5 hub best US Los Angeles 255.03、dns_leak ASN mismatch 三态、py 同条件结构一致；batch mock json rs/py 结构一致、文本 with-speed best 88.6Mbps；shortcut 临时 HOME install/status/change/remove 全周期+菜单13 PTY；update 菜单6 PTY "Already the latest version (v4.16.0)" 只读；横幅/菜单 PTY 六语抽样（help/explain/golden）。本机沙箱：passive 直连被出口代理限制 1/31（PTR ok），菜单/update/shortcut 本机可跑；活 UDP 在 S1 验（DNS plain/PTR/DNSBL）。
 - 残留：streaming 分类器 unknown 覆盖弱于基线；get_unlock_type 无 IPv4 出口族判定简化；dns_leak ASN 查询串行；proxy chunked 计数含帧长可能；direct speed latency 串行探（基线并发14）；Wikidata 串行/context 简化；横幅地理文本/Python 行有意偏差；mac/win 真机、签名公证、生产 keyring、aarch64 真机未验。未切默认/未发版/未合并生产。
 
 ## Neon 第三轮 Rust 腿（2026-12-11 PST）

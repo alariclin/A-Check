@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-IP 信誉检测 v4.15.2 — 全量修复与并发优化公开版 (零 API Key 依赖)
+IP 信誉检测 v4.16.0 — 全量修复与并发优化公开版 (零 API Key 依赖)
 
 被动模式: 仅凭 IP 地址做公开情报查询，不发起任何指向该 IP 的主动连接。
   适用: 评估尚未启用的候选 IP (如 AWS EIP)。
@@ -14,7 +14,8 @@ IP 信誉检测 v4.15.2 — 全量修复与并发优化公开版 (零 API Key �
            AlienVault OTX, blocklist.de, IPsum
   注册与实体: RIPEstat, RDAP (RIR), PTR/FCrDNS, DB-IP
   归属与匿名化: ipwho.is, ipinfo.io, freeipapi, ip-api.com, iplocate.io, ipquery.io,
-           ipapi.co, 2ip.io, ipapi.is, ip.guide, GeoJS, HackerTarget, country.is, X4BNet
+           ipapi.co, 2ip.io, ipapi.is, ip.guide, GeoJS, HackerTarget, country.is, X4BNet,
+           Blackbox (beta, 0.5 权)
   离线兜底: DB-IP Lite (IP Geolocation by DB-IP, https://db-ip.com)
 
 用法:
@@ -74,7 +75,7 @@ import atexit
 
 # stdio 编码初始化统一在 _init_console() 内进行 (仅主程序运行时), import 本文件不产生副作用。
 
-VERSION = "4.15.2"
+VERSION = "4.16.0"
 
 
 def _init_console():
@@ -3421,7 +3422,7 @@ def _dns_query_udp(domain, qtype=1, server="1.1.1.1", timeout=2.5, return_cnames
 
 
 # ============================================================
-# Provider 插件架构 (全部 33 个免 Key 公开情报源, 32 个启用)
+# Provider 插件架构 (全部 35 个免 Key 公开情报源, 34 个启用)
 # ============================================================
 class Provider:
     """数据源基类。子类实现 check(ip) -> dict。"""
@@ -6460,6 +6461,45 @@ class IPQuery(Provider):
             return {"ok": False, "err": str(e)[:80]}
 
 
+
+@register
+class Blackbox(Provider):
+    """Blackbox v3beta (blackbox.ipinfo.app, ipinfo.app 独立站)。
+
+    2026-12-14 采纳评估实测: 14 定向样本 13 精确 + 1 unknown +
+    0 判错, 补 ipquery/ip-api 漏报格; 但官方明示 beta 免 key、
+    GA 后转 RapidAPI 收费、字段可变。故只作 0.5 权一票 (评估层
+    半票), 失败/字段漂移静默降级弃权, 不进平台分共识。
+    classification: residential/mobile/hosting/vpn/tor/business/
+    privacy_relay/bogon/unknown; confidence 0-1。"""
+    key = "blackbox"
+    name = "Blackbox (beta)"
+
+    def check(self, ip):
+        ok, raw = http_get(
+            f"https://blackbox.ipinfo.app/api/v3beta/{_q_ip(ip)}",
+            use_cache=False)
+        if not ok:
+            return {"ok": False, "err": raw}
+        try:
+            d = json.loads(raw)
+            if not isinstance(d, dict) or d.get("error"):
+                return {"ok": False, "err": "unexpected response"}
+            cls = _clean_str(d.get("classification")).lower()
+            if cls not in ("residential", "mobile", "hosting", "vpn",
+                           "tor", "business", "privacy_relay",
+                           "bogon", "unknown"):
+                return {"ok": False, "err": "unexpected response"}
+            conf = d.get("confidence")
+            if isinstance(conf, bool) or not isinstance(conf, (int, float)) \
+                    or not math.isfinite(conf) or not 0 <= conf <= 1:
+                conf = None
+            return {"ok": True, "classification": cls,
+                    "confidence": conf, "ts": now_iso()}
+        except Exception as e:
+            return {"ok": False, "err": str(e)[:80]}
+
+
 @register
 class IpapiCo(Provider):
     key = "ipapico"
@@ -6887,6 +6927,7 @@ class IPsum(Provider):
 class X4BNetVPN(Provider):
     key = "x4bvpn"
     name = "X4BNet VPN Ranges"
+    list_kind = "vpn"
 
     def check(self, ip):
         # F11: 先定查询地址族, 解析期即只保留同族网络 (与同段
@@ -6918,13 +6959,25 @@ class X4BNetVPN(Provider):
             return nets or None
 
         nets = _get_threat_list(
-            f"x4bvpn{addr.version}",
-            f"https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/vpn/ipv{addr.version}.txt",
+            f"{self.key}{addr.version}",
+            f"https://raw.githubusercontent.com/X4BNet/lists_vpn/main/output/{self.list_kind}/ipv{addr.version}.txt",
             _parse)
         if nets is None:
             return {"ok": False, "err": "list download failed"}
-        listed = _net_index_lookup(_threat_net_index_for(f"x4bvpn{addr.version}", nets), addr)
+        listed = _net_index_lookup(
+            _threat_net_index_for(f"{self.key}{addr.version}", nets), addr)
         return {"ok": True, "listed": listed, "ts": now_iso()}
+
+
+@register
+class X4BNetDC(X4BNetVPN):
+    """X4BNet datacenter 段 (2026-12-14 采纳): 与 VPN 段同源同
+    格式 (v4 约 4.6 万段 / v6 亦有), 实测零误报 (住宅/移动/教育
+    全未命中) 但漏 anycast/GitHub/Tor 出口——高精度低召回, 故
+    只作命中强信号票, 未命中弃权不作阴性证据。"""
+    key = "x4bdc"
+    name = "X4BNet Datacenter Ranges"
+    list_kind = "datacenter"
 
 
 @register
@@ -7270,7 +7323,7 @@ def _build_unified_profile(s, ip=None):
 
 SCORING_RULES = {
     "zh": """
-评分规则 (v4.15.2 免 Key 公开版):
+评分规则 (v4.16.0 免 Key 公开版):
   [威胁行为 0-100] 实际恶意行为证据
     StopForumSpam 垃圾举报命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻击记录 (5 + count//5, 上限25)
@@ -7301,7 +7354,7 @@ SCORING_RULES = {
     主动模式双栈对照: IPv6 出口/泄漏判定/流媒体与测速分栈实测
 """,
     "zh-TW": """
-評分規則 (v4.15.2 免 Key 公開版):
+評分規則 (v4.16.0 免 Key 公開版):
   [威脅行為 0-100] 實際惡意行為證據
     StopForumSpam 垃圾舉報命中 (每次+3, 上限25)
     SANS ISC 蜜罐攻擊記錄 (5 + count//5, 上限25)
@@ -7332,7 +7385,7 @@ SCORING_RULES = {
     主動模式雙棧對照: IPv6 出口/洩漏判定/串流與測速分棧實測
 """,
     "en": """
-Scoring rules (v4.15.2 Keyless Public Edition):
+Scoring rules (v4.16.0 Keyless Public Edition):
   [Threat 0-100] Evidence of malicious behavior
     StopForumSpam abuse hits (+3 each, max 25)
     SANS ISC honeypot attacks (5 + count//5, max 25)
@@ -7367,7 +7420,7 @@ Scoring rules (v4.15.2 Keyless Public Edition):
     Active mode is dual-stack: IPv6 egress consistency check, per-stack streaming & speed
 """,
     "ja": """
-スコアリングルール (v4.15.2 キー不要公開版):
+スコアリングルール (v4.16.0 キー不要公開版):
   [脅威行為 0-100] 悪意ある活動の証拠
     StopForumSpam スパム報告 (+3/件, 最大25)
     SANS ISC ハニーポット攻撃記録 (5 + count//5, 最大25)
@@ -7398,7 +7451,7 @@ Scoring rules (v4.15.2 Keyless Public Edition):
     アクティブモードはデュアルスタック: IPv6出口/リーク判定/ストリーミングと速度をスタック別に実測
 """,
     "ru": """
-Правила оценки (v4.15.2 Публичная версия без ключей):
+Правила оценки (v4.16.0 Публичная версия без ключей):
   [Угрозы 0-100] Доказательства вредоносной активности
     StopForumSpam жалобы (+3 за каждую, макс. 25)
     SANS ISC атаки (5 + count//5, макс. 25)
@@ -7429,7 +7482,7 @@ Scoring rules (v4.15.2 Keyless Public Edition):
     Активный режим — двойной стек: выход IPv6/проверка утечки, стриминг и скорость по стекам
 """,
     "fa": """
-قوانین امتیازدهی (نسخه عمومی بدون کلید v4.15.2):
+قوانین امتیازدهی (نسخه عمومی بدون کلید v4.16.0):
   [رفتار تهدید 0-100] شواهد فعالیت مخرب
     StopForumSpam گزارش اسپم (+3 هر مورد، حداکثر 25)
     SANS ISC حملات ثبت‌شده (5 + count//5، حداکثر 25)
@@ -7638,7 +7691,7 @@ def _calibrate_v6_dims(t_pts, r_pts):
 
 
 def _combined_score(t_pts, f_pts, r_pts, p_pts, malicious_listed):
-    """综合分 (v4.15.2 清零 A 腿 A/B/C 比选胜者 C: GPT 候选 + 名单地板;
+    """综合分 (v4.16.0 清零 A 腿 A/B/C 比选胜者 C: GPT 候选 + 名单地板;
     评分集与分数见 finalcheck/v4150/leg-A.md)。四维权重不重调:
     威胁≤15 时封顶 49 (单欺诈源不得独推中档); 命中恶意名单且
     (威胁≥50 或 威胁≥25 且欺诈≥85) 或欺诈≥90 且声誉≥25 且平台≥30
@@ -7853,23 +7906,25 @@ def _residential_assessment(s, prof):
     ti = s.get("twoip", {})
     pdb = s.get("peeringdb", {})
     rd = s.get("rdap", {})
+    # 半票计票: 常规源 1 票=2 半票, PeeringDB 自述 2 票=4,
+    # Blackbox beta 0.5 权=1 半票 (2026-12-14 采纳评估)。
     res_votes = 0
     dc_votes = 0
     _at = _clean_str(il.get("asn_type")).lower() if il.get("ok") else ""
     if _at == "isp":
-        res_votes += 1
+        res_votes += 2
         ev.append("asn_type=isp")
     elif _at == "hosting":
-        dc_votes += 1
+        dc_votes += 2
         ev.append("asn_type=hosting")
     elif _at:
         ev.append(f"asn_type={_at}")
     _ut = _clean_str(pc.get("usage_type")).lower() if pc.get("ok") else ""
     if _ut == "residential":
-        res_votes += 1
+        res_votes += 2
         ev.append("usage=residential")
     elif "hosting" in _ut:
-        dc_votes += 1
+        dc_votes += 2
         ev.append("usage=hosting")
     elif _ut:
         ev.append(f"usage={_ut}")
@@ -7877,13 +7932,37 @@ def _residential_assessment(s, prof):
         _types = pdb.get("info_types") or []
         _tl = [str(t).lower() for t in _types]
         if any("cable/dsl/isp" in t for t in _tl):
-            res_votes += 2
+            res_votes += 4
             ev.append("peeringdb=Cable/DSL/ISP")
         elif any(t == "content" for t in _tl):
-            dc_votes += 2
+            dc_votes += 4
             ev.append("peeringdb=Content")
         elif _types:
             ev.append("peeringdb=" + "/".join(str(t) for t in _types[:3]))
+    _bb = s.get("blackbox", {})
+    if _bb.get("ok"):
+        _cls = _clean_str(_bb.get("classification")).lower()
+        _conf = _bb.get("confidence")
+        _conf_ok = (isinstance(_conf, (int, float))
+                    and not isinstance(_conf, bool)
+                    and math.isfinite(_conf) and 0 <= _conf <= 1)
+        # 确定度 <60% 弃权 (egress 方法借鉴): 低置信分类不计票,
+        # 只留证据 token; unknown/business 等中性类亦弃权。
+        if _cls in ("residential", "mobile", "hosting", "vpn", "tor"):
+            ev.append(f"blackbox={_cls}"
+                      + (f"({_conf:.2f})" if _conf_ok else ""))
+            if _conf_ok and _conf >= 0.6:
+                if _cls in ("residential", "mobile"):
+                    res_votes += 1
+                else:
+                    dc_votes += 1
+        elif _cls:
+            ev.append(f"blackbox={_cls}")
+    _xd = s.get("x4bdc", {})
+    if _xd.get("ok") and _strict_bool(_xd.get("listed")) is True:
+        # 命中=强信号 1 票; 未命中弃权 (低召回, 非阴性证据)。
+        dc_votes += 2
+        ev.append("x4b_dc=listed")
     _host = []
     for _d, _f in ((wi, "hosting"), (il, "hosting"),
                    (iq, "datacenter"), (pc, "hosting"), (ti, "hosting")):
@@ -7896,10 +7975,10 @@ def _residential_assessment(s, prof):
     _isp, _org = prof.get("isp", ""), prof.get("org", "")
     _dc_kw, _ = is_datacenter_heuristic(_isp, _org)
     if _dc_kw:
-        dc_votes += 1
+        dc_votes += 2
         ev.append("isp_keyword=datacenter")
     elif is_residential_isp(_isp, _org):
-        res_votes += 1
+        res_votes += 2
         ev.append("isp_keyword=residential")
     _low_risk = False
     for _d, _f in ((iq, "risk_score"), (s.get("scamalytics", {}),
@@ -7920,6 +7999,14 @@ def _residential_assessment(s, prof):
         label = "residential"
     else:
         label = "unknown"
+    # 确定度标注 (egress 方法借鉴): 胜方半票占比; <60% 标 ?
+    # (uncertain), 无票为 None。只标注不改 label 口径。
+    _tot = res_votes + dc_votes
+    certainty = (round(100 * max(res_votes, dc_votes) / _tot)
+                 if _tot > 0 else None)
+    uncertain = certainty is not None and certainty < 60
+    if certainty is not None:
+        ev.append(f"certainty={certainty}%")
     _reg = _clean_str(rd.get("country")).upper() if rd.get("ok") else ""
     if len(_reg) != 2:
         _gu = s.get("ipguide") or {}
@@ -7933,7 +8020,8 @@ def _residential_assessment(s, prof):
     _op = _clean_str(pc.get("operator")) if pc.get("ok") else ""
     conflict = bool(label == "residential" and _op)
     return {"label": label, "native": native, "evidence": ev,
-            "conflict": conflict, "operator": _op}
+            "conflict": conflict, "operator": _op,
+            "certainty": certainty, "uncertain": uncertain}
 
 
 def score_platform(s):
@@ -7950,6 +8038,7 @@ def score_platform(s):
     iq = s.get("ipquery", {})
     ti = s.get("twoip", {})
     xv = s.get("x4bvpn", {})
+    xd = s.get("x4bdc", {})
     te = s.get("tor_exit", {})
 
     def _consensus(*vals):
@@ -8022,7 +8111,11 @@ def score_platform(s):
                     _pc_host = False
         if _consensus(_host_vote(wi, "hosting"), _pc_host, _il_host,
                       _host_vote(iq, "datacenter"),
-                      _host_vote(ti, "hosting")):
+                      _host_vote(ti, "hosting"),
+                      # X4B DC 命中强信号票; 未命中弃权 (低召回)。
+                      True if (xd.get("ok")
+                               and _strict_bool(xd.get("listed")) is True)
+                      else None):
             pts += 30
             ev.append("Hosting/DC trait +30")
 
@@ -9711,6 +9804,8 @@ def _factor_rows(s, wi_server, v6=False):
     iq = _as_dict(s.get("ipquery"))
     ti = _as_dict(s.get("twoip"))
     xv = _as_dict(s.get("x4bvpn"))
+    xd = _as_dict(s.get("x4bdc"))
+    bb = _as_dict(s.get("blackbox"))
     isum = _as_dict(s.get("ipsum"))
     bd = _as_dict(s.get("blocklistde"))
     ox = _as_dict(s.get("otx"))
@@ -9774,6 +9869,23 @@ def _factor_rows(s, wi_server, v6=False):
             None,
             _hb(xv, xv.get("listed")),
             None, None, None, None]),
+        # X4B DC / Blackbox 非对称票: 阳性才计, 未命中/中性弃权,
+        # 不稀释因子分母 (低召回名单 + beta 源, 2026-12-14)。
+        ("X4BNet DC", [
+            None, None, None,
+            _h(xd, lambda: True if _strict_bool(xd.get("listed")) is True
+               else None),
+            None, None]),
+        ("Blackbox", [
+            None,
+            _h(bb, lambda: True if bb.get("classification") == "vpn"
+               else None),
+            _h(bb, lambda: True if bb.get("classification") == "tor"
+               else None),
+            _h(bb, lambda: True if bb.get("classification") == "hosting"
+               else (False if bb.get("classification")
+                     in ("residential", "mobile") else None)),
+            None, None]),
         ("IPsum", [
             None, None, None, None,
             _h(isum, lambda: None if isum.get("level") is None
@@ -9822,6 +9934,8 @@ def _print_assessment(s, prof, res):
     _asm = res.get("assessment") or _residential_assessment(s, prof)
     _lbl = {"residential": T("residential"), "datacenter": T("dc")}.get(
         _asm.get("label"), T("unknown"))
+    if _asm.get("uncertain"):
+        _lbl += "?"
     _nat = _asm.get("native")
     _nat_s = T("native") if _nat is True else (
         T("attr_broadcast") if _nat is False else T("unknown"))
@@ -10044,7 +10158,8 @@ V6_PROVIDER_KEYS = ("ipwhois", "ipwhoisapp", "ipapiis", "ipinfo",
                     "freeipapi", "dbip", "geojs", "ipguide", "ripestat",
                     "scamalytics", "proxycheck", "spamhaus", "shodan_idb",
                     "ptr", "iplocate", "ipquery", "ipapico", "twoip", "otx",
-                    "rdap", "hackertarget", "x4bvpn", "countryis",
+                    "rdap", "hackertarget", "x4bvpn", "x4bdc", "blackbox",
+                    "countryis",
                     # 5-1：v6 因子行消费 blocklist.de 黑名单列，且其已
                     # 注册可用、不在上方排除清单内，先前遗漏致 v6
                     # sources 恒缺、因子恒为 None。
@@ -14696,7 +14811,7 @@ def _cgroup_shows_container():
 
 
 def _winreg_str(subkey, name):
-    """读 HKLM\\<subkey> 的字符串值（v4.15.2 W-O1/O-6）；winreg 延迟导入
+    """读 HKLM\\<subkey> 的字符串值（v4.16.0 W-O1/O-6）；winreg 延迟导入
     （非 Windows 平台 import 本模块不得触碰 winreg），任一失败/非字符串/
     空值一律返 ""，由调用方回退原有探测链。值经 _clean_str 剥控制字符。"""
     try:
@@ -18681,8 +18796,8 @@ def check_update():
         cause = "unknown"
     if not isinstance(tag, str):
         tag = ""
-    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.15.2" 剥成
-    # "4.15.2" 当作新版本；留一个 "v" 后 _parse_version 失败，走
+    # r5b-12：只剥一个前导 "v"——lstrip("v") 会把 "vv4.16.0" 剥成
+    # "4.16.0" 当作新版本；留一个 "v" 后 _parse_version 失败，走
     # cause 'response'（响应侧错误）。
     latest = tag[1:] if tag.startswith("v") else tag
     if latest and _parse_version(latest) is None:
@@ -19187,7 +19302,7 @@ def _shortcut_parse_launcher(text, instance_id):
                 "pyc_sha": "", "pyc_path": "", "old_format": True}
     if len(parts) == 8 and parts[0] == "exec" and parts[2] == "-c" \
             and parts[7] == "$@":
-        # v4.15.2 pre-F bootstrap format (no -I, import-by-name):
+        # v4.16.0 pre-F bootstrap format (no -I, import-by-name):
         # parse only so install migrates/overwrites it as a fork.
         return {"interp": parts[1], "script": parts[4],
                 "src_sha": parts[5], "pyc_sha": parts[6],

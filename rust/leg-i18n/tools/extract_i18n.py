@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Extract A-Check v4.15.2 i18n resources from baseline acheck.py (AST, no import).
+"""Extract A-Check v4.16.0 i18n resources from baseline acheck.py (AST, no import).
 
 Covers: STR table (T() keys), inline _L() six-language calls, _print_cli_help
 f-strings, SCORING_RULES (--explain). Output: assets/i18n.json (deterministic).

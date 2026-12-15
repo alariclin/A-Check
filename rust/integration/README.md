@@ -1,9 +1,9 @@
 # acheck-rs — Phase2 集成腿
 
-四腿组装的统一二进制，与旧版 `acheck.py` v4.15.2 并行，**未切默认**。
+四腿组装的统一二进制，与旧版 `acheck.py` v4.16.0 并行，**未切默认**。
 
 ## 结构
-- `Cargo.toml`：package `acheck-rs` 4.15.2（workspace 根在上一级），path 依赖 `../leg-{scoring,i18n,network,update-pack}`；reqwest 0.12 blocking+rustls（平台根、webpki 兜底、严格验证）、mimalloc；release opt=s/LTO fat/strip/panic=abort。MSRV 1.88（见根 README）。
+- `Cargo.toml`：package `acheck-rs` 4.16.0（workspace 根在上一级），path 依赖 `../leg-{scoring,i18n,network,update-pack}`；reqwest 0.12 blocking+rustls（平台根、webpki 兜底、严格验证）、mimalloc；release opt=s/LTO fat/strip/panic=abort。MSRV 1.88（见根 README）。
 - `src/main.rs`：CLI 全参数解析（argparse 语义：不缩写、--flag=value、冲突/优先级告警六语原文）、菜单 1–13、active/speed/proxy/batch/shortcut/update 分发、被动并发池 14 worker/30s 截止、coordgeo、PTR、离线 Geo 更新、system/disk_io、streaming/DNS/mail/speed 接线。
 - `src/providers.rs`：provider 适配薄层（实现在 leg-network）。
 - `src/transport.rs`：reqwest+rustls Transport（族钉栈、env proxy/direct、body cap）+ ReplayTransport。

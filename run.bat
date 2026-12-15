@@ -4,6 +4,7 @@ chcp 65001 >nul 2>&1
 set PYTHONUTF8=1
 title A-Check
 cd /d "%~dp0" || exit /b 1
+if exist "%~dp0acheck-rs.exe" ( "%~dp0acheck-rs.exe" %* & goto :done )
 
 where python >nul 2>&1
 if errorlevel 1 goto :try_py

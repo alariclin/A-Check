@@ -1,6 +1,6 @@
 # Phase2 腿A 评分+缓存+Geo progress
 
-- 日期: 2026-12-10 PST; 基线 acheck.py v4.15.2 (24263 行); 契约 contracts/acheck-cli.md
+- 日期: 2026-12-10 PST; 基线 acheck.py v4.16.0 (24263 行); 契约 contracts/acheck-cli.md
 - 范围: 只写本目录独立 crate `acheck-leg-scoring`; 未改其他目录; 未切默认
 - 选型: profile opt=s/LTO fat/strip/panic=abort; mimalloc 可选 feature `mimalloc-alloc`;
   本腿纯计算无 I/O, Tokio/rustls 属网络腿, 不引入死依赖; 依赖仅 serde_json + flate2

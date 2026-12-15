@@ -12,13 +12,13 @@ fn client(m: MockTransport) -> HttpClient<MockTransport> {
 }
 #[test]
 fn provider_registry_counts() {
-    assert_eq!(providers::PROVIDERS.len(), 33);
-    assert_eq!(providers::enabled_providers().len(), 32);
-    assert_eq!(providers::V6_PROVIDER_KEYS.len(), 24);
+    assert_eq!(providers::PROVIDERS.len(), 35);
+    assert_eq!(providers::enabled_providers().len(), 34);
+    assert_eq!(providers::V6_PROVIDER_KEYS.len(), 26);
     let v4: IpAddr = "8.8.8.8".parse().unwrap();
     let v6: IpAddr = "2606:4700:4700::1111".parse().unwrap();
-    assert_eq!(providers::providers_for(v4).len(), 32);
-    assert_eq!(providers::providers_for(v6).len(), 24);
+    assert_eq!(providers::providers_for(v4).len(), 34);
+    assert_eq!(providers::providers_for(v6).len(), 26);
     // disabled ipapi: no URL, check does no fetch
     let def = providers::PROVIDERS
         .iter()

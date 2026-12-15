@@ -91,4 +91,6 @@ while [ -L "$_SRC" ]; do
     esac
 done
 _FINAL_DIR="$(dirname "$_SRC"; printf 'x')"; _FINAL_DIR="${_FINAL_DIR%x}"; _FINAL_DIR="${_FINAL_DIR%$'\n'}"
+# Rust default (v4.16.0): prefer bundled acheck-rs, Python is fallback.
+if [ -x "$_FINAL_DIR/acheck-rs" ]; then exec "$_FINAL_DIR/acheck-rs" "$@"; fi
 exec "$PY" "$_FINAL_DIR/acheck.py" "$@"

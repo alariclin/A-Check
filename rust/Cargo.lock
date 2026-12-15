@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "acheck-rs"
-version = "4.15.2"
+version = "4.16.0"
 dependencies = [
  "acheck-i18n",
  "acheck-leg-network",
