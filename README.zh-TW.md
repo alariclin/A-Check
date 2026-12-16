@@ -4,7 +4,7 @@
   <p><b>IP 純淨度與出口品質檢測工具</b> — 住宅還是機房、代理/VPN/Tor、風險評分 · 自檢本機或查任意 IP</p>
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
-    <img src="https://img.shields.io/badge/script-Python-green" alt="python">
+    <img src="https://img.shields.io/badge/Rust%20default-Python%20fallback-green" alt="Rust default, Python fallback">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
   </p>
   <p>
@@ -47,7 +47,7 @@ IPv6 報告（前綴粒度：地理 / ASN / 類型 / 逐源信譽信號 + 同權
 
 ## 這是什麼
 
-A-Check 是一個單檔案 Python 腳本（`acheck.py`，僅標準庫、零外部依賴），用於評估一個 IP 位址的**信譽與純淨度**，並檢測本機網路的**出口品質**。它向 32 個公開資料來源查詢並交叉核對，彙總為一份報告。評分均為多源聚合，但單個高危訊號仍可改變結論——例如 Scamalytics 欺詐分很高，或命中惡意 IP 名單（強制至少判為輕微風險）；這是刻意設置的安全底線，不是投票。
+A-Check 會評估 IP 位址的**信譽與純淨度**，並檢查您自身網路的**出口品質**。自 v4.16.2 起，預設版本為原生 Rust 二進位檔（`acheck-rs`，已內建於發行套件中——無需 Python）；單檔案 Python 版本（`acheck.py`，僅使用標準函式庫，零外部依賴，需 Python 3.8+）則作為備選保留，並可作為任何系統的單檔案替代方案。它會查詢 32 個公開資料來源，並將結果交叉比對後彙整於單一報告中。評分雖為多來源的聚合結果，但單一高風險訊號仍可能影響最終判定——例如 Scamalytics 的詐欺評分過高，或被惡意 IP 清單比對中，這將強制產生至少「輕微風險」的判定。此為刻意設定的安全下限，而非多數決。
 
 ## 雙模式
 

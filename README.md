@@ -4,7 +4,7 @@
   <p><b>IP cleanliness &amp; egress quality checker</b> — residential or datacenter, proxy/VPN/Tor, risk score · self-check or look up any IP</p>
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
-    <img src="https://img.shields.io/badge/script-Python-green" alt="python">
+    <img src="https://img.shields.io/badge/Rust%20default-Python%20fallback-green" alt="Rust default, Python fallback">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
   </p>
   <p>
@@ -47,7 +47,7 @@ Batch node speed test & ranking:
 
 ## What it is
 
-A-Check is a single-file Python script (`acheck.py`, standard library only, zero external dependencies) that evaluates the **reputation and cleanliness** of an IP address and checks your own network's **egress quality**. It queries 32 public data sources and cross-checks them in a single report. Scores are multi-source aggregates, but a single high-risk signal can still move the verdict — for example a high Scamalytics fraud score, or a hit on a malicious-IP list, which forces at least a Minor risk verdict. That is a deliberate safety floor, not a vote.
+A-Check evaluates the **reputation and cleanliness** of an IP address and checks your own network's **egress quality**. Since v4.16.2, the default build is a native Rust binary (`acheck-rs`, bundled in the release packages — no Python required); a single-file Python edition (`acheck.py`, standard library only, zero external dependencies, Python 3.8+) is kept as a fallback and as a one-file alternative for any system. It queries 32 public data sources and cross-checks them in a single report. Scores are multi-source aggregates, but a single high-risk signal can still move the verdict — for example a high Scamalytics fraud score, or a hit on a malicious-IP list, which forces at least a Minor risk verdict. That is a deliberate safety floor, not a vote.
 
 ## Dual mode
 

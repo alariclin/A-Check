@@ -4,7 +4,7 @@
   <p><b>IP のクリーンさと出口品質チェッカー</b> — 住宅かデータセンターか、プロキシ/VPN/Tor、リスクスコア · 自己チェック／任意 IP 検索</p>
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
-    <img src="https://img.shields.io/badge/script-Python-green" alt="python">
+    <img src="https://img.shields.io/badge/Rust%20default-Python%20fallback-green" alt="Rust default, Python fallback">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
   </p>
   <p>
@@ -47,7 +47,7 @@ IPv6 レポート（プレフィックス単位：地理 / ASN / 種別 / ソー
 
 ## 概要
 
-A-Check は単一ファイルの Python スクリプト（`acheck.py`、標準ライブラリのみ・外部依存ゼロ）で、IP アドレスの**レピュテーションとクリーン度**を評価し、自機ネットワークの**出口品質**をチェックします。32 の公開データソースへ照会し、相互に検証して 1 つのレポートにまとめます。スコアは複数ソースの集約ですが、単一の高リスク信号で結論が変わることがあります。例えば Scamalytics の詐欺スコアが高い場合や、悪意ある IP リストに一致した場合（少なくとも軽微なリスクと判定）です。多数決ではなく、安全側に倒すための意図的な下限です。
+A-Check は、IP アドレスの**レピュテーションとクリーン度**を評価し、自機ネットワークの**出口品質**をチェックします。v4.16.2 以降、デフォルトのビルドはネイティブの Rust バイナリ（`acheck-rs`、リリースパッケージに同梱 — Python は不要）となっています。単一ファイルの Python 版（`acheck.py`、標準ライブラリのみ、外部依存ゼロ、Python 3.8+）は、フォールバックとして、またあらゆるシステム向けの単一ファイル版として維持されています。本ツールは 32 の公開データソースへ照会し、それらを照合して単一のレポートにまとめます。スコアは複数ソースからの集計値ですが、単一の高リスク信号（例えば、Scamalytics による高い詐欺スコアや、悪意のある IP リストへのヒットなど）があれば判定結果が変わることがあります。そのような場合、少なくとも「軽微なリスク」の判定となります。これは意図的な安全基準であり、単なる投票結果ではありません。
 
 ## デュアルモード
 
