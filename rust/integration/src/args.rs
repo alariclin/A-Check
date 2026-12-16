@@ -263,15 +263,15 @@ pub(crate) fn no_inline(flag: &str, inline: &Option<String>) -> Result<(), Strin
 }
 
 pub(crate) fn warn_meta(lang: Lang, meta: &str, ignored: &[String]) {
-    let tpl = inline_template(lang, "L0176").unwrap_or("<missing:L0176>");
+    let tpl = inline_template(lang, "L0177").unwrap_or("<missing:L0176>");
     eprintln!("{}", pct_format(tpl, &[meta, &ignored.join(", ")]));
 }
 pub(crate) fn warn_modes(lang: Lang, first: &str, rest: &[String]) {
-    let tpl = inline_template(lang, "L0177").unwrap_or("<missing:L0177>");
+    let tpl = inline_template(lang, "L0178").unwrap_or("<missing:L0177>");
     eprintln!("{}", pct_format(tpl, &[first, &rest.join(", ")]));
 }
 pub(crate) fn ip_ignored_tpl(lang: Lang) -> &'static str {
-    inline_template(lang, "L0178").unwrap_or("<missing:L0178>")
+    inline_template(lang, "L0179").unwrap_or("<missing:L0178>")
 }
 
 /// Python json.dumps(..., ensure_ascii=False) default separators (', ', ': ').

@@ -86,8 +86,7 @@ jobs:
           py = open("acheck.py").read()
           m = re.search(r'UA_BROWSER = \(\s*"([^"]+)"\s*"([^"]+)"', py)
           vals["acheck.py"] = m.group(1) + m.group(2)
-          for f in ("rust/leg-network/src/transport.rs",
-                    "rust/leg-scoring/src/cache.rs"):
+          for f in ("rust/leg-network/src/transport.rs",):
               src = open(f).read()
               parts = re.findall(r'"([^"]*Mozilla[^"]*|[^"]*AppleWebKit[^"]*)"', src)
               vals[f] = "".join(parts).replace("\\", "").replace("\n", "")

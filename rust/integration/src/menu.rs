@@ -1162,7 +1162,7 @@ fn shortcut_menu_scope_unix(app: &App) -> bool {
     };
     let (u, sy) = (installed(false), installed(true));
     if u && sy {
-        match read_line_prompt(&inl(app.lang, "L0149")) {
+        match read_line_prompt(&inl(app.lang, "L0150")) {
             Some(ans) => ans.trim() == "2",
             None => false,
         }
@@ -1174,13 +1174,13 @@ pub(crate) fn shortcut_menu(app: &App) {
     let lang = app.lang;
     loop {
         println!();
-        println!("  {}", report::cyan(&inl(lang, "L0150")));
-        println!("  [1] {}", inl(lang, "L0151"));
-        println!("  [2] {}", inl(lang, "L0152"));
-        println!("  [3] {}", inl(lang, "L0153"));
-        println!("  [4] {}", inl(lang, "L0154"));
+        println!("  {}", report::cyan(&inl(lang, "L0151")));
+        println!("  [1] {}", inl(lang, "L0152"));
+        println!("  [2] {}", inl(lang, "L0153"));
+        println!("  [3] {}", inl(lang, "L0154"));
+        println!("  [4] {}", inl(lang, "L0155"));
         println!("  [0] {}", t(lang, "back"));
-        let sel = match read_line_prompt(&inl(lang, "L0155")) {
+        let sel = match read_line_prompt(&inl(lang, "L0156")) {
             Some(v) => v.trim().to_lowercase(),
             None => return,
         };
@@ -1203,8 +1203,8 @@ pub(crate) fn shortcut_menu(app: &App) {
                 println!();
             }
             "1" => {
-                println!("{}", inl(lang, "L0156"));
-                let sc = match read_line_prompt(&inl(lang, "L0157")) {
+                println!("{}", inl(lang, "L0157"));
+                let sc = match read_line_prompt(&inl(lang, "L0158")) {
                     Some(v) => v.trim().to_string(),
                     None => continue,
                 };
@@ -1215,7 +1215,7 @@ pub(crate) fn shortcut_menu(app: &App) {
                 sub.args.system = shortcut_menu_scope(app);
                 cmd_shortcut(&sub, "status");
                 println!();
-                let old = match read_line_prompt(&inl(lang, "L0158")) {
+                let old = match read_line_prompt(&inl(lang, "L0159")) {
                     Some(v) => v.trim().to_string(),
                     None => continue,
                 };

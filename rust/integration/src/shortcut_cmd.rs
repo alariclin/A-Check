@@ -167,8 +167,8 @@ pub(crate) fn localize_shortcut_message(
         }
         M::ManagedHashMismatch { path } => tpl("L0146", &[path]),
         M::CannotRemoveStateFile { path, err } => tpl("L0147", &[path, err]),
-        M::CacheResidual { path, files } => tpl("L0183", &[path, files]),
-        M::CacheCleanFailed { path, err } => tpl("L0184", &[path, err]),
+        M::CacheResidual { path, files } => tpl("L0184", &[path, files]),
+        M::CacheCleanFailed { path, err } => tpl("L0185", &[path, err]),
         M::ConflictsRemain { names } => tpl("L0081", &[&names.join(", ")]),
         M::NoEntriesLeft => inl("L0083"),
         M::CannotRemoveDropped { path, why } => tpl("L0094", &[path, why]),
@@ -227,7 +227,7 @@ pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
         .map(|(_, flag, _)| *flag)
         .collect();
     if !bad.is_empty() {
-        let tpl = inline_template(app.lang, "L0181").unwrap_or("<missing:L0181>");
+        let tpl = inline_template(app.lang, "L0182").unwrap_or("<missing:L0181>");
         eprintln!("{}", pct_format(tpl, &[action, &bad.join(", ")]));
         return 2;
     }
@@ -239,7 +239,7 @@ pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
             .unwrap_or("Command shortcut management only supports Linux and macOS, not Windows.")
             .to_string();
         if matches!(action, "install" | "change" | "remove") && app.args.json {
-            let tpl = inline_template(app.lang, "L0168").unwrap_or("");
+            let tpl = inline_template(app.lang, "L0169").unwrap_or("");
             eprintln!("{}", pct_format(tpl, &[action]));
             return 2;
         }
@@ -264,7 +264,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             .unwrap_or_else(|| format!("<missing:{id}>"))
     };
     if matches!(action, "install" | "change" | "remove") && app.args.json {
-        eprintln!("{}", pct_format(&inl("L0168"), &[action]));
+        eprintln!("{}", pct_format(&inl("L0169"), &[action]));
         return 2;
     }
     let names = app.args.names.as_ref().map(|s| {
@@ -466,7 +466,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             if !res.installed.is_empty() {
                 println!(
                     "{}",
-                    pct_format(&inl("L0162"), &[&res.installed.join(", ")])
+                    pct_format(&inl("L0163"), &[&res.installed.join(", ")])
                 );
                 let paths = sc::shortcut_paths(scope, None, sysroot.as_deref()).ok();
                 let (data_dir, bin_dir) = paths
@@ -478,25 +478,25 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                         )
                     })
                     .unwrap_or_default();
-                println!("{}", pct_format(&inl("L0163"), &[&data_dir]));
+                println!("{}", pct_format(&inl("L0164"), &[&data_dir]));
                 if res.degraded {
-                    println!("{}", inl("L0164"));
+                    println!("{}", inl("L0165"));
                 }
                 let in_path = paths
                     .as_ref()
                     .map(|p| sc::bin_in_path(&p.bin_dir))
                     .unwrap_or(false);
                 if !in_path {
-                    println!("{}", pct_format(&inl("L0165"), &[&bin_dir]));
+                    println!("{}", pct_format(&inl("L0166"), &[&bin_dir]));
                 } else {
-                    println!("{}", inl("L0166"));
+                    println!("{}", inl("L0167"));
                 }
             }
             for e in &res.errors {
                 println!("  {}", localize_shortcut_message(lang, e));
             }
             if !res.failed.is_empty() {
-                println!("{}", pct_format(&inl("L0167"), &[&res.failed.join(", ")]));
+                println!("{}", pct_format(&inl("L0168"), &[&res.failed.join(", ")]));
             }
             res.rc
         }
@@ -505,7 +505,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             let mut new = app.args.new_name.clone().unwrap_or_default();
             if old.is_empty() || new.is_empty() {
                 if !interactive {
-                    eprintln!("{}", inl("L0171"));
+                    eprintln!("{}", inl("L0172"));
                     return 2;
                 }
                 let ask = |label: &str| -> String {
@@ -515,13 +515,13 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                         .to_string()
                 };
                 if old.is_empty() {
-                    old = ask(inl("L0169").trim_end());
+                    old = ask(inl("L0170").trim_end());
                 }
                 if new.is_empty() {
-                    new = ask(inl("L0170").trim_end());
+                    new = ask(inl("L0171").trim_end());
                 }
                 if old.is_empty() || new.is_empty() {
-                    eprintln!("{}", inl("L0171"));
+                    eprintln!("{}", inl("L0172"));
                     return 2;
                 }
             }
@@ -537,7 +537,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 if interactive { Some(&confirm) } else { None },
             );
             if res.ok {
-                println!("{}", pct_format(&inl("L0172"), &[&old, &new]));
+                println!("{}", pct_format(&inl("L0173"), &[&old, &new]));
                 0
             } else {
                 for e in &res.errors {
@@ -555,11 +555,11 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             );
             if res.ok {
                 let removed = if res.removed.is_empty() {
-                    inl("L0174")
+                    inl("L0175")
                 } else {
                     res.removed.join(", ")
                 };
-                println!("{}", pct_format(&inl("L0173"), &[&removed]));
+                println!("{}", pct_format(&inl("L0174"), &[&removed]));
                 if res.removed.is_empty() {
                     for e in &res.errors {
                         println!("  {}", localize_shortcut_message(lang, e));
@@ -622,9 +622,9 @@ pub(crate) fn cmd_shortcut_menu_remove(app: &App) -> i32 {
     let res = sc::remove(scope, None, sysroot.as_deref(), Some(&confirm));
     if res.ok {
         if res.removed.is_empty() {
-            println!("{}", inl("L0161"));
+            println!("{}", inl("L0162"));
         } else {
-            println!("{}", pct_format(&inl("L0160"), &[&res.removed.join(", ")]));
+            println!("{}", pct_format(&inl("L0161"), &[&res.removed.join(", ")]));
         }
     } else {
         for e in &res.errors {
