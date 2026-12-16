@@ -513,9 +513,21 @@ pub fn parse_response(pkt: &[u8]) -> Option<DnsResponse> {
 /// at least one answer.
 pub fn dns_test_ok(resp: &[u8], tid: u16, query: &[u8]) -> bool {
     match validate_response(resp, tid, query) {
-        Some(r) => r.rcode == 0 && !r.answers.is_empty(),
+        Some(r) => r.rcode == 0 && has_valid_a(&r),
         None => false,
     }
+}
+/// F-33: a DNS test (google.com A) only passes with at least one
+/// well-formed A record; CNAME-only / TXT / malformed-A answers
+/// from a filtering resolver are not a successful resolution.
+pub fn has_valid_a(r: &DnsResponse) -> bool {
+    r.answers.iter().any(|a| {
+        a.qtype == QTYPE_A
+            && !a.malformed
+            && a.text
+                .as_deref()
+                .is_some_and(|t| t.parse::<std::net::Ipv4Addr>().is_ok())
+    })
 }
 /// Cryptographically random transaction ID in 1..=65534 (baseline
 /// secrets.randbelow(65534)+1). Fail-closed: no weak fallback.
@@ -554,7 +566,6 @@ pub fn validate_response(resp: &[u8], tid: u16, query: &[u8]) -> Option<DnsRespo
     if query.get(qn_end..qn_end + 4)? != resp.get(rn_end..rn_end + 4)? {
         return None;
     }
-    let qtype = u16::from_be_bytes([query[qn_end], query[qn_end + 1]]);
     let qclass = u16::from_be_bytes([query[qn_end + 2], query[qn_end + 3]]);
     // Owner/class binding: every answer must belong to the qname or
     // to a name reached through the answer section's own CNAME
@@ -587,7 +598,6 @@ pub fn validate_response(resp: &[u8], tid: u16, query: &[u8]) -> Option<DnsRespo
         if !allowed.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) {
             return None;
         }
-        let _ = qtype;
     }
     Some(r)
 }

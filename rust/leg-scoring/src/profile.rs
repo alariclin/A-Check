@@ -189,6 +189,21 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             }
         }
     }
+    // N-10: country.is joins code determination even when a
+    // country name exists but no source supplied its code —
+    // accepted only when it agrees with the selected name (or
+    // there is no name), never overriding a conflicting name.
+    if country_code.is_empty() {
+        let ci_code = cs(ci, "country_code").trim().to_uppercase();
+        if ci_code.len() == 2
+            && ci_code.chars().all(|c| c.is_ascii_alphabetic())
+            && (country.is_empty()
+                || cc_en().get(country.trim().to_lowercase().as_str()) == Some(&ci_code.as_str())
+                || country.trim().eq_ignore_ascii_case(&ci_code))
+        {
+            country_code = ci_code;
+        }
+    }
     if country_code.is_empty() && country.is_empty() {
         country_code = first_nonempty([
             cs(wi, "country_code"),

@@ -383,7 +383,7 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 return rc;
             }
             if let Some(err) = &status_err {
-                print!("{}", localize_shortcut_message(lang, err));
+                println!("{}", localize_shortcut_message(lang, err));
                 return rc;
             }
             let g = |k: &str| {
@@ -660,6 +660,33 @@ pub(crate) fn classify_update_resp(
         }
     }
 }
+/// F-28: classify a transport error string (reqwest source chain
+/// joined by the transport) plus the elapsed wall time: an error
+/// surfacing at/after the 8s deadline is a timeout even when the
+/// message only says "deadline exceeded" / "error sending request".
+pub(crate) fn classify_update_error(e: &str, elapsed: Duration) -> leg_update_pack::update::Cause {
+    use leg_update_pack::update::Cause;
+    let low = e.to_lowercase();
+    if elapsed >= Duration::from_secs(8)
+        || low.contains("timed out")
+        || low.contains("timeout")
+        || low.contains("deadline")
+    {
+        Cause::Timeout
+    } else if low.contains("dns")
+        || low.contains("resolve")
+        || low.contains("failed to lookup")
+        || low.contains("name resolution")
+        || low.contains("nodename")
+        || low.contains("no such host")
+    {
+        Cause::Dns
+    } else if low.contains("connect") || low.contains("connection") {
+        Cause::Connection
+    } else {
+        Cause::Unknown
+    }
+}
 pub(crate) fn check_update(app: &App) {
     use leg_update_pack::update::{user_agent, Cause, UpdateStatus};
     let mut req = HttpRequest::get(
@@ -669,6 +696,7 @@ pub(crate) fn check_update(app: &App) {
     req.timeout = Duration::from_secs(8);
     req.attempts = 1;
     req.use_cache = false;
+    let t0 = std::time::Instant::now();
     let status = match app.client.get_raw(&req) {
         Ok(resp) if resp.status == 200 => {
             classify_update_resp(resp.status, resp.complete, &resp.body, VERSION)
@@ -676,19 +704,9 @@ pub(crate) fn check_update(app: &App) {
         Ok(resp) => UpdateStatus::Failed {
             cause: Cause::Http(resp.status),
         },
-        Err(e) => {
-            let low = e.to_lowercase();
-            let cause = if low.contains("timed out") || low.contains("timeout") {
-                Cause::Timeout
-            } else if low.contains("dns") || low.contains("resolve") {
-                Cause::Dns
-            } else if low.contains("connect") {
-                Cause::Connection
-            } else {
-                Cause::Unknown
-            };
-            UpdateStatus::Failed { cause }
-        }
+        Err(e) => UpdateStatus::Failed {
+            cause: classify_update_error(&e, t0.elapsed()),
+        },
     };
     match status {
         UpdateStatus::Available { latest } => println!(
@@ -985,5 +1003,26 @@ mod tests {
                 cause: Cause::Response
             }
         ));
+    }
+
+    #[test]
+    fn neon10_classify_update_error_deadline_and_chain() {
+        use leg_update_pack::update::Cause;
+        assert_eq!(
+            classify_update_error("error sending request", Duration::from_secs(8)),
+            Cause::Timeout
+        );
+        assert_eq!(classify_update_error("error sending request: client error (Connect): dns error: failed to lookup address information", Duration::from_secs(1)), Cause::Dns);
+        assert_eq!(
+            classify_update_error(
+                "error sending request: tcp connect error: Connection refused",
+                Duration::from_secs(1)
+            ),
+            Cause::Connection
+        );
+        assert_eq!(
+            classify_update_error("deadline exceeded", Duration::from_secs(1)),
+            Cause::Timeout
+        );
     }
 }

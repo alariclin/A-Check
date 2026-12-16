@@ -1650,3 +1650,76 @@ fn audit3_streaming_sample_cap_covers_past_python_cap() {
     assert_eq!(seen[0].cap_bytes, 2 * 1024 * 1024);
     assert!(seen[0].sample_cap);
 }
+
+#[test]
+fn neon10_provider_ip_mismatch_and_edges() {
+    // F-24: all 12 sources reject a response echoing another IP.
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let m = MockTransport::new()
+        .route("https://api.db-ip.com/v2/free/8.8.8.8", 200, r#"{"ipAddress":"1.1.1.1","countryName":"United States","countryCode":"US"}"#)
+        .route("https://ipwhois.app/json/8.8.8.8", 200, r#"{"success":true,"ip":"1.1.1.1","country":"United States"}"#)
+        .route("https://ip.guide/8.8.8.8", 200, r#"{"ip":"1.1.1.1","network":{},"location":{"country":"United States"}}"#)
+        .route("https://get.geojs.io/v1/ip/geo/8.8.8.8.json", 200, r#"{"ip":"1.1.1.1","country":"United States"}"#)
+        .route("https://iplocate.io/api/lookup/8.8.8.8", 200, r#"{"ip":"1.1.1.1","country":"United States"}"#)
+        .route("https://api.ipquery.io/8.8.8.8", 200, r#"{"ip":"1.1.1.1","location":{"country":"United States"}}"#)
+        .route("https://ipapi.co/8.8.8.8/json/", 200, r#"{"ip":"1.1.1.1","country_name":"United States"}"#)
+        .route("https://api.2ip.io/8.8.8.8", 200, r#"{"ip":"1.1.1.1","country":"United States"}"#)
+        .route("https://otx.alienvault.com/api/v1/indicators/IPv4/8.8.8.8/general", 200, r#"{"indicator":"1.1.1.1","reputation":1}"#)
+        .route("https://api.country.is/8.8.8.8", 200, r#"{"ip":"1.1.1.1","country":"US"}"#)
+        .route("https://free.freeipapi.com/api/json/8.8.8.8", 200, r#"{"ipAddress":"1.1.1.1","countryName":"United States","isProxy":false}"#)
+        .route("https://api.ipapi.is/?ip=8.8.8.8", 200, r#"{"ip":"1.1.1.1","location":{"country":"United States","country_code":"US"}}"#)
+        .route("https://api.blocklist.de/api.php?ip=8.8.8.8", 200, "Attacks: 3<BR>REPORTS: 2<BR/>")
+        .route("https://api.hackertarget.com/geoip/?q=8.8.8.8", 200, "Country: United States\nCountry: Germany\nState: CA\nCity: MV\n")
+        .route("https://api.hackertarget.com/aslookup/?q=8.8.8.8", 200, "\"1.1.1.1\",\"13335\",\"1.1.1.0/24\",\"WRONG\"\n\"8.8.8.8\",\"15169\",\"8.8.8.0/24\",\"GOOGLE\"\n");
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let get = |k: &str| {
+        providers::check_one(
+            &ctx,
+            providers::PROVIDERS.iter().find(|d| d.key == k).unwrap(),
+            ip,
+        )
+    };
+    for k in [
+        "dbip",
+        "ipwhoisapp",
+        "ipguide",
+        "geojs",
+        "iplocate",
+        "ipquery",
+        "ipapico",
+        "twoip",
+        "otx",
+        "countryis",
+        "freeipapi",
+        "ipapiis",
+    ] {
+        assert_eq!(
+            get(k)["ok"],
+            false,
+            "{k} must reject ip mismatch: {}",
+            get(k)
+        );
+    }
+    // F-34 blocklistde case-insensitive, hackertarget first-row + IP row.
+    assert_eq!(get("blocklistde")["attacks"], 3);
+    assert_eq!(get("blocklistde")["reports"], 2);
+    let ht = get("hackertarget");
+    assert_eq!(ht["country"], "United States");
+    assert_eq!(ht["asn"], 15169);
+    assert_eq!(ht["netname"], "GOOGLE");
+    // F-33 CNAME-only answer is not a valid A resolution.
+    let q = dns::build_query(0x1234, "google.com", dns::QTYPE_A).unwrap();
+    let mut resp = q.clone();
+    resp[2] = 0x81;
+    resp[3] = 0x80;
+    resp[6] = 0;
+    resp[7] = 1;
+    // CNAME answer pointing at root-ish name via pointer to question
+    resp.extend_from_slice(&[0xC0, 0x0C, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xC0, 0x0C]);
+    assert!(!dns::dns_test_ok(&resp, 0x1234, &q));
+}

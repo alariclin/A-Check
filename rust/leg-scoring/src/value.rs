@@ -300,16 +300,26 @@ pub fn resp_ip_ok(d: &Value, ip: &str) -> bool {
         Some(o) => o,
         None => return true, // Python would raise on non-dict; callers pass dicts
     };
-    let rip = match obj.get("ip") {
-        None => return true,
-        Some(Value::Null) => return false,
-        Some(v) => v,
-    };
-    let rip_s = py_str(rip);
-    match (rip_s.parse::<IpAddr>(), ip.parse::<IpAddr>()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => rip_s == ip,
+    // Unified IP semantics (F-24): providers echo the queried
+    // address as `ip`, `ipAddress` (dbip/freeipapi) or `indicator`
+    // (otx). Every such field present must match by address value;
+    // explicit null fails, absence passes.
+    for key in ["ip", "ipAddress", "indicator"] {
+        let rip = match obj.get(key) {
+            None => continue,
+            Some(Value::Null) => return false,
+            Some(v) => v,
+        };
+        let rip_s = py_str(rip);
+        let ok = match (rip_s.trim().parse::<IpAddr>(), ip.parse::<IpAddr>()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => rip_s.trim() == ip,
+        };
+        if !ok {
+            return false;
+        }
     }
+    true
 }
 
 /// Python `str(v)` for JSON scalars (used in a few defensive paths).
