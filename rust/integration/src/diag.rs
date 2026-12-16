@@ -119,11 +119,11 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egres
         }
     }
     let Some(egress) = egress else {
-        return json!({"asn_mismatch": null,
+        return json!({"asn_mismatch": null, "verdict": "unknown",
             "detail": {"error": "query failed", "egress": null, "resolvers": resolvers}});
     };
     if resolvers.is_empty() {
-        return json!({"asn_mismatch": null,
+        return json!({"asn_mismatch": null, "verdict": "unknown",
             "detail": {"error": "query failed", "egress": egress, "resolvers": resolvers}});
     }
     let (e_asn, e_org, e_cc) = ip_asn_org(app, &egress, left(deadline));
@@ -142,13 +142,21 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egres
                     same = false;
                 }
                 if !same {
-                    // Three-state: known public-DNS ASN in the same
-                    // country as egress = custom public DNS, not a leak.
+                    // F-06 anycast: known public-DNS resolvers answer
+                    // from many PoPs; the country ipwhois assigns the
+                    // resolver IP is registration/anycast geography,
+                    // not where the query was served. Requiring
+                    // same-country misreported custom public DNS as a
+                    // leak. Known public-DNS ASN alone = public_dns.
+                    // Residual boundary (scope note): same-ASN/country
+                    // cannot prove no leak (local ISP resolver under
+                    // a same-ISP egress is indistinguishable), and
+                    // probing is IPv4 system-resolver only.
                     let asn_num = a
                         .as_u64()
                         .or_else(|| a.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
                     let is_public = matches!(asn_num, Some(13335 | 15169 | 19281 | 36692 | 209242));
-                    if is_public && !ec.is_empty() && ec == rc {
+                    if is_public {
                         public_dns = true;
                     } else {
                         mismatch = true;

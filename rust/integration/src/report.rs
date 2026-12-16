@@ -944,8 +944,17 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
         rows.push(("proxycheck".into(), gs(&pc, "type")));
     }
     if ok(&wi) {
+        // F-09 attribution: an explicit hosting=false is the source's
+        // own verdict and must not be overridden by the DC keyword
+        // heuristic; heuristic labels only heuristic-derived rows.
         if strict_bool(wi.get("hosting")) == Some(true) {
             rows.push(("ipwho.is".into(), t(lang, "dc").into()));
+        } else if strict_bool(wi.get("hosting")) == Some(false) {
+            if is_residential_isp(&gs(&wi, "isp"), &gs(&wi, "org")) {
+                rows.push((t(lang, "heuristic").into(), t(lang, "residential").into()));
+            } else {
+                rows.push(("ipwho.is".into(), t(lang, "unknown").into()));
+            }
         } else if is_datacenter_heuristic(&gs(&wi, "isp"), &gs(&wi, "org")).0 {
             rows.push((t(lang, "heuristic").into(), t(lang, "dc").into()));
         } else if is_residential_isp(&gs(&wi, "isp"), &gs(&wi, "org")) {
@@ -959,7 +968,8 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
         if strict_bool(il.get("hosting")) == Some(true) || gs(&il, "asn_type") == "hosting" {
             rows.push(("iplocate.io".into(), t(lang, "dc").into()));
         } else if gs(&il, "asn_type") == "isp" {
-            rows.push((t(lang, "heuristic").into(), t(lang, "residential").into()));
+            // asn_type is iplocate's own field, not a heuristic.
+            rows.push(("iplocate.io".into(), t(lang, "residential").into()));
         } else {
             rows.push(("iplocate.io".into(), t(lang, "unknown").into()));
         }
@@ -979,6 +989,16 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
                     t(lang, "unknown").into()
                 },
             ));
+        }
+    }
+    let ai = src(res, "ipapiis").clone();
+    if ok(&ai) {
+        if strict_bool(ai.get("hosting")) == Some(true) {
+            rows.push(("ipapi.is".into(), t(lang, "dc").into()));
+        } else if strict_bool(ai.get("mobile")) == Some(true) {
+            rows.push(("ipapi.is".into(), t(lang, "mobile").into()));
+        } else if strict_bool(ai.get("hosting")) == Some(false) {
+            rows.push(("ipapi.is".into(), t(lang, "unknown").into()));
         }
     }
     if !ok(&wi) && truthy(prof.get("ok")) {
@@ -1147,6 +1167,36 @@ fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, C
         g("otx"),
     );
     let n = None;
+    // F-09: pc server cell read only `type`, missing hosting=true with
+    // type=Business. Combine hosting flag, type and usage_type like
+    // il_server: any true wins, invalid present fields abstain.
+    let pc_server = {
+        let mut votes: Vec<Option<bool>> = Vec::new();
+        if pc.get("hosting").map(|v| !v.is_null()).unwrap_or(false) {
+            votes.push(strict_bool(pc.get("hosting")));
+        }
+        if let Some(ty) = pc.get("type") {
+            if !ty.is_null() {
+                votes.push(ty.as_str().map(|s| s.to_lowercase().contains("hosting")));
+            }
+        }
+        if let Some(ut) = pc.get("usage_type") {
+            if !ut.is_null() {
+                votes.push(ut.as_str().map(|s| {
+                    let l = s.to_lowercase();
+                    l.contains("hosting")
+                }));
+            }
+        }
+        if votes.contains(&Some(true)) {
+            Some(true)
+        } else if votes.is_empty() || votes.iter().any(|v| v.is_none()) {
+            None
+        } else {
+            Some(false)
+        }
+    };
+    let ai = g("ipapiis");
     let il_server = {
         let mut votes: Vec<Option<bool>> = Vec::new();
         if il.get("hosting").map(|v| !v.is_null()).unwrap_or(false) {
@@ -1252,12 +1302,7 @@ fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, C
                         .and_then(|v| v.as_str())
                         .map(|s| s.to_uppercase() == "TOR"),
                 ),
-                h(
-                    &pc,
-                    pc.get("type")
-                        .and_then(|v| v.as_str())
-                        .map(|s| s.to_lowercase().contains("hosting")),
-                ),
+                h(&pc, pc_server),
                 n,
                 n,
             ],
@@ -1300,6 +1345,17 @@ fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, C
             ],
         ),
         ("2ip.io".into(), [n, n, n, hb(&ti, ti.get("hosting")), n, n]),
+        (
+            "ipapi.is".into(),
+            [
+                hb(&ai, ai.get("proxy")),
+                hb(&ai, ai.get("vpn")),
+                hb(&ai, ai.get("tor")),
+                hb(&ai, ai.get("hosting")),
+                n,
+                hb(&ai, ai.get("is_abuser")),
+            ],
+        ),
         (
             "X4BNet VPN".into(),
             [n, hb(&xv, xv.get("listed")), n, n, n, n],
@@ -1622,8 +1678,6 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
     let country = gs(prof, "country");
     let isp = gs(prof, "isp");
     let org = gs(prof, "org");
-    let mut is_dc = is_datacenter_heuristic(&isp, &org).0;
-    let is_res = is_residential_isp(&isp, &org);
     let g = |k: &str| src(res, k).clone();
     let (pc, wi, il, iq, xv, fp, ti) = (
         g("proxycheck"),
@@ -1634,25 +1688,20 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
         g("freeipapi"),
         g("twoip"),
     );
-    if ok(&pc)
-        && (strict_bool(pc.get("hosting")) == Some(true)
-            || gs(&pc, "type").to_lowercase() == "hosting")
-    {
-        is_dc = true;
-    }
-    if ok(&wi) && strict_bool(wi.get("hosting")) == Some(true) {
-        is_dc = true;
-    }
-    if ok(&il) && (strict_bool(il.get("hosting")) == Some(true) || gs(&il, "asn_type") == "hosting")
-    {
-        is_dc = true;
-    }
-    if ok(&iq) && strict_bool(iq.get("datacenter")) == Some(true) {
-        is_dc = true;
-    }
-    if ok(&ti) && strict_bool(ti.get("hosting")) == Some(true) {
-        is_dc = true;
-    }
+    // F-09: one verdict for the whole report. The old inference let
+    // any single hosting=true (or keyword) claim DC while the
+    // assessment vote said residential, ignoring peeringdb/x4bdc/
+    // blackbox. Reuse the assessment label verbatim.
+    let sources = res.get("sources").cloned().unwrap_or(Value::Null);
+    let asm = acheck_leg_scoring::scoring::residential_assessment_parts(
+        &sources,
+        &isp,
+        &org,
+        &gs(prof, "country_code"),
+    );
+    let is_dc = asm.label == "datacenter";
+    let is_res = asm.label == "residential";
+    let _ = &ti;
     let consensus = |vals: &[Option<bool>]| -> Option<bool> {
         let tt = vals.iter().filter(|v| **v == Some(true)).count();
         let ff = vals.iter().filter(|v| **v == Some(false)).count();
@@ -2953,5 +3002,19 @@ mod neon5_tests {
             },
         );
         assert!(!SEC_ON.with(|v| v.get()), "top-level report ends numbering");
+    }
+    #[test]
+    fn neon10_factor_pc_hosting_and_ipapiis_row() {
+        // F-09: pc hosting=true with type=Business is a server vote;
+        // ipapi.is row present with its flags.
+        let res = serde_json::json!({"sources": {
+            "proxycheck": {"ok": true, "type": "Business", "hosting": true},
+            "ipapiis": {"ok": true, "hosting": true, "proxy": true}}});
+        let rows = factor_rows(&res, None, false);
+        let pc = rows.iter().find(|r| r.0 == "proxycheck").unwrap();
+        assert_eq!(pc.1[3], Some(true));
+        let ai = rows.iter().find(|r| r.0 == "ipapi.is").unwrap();
+        assert_eq!(ai.1[0], Some(true));
+        assert_eq!(ai.1[3], Some(true));
     }
 }

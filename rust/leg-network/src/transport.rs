@@ -647,6 +647,24 @@ impl std::io::Write for DeadlineStream {
         self.sock.flush()
     }
 }
+/// F-01: HttpClient error strings are exactly `HTTP {code}` (no colon);
+/// consumers must match the code on a boundary, never `HTTP {code}:`
+/// (that prefix never occurs and clean-IP 404s read as failures).
+/// A trailing `: detail` / ` detail` from other producers is accepted.
+pub fn is_http_status(err: &str, code: u16) -> bool {
+    let Some(rest) = err.strip_prefix("HTTP ") else {
+        return false;
+    };
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.parse::<u16>() != Ok(code) {
+        return false;
+    }
+    matches!(
+        rest[digits.len()..].chars().next(),
+        None | Some(':') | Some(' ')
+    )
+}
+
 pub fn truncate(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }

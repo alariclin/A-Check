@@ -9,7 +9,7 @@
 
 use crate::profile::build_unified_profile;
 use crate::profile::Profile;
-use crate::tables::{DATACENTER_KEYWORDS, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
+use crate::tables::{DATACENTER_KEYWORDS, GEO_CC_OK, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
 use crate::value::{
     clamp_score, clean_str, coerce_score, field, py_round, py_str, safe_nonneg_int, source, src_ok,
     strict_bool, truthy, Score,
@@ -263,21 +263,24 @@ pub fn calibrate_v6_dims(t_pts: i64, r_pts: i64) -> (i64, i64) {
 }
 
 /// `_combined_score` (L7370). Inputs may be float (fraud); Python compares
-/// and weights them as numbers, result is `round(...)` int. Cap (threat<=15
-/// -> <=49) takes precedence over the malicious-list floor (>=50).
+/// and weights them as numbers, result is `round(...)` int. F-10: the
+/// severe-fraud floor (f>=90, r>=25, p>=30) beats the threat<=15 cap --
+/// a Tor exit (threat 15) with fraud 100 must not cap at 49/Low. The cap
+/// still beats the malicious-list floor (unreachable at threat<=15:
+/// the cheapest list hit is Spamhaus +25).
 pub fn combined_score(t: f64, f: f64, r: f64, p: f64, malicious_listed: bool) -> i64 {
     // Non-finite inputs fail closed (worst dimension), never clean:
     // NaN comparisons are all false and would otherwise score 0.
     let sane = |x: f64| if x.is_finite() { x } else { 100.0 };
     let (t, f, r, p) = (sane(t), sane(f), sane(r), sane(p));
     let combined = py_round(t * 0.4 + f * 0.3 + r * 0.15 + p * 0.15);
+    if f >= 90.0 && r >= 25.0 && p >= 30.0 {
+        return combined.max(50);
+    }
     if t <= 15.0 {
         return combined.min(49);
     }
     if malicious_listed && (t >= 50.0 || (t >= 25.0 && f >= 85.0)) {
-        return combined.max(50);
-    }
-    if f >= 90.0 && r >= 25.0 && p >= 30.0 {
         return combined.max(50);
     }
     combined
@@ -494,6 +497,7 @@ pub fn residential_assessment_parts(
     // Blackbox beta 0.5 weight = 1 half-vote; confidence <0.6 or
     // neutral class abstains (evidence token only).
     let bb = get(s, "blackbox");
+    let mut bb_anon = false;
     if src_ok(bb) {
         let cls = clean_str(field(bb, "classification")).to_lowercase();
         let conf = field(bb, "confidence")
@@ -508,10 +512,17 @@ pub fn residential_assessment_parts(
                 None => format!("blackbox={cls}"),
             });
             if conf.map(|c| c >= 0.6) == Some(true) {
+                // F-10: vpn/tor is anonymity, not datacenter evidence --
+                // a residential VPN exit must not vote DC. It only
+                // feeds the conflict auxiliary judgement below.
+                // mobile has no label class of its own; it votes
+                // residential (evidence token keeps blackbox=mobile).
                 if matches!(cls.as_str(), "residential" | "mobile") {
                     res_votes += 1;
-                } else {
+                } else if cls == "hosting" {
                     dc_votes += 1;
+                } else {
+                    bb_anon = true;
                 }
             }
         } else if !cls.is_empty() {
@@ -531,6 +542,7 @@ pub fn residential_assessment_parts(
         (iq, "datacenter"),
         (pc, "hosting"),
         (ti, "hosting"),
+        (get(s, "ipapiis"), "hosting"),
     ] {
         if src_ok(d) {
             if let Some(b) = strict_bool(field(d, f)) {
@@ -552,30 +564,52 @@ pub fn residential_assessment_parts(
         res_votes += 2;
         ev.push("isp_keyword=residential".into());
     }
-    let mut low_risk = false;
+    // F-10: risk=low requires every present score low; one low source
+    // must not whitewash another source's 100 (OR false positive).
+    let mut risk_seen = false;
+    let mut low_risk = true;
     for (d, f) in [(iq, "risk_score"), (get(s, "scamalytics"), "fraud_score")] {
         if src_ok(d) {
             if let Some(r) = clamp_score(field(d, f)) {
-                if r.as_f64() < 25.0 {
-                    low_risk = true;
+                risk_seen = true;
+                if r.as_f64() >= 25.0 {
+                    low_risk = false;
                 }
             }
         }
     }
+    let low_risk = risk_seen && low_risk;
     if low_risk {
         ev.push("risk=low".into());
     }
+    // F-02: the old `host.len() >= 2` clause was dead (dc>=res already
+    // claimed those cases) and a single hosting=true vetoed any
+    // residential margin (10 votes -> unknown at certainty=100%).
+    // Each dissenting hosting flag now weighs one full vote (2
+    // half-votes) against the residential margin instead of vetoing.
+    let host_true = host.iter().filter(|b| **b).count() as i64;
+    let host_false = host.len() as i64 - host_true;
     let label = if dc_votes > 0 && dc_votes >= res_votes {
         "datacenter"
-    } else if !host.contains(&true) && ((res_votes > 0 && host.len() >= 2) || res_votes > dc_votes)
-    {
+    } else if res_votes > dc_votes && 2 * host_true < res_votes - dc_votes {
         "residential"
     } else {
         "unknown"
     };
-    let tot = res_votes + dc_votes;
+    // Certainty counts dissenting hosting flags in the denominator
+    // (same 2-half-vote weight) and uses Python banker's rounding.
+    let dissent = match label {
+        "datacenter" => host_false,
+        "residential" => host_true,
+        _ if res_votes > dc_votes => host_true,
+        _ if dc_votes > res_votes => host_false,
+        _ => host_true.max(host_false),
+    };
+    let tot = res_votes + dc_votes + 2 * dissent;
     let certainty = if tot > 0 {
-        Some((100.0 * res_votes.max(dc_votes) as f64 / tot as f64).round() as i64)
+        Some(py_round(
+            100.0 * res_votes.max(dc_votes) as f64 / tot as f64,
+        ))
     } else {
         None
     };
@@ -600,22 +634,35 @@ pub fn residential_assessment_parts(
         reg
     };
     let loc = country_code.trim().to_uppercase();
-    let native = if reg.len() == 2 && loc.len() == 2 {
+    // F-10: EU/AP/A1/A2/ZZ are RIR/geo placeholders, not countries --
+    // registry=EU vs geo=DE is unknown, not broadcast.
+    let native = if GEO_CC_OK.contains(&reg.as_str()) && GEO_CC_OK.contains(&loc.as_str()) {
         ev.push(format!("registry={reg} geo={loc}"));
         Some(reg == loc)
     } else {
         None
     };
-    let operator = if src_ok(pc) {
+    let mut operator = if src_ok(pc) {
         clean_str(field(pc, "operator"))
     } else {
         String::new()
     };
+    // F-10 conflict auxiliary: residential label coexisting with a
+    // proxy/VPN attribution (operator, proxycheck proxy/vpn flag, or
+    // Blackbox vpn/tor class), not operator alone.
+    let anon_signal = bb_anon
+        || (src_ok(pc)
+            && (strict_bool(field(pc, "proxy")) == Some(true)
+                || strict_bool(field(pc, "vpn")) == Some(true)));
+    let conflict = label == "residential" && (!operator.is_empty() || anon_signal);
+    if conflict && operator.is_empty() {
+        operator = "proxy/vpn".into();
+    }
     Assessment {
         label,
         native,
         evidence: ev,
-        conflict: label == "residential" && !operator.is_empty(),
+        conflict,
         operator,
         certainty,
         uncertain,
@@ -649,6 +696,7 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
     let xv = get(s, "x4bvpn");
     let xd = get(s, "x4bdc");
     let te = get(s, "tor_exit");
+    let ai = get(s, "ipapiis");
 
     let (dc, pat) = is_datacenter_heuristic(&prof.isp, &prof.org);
     let pc_type = if src_ok(pc) {
@@ -708,6 +756,7 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
             il_host,
             vote(iq, "datacenter"),
             vote(ti, "hosting"),
+            vote(ai, "hosting"),
             // X4B DC hit = strong-signal vote; miss abstains.
             if src_ok(xd) && strict_bool(field(xd, "listed")) == Some(true) {
                 Some(true)
@@ -728,6 +777,7 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
         vote(fp, "proxy"),
         vote(il, "proxy"),
         vote(iq, "proxy"),
+        vote(ai, "proxy"),
     ]);
     let is_vpn = consensus(&[
         vote(pc, "vpn"),
@@ -735,6 +785,7 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
         vote(il, "vpn"),
         vote(iq, "vpn"),
         vote(xv, "listed"),
+        vote(ai, "vpn"),
     ]);
     if is_prx {
         pts += 40;
@@ -757,7 +808,13 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
         }
     }
     if (src_ok(te) && truthy(field(te, "is_tor_exit")))
-        || consensus(&[vote(wi, "tor"), pc_tor, vote(il, "tor"), vote(iq, "tor")])
+        || consensus(&[
+            vote(wi, "tor"),
+            pc_tor,
+            vote(il, "tor"),
+            vote(iq, "tor"),
+            vote(ai, "tor"),
+        ])
     {
         pts += 30;
         ev.push("Tor node +30".to_string());
@@ -832,7 +889,9 @@ pub fn verdict_label(
 
 /// `_is_rate_limited_err` (L8133).
 pub fn is_rate_limited_err(err: Option<&Value>) -> bool {
-    matches!(err, Some(Value::String(s)) if s.starts_with("HTTP 429"))
+    // Boundary match (F-01): "HTTP 429" exactly or followed by :/space.
+    matches!(err, Some(Value::String(s)) if s == "HTTP 429"
+        || s.starts_with("HTTP 429:") || s.starts_with("HTTP 429 "))
 }
 
 /// One available provider: (key, display name).
