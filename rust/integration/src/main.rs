@@ -1,4 +1,4 @@
-//! acheck-rs — A-Check v4.16.1 Rust integration binary ().
+//! acheck-rs — A-Check v4.16.2 Rust integration binary ().
 //! Rust default entry; Python acheck.py is the fallback.
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]

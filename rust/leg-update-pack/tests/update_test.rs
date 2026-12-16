@@ -50,12 +50,12 @@ fn version_parse_baseline_edges() {
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
     assert_eq!(parse_version(""), None);
-    assert_eq!(parse_version("4.16.1-rc1"), None);
+    assert_eq!(parse_version("4.16.2-rc1"), None);
 }
 
 #[test]
 fn github_classify_baseline() {
-    let cur = "4.16.1";
+    let cur = "4.16.2";
     assert_eq!(
         classify_github_latest(format!(r#"{{"tag_name":"v4.{}.0"}}"#, 17).as_bytes(), cur),
         UpdateStatus::Available {
@@ -63,7 +63,7 @@ fn github_classify_baseline() {
         }
     );
     assert_eq!(
-        classify_github_latest(br#"{"tag_name":"v4.16.1"}"#, cur),
+        classify_github_latest(br#"{"tag_name":"v4.16.2"}"#, cur),
         UpdateStatus::Latest
     );
     assert_eq!(
@@ -362,8 +362,8 @@ fn self_audit_seq_lock_wait_is_bounded() {
 
 #[test]
 fn neon10_version_leading_zero_and_manifest_edges() {
-    assert_eq!(parse_version("04.16.1"), None);
-    assert_eq!(parse_version("4.06.1"), None);
+    assert_eq!(parse_version("05.16.2"), None);
+    assert_eq!(parse_version("5.06.2"), None);
     assert_eq!(parse_version("0.1"), Some(vec![0, 1]));
     let now = 1_800_000_000i64;
     let s = signer("k1");
