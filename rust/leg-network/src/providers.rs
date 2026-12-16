@@ -733,11 +733,11 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             if let Some(e) = d.get("error") {
                 return err(trunc(&py_str(e), 80));
             }
-            let cn = d.get("countryName").and_then(|v| v.as_str()).unwrap_or("");
-            if cn.trim().is_empty() {
+            let cn = cs(&d, "countryName");
+            if cn.is_empty() {
                 return err("empty country");
             }
-            json!({"ok":true,"country":cn.trim(),"country_code":cs(&d,"countryCode"),
+            json!({"ok":true,"country":cn,"country_code":cs(&d,"countryCode"),
                    "state":cs(&d,"stateProv"),"city":cs(&d,"city"),"ts":ts})
         }
         "freeipapi" => freeipapi(ctx, &q, &ts),
@@ -1032,9 +1032,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 for v in arr {
                     if let Some(msg) = v.get("message").and_then(|x| x.as_str()) {
                         if let Some(pos) = msg.rfind("provider=") {
-                            let cand = msg[pos + 9..].trim();
+                            let cand = clean_str(Some(&json!(msg[pos + 9..].trim())));
                             if !cand.is_empty() {
-                                cloud = cand.to_string();
+                                cloud = cand;
                             }
                         }
                     }
@@ -1218,20 +1218,27 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
             let boundary_ok =
                 j >= bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_');
             if j > start && boundary_ok {
-                let open = match open_positions.binary_search(&sp) {
-                    Ok(idx) => Some(open_positions[idx]),
-                    Err(0) => None,
-                    Err(idx) => Some(open_positions[idx - 1]),
-                };
-                let close = open.and_then(|o| brace_match.get(&o).copied());
+                // F-12: fraud may sit in an enclosing object while
+                // "score" is nested one level deeper
+                // ({"fraud":..,"x":{"score":..}}). Accept if any
+                // enclosing brace pair contains both within 120.
                 let fraud_in = |lo: usize, hi: usize| {
                     let idx = fraud_pos.partition_point(|fp| *fp < lo);
                     fraud_pos.get(idx).map(|fp| *fp <= hi).unwrap_or(false)
                 };
-                let ok = match (open, close) {
-                    (Some(o), Some(c)) => fraud_in(o.max(sp.saturating_sub(120)), c.min(sp + 120)),
-                    _ => fraud_in(sp.saturating_sub(120), sp),
-                };
+                let mut ok =
+                    fraud_in(sp.saturating_sub(120), sp) && open_positions.iter().all(|o| *o > sp);
+                if !ok {
+                    for o in open_positions.iter().filter(|o| **o < sp) {
+                        let close = brace_match.get(o).copied().unwrap_or(usize::MAX);
+                        if close > sp
+                            && fraud_in((*o).max(sp.saturating_sub(120)), close.min(sp + 120))
+                        {
+                            ok = true;
+                            break;
+                        }
+                    }
+                }
                 if ok {
                     if let Ok(v) = low[start..j].parse::<i64>() {
                         return Some(v.clamp(0, 100));
@@ -2410,9 +2417,14 @@ fn csv_first_row(s: &str) -> Vec<String> {
 /// NOTE: replay fixtures carry 1-entry synthetic lists; Python
 /// baseline must adopt the same floors for replay parity.
 fn threat_min_entries(key: &str) -> usize {
+    // F-13: feodo's recommended list is routinely single-digit
+    // (often <10 active C2s) and spamhaus DROPv6 is far smaller
+    // than DROPv4; hard floors of 10/50 rejected valid lists as
+    // unknown. Keep a small anti-truncation floor; the >=80%
+    // validity gate remains the main fail-closed check.
     match key {
-        "spamhaus" => 50,
-        "feodo" | "et_compromised" | "tor_exit" | "x4bvpn" | "x4bdc" => 10,
+        "spamhaus" => 5,
+        "et_compromised" | "tor_exit" | "x4bvpn" | "x4bdc" => 10,
         _ => 1,
     }
 }
@@ -2558,6 +2570,35 @@ mod self_audit_tests {
         assert_eq!(
             threat_listed("et_compromised", text, "2001:db9::1".parse().unwrap()),
             Some(false)
+        );
+    }
+    #[test]
+    fn neon10_scamalytics_nested_and_threat_floors() {
+        // F-12: nested object between fraud and score.
+        assert_eq!(
+            scamalytics_score(r#"{"fraud":true,"x":{"score":42}}"#),
+            Some(42)
+        );
+        assert_eq!(
+            scamalytics_score(r#"{"x":{"score":42},"fraud":true}"#),
+            Some(42)
+        );
+        assert_eq!(scamalytics_score(r#"{"x":{"score":42}}"#), None);
+        // F-13: small valid lists accepted.
+        assert_eq!(threat_min_entries("feodo"), 1);
+        assert_eq!(threat_min_entries("spamhaus"), 5);
+        assert_eq!(
+            threat_listed(
+                "feodo",
+                r#"[{"ip_address":"203.0.113.9"}]"#,
+                "203.0.113.9".parse().unwrap()
+            ),
+            Some(true)
+        );
+        let spam = "192.0.2.0/24\n198.51.100.0/24\n203.0.113.0/24\n198.18.0.0/15\n240.0.0.0/4\n";
+        assert_eq!(
+            threat_listed("spamhaus", spam, "192.0.2.7".parse().unwrap()),
+            Some(true)
         );
     }
 }

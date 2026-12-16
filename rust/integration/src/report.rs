@@ -2467,8 +2467,7 @@ pub fn print_dns(lang: Lang, dns: &Value) {
         a.get("rtt_ms")
             .and_then(|v| v.as_f64())
             .unwrap_or(1e9)
-            .partial_cmp(&b.get("rtt_ms").and_then(|v| v.as_f64()).unwrap_or(1e9))
-            .unwrap()
+            .total_cmp(&b.get("rtt_ms").and_then(|v| v.as_f64()).unwrap_or(1e9))
     }) {
         println!(
             "\n  {}{} [{}] {} - {:.1}ms",

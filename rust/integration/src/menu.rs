@@ -32,35 +32,35 @@ fn tty_file() -> Option<&'static std::sync::Mutex<std::io::BufReader<std::fs::Fi
 /// and lossy UTF-8: unbounded/non-UTF-8 input must not hang or be
 /// mistaken for EOF. Strips one trailing LF and an optional CR.
 fn read_line_capped<R: BufRead>(reader: &mut R) -> Option<String> {
+    // F-08: stream through fill_buf/consume with a hard cap.
+    // read_until allocated the whole line first, so a multi-GB
+    // line with no newline OOMed before the cap applied.
     const CAP: usize = 64 * 1024;
     let mut buf: Vec<u8> = Vec::new();
-    let mut chunk = Vec::new();
+    let mut saw_any = false;
     loop {
-        chunk.clear();
-        match reader.read_until(b'\n', &mut chunk) {
-            Ok(0) => {
-                if buf.is_empty() {
-                    return None;
-                }
-                break;
-            }
-            Ok(_) => {
-                let done = chunk.ends_with(b"\n");
-                if buf.len() < CAP {
-                    let take = (CAP - buf.len()).min(chunk.len());
-                    buf.extend_from_slice(&chunk[..take]);
-                }
-                if done {
-                    break;
-                }
-            }
-            Err(_) => {
-                if buf.is_empty() {
-                    return None;
-                }
-                break;
-            }
+        let chunk = match reader.fill_buf() {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        if chunk.is_empty() {
+            break; // EOF
         }
+        saw_any = true;
+        let nl = chunk.iter().position(|b| *b == b'\n');
+        let take_end = nl.map(|i| i + 1).unwrap_or(chunk.len());
+        if buf.len() < CAP {
+            let take = (CAP - buf.len()).min(take_end);
+            buf.extend_from_slice(&chunk[..take]);
+        }
+        reader.consume(take_end);
+        if nl.is_some() {
+            break;
+        }
+    }
+    if !saw_any {
+        return None;
     }
     let mut line = String::from_utf8_lossy(&buf).into_owned();
     if line.ends_with('\n') {
@@ -325,6 +325,12 @@ impl EchoGuard {
             echo_register(owned, mode);
             if SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT) == 0 {
                 echo_unregister();
+                // F-18: duplicated handle leaked on this path.
+                #[link(name = "kernel32")]
+                extern "system" {
+                    fn CloseHandle(h: isize) -> i32;
+                }
+                CloseHandle(owned);
                 return None;
             }
             Some(Self {
@@ -339,17 +345,21 @@ impl EchoGuard {
 }
 impl Drop for EchoGuard {
     fn drop(&mut self) {
+        // F-18: restore BEFORE unregistering. Unregister-first
+        // opened a window where a signal handler saw no saved
+        // state and exited leaving echo disabled.
         #[cfg(unix)]
         if let Some((fd, saved)) = self.saved {
-            echo_unregister();
             unsafe {
                 libc::tcsetattr(fd, libc::TCSANOW, &saved);
+            }
+            echo_unregister();
+            unsafe {
                 libc::close(fd);
             }
         }
         #[cfg(windows)]
         if let Some((h, mode)) = self.saved {
-            echo_unregister();
             unsafe {
                 #[link(name = "kernel32")]
                 extern "system" {
@@ -357,6 +367,7 @@ impl Drop for EchoGuard {
                     fn CloseHandle(h: isize) -> i32;
                 }
                 SetConsoleMode(h, mode);
+                echo_unregister();
                 CloseHandle(h);
             }
         }
@@ -1225,5 +1236,22 @@ pub(crate) fn shortcut_menu(app: &App) {
             }
             _ => println!("{}", t(lang, "invalid_input")),
         }
+    }
+}
+
+#[cfg(test)]
+mod neon10_tests {
+    use super::*;
+    #[test]
+    fn neon10_read_line_capped_bounds_and_continues() {
+        let big = vec![b'x'; 200_000];
+        let mut data = big.clone();
+        data.extend_from_slice(b"\nnext\n");
+        let mut cur = std::io::Cursor::new(data);
+        let line = read_line_capped(&mut cur).unwrap();
+        assert_eq!(line.len(), 64 * 1024);
+        assert_eq!(read_line_capped(&mut cur).unwrap(), "next");
+        let mut empty = std::io::Cursor::new(Vec::<u8>::new());
+        assert!(read_line_capped(&mut empty).is_none());
     }
 }

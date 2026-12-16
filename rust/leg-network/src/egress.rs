@@ -1,5 +1,5 @@
-//! Egress discovery dual-stack. v4: 5 sources sequential, 6s/source, 30s
-//! total. v6: 3 sources, 6s/source, 18s total, family-pinned. Direct
+//! Egress discovery dual-stack. v4: 5 sources hedged (1.2s stagger),
+//! 6s/source, 30s total. v6: 3 sources, 18s total, family-pinned. Direct
 //! (env proxy disabled). Late results past total budget are discarded.
 use crate::transport::{ua_tool, Family, HttpClient, HttpRequest, Transport};
 use std::net::IpAddr;
@@ -42,39 +42,83 @@ pub fn parse_egress_body(body: &str, want_v6: bool) -> Option<IpAddr> {
         None
     }
 }
-fn discover<T: Transport>(
-    client: &HttpClient<T>,
+fn discover<T: Transport + 'static>(
+    client: &std::sync::Arc<HttpClient<T>>,
     sources: &[&str],
     want_v6: bool,
     budget: Duration,
 ) -> Option<IpAddr> {
+    // N-05 hedged discovery: sources start staggered by 1.2s
+    // instead of serially waiting out each 6s timeout (worst
+    // case was 5x6s of dead air before a working source was
+    // even tried). First valid answer wins; losers are detached
+    // but bounded by their own request timeout/deadline.
     let deadline = Instant::now() + budget;
-    for url in sources {
-        let remain = deadline.saturating_duration_since(Instant::now());
-        if remain.is_zero() {
-            break;
+    let (tx, rx) = std::sync::mpsc::channel::<Option<IpAddr>>();
+    let mut spawned = 0usize;
+    let mut finished = 0usize;
+    loop {
+        if spawned < sources.len() && Instant::now() < deadline {
+            let url = sources[spawned].to_string();
+            spawned += 1;
+            let client = client.clone();
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let remain = deadline.saturating_duration_since(Instant::now());
+                let mut req =
+                    HttpRequest::direct(url.clone(), if want_v6 { Family::V6 } else { Family::V4 });
+                req.timeout = remain.min(Duration::from_secs(6));
+                req.cap_bytes = 8192;
+                if url.contains("ipinfo.io") {
+                    req = req.header("User-Agent", &ua_tool());
+                }
+                let got = client.get(&req).ok().and_then(|r| {
+                    if r.complete && (200..300).contains(&r.status) {
+                        parse_egress_body(&r.text(), want_v6)
+                    } else {
+                        None
+                    }
+                });
+                let _ = tx.send(got);
+            });
         }
-        let mut req = HttpRequest::direct(*url, if want_v6 { Family::V6 } else { Family::V4 });
-        req.timeout = remain.min(Duration::from_secs(6));
-        req.cap_bytes = 8192;
-        if url.contains("ipinfo.io") {
-            req = req.header("User-Agent", &ua_tool());
+        if spawned == 0 {
+            return None;
         }
-        if let Ok(r) = client.get(&req) {
-            if Instant::now() >= deadline {
-                break;
-            } // discard late result
-            if r.complete && (200..300).contains(&r.status) {
-                if let Some(ip) = parse_egress_body(&r.text(), want_v6) {
-                    return Some(ip);
+        // Wait for a result, but wake to launch the next hedge.
+        let hedge_at = if spawned < sources.len() {
+            Duration::from_millis(1200)
+        } else {
+            deadline.saturating_duration_since(Instant::now())
+        };
+        match rx.recv_timeout(hedge_at) {
+            Ok(Some(ip)) => {
+                return if Instant::now() < deadline {
+                    Some(ip)
+                } else {
+                    None
+                };
+            }
+            Ok(None) => {
+                finished += 1;
+                if finished >= spawned && spawned >= sources.len() {
+                    return None;
+                }
+                if finished >= spawned {
+                    continue; // all launched failed: launch next now
                 }
             }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
         }
     }
-    None
 }
-pub fn get_egress_ip<T: Transport>(
-    client: &HttpClient<T>,
+pub fn get_egress_ip<T: Transport + 'static>(
+    client: &std::sync::Arc<HttpClient<T>>,
     budget: Option<Duration>,
 ) -> Option<IpAddr> {
     discover(
@@ -84,8 +128,8 @@ pub fn get_egress_ip<T: Transport>(
         budget.unwrap_or(Duration::from_secs(30)),
     )
 }
-pub fn get_egress_ip6<T: Transport>(
-    client: &HttpClient<T>,
+pub fn get_egress_ip6<T: Transport + 'static>(
+    client: &std::sync::Arc<HttpClient<T>>,
     budget: Option<Duration>,
 ) -> Option<IpAddr> {
     discover(

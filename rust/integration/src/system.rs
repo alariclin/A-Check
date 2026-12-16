@@ -11,6 +11,27 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
+    // F-05: drain stdout on a side thread while waiting. Polling
+    // try_wait without reading deadlocks once the child fills
+    // the pipe buffer (>64KiB: ipconfig /all, scutil --dns).
+    let mut out_pipe = child.stdout.take()?;
+    let drain = std::thread::spawn(move || {
+        use std::io::Read as _;
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match out_pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < 1024 * 1024 {
+                        let take = (1024 * 1024 - buf.len()).min(n);
+                        buf.extend_from_slice(&chunk[..take]);
+                    }
+                }
+            }
+        }
+        buf
+    });
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
     loop {
         match child.try_wait() {
@@ -19,15 +40,22 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
+                    let _ = drain.join();
                     return None;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(_) => return None,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = drain.join();
+                return None;
+            }
         }
     }
-    let out = child.wait_with_output().ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).to_string())
+    let _ = child.wait();
+    let out = drain.join().ok()?;
+    Some(String::from_utf8_lossy(&out).to_string())
 }
 
 fn run_cmd(prog: &str, args: &[&str]) -> String {
@@ -519,7 +547,10 @@ fn real_disk_tempdir() -> Option<std::path::PathBuf> {
                 }
             }
             match fstype_of(&entries, &cand, 0) {
-                Some(fs) if REAL.contains(&fs.as_str()) || fs.starts_with("fuse.") => {
+                // F-19: fuse.* is usually a remote mount
+                // (sshfs/rclone/gvfs); measuring it as local disk
+                // is wrong and can hang. Only proven local fs.
+                Some(fs) if REAL.contains(&fs.as_str()) => {
                     return Some(cand);
                 }
                 _ => continue,
@@ -535,7 +566,10 @@ fn real_disk_tempdir() -> Option<std::path::PathBuf> {
 fn free_bytes(path: &std::path::Path) -> Option<u64> {
     #[cfg(unix)]
     {
-        let c = std::ffi::CString::new(path.to_string_lossy().as_bytes()).ok()?;
+        // F-19: non-UTF8 paths must reach statvfs byte-exact,
+        // not lossy-mangled into a different directory.
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
         unsafe {
             let mut st: libc::statvfs = std::mem::zeroed();
             if libc::statvfs(c.as_ptr(), &mut st) != 0 {
@@ -555,7 +589,8 @@ fn free_bytes(path: &std::path::Path) -> Option<u64> {
                 total_free: *mut u64,
             ) -> i32;
         }
-        let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         unsafe {
             let (mut free, mut total, mut tfree) = (0u64, 0u64, 0u64);
             if GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, &mut tfree) == 0 {
@@ -669,8 +704,20 @@ pub(crate) fn disk_io_test() -> Option<Value> {
         if !random_bytes(&mut block) {
             return None;
         }
+        #[cfg(target_os = "macos")]
+        unsafe {
+            use std::os::unix::io::AsRawFd;
+            // F-19: set F_NOCACHE before writing; setting it only
+            // before the re-read leaves the write-populated cache
+            // in place and inflates read speed.
+            libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1);
+        }
         let t0 = std::time::Instant::now();
-        for _ in 0..64 {
+        for i in 0..64u8 {
+            // Vary each MiB: identical blocks dedup/compress on
+            // btrfs/zfs/APFS and measure cache, not disk.
+            block[0] = i;
+            block[4096] = i.wrapping_mul(31);
             f.write_all(&block).ok()?;
         }
         f.sync_all().ok()?;
@@ -733,5 +780,19 @@ mod neon3b_tests {
         };
         assert!(!file.exists(), "64MiB temp file leaked");
         assert!(!dir.exists(), "temp dir leaked");
+    }
+    #[test]
+    fn neon10_run_cmd_timeout_drains_large_stdout() {
+        // F-05: >64KiB stdout must not deadlock the pipe.
+        #[cfg(unix)]
+        {
+            let out = run_cmd_timeout(
+                "sh",
+                &["-c", "head -c 300000 /dev/zero | tr '\\0' x; echo done"],
+                10,
+            )
+            .expect("large output command");
+            assert!(out.len() > 65536 && out.contains("done"));
+        }
     }
 }

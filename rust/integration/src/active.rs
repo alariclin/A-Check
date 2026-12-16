@@ -18,8 +18,30 @@ pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
         10.0,
         orig_tag(app.lang),
         move |host| {
+            // N-08: memoize per (host, family) for 60s; dual-stack
+            // tables and menu repeats otherwise redo identical
+            // DNS unlock probes.
+            use std::sync::OnceLock;
+            type MemoMap = std::collections::HashMap<(String, u8), (std::time::Instant, bool)>;
+            static MEMO: OnceLock<Mutex<MemoMap>> = OnceLock::new();
+            let memo = MEMO.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+            let key = (host.to_string(), family.code());
+            if let Some((at, v)) = memo
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .copied()
+            {
+                if at.elapsed() < Duration::from_secs(60) {
+                    return if v { Some("native".to_string()) } else { None };
+                }
+            }
             let deadline = std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE;
-            if get_unlock_type_deadline(host, family, deadline) == Some(true) {
+            let v = get_unlock_type_deadline(host, family, deadline) == Some(true);
+            memo.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (std::time::Instant::now(), v));
+            if v {
                 Some("native".to_string())
             } else {
                 None
@@ -209,45 +231,64 @@ type DnsJob = (
     Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
 );
 fn collect_dns_rows(jobs: Vec<DnsJob>, budget: Duration) -> Vec<dns::DnsTestRow> {
+    // N-04: bounded workers instead of one thread per job
+    // (plain+DoH+DoT = 53 threads bypassing the shared pool).
+    // 32 workers keep the section budgets (plain 2x3s serial IPs
+    // per provider) while capping fan-out.
     let deadline = std::time::Instant::now() + budget;
     let (tx, rx) = mpsc::channel::<(usize, dns::DnsTestRow)>();
     let mut meta: Vec<(String, String, &'static str)> = Vec::new();
-    for (i, (name, ep, proto, job)) in jobs.into_iter().enumerate() {
-        meta.push((name, ep, proto));
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send((i, job()));
-        });
+    let mut queue: std::collections::VecDeque<(usize, DnsJob)> = std::collections::VecDeque::new();
+    for (i, job) in jobs.into_iter().enumerate() {
+        meta.push((job.0.clone(), job.1.clone(), job.2));
+        queue.push_back((i, job));
     }
-    drop(tx);
-    let mut out: Vec<Option<dns::DnsTestRow>> = (0..meta.len()).map(|_| None).collect();
-    loop {
-        if out.iter().all(|o| o.is_some()) {
-            break;
+    let queue = Mutex::new(queue);
+    let workers = 32usize.min(meta.len().max(1));
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            let (queue, tx) = (&queue, tx.clone());
+            sc.spawn(move || loop {
+                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                let Some((i, (_, _, _, job))) = item else {
+                    break;
+                };
+                if std::time::Instant::now() >= deadline {
+                    break; // expired queued job: never runs late
+                }
+                let _ = tx.send((i, job()));
+            });
         }
-        let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            break;
-        };
-        match rx.recv_timeout(remain) {
-            Ok((i, row)) => out[i] = Some(row),
-            Err(_) => break,
+        drop(tx);
+        let mut out: Vec<Option<dns::DnsTestRow>> = (0..meta.len()).map(|_| None).collect();
+        loop {
+            if out.iter().all(|o| o.is_some()) {
+                break;
+            }
+            let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            match rx.recv_timeout(remain) {
+                Ok((i, row)) => out[i] = Some(row),
+                Err(_) => break,
+            }
         }
-    }
-    let mut rows: Vec<dns::DnsTestRow> = out
-        .into_iter()
-        .zip(meta)
-        .map(|(o, (name, ep, proto))| {
-            o.unwrap_or(dns::DnsTestRow {
-                name,
-                endpoint: ep,
-                proto,
-                ok: false,
-                rtt_ms: None,
+        let mut rows: Vec<dns::DnsTestRow> = out
+            .into_iter()
+            .zip(meta)
+            .map(|(o, (name, ep, proto))| {
+                o.unwrap_or(dns::DnsTestRow {
+                    name,
+                    endpoint: ep,
+                    proto,
+                    ok: false,
+                    rtt_ms: None,
+                })
             })
-        })
-        .collect();
-    dns::sort_rows(&mut rows);
-    rows
+            .collect();
+        dns::sort_rows(&mut rows);
+        rows
+    })
 }
 
 pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
@@ -553,18 +594,15 @@ pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
                 .map(|(n, h)| (n.to_string(), h.to_string()))
                 .collect()
         };
-        let handles: Vec<_> = targets
-            .into_iter()
-            .map(|(name, host)| {
-                std::thread::spawn(move || {
-                    let lat =
-                        tcp_ping::tcp_ping_stats(&host, 443, 3, Duration::from_secs(2), family)
-                            .avg_ms;
-                    (name, lat)
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        // N-04: 28 preprobe threads -> bounded 14 workers.
+        acheck_leg_network::pool::map_scoped(targets, 14, move |(name, host)| {
+            let lat =
+                tcp_ping::tcp_ping_stats(&host, 443, 3, Duration::from_secs(2), family).avg_ms;
+            (name, lat)
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     };
     let rows = speed::regional_run(family, |name, url, allot| {
         let latency = preprobe.get(name).copied().flatten();
@@ -834,17 +872,15 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
             let hs = s.spawn(|| streaming_json(app, Family::V6));
             let hd = s.spawn(|| dns_test_json(app, 6));
             let hm = s.spawn(|| mail_json(app, ip6, 6));
+            let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
             if !json_mode {
+                report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
+                report::print_streaming(app.lang, &streaming6);
                 report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
             }
             let dns6 = hd.join().unwrap_or_else(|_| json!({}));
             if !json_mode {
                 report::print_dns(app.lang, &dns6);
-                report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
-            }
-            let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
-            if !json_mode {
-                report::print_streaming(app.lang, &streaming6);
             }
             let speed6: Vec<Value> = if speed_allowed(app, json_mode) {
                 speed_rows(app, 6)
@@ -976,15 +1012,17 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
         let hs = s.spawn(|| streaming_json(app, Family::V6));
         let hd = s.spawn(|| dns_test_json(app, 6));
         let hm = s.spawn(|| mail_json(app, egress6, 6));
-        let dns6 = hd.join().unwrap_or_else(|_| json!({}));
-        if !json_mode {
-            report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
-            report::print_dns(app.lang, &dns6);
-        }
+        // F-14: same section order as the IPv4 path
+        // (streaming -> DNS -> speed -> mail).
         let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
         if !json_mode {
             report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
             report::print_streaming(app.lang, &streaming6);
+        }
+        let dns6 = hd.join().unwrap_or_else(|_| json!({}));
+        if !json_mode {
+            report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
+            report::print_dns(app.lang, &dns6);
         }
         let speed6: Vec<Value> = if speed_allowed(app, json_mode) {
             speed_rows(app, 6)
@@ -996,12 +1034,22 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
         }
         let mail6 = hm.join().unwrap_or_else(|_| json!({}));
         if !json_mode {
-            report::section(t(app.lang, "sec_mail"));
+            report::section(&format!("{} (IPv6)", t(app.lang, "sec_mail")));
             report::print_mail_v(app.lang, &mail6, true);
         }
         (streaming6, dns6, mail6, speed6)
     });
     let mut active = Map::new();
+    // F-14: IPv6-only JSON carries the same top-level section
+    // keys as IPv4 (streaming/dns/speed/mail/dnsbl) in addition
+    // to the *_ipv6 aliases, so consumers need no family branch.
+    active.insert("streaming".into(), streaming6.clone());
+    active.insert("dns".into(), dns6.clone());
+    active.insert("speed".into(), json!(speed6.clone()));
+    active.insert(
+        "dnsbl".into(),
+        mail6.get("dnsbl").cloned().unwrap_or(json!({})),
+    );
     active.insert("egress_ipv6".into(), json!(egress6.to_string()));
     active.insert("ipv6_report".into(), res.clone());
     active.insert("streaming_ipv6".into(), streaming6.clone());

@@ -205,6 +205,8 @@ impl Flight {
 type HttpCache = (
     HashMap<String, (String, Instant, HttpResponse)>,
     std::collections::VecDeque<String>,
+    // Earliest expiry watermark (N-03): prune is O(1) until it passes.
+    Option<Instant>,
 );
 pub struct HttpClient<T: Transport> {
     pub inner: T,
@@ -223,7 +225,7 @@ impl<T: Transport> HttpClient<T> {
         Self {
             inner,
             retry_sleep: Duration::from_millis(300),
-            cache: Mutex::new((HashMap::new(), std::collections::VecDeque::new())),
+            cache: Mutex::new((HashMap::new(), std::collections::VecDeque::new(), None)),
             inflight: Mutex::new(HashMap::new()),
         }
     }
@@ -318,10 +320,17 @@ impl<T: Transport> HttpClient<T> {
         }
     }
     fn cache_prune(c: &mut HttpCache) {
+        // N-03: full retain+HashSet rebuild on every call held the
+        // cache lock O(n) even when nothing expired. Skip the scan
+        // while the earliest expiry is still in the future.
         let now = Instant::now();
+        if c.2.is_some_and(|next| next > now) {
+            return;
+        }
         c.0.retain(|_, (_, exp, _)| *exp > now);
         let keys: std::collections::HashSet<String> = c.0.keys().cloned().collect();
         c.1.retain(|k| keys.contains(k));
+        c.2 = c.0.values().map(|(_, exp, _)| *exp).min();
     }
     fn cache_get(&self, key: &str) -> Option<HttpResponse> {
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -330,11 +339,6 @@ impl<T: Transport> HttpClient<T> {
     }
     fn get_inner(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
         let key = Self::cache_key(req);
-        {
-            // prune expired entries on every call, not only cache reads
-            let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            Self::cache_prune(&mut c);
-        }
         if req.use_cache {
             if let Some(r) = self.cache_get(&key) {
                 return Ok(r);
@@ -342,10 +346,21 @@ impl<T: Transport> HttpClient<T> {
         }
         let mut last = String::new();
         let mut retry_after: Option<Duration> = None;
-        for attempt in 0..req.attempts.max(1) {
+        // F-16: total budget for this call. A Retry-After wait
+        // must not push the call past attempts*timeout + normal
+        // backoffs (callers budget around that); a wait that
+        // would overrun the remaining budget ends the call.
+        let attempts = req.attempts.max(1);
+        let budget_deadline = Instant::now()
+            + req.timeout.saturating_mul(attempts)
+            + self.retry_sleep.saturating_mul(attempts - 1);
+        for attempt in 0..attempts {
             if attempt > 0 {
                 // ML-06: honor Retry-After over the fixed backoff.
                 let wait = retry_after.take().unwrap_or(self.retry_sleep);
+                if Instant::now() + wait + req.timeout > budget_deadline {
+                    break;
+                }
                 if !wait.is_zero() {
                     std::thread::sleep(wait);
                 }
@@ -404,14 +419,9 @@ impl<T: Transport> HttpClient<T> {
                             }
                             c.1.push_back(key.clone());
                         }
-                        c.0.insert(
-                            key,
-                            (
-                                req.url.clone(),
-                                Instant::now() + Duration::from_secs(300),
-                                r.clone(),
-                            ),
-                        );
+                        let exp = Instant::now() + Duration::from_secs(300);
+                        c.2 = Some(c.2.map_or(exp, |n| n.min(exp)));
+                        c.0.insert(key, (req.url.clone(), exp, r.clone()));
                     }
                     return Ok(r);
                 }
@@ -432,6 +442,7 @@ impl<T: Transport> HttpClient<T> {
         c.0.retain(|_, (u, exp, _)| *exp > now && u != url);
         let keys: std::collections::HashSet<String> = c.0.keys().cloned().collect();
         c.1.retain(|k| keys.contains(k));
+        c.2 = c.0.values().map(|(_, exp, _)| *exp).min();
     }
     pub fn cache_len(&self) -> usize {
         let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());

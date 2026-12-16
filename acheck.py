@@ -1651,22 +1651,59 @@ def _use_color():
 
 _BIDI_CTRL = frozenset(
     "".join(chr(c) for c in
-            list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)) + [0x061C]))
+            list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A))
+            + [0x061C, 0x200E, 0x200F]))  # F-15: LRM/RLM included
 
-# 源文本清洗：完整 CSI，参数 0x30–0x3f，中间字节 0x20–0x2f。
-_STRIP_CSI_RE = re.compile(r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]")
+# 源文本清洗（F-15）：CSI（ESC[ 与 C1 U+009B，完整或截断）、
+# OSC/DCS/APC/PM/SOS 字符串序列（至 BEL/ST）、其余 ESC 序列。
+_STRIP_ESC_RE = re.compile(
+    r"(?:\x1b[\]PX^_]|\x9d|\x90|\x98|\x9e|\x9f)"
+    r"[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c|$)"
+    r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]?"
+    r"|\x1b[ -/]*[0-~]?")
 
 
 def _strip_cc(s):
-    """从源文本剥离完整 CSI、Cc 和双向控制符子集（U+202A–U+202E、
-    U+2066–U+2069、U+061C）；保留 ZWNJ/ZWJ 与 LRM/RLM（后者为合法方向
-    标记，不得随攻击向量一并剥离）。"""
-    s = _STRIP_CSI_RE.sub("", str(s))
+    """从源文本剥离终端转义序列、Cc（含 DEL/C1）和双向控制符
+    （U+202A–U+202E、U+2066–U+2069、U+061C、LRM/RLM）；保留
+    ZWNJ/ZWJ（波斯/阿拉伯文本合法字符）。"""
+    s = _STRIP_ESC_RE.sub("", str(s))
     return "".join(
         ch for ch in s
         if unicodedata.category(ch) != "Cc" and ch not in _BIDI_CTRL
     )
 
+
+def _capped_input(prompt=""):
+    """F-08: bounded line input (64KiB cap, excess discarded to
+    the newline). _capped_input()/readline() allocated the whole line,
+    so a multi-GB line with no newline OOMed before any cap."""
+    if prompt:
+        sys.stdout.write(prompt)
+        sys.stdout.flush()
+    _buf = sys.stdin.buffer
+    _out = bytearray()
+    _saw = False
+    while True:
+        _chunk = _buf.readline(65536)
+        if not _chunk:
+            break
+        _saw = True
+        _nl = _chunk.find(b"\n")
+        _take = _chunk if _nl < 0 else _chunk[:_nl]
+        if len(_out) < 65536:
+            _out.extend(_take[:65536 - len(_out)])
+        if _nl >= 0 or len(_chunk) < 65536:
+            break
+        # Full chunk without newline: keep discarding to EOL.
+        while True:
+            _chunk = _buf.readline(65536)
+            if not _chunk or b"\n" in _chunk or len(_chunk) < 65536:
+                break
+        break
+    if not _saw:
+        raise EOFError
+    return _out.decode("utf-8", "replace").rstrip("\r")
 
 def _clean_str(v):
     """外部文本字段清洗 (H-10)：仅字符串保留，且剥离终端控制字符后去空白；
@@ -2559,7 +2596,10 @@ def _http_fetch_uncached(url, h, timeout, retries, cap=None):
             or timeout <= 0:
         return False, "invalid timeout"
     last_err = ""
-    for _ in range(retries):
+    # F-16: Retry-After sleeps count against the total budget
+    # (retries*timeout + normal backoffs), never past it.
+    _budget_dl = time.monotonic() + timeout * retries + 0.5 * (retries - 1)
+    for _attempt in range(retries):
         _dl = time.monotonic() + timeout
         try:
             req = urllib.request.Request(url, headers=h)
@@ -2602,7 +2642,11 @@ def _http_fetch_uncached(url, h, timeout, retries, cap=None):
                         _ra = None
                     if _ra is not None and _ra > 10:
                         return False, last_err
-                    time.sleep(_ra if _ra is not None and _ra >= 0 else 0.5)
+                    _wait = _ra if _ra is not None and _ra >= 0 else 0.5
+                    if _attempt + 1 < retries and \
+                            time.monotonic() + _wait + timeout > _budget_dl:
+                        return False, last_err
+                    time.sleep(_wait)
                     continue
                 return False, f"HTTP {e.code}"
             finally:
@@ -2683,8 +2727,8 @@ _THREAT_LIST_CAP = 16 * 1024 * 1024
 def _threat_list_valid(valid, content, min_entries=1, entries=None):
     """名单有效率门 + 最低条数门（与 Rust parse_threat_list /
     ipsum_level 同口径，audit3 P-11）：内容行中 >=80% 须解析为
-    合法记录，且条数不低于 min_entries（feodo/et/tor/x4b 10、
-    spamhaus 50、ipsum 1000）。截断/错误页只剩几条合法记录不是
+    合法记录，且条数不低于 min_entries（et/tor/x4b 10、
+    spamhaus 5、ipsum 1000；feodo 1，F-13）。截断/错误页只剩几条合法记录不是
     名单，不得判“未命中”（假阴性）；不合返 False，调用方弃权。
     entries 为去重后条数（ipsum 与 Rust map.len() 同口径），
     缺省用 valid。"""
@@ -3508,13 +3552,20 @@ class Scamalytics(Provider):
                     continue
                 # B4-P3/fix441 R23：fraud 须在 score 所在最近 {} 对象内
                 # 且距离 <=120；无花括号包围时退回"fraud 在前 120 内"。
-                _oi = bisect.bisect_left(_open_pos, _sp)
-                _open = _open_pos[_oi - 1] if _oi > 0 else -1
-                _close = _brace_close.get(_open, -1)
-                if _open != -1 and _close != -1:
-                    _ok = any(_open <= _fp <= _close
-                              for _fp in _fraud_pos[_lo:_hi])
-                else:
+                # F-12: fraud may sit in an enclosing object while
+                # score is nested deeper; any enclosing {} pair
+                # containing both (within 120) counts.
+                _ok = False
+                for _open in _open_pos:
+                    if _open >= _sp:
+                        break
+                    _close = _brace_close.get(_open, len(raw))
+                    if _close > _sp and any(
+                            _open <= _fp <= _close
+                            for _fp in _fraud_pos[_lo:_hi]):
+                        _ok = True
+                        break
+                if not _open_pos or _open_pos[0] > _sp:
                     _ok = any(_fp <= _sp for _fp in _fraud_pos[_lo:_hi])
                 if not _ok:
                     continue
@@ -5838,12 +5889,12 @@ class DBIP(Provider):
             d = json.loads(raw)
             if "error" in d:
                 return {"ok": False, "err": str(d["error"])[:80]}
-            _cn = d.get("countryName")
-            if not isinstance(_cn, str) or not _cn.strip():
+            _cn = _clean_str(d.get("countryName"))  # F-15
+            if not _cn:
                 return {"ok": False, "err": "empty country"}
             return {
                 "ok": True,
-                "country": _cn.strip(),
+                "country": _cn,
                 "country_code": _clean_str(d.get("countryCode")),
                 # fix440b F4：自由文本只认字符串，非字符串一律清为空串。
                 "state": _clean_str(d.get("stateProv")),
@@ -5994,7 +6045,7 @@ class FeodoTracker(Provider):
                     _valid += 1
                 except ValueError:
                     continue
-            if not _threat_list_valid(_valid, len(arr), 10):
+            if not _threat_list_valid(_valid, len(arr), 1):  # F-13 feodo list is routinely single-digit
                 return None
             return out or None
 
@@ -6354,7 +6405,7 @@ class SpamhausDROP(Provider):
                 _valid += 1
                 if net.version == addr.version:
                     nets.add(net)
-            if not _threat_list_valid(_valid, _content, 50):
+            if not _threat_list_valid(_valid, _content, 5):  # F-13 DROPv6 far smaller than DROPv4
                 return None
             return nets or None
 
@@ -6640,7 +6691,7 @@ class OTX(Provider):
                     continue
                 msg = v.get("message")
                 if isinstance(msg, str) and "provider=" in msg:
-                    _cand = msg.split("provider=")[-1].strip()
+                    _cand = _clean_str(msg.split("provider=")[-1])  # F-15
                     if _cand:
                         cloud = _cand
             # fix440b F2：reputation/pulses 安全转非负 int——字符串 "10"→10，
@@ -8715,10 +8766,11 @@ def _fetch_coordgeo(latitude, longitude, deadline=None):
                     _rp.close()
                 except Exception:
                     pass
-        if _addr.get("country"):
+        _country = _clean_str(_addr.get("country"))  # F-15
+        if _country:
             return {
-                "ok": True, "country": (_addr.get("country") or "").replace(";", "；").split("；")[0].strip(),
-                "cc": (_addr.get("country_code") or "").upper()}
+                "ok": True, "country": _country.replace(";", "；").split("；")[0].strip(),
+                "cc": _clean_str(_addr.get("country_code")).upper()}
     except Exception:
         pass
     return None
@@ -12618,7 +12670,11 @@ def _scoped_json_field(body, field, extra_scopes=()):
 
 
 def test_tiktok(local_ip=None):
-    code, body, _, complete, hdrs = _active_get("https://www.tiktok.com/")
+    code, body, _final_url, complete, hdrs = _active_get("https://www.tiktok.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if _final_url and not _final_url_host_ok(_final_url, "tiktok.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12705,6 +12761,10 @@ def _disney_head_blocked(body):
 
 def test_disney(local_ip=None):
     code, body, final_url, complete, hdrs = _active_get("https://www.disneyplus.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "disneyplus.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12864,6 +12924,10 @@ def _netflix_unavailable(final_url, body):
 def test_netflix(local_ip=None):
     # 70143836 为经典非自制剧 (Breaking Bad)，80018499 为自制剧 (Test Patterns)
     code, body, final_url, complete, hdrs = _active_get("https://www.netflix.com/title/70143836")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "netflix.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12895,6 +12959,10 @@ def test_netflix(local_ip=None):
             return _ft, "", None
 
     code2, body2, final_url2, complete2, hdrs2 = _active_get("https://www.netflix.com/title/80018499")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url2 and not _final_url_host_ok(final_url2, "netflix.com"):
+        return T("unknown"), "", None
     if code2 is None:
         return T("failed"), "", None
     if _is_challenge(code2, body2, hdrs2):
@@ -12920,7 +12988,11 @@ def test_netflix(local_ip=None):
 
 
 def test_youtube(local_ip=None):
-    code, body, _, complete, hdrs = _active_get("https://www.youtube.com/premium")
+    code, body, _final_url, complete, hdrs = _active_get("https://www.youtube.com/premium")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if _final_url and not _final_url_host_ok(_final_url, "youtube.com", "accounts.google.com", "consent.google.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -12959,6 +13031,10 @@ def test_youtube(local_ip=None):
 
 def test_primevideo(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://www.primevideo.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "primevideo.com", "amazon.com", "amazon.co.uk", "amazon.de", "amazon.co.jp", "amazon.ca", "amazon.com.au", "amazon.in", "amazon.fr", "amazon.it", "amazon.es", "amazon.com.br", "amazon.com.mx", "amazon.nl", "amazon.se", "amazon.pl", "amazon.sg", "amazon.ae", "amazon.sa", "amazon.eg", "amazon.tr", "amazon.co.za"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13000,6 +13076,10 @@ def test_primevideo(local_ip=None):
 
 def test_reddit(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://www.reddit.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "reddit.com", "redditmedia.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13020,7 +13100,11 @@ def test_reddit(local_ip=None):
 
 
 def test_chatgpt(local_ip=None):
-    code, body, _, _complete, hdrs = _active_get("https://chatgpt.com/cdn-cgi/trace")
+    code, body, _final_url, _complete, hdrs = _active_get("https://chatgpt.com/cdn-cgi/trace")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if _final_url and not _final_url_host_ok(_final_url, "chatgpt.com"):
+        return T("unknown"), "", None
     if _is_challenge(code, body, hdrs):
         return T("unknown"), "", None
     if code is None:
@@ -13047,7 +13131,11 @@ def test_chatgpt(local_ip=None):
     loc = _loc_vals[0]
     if loc in ("CN", "HK", "MO", "RU", "IR", "KP", "SY", "CU", "BY"):
         return T("blocked"), f"[{loc}]", None
-    api_code, api_body, _, _api_complete, api_hdrs = _active_get("https://api.openai.com/v1/models")
+    api_code, api_body, _final_url, _api_complete, api_hdrs = _active_get("https://api.openai.com/v1/models")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if _final_url and not _final_url_host_ok(_final_url, "openai.com"):
+        return T("unknown"), "", None
     if _is_challenge(api_code, api_body, api_hdrs):
         return T("unknown"), "", None
     if api_code in (200, 401) and _body_is_challenge(api_body):
@@ -13139,6 +13227,10 @@ def _url_path_has_faq(url):
 
 def test_gemini(local_ip=None):
     code, body, final_url, complete, hdrs = _active_get("https://gemini.google.com/app")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "gemini.google.com", "accounts.google.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13174,6 +13266,10 @@ def _url_path_has_app_unavailable(url):
 
 def test_claude(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://claude.ai/login")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "claude.ai", "anthropic.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13196,6 +13292,10 @@ def test_claude(local_ip=None):
 
 def test_grok(local_ip=None):
     code, body, final_url, complete, hdrs = _active_get("https://grok.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "grok.com", "x.ai"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13236,6 +13336,10 @@ def _final_url_host_ok(final_url, *allowed):
 
 def test_instagram(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://www.instagram.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "instagram.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13257,6 +13361,10 @@ def test_instagram(local_ip=None):
 
 def test_facebook(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://www.facebook.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "facebook.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13278,6 +13386,10 @@ def test_facebook(local_ip=None):
 
 def test_x(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://x.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "x.com", "twitter.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13303,6 +13415,10 @@ def test_x(local_ip=None):
 
 def test_line(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://www.line.me/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "line.me", "linecorp.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13324,6 +13440,10 @@ def test_line(local_ip=None):
 
 def test_whatsapp(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://www.whatsapp.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "whatsapp.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13345,6 +13465,10 @@ def test_whatsapp(local_ip=None):
 
 def test_github(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://github.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "github.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13366,6 +13490,10 @@ def test_github(local_ip=None):
 
 def test_deepseek(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://www.deepseek.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "deepseek.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -13387,6 +13515,10 @@ def test_deepseek(local_ip=None):
 
 def test_appletv(local_ip=None):
     code, body, final_url, _complete, hdrs = _active_get("https://tv.apple.com/")
+    # F-07: portal/foreign final host is unknown on every
+    # path, not only unlocked (blocked phrases included).
+    if final_url and not _final_url_host_ok(final_url, "apple.com"):
+        return T("unknown"), "", None
     if code is None:
         return T("failed"), "", None
     if _is_challenge(code, body, hdrs):
@@ -14831,7 +14963,7 @@ def _speed_allowed(json_mode):
             except Exception:
                 # 占位符对不上时剥掉 {…} 再问，不把原始模板印给用户
                 _ask = re.sub(r"\{[^}]*\}", "", _ask)
-            ans = input("\n  " + _ask).strip().lower()
+            ans = _capped_input("\n  " + _ask).strip().lower()
         except EOFError:
             ans = ""
         _SPEED_DECISION = ans in ("y", "yes")
@@ -15357,7 +15489,8 @@ def _get_real_disk_tempdir():
             best_ft = _backing
         if best_ft is None:
             continue  # CONF-13b1.1：无归属挂载 = 无法确认，不信任该候选
-        if best_ft in ("tmpfs", "ramfs", "devtmpfs"):
+        # F-19: fuse.* is usually remote (sshfs/rclone); not disk.
+        if best_ft in ("tmpfs", "ramfs", "devtmpfs") or best_ft.startswith("fuse"):
             continue
         # CONF-13b1.3：只验写权限会选中不可用目录（非目录、缺搜索权限）且无后备；
         # 验收加目录类型与写 + 搜索双验，不可用则继续试下一候选。
@@ -15919,7 +16052,7 @@ def run_active(json_mode=False, stack=None):
                 print(f"    2. {T('stack_v4')}")
                 print(f"    3. {T('stack_v6')}")
                 while True:
-                    _sel = input(f"  {T('stack_prompt')}").strip()
+                    _sel = _capped_input(f"  {T('stack_prompt')}").strip()
                     if _sel == "":
                         # 回车是已文档化的默认含义（=auto），不算无效输入。
                         stack = "auto"
@@ -17433,7 +17566,7 @@ def _resolve_proxy_auth(username, password):
             raise ValueError("proxy auth needs both --proxy-user and "
                              "--proxy-pass")
         return _u, _p
-    _u = (input(T("prompt_proxy_user")) or "").strip()
+    _u = (_capped_input(T("prompt_proxy_user")) or "").strip()
     if not _u:
         raise ValueError("proxy auth needs both --proxy-user and "
                          "--proxy-pass")
@@ -17946,7 +18079,7 @@ def run_batch_nodes(json_mode=False):
             except Exception as _e:
                 raise _EchoUnavailable(str(_e))
         if not _tty:
-            return input()
+            return _capped_input()
         if sys.platform == "win32":
             # A3：恢复标志在关回显调用之前置位、整体 try/finally 包裹
             # ——Ctrl-C 落在 SetConsoleMode 已生效、旧 try 尚未进入的
@@ -17981,7 +18114,7 @@ def run_batch_nodes(json_mode=False):
                         raise OSError("SetConsoleMode failed")
                 except Exception as _e:
                     raise _EchoUnavailable(str(_e))
-                return sys.stdin.readline()
+                return _capped_input()
             finally:
                 if _restore:
                     try:
@@ -18006,7 +18139,7 @@ def run_batch_nodes(json_mode=False):
                 _termios.tcsetattr(_fd, _termios.TCSANOW, _new)
             except Exception as _e:
                 raise _EchoUnavailable(str(_e))
-            return sys.stdin.readline()
+            return _capped_input()
         finally:
             if _restore:
                 try:
@@ -19005,7 +19138,7 @@ def run_dnsleak_only():
 def run_tcpping_only():
     """菜单独立入口: TCP 延迟/抖动/丢包测试。"""
     while True:
-        tinp = input(T("prompt_tcp")).strip()
+        tinp = _capped_input(T("prompt_tcp")).strip()
         if tinp.lower() in ("b", "q", ""):
             return
         # R4-M-05：走严格解析器，@ / 空白符 / 控制字符一律拒。
@@ -22286,6 +22419,22 @@ def _shortcut_remove_impl(scope="user", interactive=False, input_fn=None,
             except OSError:
                 pass  # 非空（有用户文件或锁文件留置）则保留
         # 受管理副本未删干净时保留状态文件，避免状态与磁盘不一致。
+        # F-17: launchers are already unlinked; if cleanup failed
+        # the state file stays, so persist entries={} or removed
+        # launchers resurrect on the next run.
+        if _cleanup_failed:
+            _ns = dict(state)
+            _ns["entries"] = {}
+            _ns["updated_at"] = datetime.now(timezone.utc).isoformat()
+            try:
+                _shortcut_save_state(paths, _ns)
+            except OSError as e:
+                result["errors"].append(_L("无法保存状态：%s" % e,
+                                          "Cannot save state: %s" % e,
+                                          "状態を保存できません：%s" % e,
+                                          "Не удаётся сохранить состояние: %s" % e,
+                                          "نمی‌توان وضعیت را ذخیره کرد: %s" % e,
+                                          "無法儲存狀態：%s" % e))
     else:
         new_state = dict(state)
         new_state["entries"] = entries
@@ -22320,7 +22469,7 @@ def _shortcut_menu_scope():
             installed[sc] = True
     if installed.get("user") and installed.get("system"):
         try:
-            ans = input(_L("用户级与系统级均已安装入口，使用哪一侧？"
+            ans = _capped_input(_L("用户级与系统级均已安装入口，使用哪一侧？"
                            "[1] 用户级  [2] 系统级 (默认 1): ",
                            "Shortcuts are installed at both user and system "
                            "level. Which scope? [1] User-level  "
@@ -22372,7 +22521,7 @@ def _shortcut_menu():
                             "Удалить", "حذف ورودی‌ها", "移除入口"))
         print("  [0] " + T("back"))
         try:
-            sel = input(_L("请选择 [0-4]: ", "Choose [0-4]: ",
+            sel = _capped_input(_L("请选择 [0-4]: ", "Choose [0-4]: ",
                            "選択してください [0-4]: ",
                            "Выберите [0-4]: ",
                            "انتخاب کنید [0-4]: ",
@@ -22399,7 +22548,7 @@ def _shortcut_menu():
                      "安裝範圍：[1] 使用者級 (預設，~/.local)  [2] 系統級 "
                      "(/usr/local，須有相應權限)"))
             try:
-                sc = input(_L("请选择 [1/2] (默认 1): ",
+                sc = _capped_input(_L("请选择 [1/2] (默认 1): ",
                               "Choose [1/2] (default 1): ",
                               "選択してください [1/2] (既定 1): ",
                               "Выберите [1/2] (по умолчанию 1): ",
@@ -22416,7 +22565,7 @@ def _shortcut_menu():
             text, _rc = shortcut_status(scope=scope)
             print(text)
             try:
-                old = input(_L("要改哪一个入口 (输入名字，空=取消): ",
+                old = _capped_input(_L("要改哪一个入口 (输入名字，空=取消): ",
                                "Which entry to rename (name, empty=cancel): ",
                                "どの入口を変更しますか (名前、空=キャンセル): ",
                                "Какой ярлык переименовать (имя, пусто=отмена): ",
@@ -22664,14 +22813,14 @@ def _cmd_shortcut(ns):
                 if old is None:
                     text, _rc = shortcut_status(scope=scope)
                     print(text, end="")
-                    old = input(_L("要改哪一个入口 (输入名字): ",
+                    old = _capped_input(_L("要改哪一个入口 (输入名字): ",
                                "Which entry to rename (name): ",
                                "どの入口を変更しますか (名前): ",
                                "Какой ярлык переименовать (имя): ",
                                "کدام ورودی تغییر نام یابد (نام): ",
                                "要改哪一個入口 (輸入名字): ")).strip() or None
                 if old and new is None:
-                    new = input(_L("新名字: ", "New name: ",
+                    new = _capped_input(_L("新名字: ", "New name: ",
                                    "新しい名前: ", "Новое имя: ",
                                    "نام جدید: ",
                                    "新名字: ")).strip() or None
@@ -25076,7 +25225,11 @@ def _main_impl():
         try:
             _pp = ns.proxy_pass
             if _pp is None and ns.proxy_pass_env:
-                _pp = os.environ.get(ns.proxy_pass_env)
+                # F-22: named-but-unset/empty env var is an error,
+                # never silent no-auth downgrade.
+                _pp = os.environ.get(ns.proxy_pass_env) or None
+                if _pp is None:
+                    raise ValueError("proxy-pass-env var unset/empty")
             _pu, _ppw = _resolve_proxy_auth(ns.proxy_user, _pp)
         except ValueError:
             if ns.json:
@@ -25229,7 +25382,7 @@ def _main_impl():
             _menu_first = False
             print_banner()
             print_menu()
-            choice = input(T("prompt_choice2")).strip().lower()
+            choice = _capped_input(T("prompt_choice2")).strip().lower()
             if choice == "q" or choice == "0":
                 break
             elif choice == "5":
@@ -25255,7 +25408,7 @@ def _main_impl():
                     "ru": "Выберите [0-6]: ",
                     "fa": "انتخاب کنید [0-6]: ",
                 }.get(LANG, "Choose [0-6]: ")
-                sel = input(_lp).strip()
+                sel = _capped_input(_lp).strip()
                 if sel == "0" or sel.lower() == "b":
                     continue
                 try:
@@ -25297,7 +25450,7 @@ def _main_impl():
             elif choice == "7":
                 # 代理诊断: 输入 host:port [+认证]
                 while True:
-                    pinp = input(T("prompt_proxy")).strip()
+                    pinp = _capped_input(T("prompt_proxy")).strip()
                     if pinp.lower() == "q":
                         _banner_net_join()
                         return
@@ -25316,7 +25469,7 @@ def _main_impl():
                     # 用户名可含空格 (RFC 1929)，传输层原样发送；仅空串
                     # 表示跳过。CLI 路径 _resolve_proxy_auth 的 strip
                     # 为 docstring 明言设计，不属本项。
-                    _u = input(T("prompt_proxy_user"))
+                    _u = _capped_input(T("prompt_proxy_user"))
                     if _u:
                         puser = _u
                         import getpass
@@ -25327,7 +25480,7 @@ def _main_impl():
             elif choice == "2":
                 # 单次查询后回主菜单 (与功能1等其他功能的返回节奏一致);
                 # 提示符处 q=退出程序, b/空=直接返回
-                inp = input(T("prompt_ip")).strip().lower()
+                inp = _capped_input(T("prompt_ip")).strip().lower()
                 if inp == "q":
                     _banner_net_join()
                     return

@@ -18,6 +18,7 @@ pub(crate) struct Args {
     pub(crate) proxy: Option<String>,
     pub(crate) proxy_user: Option<String>,
     pub(crate) proxy_pass: Option<String>,
+    pub(crate) proxy_pass_env: Option<String>,
     pub(crate) speed: bool,
     pub(crate) no_speed: bool,
     pub(crate) with_speed: bool,
@@ -212,9 +213,11 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--proxy-user" => a.proxy_user = Some(take_value("--proxy-user", &mut i)?),
             "--proxy-pass" => a.proxy_pass = Some(take_value("--proxy-pass", &mut i)?),
             // ML-08: password via env var, never in argv/ps/history.
+            // F-22: keep the var name; resolution (and the
+            // missing-var error) happens in the proxy branch, and
+            // presence alone drives the irrelevant-flag warning.
             "--proxy-pass-env" => {
-                let var = take_value("--proxy-pass-env", &mut i)?;
-                a.proxy_pass = std::env::var(&var).ok();
+                a.proxy_pass_env = Some(take_value("--proxy-pass-env", &mut i)?);
             }
             "--batch" => a.batch = Some(take_value("--batch", &mut i)?),
             f if Lang::from_flag(f).is_some() => {

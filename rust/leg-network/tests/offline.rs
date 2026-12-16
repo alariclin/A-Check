@@ -117,7 +117,7 @@ fn egress_dual_stack_mock() {
         );
     // 203.0.113.0/24 is documentation: rejected, falls through; add next source
     let m = m.route("https://ipv4.icanhazip.com", 200, "8.8.4.4\n");
-    let c = client(m);
+    let c = std::sync::Arc::new(client(m));
     assert_eq!(
         egress::get_egress_ip(&c, None),
         Some("8.8.4.4".parse().unwrap())
@@ -702,7 +702,7 @@ fn http_cache_and_retry() {
         routes,
         seen: Default::default(),
     };
-    let c = client(m);
+    let c = std::sync::Arc::new(client(m));
     let mut req = transport::HttpRequest::get("https://ipwho.is/8.8.8.8");
     req.use_cache = true;
     c.get(&req).unwrap();
@@ -1432,7 +1432,7 @@ fn self_audit2_redirect_residue_not_success_not_cached() {
         302,
         r#"{"ip":"8.8.8.8"}"#,
     );
-    let c = client(m);
+    let c = std::sync::Arc::new(client(m));
     let mut req = transport::HttpRequest::get("https://api4.ipify.org?format=json");
     req.attempts = 1;
     assert!(c.get(&req).is_err(), "302 must not be Ok");
@@ -1522,9 +1522,11 @@ fn self_audit2_threat_list_validity_gate() {
         None
     );
     assert_eq!(providers::parse_threat_list("tor_exit", "1.2.3.6\n"), None);
+    // F-13 supersedes audit3 P-11 for feodo: its recommended list
+    // is routinely single-digit, so a valid 1-entry list parses.
     assert_eq!(
-        providers::parse_threat_list("feodo", "[{\"ip_address\":\"1.2.3.4\"}]"),
-        None
+        providers::parse_threat_list("feodo", "[{\"ip_address\":\"1.2.3.4\"}]").map(|v| v.len()),
+        Some(1)
     );
 }
 
@@ -1649,4 +1651,23 @@ fn audit3_streaming_sample_cap_covers_past_python_cap() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].cap_bytes, 2 * 1024 * 1024);
     assert!(seen[0].sample_cap);
+}
+
+#[test]
+fn neon10_portal_blocked_is_unknown() {
+    use streaming::Unlock::*;
+    // F-07: portal page with lock phrases on a foreign host.
+    for (key, body) in [
+        ("youtube", "<p>YouTube is not available in your country</p>"),
+        ("primevideo", "<p>not available in your region</p>"),
+        ("reddit", "<title>Blocked</title>"),
+        ("disney", "<h1>not available in your region</h1>"),
+    ] {
+        let p = probe(200, "https://captive-portal.example.net/login", body);
+        assert_eq!(
+            streaming::classify(svc_of(key), &p, None, "Orig?").0,
+            Unknown,
+            "{key} portal must be unknown, not blocked"
+        );
+    }
 }

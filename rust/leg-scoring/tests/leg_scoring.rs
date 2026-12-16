@@ -2,7 +2,6 @@
 //! baseline (acheck.py v4.16.1) on the same inputs (differential oracle),
 //! not hand-derived.
 
-use acheck_leg_scoring::cache::*;
 use acheck_leg_scoring::geo::*;
 use acheck_leg_scoring::ip::*;
 use acheck_leg_scoring::profile::build_unified_profile;
@@ -23,8 +22,11 @@ fn clean_str_strips_controls_and_non_strings() {
     assert_eq!(clean_str(None), "");
     // ZWNJ kept (legitimate), bidi override stripped
     assert_eq!(strip_cc("a\u{200c}b"), "a\u{200c}b");
-    // incomplete CSI: ESC removed as Cc, rest kept (regex does not match)
-    assert_eq!(strip_cc("\u{1b}[31"), "[31");
+    // F-15: truncated CSI dropped whole; C1 CSI, OSC, DEL, LRM too
+    assert_eq!(strip_cc("\u{1b}[31"), "");
+    assert_eq!(strip_cc("\u{9b}31mred\u{9b}0m"), "red");
+    assert_eq!(strip_cc("\u{1b}]0;title\u{7}ok"), "ok");
+    assert_eq!(strip_cc("a\u{7f}b\u{200e}c\u{200f}d"), "abcd");
 }
 
 #[test]
@@ -552,120 +554,6 @@ fn score_all_v6_calibration_evidence() {
         .any(|e| e.contains("IPv6 calibration: threat")));
     assert_eq!(r.reputation.0, 10);
     assert!(r.malicious_listed);
-}
-
-// ------------------------------------------------------------ cache
-
-#[test]
-fn cache_ttl_and_key_shape() {
-    let mut c = HttpCache::new();
-    let k = cache_key("https://x.example/", None, None);
-    c.put(k.clone(), "body".into(), 1000.0);
-    assert_eq!(c.get(&k, 1000.0).as_deref(), Some("body"));
-    assert_eq!(c.get(&k, 1299.9).as_deref(), Some("body"));
-    assert_eq!(c.get(&k, 1300.0), None); // now == expires: miss + delete
-    assert_eq!(c.len(), 0);
-    // cap is part of the key
-    let k2 = cache_key("https://x.example/", None, Some(THREAT_LIST_CAP));
-    assert_ne!(k, k2);
-    // header override + sorting
-    let h = merge_headers(Some(&[
-        ("User-Agent".into(), "custom".into()),
-        ("Accept".into(), "*/*".into()),
-    ]));
-    assert_eq!(
-        h,
-        vec![
-            ("Accept".into(), "*/*".into()),
-            ("User-Agent".into(), "custom".into())
-        ]
-    );
-}
-
-#[test]
-fn cache_fifo_eviction_exact() {
-    let mut c = HttpCache::new();
-    for i in 0..CACHE_MAX_ENTRIES {
-        c.put(
-            cache_key(&format!("https://x/{i}"), None, None),
-            format!("{i}"),
-            0.0,
-        );
-    }
-    assert_eq!(c.len(), 256);
-    // 257th insert evicts oldest only
-    c.put(cache_key("https://x/new", None, None), "new".into(), 1.0);
-    assert_eq!(c.len(), 256);
-    assert_eq!(c.get(&cache_key("https://x/0", None, None), 1.0), None);
-    assert_eq!(
-        c.get(&cache_key("https://x/1", None, None), 1.0).as_deref(),
-        Some("1")
-    );
-    // expired head entries are swept on insert even when not full
-    let mut c2 = HttpCache::new();
-    c2.put(cache_key("https://a/", None, None), "a".into(), 0.0);
-    c2.put(cache_key("https://b/", None, None), "b".into(), 100.0);
-    c2.put(cache_key("https://c/", None, None), "c".into(), 350.0);
-    // a expired at 300 and was head -> evicted; b (expires 400) kept
-    assert_eq!(c2.len(), 2);
-    assert_eq!(
-        c2.get(&cache_key("https://b/", None, None), 350.0)
-            .as_deref(),
-        Some("b")
-    );
-    // evict() clears all cap variants
-    c2.put(
-        cache_key("https://b/", None, Some(1024)),
-        "b2".into(),
-        350.0,
-    );
-    c2.evict("https://b/", None);
-    assert_eq!(c2.get(&cache_key("https://b/", None, None), 350.0), None);
-    assert_eq!(
-        c2.get(&cache_key("https://b/", None, Some(1024)), 350.0),
-        None
-    );
-}
-
-#[test]
-fn threat_list_and_net_index() {
-    let mut cache = HttpCache::new();
-    let url = "https://lists.example/x.txt";
-    cache.put(
-        cache_key(url, None, Some(THREAT_LIST_CAP)),
-        "raw".into(),
-        0.0,
-    );
-    let mut lists: ThreatLists<BTreeSet<u32>> = ThreatLists::new();
-    // parse failure evicts raw entry, caches nothing
-    let r = lists.get_or_fetch("x", &mut cache, url, || ThreatFetch::ParseFailed);
-    assert!(r.is_none());
-    assert_eq!(cache.len(), 0);
-    // empty set is a valid cached value
-    let r = lists.get_or_fetch(
-        "x",
-        &mut cache,
-        url,
-        || ThreatFetch::Parsed(BTreeSet::new()),
-    );
-    assert_eq!(r, Some(BTreeSet::new()));
-    let r = lists.get_or_fetch("x", &mut cache, url, || panic!("must not refetch"));
-    assert_eq!(r, Some(BTreeSet::new()));
-
-    // collapse: overlap + adjacency merge
-    let idx = build_net_index(vec![
-        (0, 255),
-        (256, 511),
-        (1000, 2000),
-        (1500, 3000),
-        (5000, 4000),
-    ]);
-    assert_eq!(idx.starts, vec![0, 1000]);
-    assert_eq!(idx.ends, vec![511, 3000]);
-    assert!(net_index_lookup(&idx, 511));
-    assert!(!net_index_lookup(&idx, 512));
-    assert!(net_index_lookup(&idx, 3000));
-    assert!(!net_index_lookup(&idx, 3001));
 }
 
 // ------------------------------------------------------------ geo

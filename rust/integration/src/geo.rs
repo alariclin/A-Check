@@ -13,6 +13,9 @@ pub(crate) fn geo_dirs() -> Vec<std::path::PathBuf> {
             push(std::path::Path::new(&x).join("acheck/geo"));
         }
     }
+    // F-20: LOCALAPPDATA/APPDATA are Windows locations; honoring
+    // them on Unix let a stray env var redirect the cache.
+    #[cfg(windows)]
     for var in ["LOCALAPPDATA", "APPDATA"] {
         if let Ok(x) = std::env::var(var) {
             if std::path::Path::new(&x).is_absolute() {
@@ -20,12 +23,43 @@ pub(crate) fn geo_dirs() -> Vec<std::path::PathBuf> {
             }
         }
     }
-    if let Ok(h) = std::env::var("HOME") {
-        if std::path::Path::new(&h).is_absolute() {
-            push(std::path::Path::new(&h).join(".cache/acheck/geo"));
-        }
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|h| std::path::Path::new(h).is_absolute())
+        .map(std::path::PathBuf::from)
+        .or_else(passwd_home);
+    if let Some(h) = home {
+        push(h.join(".cache/acheck/geo"));
     }
     out
+}
+/// F-20: HOME unset/relative (sudo, cron, service) fell through
+/// to no cache dir at all; Python expanduser falls back to the
+/// passwd entry, and so do we.
+#[cfg(unix)]
+fn passwd_home() -> Option<std::path::PathBuf> {
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if pw.is_null() || (*pw).pw_dir.is_null() {
+            return None;
+        }
+        let dir = std::ffi::CStr::from_ptr((*pw).pw_dir)
+            .to_string_lossy()
+            .into_owned();
+        let p = std::path::PathBuf::from(dir);
+        if p.is_absolute() {
+            Some(p)
+        } else {
+            None
+        }
+    }
+}
+#[cfg(not(unix))]
+fn passwd_home() -> Option<std::path::PathBuf> {
+    std::env::var("USERPROFILE")
+        .ok()
+        .filter(|h| std::path::Path::new(h).is_absolute())
+        .map(std::path::PathBuf::from)
 }
 pub(crate) fn geo_path() -> Option<std::path::PathBuf> {
     // Read path: first candidate that actually has a cache file.
@@ -196,6 +230,13 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
                 }
                 let mut r2 = r.clone();
                 r2.env_proxy_allowed = true;
+                // F-20: proxy retry gets only the remaining
+                // budget, not a fresh 60s past the deadline.
+                let remain = deadline.saturating_duration_since(std::time::Instant::now());
+                if remain.is_zero() {
+                    return Err("geo update budget exhausted".into());
+                }
+                r2.timeout = Duration::from_secs(60).min(remain);
                 client.get_raw(&r2)?
             }
         };
@@ -222,6 +263,17 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
         }
         Err(last)
     };
+    // F-20: country and ASN must come from the same month;
+    // mixing country@M with ASN@M-1 mislabels the source and
+    // pairs ranges from different snapshots.
+    let try_dbip_at = |tpl: &str, off: i32| -> Result<Vec<u8>, String> {
+        let url = tpl.replace("{ym}", &ym(off, year, month));
+        match fetch(&url) {
+            Ok((200, body)) => Ok(body),
+            Ok((status, _)) => Err(format!("HTTP {status} {url}")),
+            Err(e) => Err(e),
+        }
+    };
     let dbip = (|| -> Result<(CcRanges, CcRanges, AsnRanges, AsnRanges, String), String> {
         let (country_raw, off) = try_dbip(DBIP_COUNTRY_URL)?;
         let (v4c, v6c) =
@@ -229,7 +281,7 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
         if v4c.is_empty() || v6c.is_empty() {
             return Err("dbip country ranges empty".into());
         }
-        let (asn_raw, _) = try_dbip(DBIP_ASN_URL)?;
+        let asn_raw = try_dbip_at(DBIP_ASN_URL, off)?;
         let (v4a, v6a) = parse_dbip_asn(&asn_raw).map_err(|e| format!("dbip asn parse: {e}"))?;
         if v4a.is_empty() && v6a.is_empty() {
             return Err("dbip asn ranges empty".into());

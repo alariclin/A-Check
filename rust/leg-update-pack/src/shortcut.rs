@@ -3009,6 +3009,21 @@ mod imp {
                 }
             }
         }
+        // F-17: launchers are already unlinked at this point.
+        // Every early return below must persist entries={} first,
+        // or the stale state resurrects removed launchers (and
+        // re-reports them) on the next run.
+        let persist_empty_entries = |result: &mut OpResult| {
+            let mut raw = state.raw.clone();
+            raw["entries"] = json!({});
+            if let Err(e) = save_state(&paths, &raw) {
+                result
+                    .errors
+                    .push(ShortcutMessage::CannotSaveStateAfterRemove {
+                        err: Box::new(e.message),
+                    });
+            }
+        };
         if result.kept.is_empty() {
             // Managed copy only if hash matches state (nofollow);
             // never trust a state-written path outside data_dir.
@@ -3048,15 +3063,7 @@ mod imp {
             if (managed_exists && !managed_ok)
                 || (legacy_exists && !legacy_ok && legacy_recorded.is_some())
             {
-                let mut raw = state.raw.clone();
-                raw["entries"] = json!({});
-                if let Err(e) = save_state(&paths, &raw) {
-                    result
-                        .errors
-                        .push(ShortcutMessage::CannotSaveStateAfterRemove {
-                            err: Box::new(e.message),
-                        });
-                }
+                persist_empty_entries(&mut result);
                 // Report each mismatched copy by its own path: a
                 // legacy-only mismatch must name acheck.py, not
                 // blame the (matching) managed binary.
@@ -3168,6 +3175,7 @@ mod imp {
                 }
             }
             if let Some(err) = cache_clean_err {
+                persist_empty_entries(&mut result);
                 result.errors.push(ShortcutMessage::CacheCleanFailed {
                     path: cache_dir.display().to_string(),
                     err,
@@ -3178,6 +3186,7 @@ mod imp {
                 return result;
             }
             if !cache_residual.is_empty() {
+                persist_empty_entries(&mut result);
                 cache_residual.sort();
                 let shown = cache_residual
                     .iter()
@@ -3195,15 +3204,7 @@ mod imp {
                 return result;
             }
             if remove_failed {
-                let mut raw = state.raw.clone();
-                raw["entries"] = json!({});
-                if let Err(e) = save_state(&paths, &raw) {
-                    result
-                        .errors
-                        .push(ShortcutMessage::CannotSaveStateAfterRemove {
-                            err: Box::new(e.message),
-                        });
-                }
+                persist_empty_entries(&mut result);
                 result.kept.push("managed".into());
                 result.ok = false;
                 result.rc = 1;

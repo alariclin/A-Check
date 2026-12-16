@@ -13,10 +13,22 @@ pub(crate) fn auth_pair<'a>(
     )
 }
 pub(crate) fn resolve_proxy_auth(app: &App) -> Result<(Option<String>, Option<String>), ()> {
-    let (user, pass) = auth_pair(
-        app.args.proxy_user.as_deref(),
-        app.args.proxy_pass.as_deref(),
-    );
+    // F-22: an explicitly named env var that is unset/empty is
+    // an error, never a silent downgrade to no-auth (or to an
+    // interactive prompt the user did not ask for).
+    let env_pass;
+    let pass_ref = match (&app.args.proxy_pass, &app.args.proxy_pass_env) {
+        (Some(p), _) => Some(p.as_str()),
+        (None, Some(var)) => {
+            env_pass = std::env::var(var).ok().filter(|v| !v.is_empty());
+            match &env_pass {
+                Some(v) => Some(v.as_str()),
+                None => return Err(()),
+            }
+        }
+        (None, None) => None,
+    };
+    let (user, pass) = auth_pair(app.args.proxy_user.as_deref(), pass_ref);
     match (user, pass) {
         (Some(u), Some(p)) => Ok((Some(u.to_string()), Some(p.to_string()))),
         (None, None) => Ok((None, None)),
@@ -175,6 +187,7 @@ pub(crate) fn tls_via_socks(
     let mut body = Vec::new();
     let mut buf = [0u8; 8192];
     let mut read_err: Option<String> = None;
+    let mut capped = false;
     loop {
         if std::time::Instant::now() >= deadline {
             read_err.get_or_insert_with(|| "timed out".to_string());
@@ -188,21 +201,35 @@ pub(crate) fn tls_via_socks(
             Ok(n) => {
                 body.extend_from_slice(&buf[..n]);
                 if body.len() > 65536 {
+                    capped = true;
                     break;
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => {
                 read_err = Some(normalize_proxy_error(&e.to_string()));
                 break;
             }
         }
     }
-    match parse_http_body(&body) {
-        Some(text) => (Some(text), false, None),
-        None => (
+    // F-11: a close-delimited body (no Content-Length/chunked
+    // framing to verify against) that ended via read error,
+    // timeout or the 64KiB cap is truncated, not egress proof.
+    // Framing-verified bodies stay valid even if the peer then
+    // RSTs without close_notify.
+    match parse_http_body_framed(&body) {
+        Some((text, true)) => (Some(text), false, None),
+        Some((text, false)) if read_err.is_none() && !capped => (Some(text), false, None),
+        _ => (
             None,
             false,
-            Some(read_err.unwrap_or_else(|| "invalid response".to_string())),
+            Some(read_err.unwrap_or_else(|| {
+                if capped {
+                    "response too large".to_string()
+                } else {
+                    "invalid response".to_string()
+                }
+            })),
         ),
     }
 }
@@ -230,7 +257,13 @@ fn te_chunked(tokens: &[String]) -> Option<bool> {
 /// chunked transfer-encoding, and verify Content-Length when present.
 /// Returns the decoded body text; any malformed/truncated framing is
 /// None (fail-closed — a tunnel that returns garbage is not egress).
+#[cfg(test)]
 pub(crate) fn parse_http_body(raw: &[u8]) -> Option<String> {
+    parse_http_body_framed(raw).map(|(t, _)| t)
+}
+/// (body, framing_verified): framing_verified is true only when
+/// Content-Length or chunked terminal chunk proved completeness.
+pub(crate) fn parse_http_body_framed(raw: &[u8]) -> Option<(String, bool)> {
     let mut rest = raw;
     let mut interim = 0usize;
     loop {
@@ -342,15 +375,15 @@ pub(crate) fn parse_http_body(raw: &[u8]) -> Option<String> {
                     return None;
                 }
             }
-            return Some(String::from_utf8_lossy(&out).trim().to_string());
+            return Some((String::from_utf8_lossy(&out).trim().to_string(), true));
         }
         if let Some(n) = content_length {
             if body.len() < n {
                 return None;
             }
-            return Some(String::from_utf8_lossy(&body[..n]).trim().to_string());
+            return Some((String::from_utf8_lossy(&body[..n]).trim().to_string(), true));
         }
-        return Some(String::from_utf8_lossy(body).trim().to_string());
+        return Some((String::from_utf8_lossy(body).trim().to_string(), false));
     }
 }
 

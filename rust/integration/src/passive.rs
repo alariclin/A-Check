@@ -213,7 +213,9 @@ pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64) -> Option<Value> {
     }
     let d: Value = serde_json::from_slice(&resp.body).ok()?;
     let addr = d.get("address")?;
-    let country = addr.get("country").and_then(|v| v.as_str()).unwrap_or("");
+    // F-15: upstream text through clean_str (terminal escapes /
+    // bidi in a Nominatim answer must not reach the report).
+    let country = acheck_leg_scoring::value::clean_str(addr.get("country"));
     if country.is_empty() {
         return None;
     }
@@ -224,11 +226,7 @@ pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64) -> Option<Value> {
         .unwrap_or("")
         .trim()
         .to_string();
-    let cc = addr
-        .get("country_code")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_uppercase();
+    let cc = acheck_leg_scoring::value::clean_str(addr.get("country_code")).to_uppercase();
     Some(json!({"ok": true, "country": country, "cc": cc}))
 }
 /// PeeringDB ASN-type supplement (ipmint five-layer borrowing,
@@ -310,7 +308,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                 break;
             }
             let def = {
-                let mut q = queue.lock().unwrap();
+                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
                 if q.is_empty() {
                     None
                 } else {
@@ -325,7 +323,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                 // Atomic vs the close-out clone: either this insert
                 // lands before it (started-but-late = timeout) or stop
                 // is already set and the job never starts (skipped).
-                let mut st = started.lock().unwrap();
+                let mut st = started.lock().unwrap_or_else(|e| e.into_inner());
                 if stop.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
@@ -382,7 +380,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     // completion-order insertions; missing keys append in submission
     // (registration) order. Never-started => skipped+cancelled set;
     // started-but-late => err "timeout" (not in skipped list).
-    let started_set = started.lock().unwrap().clone();
+    let started_set = started.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let mut cancelled: BTreeSet<&str> = BTreeSet::new();
     for d in &defs {
         if !sources_map.contains_key(d.key) {

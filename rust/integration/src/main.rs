@@ -243,6 +243,9 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         if args.proxy_pass.is_some() {
             ignored.push("--proxy-pass".into());
         }
+        if args.proxy_pass_env.is_some() {
+            ignored.push("--proxy-pass-env".into());
+        }
     }
     if let Some(m) = meta {
         if !ignored.is_empty() {
@@ -298,6 +301,9 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     }
     if args.proxy.is_none() && args.proxy_pass.is_some() {
         irrelevant.push("--proxy-pass");
+    }
+    if args.proxy.is_none() && args.proxy_pass_env.is_some() {
+        irrelevant.push("--proxy-pass-env");
     }
     if !irrelevant.is_empty() {
         let tpl = inline_template(lang, "L0182").unwrap_or("<missing:L0182>");

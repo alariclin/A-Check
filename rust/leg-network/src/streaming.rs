@@ -988,6 +988,42 @@ fn allowed_final_hosts(key: &str) -> &'static [&'static str] {
         "chatgpt" => &["chatgpt.com"],
         "gemini" => &["gemini.google.com", "accounts.google.com"],
         "claude" => &["claude.ai", "anthropic.com"],
+        // F-07: every service gets a final-host allowlist so the
+        // Blocked paths are gated too, not only Unlocked.
+        "primevideo" => &[
+            "primevideo.com",
+            "amazon.com",
+            "amazon.co.uk",
+            "amazon.de",
+            "amazon.co.jp",
+            "amazon.ca",
+            "amazon.com.au",
+            "amazon.in",
+            "amazon.fr",
+            "amazon.it",
+            "amazon.es",
+            "amazon.com.br",
+            "amazon.com.mx",
+            "amazon.nl",
+            "amazon.se",
+            "amazon.pl",
+            "amazon.sg",
+            "amazon.ae",
+            "amazon.sa",
+            "amazon.eg",
+            "amazon.tr",
+            "amazon.co.za",
+        ],
+        "appletv" => &["apple.com"],
+        "reddit" => &["reddit.com", "redditmedia.com"],
+        "grok" => &["grok.com", "x.ai"],
+        "line" => &["line.me", "linecorp.com"],
+        "deepseek" => &["deepseek.com"],
+        "instagram" => &["instagram.com"],
+        "facebook" => &["facebook.com"],
+        "x" => &["x.com", "twitter.com"],
+        "whatsapp" => &["whatsapp.com"],
+        "github" => &["github.com"],
         _ => &[],
     }
 }
@@ -1015,6 +1051,13 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
     }
     let body = &p.body;
     let url = &p.final_url;
+    // F-07: captive-portal / ISP-intercept answers on a foreign
+    // final host are Unknown on EVERY path. Previously only the
+    // Unlocked branches checked final_host_ok, so a portal page
+    // containing "not available"/"blocked" verdicts Blocked.
+    if !url.is_empty() && !final_host_allowed(svc, url) {
+        return (Unknown, String::new());
+    }
     match svc.key {
         "tiktok" => {
             if code == Some(200) && !p.complete && !denied_error_page(body) {
@@ -1117,6 +1160,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             }
             if let Some(ft) = fallthrough(q.status) {
                 return (ft, String::new());
+            }
+            if !q.final_url.is_empty() && !final_host_allowed(svc, &q.final_url) {
+                return (Unknown, String::new());
             }
             return (Blocked, String::new());
         }
@@ -1237,7 +1283,10 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 }
                 return (Unlocked, format!("[{loc}]"));
             }
-            if q.status == Some(403) && chatgpt_api_blocked_evidence(&q.body) {
+            if q.status == Some(403)
+                && final_host_ok(&q.final_url, &["openai.com"])
+                && chatgpt_api_blocked_evidence(&q.body)
+            {
                 return (Blocked, format!("[{loc}]"));
             }
             if q.status == Some(403) {
