@@ -2,7 +2,7 @@
 //! because its free endpoint is HTTP-only). 25 per-IP APIs disclose target IP;
 //! 6 threat lists download whole and match locally (target IP never sent);
 //! PTR/FCrDNS goes through DNS. URLs verbatim from baseline/egress contract.
-use crate::transport::{q_ip, ua_tool, HttpClient, HttpRequest, Transport};
+use crate::transport::{is_http_status, q_ip, ua_tool, HttpClient, HttpRequest, Transport};
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
@@ -697,7 +697,7 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
         "greynoise" => {
             match ctx.fetch(&format!("https://api.greynoise.io/v3/community/{q}"), true) {
                 Err(e) => {
-                    if e.starts_with("HTTP 404:") {
+                    if is_http_status(&e, 404) {
                         json!({"ok":true,"noise":null,"riot":null,"classification":"","unobserved":true,"ts":ts})
                     } else {
                         err(e)
@@ -743,7 +743,7 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
         "freeipapi" => freeipapi(ctx, &q, &ts),
         "shodan_idb" => match ctx.fetch(&format!("https://internetdb.shodan.io/{q}"), false) {
             Err(e) => {
-                if e.starts_with("HTTP 404:") {
+                if is_http_status(&e, 404) {
                     json!({"ok":true,"ports":[],"vulns":[],"tags":[],"hostnames":[],"cpes":[],"no_data":true,"ts":ts})
                 } else {
                     err(e)
@@ -1895,11 +1895,18 @@ fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
     let region = pick(&["region", "state"]);
     let city = pick(&["city"]);
     let timezone = pick(&["timezone", "tz"]);
+    // F-09: ipapi.is detection flags were dropped. Keyless responses
+    // may omit them (null = abstain downstream); when present they
+    // feed platform consensus, assessment hosting votes, factor rows.
     json!({"ok":true,"isp":clean_str(Some(&json!(company))),"org":clean_str(Some(&json!(org))),"asn":asn,
         "country":clean_str(Some(&country)),"country_code":clean_str(Some(&json!(country_code))),
         "region":region,"city":city,
         "latitude":lat,"longitude":lon,
-        "timezone":timezone,"ts":ts})
+        "timezone":timezone,
+        "hosting":sb(&d,"is_datacenter"),"proxy":sb(&d,"is_proxy"),
+        "vpn":sb(&d,"is_vpn"),"tor":sb(&d,"is_tor"),
+        "mobile":sb(&d,"is_mobile"),"is_abuser":sb(&d,"is_abuser"),
+        "ts":ts})
 }
 
 fn threat<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr, ts: &str) -> Value {
@@ -2091,7 +2098,7 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
         let raw = match ctx.fetch(&format!("{base}{q}"), false) {
             Ok(r) => r,
             Err(e) => {
-                if e.starts_with("HTTP 404:") {
+                if is_http_status(&e, 404) {
                     http404s += 1;
                 }
                 last_err = Some(e);

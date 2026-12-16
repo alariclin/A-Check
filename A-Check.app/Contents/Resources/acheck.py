@@ -254,8 +254,8 @@ STR = {
         "diag_reputation_fail": "信誉检测失败: %s",
         "diag_dns_testing": "正在检测 DNS 出口一致性...",
         "diag_dns_leaked": "⚠ DNS 出口与网络出口不一致：解析器 ASN/国家 ≠ 出口 ASN/国家（隧道内自设公共 DNS 也会如此，不一定是泄漏）",
-        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/国家 与出口 ASN/国家 相同",
-        "diag_dns_public": "○ DNS 出口为自设公共 DNS（解析器 ASN 属已知公共 DNS 且与出口同国），不判泄漏",
+        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/国家 与出口 ASN/国家 相同（同 ASN/同国不能证明无泄漏）",
+        "diag_dns_public": "○ DNS 出口为自设公共 DNS（解析器 ASN 属已知公共 DNS，anycast 国家不作判定），不判泄漏",
         "env_proxy_note": "※ 检测到环境代理：被动查询经代理、出口/测速/DNS 为直连，两者出口可能不同",
         "diag_dns_unknown": "[无法核实] DNS 出口一致性检测失败",
         "diag_dns_scope": "※ 范围说明：本步仅比对宿主机 IPv4 系统 DNS 解析器的出口 ASN 与国家/地区和代理出口 ASN 与国家/地区；不测代理内 DNS、UDP、IPv6 或 WebRTC。",
@@ -488,8 +488,8 @@ STR = {
         "diag_reputation_fail": "Reputation check failed: %s",
         "diag_dns_testing": "Checking DNS egress consistency...",
         "diag_dns_leaked": "⚠ DNS egress differs from network egress: resolver ASN/country ≠ egress ASN/country (also happens with a custom public DNS inside a tunnel; not necessarily a leak)",
-        "diag_dns_clean": "✓ DNS egress consistent: resolver ASN/country matches egress ASN/country",
-        "diag_dns_public": "○ DNS egress is a custom public DNS (known public-DNS ASN, same country as egress); not counted as a leak",
+        "diag_dns_clean": "✓ DNS egress consistent: resolver ASN/country matches egress ASN/country (same ASN/country does not prove no leak)",
+        "diag_dns_public": "○ DNS egress is a custom public DNS (known public-DNS ASN; anycast country not judged); not counted as a leak",
         "env_proxy_note": "※ Environment proxy detected: passive queries go via the proxy while egress/speed/DNS are direct; the two egress IPs may differ",
         "diag_dns_unknown": "[Unverifiable] DNS egress consistency check failed",
         "diag_dns_scope": "※ Scope: this step only compares the ASN and country of the host's IPv4 system DNS resolver egress with the proxy egress ASN and country; it does not test DNS inside the proxy, UDP, IPv6, or WebRTC.",
@@ -722,8 +722,8 @@ STR = {
         "diag_reputation_fail": "信譽檢測失敗: %s",
         "diag_dns_testing": "正在檢測 DNS 出口一致性...",
         "diag_dns_leaked": "⚠ DNS 出口與網路出口不一致：解析器 ASN/國家 ≠ 出口 ASN/國家（隧道內自設公共 DNS 也會如此，不一定是洩漏）",
-        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/國家 與出口 ASN/國家 相同",
-        "diag_dns_public": "○ DNS 出口為自設公共 DNS（解析器 ASN 屬已知公共 DNS 且與出口同國），不判洩漏",
+        "diag_dns_clean": "✓ DNS 出口一致：解析器 ASN/國家 與出口 ASN/國家 相同（同 ASN/同國不能證明無洩漏）",
+        "diag_dns_public": "○ DNS 出口為自設公共 DNS（解析器 ASN 屬已知公共 DNS，anycast 國家不作判定），不判洩漏",
         "env_proxy_note": "※ 偵測到環境代理：被動查詢經代理、出口/測速/DNS 為直連，兩者出口可能不同",
         "diag_dns_unknown": "[無法核實] DNS 出口一致性檢測失敗",
         "diag_dns_scope": "※ 範圍說明：本步僅比對宿主機 IPv4 系統 DNS 解析器的出口 ASN 與國家/地區和代理出口 ASN 與國家/地區；不測代理內 DNS、UDP、IPv6 或 WebRTC。",
@@ -956,8 +956,8 @@ STR = {
         "diag_reputation_fail": "レピュテーション確認失敗: %s",
         "diag_dns_testing": "DNS 出口一致性を確認中...",
         "diag_dns_leaked": "⚠ DNS 出口とネットワーク出口が不一致：リゾルバ ASN/国 ≠ 出口 ASN/国（トンネル内の独自パブリック DNS でも起こり得るため、必ずしもリークではない）",
-        "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN/国 と出口 ASN/国 が一致",
-        "diag_dns_public": "○ DNS 出口は独自パブリック DNS（既知のパブリック DNS ASN、出口と同国）のためリークと判定しません",
+        "diag_dns_clean": "✓ DNS 出口一致：リゾルバ ASN/国 と出口 ASN/国 が一致（同一 ASN/国でもリークなしの証明にはなりません）",
+        "diag_dns_public": "○ DNS 出口は独自パブリック DNS（既知のパブリック DNS ASN、anycast の国は判定に使いません）のためリークと判定しません",
         "env_proxy_note": "※ 環境プロキシを検出：受動クエリはプロキシ経由、出口/速度/DNS は直接接続のため、出口 IP が異なる場合があります",
         "diag_dns_unknown": "[確認不可] DNS 出口一致性確認失敗",
         "diag_dns_scope": "※ 範囲：このステップではホストの IPv4 システム DNS リゾルバ出口の ASN と国をプロキシ出口の ASN と国のみと比較します。プロキシ内 DNS、UDP、IPv6、WebRTC は測定しません。",
@@ -1190,8 +1190,8 @@ STR = {
         "diag_reputation_fail": "Ошибка проверки репутации: %s",
         "diag_dns_testing": "Проверка согласованности DNS-выхода...",
         "diag_dns_leaked": "⚠ DNS-выход не совпадает с сетевым выходом: ASN/страна резолвера ≠ ASN/стране выхода (так бывает и при собственном публичном DNS внутри туннеля; это не обязательно утечка)",
-        "diag_dns_clean": "✓ DNS-выход согласован: ASN/страна резолвера совпадает с ASN/страной выхода",
-        "diag_dns_public": "○ DNS-выход — собственный публичный DNS (известный ASN публичного DNS, та же страна, что и выход); утечкой не считается",
+        "diag_dns_clean": "✓ DNS-выход согласован: ASN/страна резолвера совпадает с ASN/страной выхода (тот же ASN/страна не доказывает отсутствие утечки)",
+        "diag_dns_public": "○ DNS-выход — собственный публичный DNS (известный ASN публичного DNS; страна anycast не оценивается); утечкой не считается",
         "env_proxy_note": "※ Обнаружен прокси окружения: пассивные запросы идут через прокси, а выход/скорость/DNS — напрямую; выходные IP могут различаться",
         "diag_dns_unknown": "[Не проверено] Ошибка проверки согласованности DNS-выхода",
         "diag_dns_scope": "※ Область: этот шаг сравнивает только ASN и страну выхода системного DNS-резолвера IPv4 хоста с ASN и страной выхода прокси; DNS внутри прокси, UDP, IPv6 и WebRTC не проверяются.",
@@ -1424,8 +1424,8 @@ STR = {
         "diag_reputation_fail": "خطا در بررسی اعتبار: %s",
         "diag_dns_testing": "در حال بررسی سازگاری خروجی DNS...",
         "diag_dns_leaked": "⚠ خروجی DNS با خروجی شبکه مطابقت ندارد: ASN/کشور حل‌کننده ≠ ASN/کشور خروجی (با DNS عمومی سفارشی داخل تونل هم رخ می‌دهد؛ لزوماً نشت نیست)",
-        "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN/کشور حل‌کننده با ASN/کشور خروجی مطابقت دارد",
-        "diag_dns_public": "○ خروجی DNS یک DNS عمومی سفارشی است (ASN شناخته‌شدهٔ DNS عمومی، هم‌کشور با خروجی)؛ نشت محسوب نمی‌شود",
+        "diag_dns_clean": "✓ خروجی DNS سازگار است: ASN/کشور حل‌کننده با ASN/کشور خروجی مطابقت دارد (ASN/کشور یکسان نبود نشت را ثابت نمی‌کند)",
+        "diag_dns_public": "○ خروجی DNS یک DNS عمومی سفارشی است (ASN شناخته‌شدهٔ DNS عمومی؛ کشور anycast قضاوت نمی‌شود)؛ نشت محسوب نمی‌شود",
         "env_proxy_note": "※ پروکسی محیطی شناسایی شد: پرس‌وجوهای غیرفعال از پروکسی و خروجی/سرعت/DNS مستقیم‌اند؛ IPهای خروجی ممکن است متفاوت باشند",
         "diag_dns_unknown": "[غیرقابل تأیید] خطا در بررسی سازگاری خروجی DNS",
         "diag_dns_scope": "※ دامنه: این گام فقط ASN و کشور خروجی حل‌کنندهٔ DNS سیستمی IPv4 میزبان را با ASN و کشور خروجی پروکسی مقایسه می‌کند؛ DNS داخل پروکسی، UDP، IPv6 و WebRTC سنجیده نمی‌شوند.",
@@ -2617,6 +2617,24 @@ def _http_fetch_uncached(url, h, timeout, retries, cap=None):
             last_err = str(e)[:120]
             time.sleep(0.3)
     return False, last_err
+
+
+def _is_http_status(err, code):
+    """F-01: http_get 错误串固定为 "HTTP {code}"（无冒号）；消费方须按
+    边界匹配状态码，查 "HTTP 404:" 恒假会把干净 IP 的 404 读成失败。
+    兼容他源的 "HTTP {code}: detail" / "HTTP {code} detail"。"""
+    if not isinstance(err, str) or not err.startswith("HTTP "):
+        return False
+    _rest = err[5:]
+    _digits = ""
+    for _c in _rest:
+        if not _c.isdigit():
+            break
+        _digits += _c
+    if not _digits or int(_digits) != code:
+        return False
+    _tail = _rest[len(_digits):]
+    return _tail == "" or _tail[0] in (":", " ")
 
 
 def http_get(url, headers=None, timeout=10, retries=2, use_cache=True,
@@ -5614,11 +5632,11 @@ class GreyNoise(Provider):
         # 进程内缓存减少重复消耗。
         ok, raw = http_get(f"https://api.greynoise.io/v3/community/{_q_ip(ip)}", use_cache=True)
         if not ok:
-            # http_get 的 HTTP 错误格式固定为 "HTTP {code}: ..."（见 http_get）
+            # http_get 的 HTTP 错误格式固定为 "HTTP {code}"（F-01 边界匹配）
             # fix440b r2b-4：404 只表示“未观测到”，不是“已查明干净”——
             # noise/riot 一律返 None（未知）并标 unobserved，不得以确定
             # False 否定（网关 404 与未观测 404 在响应层面无法区分）。
-            if raw.startswith("HTTP 404:"):
+            if _is_http_status(raw, 404):
                 return {
                     "ok": True,
                     "noise": None,
@@ -5929,7 +5947,7 @@ class ShodanInternetDB(Provider):
     def check(self, ip):
         ok, raw = http_get(f"https://internetdb.shodan.io/{_q_ip(ip)}", use_cache=False)
         if not ok:
-            if raw.startswith("HTTP 404:"):
+            if _is_http_status(raw, 404):
                 return {
                     "ok": True,
                     "ports": [],
@@ -6225,6 +6243,14 @@ class IPApiIs(Provider):
                 "longitude": _clean_coord(
                     _loc_or_flat("longitude", "lon", "lng"), -180, 180),
                 "timezone": _clean_str(_loc_or_flat("timezone", "tz")),
+                # F-09: ipapi.is 风控旗标此前丢弃；无 key 响应可能缺失
+                # (None=弃权)，在场时接入平台共识/住宅投票/因子矩阵。
+                "hosting": _strict_bool(d.get("is_datacenter")),
+                "proxy": _strict_bool(d.get("is_proxy")),
+                "vpn": _strict_bool(d.get("is_vpn")),
+                "tor": _strict_bool(d.get("is_tor")),
+                "mobile": _strict_bool(d.get("is_mobile")),
+                "is_abuser": _strict_bool(d.get("is_abuser")),
                 "ts": now_iso(),
             }
         except Exception as e:
@@ -6751,7 +6777,7 @@ class RDAP(Provider):
             _tries += 1
             if not ok:
                 _last_err = raw
-                if isinstance(raw, str) and raw.startswith("HTTP 404:"):
+                if _is_http_status(raw, 404):
                     _http_404s += 1
                 continue
             try:
@@ -7123,19 +7149,71 @@ def _build_unified_profile(s, ip=None):
     # 放链尾：仅当前链无值时补位，不抢高优先级源。
     isp = _clean_str(wi.get("isp")) or _clean_str(pc.get("provider")) or _clean_str(ii.get("org")) or _clean_str(ai.get("isp")) or _clean_str(il.get("isp")) or _clean_str(iq.get("isp")) or _clean_str(ti.get("isp")) or _clean_str(ox.get("isp")) or _clean_str(gu.get("isp")) or _clean_str(gj.get("isp")) or _clean_str(co.get("isp")) or _clean_str(wa.get("isp")) or ""
     org = _clean_str(wi.get("org")) or _clean_str(ii.get("org")) or _clean_str(pc.get("provider")) or _clean_str(ai.get("org")) or _clean_str(gu.get("org")) or _clean_str(gj.get("org")) or _clean_str(il.get("org")) or _clean_str(iq.get("org")) or _clean_str(co.get("org")) or _clean_str(rd.get("org")) or _clean_str(rd.get("netname")) or _clean_str(wa.get("org")) or ""
-    _asn_raw = wi.get("asn") or rs.get("asn") or ii.get("asn") or pc.get("asn") or fp.get("asn") or wa.get("asn") or ai.get("asn") or gu.get("asn") or gj.get("asn") or il.get("asn") or iq.get("asn") or ti.get("asn") or co.get("asn") or ht.get("asn") or ox.get("asn") or ""
-    try:
-        asn = int(str(_asn_raw).upper().replace("AS", "").strip() or 0) or None
-    except (ValueError, TypeError):
-        asn = None
+    # F-03: 首个可解析 ASN 胜出；非法真值链头 ("garbage"/True) 不得
+    # 短路后续有效源。
+    asn = None
+    for _asn_raw in (wi.get("asn"), rs.get("asn"), ii.get("asn"),
+                     pc.get("asn"), fp.get("asn"), wa.get("asn"),
+                     ai.get("asn"), gu.get("asn"), gj.get("asn"),
+                     il.get("asn"), iq.get("asn"), ti.get("asn"),
+                     co.get("asn"), ht.get("asn"), ox.get("asn")):
+        if not _asn_raw:
+            continue
+        try:
+            asn = int(str(_asn_raw).upper().replace("AS", "").strip() or 0) or None
+        except (ValueError, TypeError):
+            asn = None
+        if asn is not None:
+            break
+    # F-03 国家多数投票: 首源胜出让单个毒化 ipwhois 决定 same_country
+    # 过滤/城市坐标投票/原生判定。按归一 ISO 码投票 (country_code >
+    # 2 字母 country > _CC_EN 英文名)，平票按链优先级；展示名优先
+    # 胜组内规范英文名 (?lang= 本地化名不撕裂投票)；country.is 纯码
+    # 地理源殿后投票，RDAP 注册国非地理证据不投票。
+    _country_chain = (wi, db, fp, ii, pc, wa, ai, gu, gj, il, iq, co,
+                      ti, ht, ox, ci)
+
+    def _src_code(_src):
+        _cc = _clean_str(_src.get("country_code")).strip().upper()
+        if len(_cc) == 2 and _cc.isascii() and _cc.isalpha():
+            return _cc
+        _n = _clean_str(_src.get("country")).strip()
+        if len(_n) == 2 and _n.isascii() and _n.isalpha():
+            return _n.upper()
+        return _CC_EN.get(_n.lower(), "")
+
     _country_src = None
     country = ""
-    for _src in (wi, db, fp, ii, pc, wa, ai, gu, gj, il, iq, co, ti, ht, ox):
-        _c = _clean_str(_src.get("country"))
-        # 非字符串来源 (如数字/dict) 在清洗时被过滤: country 恒为干净字符串, 无须事后兜底。
-        if _c:
-            country, _country_src = _c, _src
-            break
+    _groups = {}
+    for _idx, _src in enumerate(_country_chain):
+        _code = _src_code(_src)
+        if not _code:
+            continue
+        if _code in _groups:
+            _groups[_code][0] += 1
+        else:
+            _groups[_code] = [1, _idx]
+    if _groups:
+        _win_code = max(_groups, key=lambda c: (_groups[c][0],
+                                                -_groups[c][1]))
+        _winners = [_s for _s in _country_chain
+                    if _src_code(_s) == _win_code]
+        _country_src = next(
+            (_s for _s in _winners
+             if _clean_str(_s.get("country")).strip().lower() in _CC_EN),
+            None) or next(
+            (_s for _s in _winners
+             if _clean_str(_s.get("country"))
+             and len(_clean_str(_s.get("country")).strip()) != 2),
+            None) or _winners[0]
+        country = _clean_str(_country_src.get("country")) or _win_code
+    if not country:
+        # 无源可派生码 (未知/本地化名): 回退首个非空名。
+        for _src in _country_chain:
+            _c = _clean_str(_src.get("country"))
+            if _c:
+                country, _country_src = _c, _src
+                break
     _cc_raw = (_country_src.get("country_code") or "") if _country_src is not None else ""
     # 空白码与非字符串码均归一为空：空白不阻断后续回填，非字符串不崩溃。
     country_code = _clean_str(_cc_raw)
@@ -7236,7 +7314,10 @@ def _build_unified_profile(s, ip=None):
                 _groups[_k] = [1, _idx, _v]
         if not _groups:
             return "", 0, 0
-        _win = max(_groups.values(), key=lambda g: (g[0], -g[1]))
+        # F-03: 平票优先 ASCII (未本地化) 值，ipwhois ?lang= 城市/地区
+        # 不得 1-1 赢过他源英文形；再按链优先级。
+        _win = max(_groups.values(),
+                   key=lambda g: (g[0], g[2].isascii(), -g[1]))
         return _win[2], _win[0], _total
 
     region, _region_votes, _region_total = _vote(
@@ -7257,21 +7338,24 @@ def _build_unified_profile(s, ip=None):
          (ox, _clean_str(ox.get("city")))])
     # 坐标投票：按整度格分组（同城各源坐标小数差异不拆票），胜组
     # 内取优先级最高源的精确坐标；平票同上按优先级链。
+    # F-03 坐标种子锚定 1° 聚类: 整度桶会把跨 .5 边界的同城点
+    # (37.49/37.51) 拆票；点与簇种子双轴差 ≤1° 即入簇，胜簇取种子
+    # 精确坐标，平票按优先级。
     _lat, _lon = None, None
-    _coord_groups = {}
+    _coord_groups = []
     for _idx, _src in enumerate((wi, wa, ai, gu, gj, il, iq, co, ti, ht)):
-        # H-10: 经纬度须有限且在范围内才采纳；非法源跳过、由后源补位，不取半截值。
         _la = _clean_coord(_src.get("latitude"), -90, 90)
         _lo = _clean_coord(_src.get("longitude"), -180, 180)
         if _la is None or _lo is None or not _same_country(_src):
             continue
-        _k = (math.floor(_la + 0.5), math.floor(_lo + 0.5))
-        if _k in _coord_groups:
-            _coord_groups[_k][0] += 1
+        for _g in _coord_groups:
+            if abs(_la - _g[2]) <= 1.0 and abs(_lo - _g[3]) <= 1.0:
+                _g[0] += 1
+                break
         else:
-            _coord_groups[_k] = [1, _idx, _la, _lo]
+            _coord_groups.append([1, _idx, _la, _lo])
     if _coord_groups:
-        _win = max(_coord_groups.values(), key=lambda g: (g[0], -g[1]))
+        _win = max(_coord_groups, key=lambda g: (g[0], -g[1]))
         _lat, _lon = _win[2], _win[3]
     # 04-04：离线 Geo/ASN 兜底——只填在线源留空的字段，永不覆盖在线值。
     # 惰性加载：仅真正需要兜底时才建实例、读盘；城市级离线不做。
@@ -7361,9 +7445,9 @@ SCORING_RULES = {
     无 PTR 反向解析记录               +5
   [平台兼容 0-100] 机房/代理属性 (非恶意分)
     ISP/组织含机房关键词, 或多源共识托管属性 (True 票多于 False 票) +30
-    多源共识代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多数认定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多数认定）：True 票多于 False 票即成立，源不可用或字段缺失计弃权票；分别累计
+    多源共识代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery/ipapi.is 多数认定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet/ipapi.is 多数认定）：True 票多于 False 票即成立，源不可用或字段缺失计弃权票；分别累计
     Tor 节点                          +30
-  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15; 威胁≤15 时综合最高 49; 命中恶意名单且 (威胁≥50 或 威胁≥25 且欺诈≥85), 或欺诈≥90 且声誉≥25 且平台≥30 时, 综合最低为 50; 封顶优先于保底 (威胁≤15 时保底不适用)
+  [综合] = 威胁×0.4 + 欺诈×0.3 + 声誉×0.15 + 平台×0.15; 威胁≤15 时综合最高 49; 命中恶意名单且 (威胁≥50 或 威胁≥25 且欺诈≥85), 或欺诈≥90 且声誉≥25 且平台≥30 时, 综合最低为 50; 严重欺诈保底 (欺诈≥90 且声誉≥25 且平台≥30) 压过封顶
   [纯净度] = 100 - 综合 (本工具自有换算，非第三方评分)
   [流媒体解锁方式]
     原生: 平台直接认可出口 IP 的地区与信誉
@@ -7392,9 +7476,9 @@ SCORING_RULES = {
     無 PTR 反向解析記錄               +5
   [平台相容 0-100] 機房/代理屬性 (非惡意分)
     ISP/組織含機房關鍵詞, 或多源共識託管屬性 (True 票多於 False 票) +30
-    多源共識代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery 多數認定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet 多數認定）：True 票多於 False 票即成立，源不可用或字段缺失計棄權票；分別累計
+    多源共識代理 +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery/ipapi.is 多數認定），VPN +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet/ipapi.is 多數認定）：True 票多於 False 票即成立，源不可用或字段缺失計棄權票；分別累計
     Tor 節點                          +30
-  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15; 威脅≤15 時綜合最高 49; 命中惡意名單且 (威脅≥50 或 威脅≥25 且欺詐≥85), 或欺詐≥90 且聲譽≥25 且平台≥30 時, 綜合最低為 50; 封頂優先於保底 (威脅≤15 時保底不適用)
+  [綜合] = 威脅×0.4 + 欺詐×0.3 + 聲譽×0.15 + 平台×0.15; 威脅≤15 時綜合最高 49; 命中惡意名單且 (威脅≥50 或 威脅≥25 且欺詐≥85), 或欺詐≥90 且聲譽≥25 且平台≥30 時, 綜合最低為 50; 嚴重欺詐保底 (欺詐≥90 且聲譽≥25 且平台≥30) 壓過封頂
   [純淨度] = 100 - 綜合 (本工具自有換算，非第三方評分)
   [串流解鎖方式]
     原生: 平台直接認可出口 IP 的地區與信譽
@@ -7423,9 +7507,9 @@ Scoring rules (v4.16.1 Keyless Public Edition):
     No PTR record                     +5
   [Platform 0-100] DC/proxy traits (not malice)
     ISP/Org datacenter keyword, or multi-source consensus hosting trait (True votes outnumber False) +30
-    Multi-source consensus proxy +40, VPN +40 (majority of proxycheck/ipwho.is/freeipapi/iplocate/ipquery for proxy, majority of proxycheck/ipwho.is/iplocate/ipquery/X4BNet for VPN: established when True votes outnumber False votes; unavailable sources or missing fields count as abstentions; accumulate separately)
+    Multi-source consensus proxy +40, VPN +40 (majority of proxycheck/ipwho.is/freeipapi/iplocate/ipquery/ipapi.is for proxy, majority of proxycheck/ipwho.is/iplocate/ipquery/X4BNet/ipapi.is for VPN: established when True votes outnumber False votes; unavailable sources or missing fields count as abstentions; accumulate separately)
     Tor node                          +30
-  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15; capped at 49 when threat ≤15; at least 50 when a malicious list is hit and (threat ≥50, or threat ≥25 with fraud ≥85), or fraud ≥90 with reputation ≥25 and platform ≥30; the cap takes precedence over the floor (the floor does not apply when threat ≤15)
+  [Combined] = Threat×0.4 + Fraud×0.3 + Reputation×0.15 + Platform×0.15; capped at 49 when threat ≤15; at least 50 when a malicious list is hit and (threat ≥50, or threat ≥25 with fraud ≥85), or fraud ≥90 with reputation ≥25 and platform ≥30; the severe-fraud floor (fraud ≥90, reputation ≥25, platform ≥30) beats the cap
   [Purity] = 100 - Combined (own conversion, not third-party)
   [Streaming unlock methods]
     Native: the platform accepts the egress IP's region and reputation directly
@@ -7458,9 +7542,9 @@ Scoring rules (v4.16.1 Keyless Public Edition):
     PTR レコードなし                  +5
   [プラットフォーム互換性 0-100] DC/プロキシ属性 (非悪意スコア)
     データセンターキーワード、または複数ソース合意のホスティング属性 (True 票が False 票を上回る) +30
-    複数ソースの合意によるプロキシ +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery の多数決）、VPN 検出 +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet の多数決：True 票が False 票を上回れば成立、ソース利用不可またはフィールド欠損は棄権票；それぞれ加算）
+    複数ソースの合意によるプロキシ +40（proxycheck/ipwho.is/freeipapi/iplocate/ipquery/ipapi.is の多数決）、VPN 検出 +40（proxycheck/ipwho.is/iplocate/ipquery/X4BNet/ipapi.is の多数決：True 票が False 票を上回れば成立、ソース利用不可またはフィールド欠損は棄権票；それぞれ加算）
     Tor ノード                        +30
-  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15; 脅威≤15 のとき総合は最高49; 悪意リストに該当し (脅威≥50、または脅威≥25 かつ不正≥85)、または不正≥90 かつ履歴≥25 かつ互換≥30 のとき総合は最低50; 上限が下限に優先 (脅威≤15 のとき下限は適用されない)
+  [総合] = 脅威×0.4 + 不正×0.3 + 履歴×0.15 + 互換×0.15; 脅威≤15 のとき総合は最高49; 悪意リストに該当し (脅威≥50、または脅威≥25 かつ不正≥85)、または不正≥90 かつ履歴≥25 かつ互換≥30 のとき総合は最低50; 深刻な不正の下限 (不正≥90・履歴≥25・互換≥30) が上限に優先
   [純度] = 100 - 総合 (独自換算、第三者スコアではない)
   [ストリーミング解除方式]
     ネイティブ: プラットフォームが出口 IP の地域と評価を直接認める
@@ -7489,9 +7573,9 @@ Scoring rules (v4.16.1 Keyless Public Edition):
     Нет PTR-записи                    +5
   [Совместимость 0-100] Признаки ДЦ/прокси (не оценка вредоносности)
     Признаки дата-центра, или хостинг по консенсусу источников (True больше False) +30
-    Прокси +40, VPN +40 по консенсусу источников (большинство из proxycheck/ipwho.is/freeipapi/iplocate/ipquery для прокси, большинство из proxycheck/ipwho.is/iplocate/ipquery/X4BNet для VPN: засчитывается при перевесе True над False; недоступные источники или отсутствующие поля — воздержавшиеся; суммируются)
+    Прокси +40, VPN +40 по консенсусу источников (большинство из proxycheck/ipwho.is/freeipapi/iplocate/ipquery/ipapi.is для прокси, большинство из proxycheck/ipwho.is/iplocate/ipquery/X4BNet/ipapi.is для VPN: засчитывается при перевесе True над False; недоступные источники или отсутствующие поля — воздержавшиеся; суммируются)
     Узел Tor                          +30
-  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15; при угрозах ≤15 итого не выше 49; не ниже 50 при попадании в вредоносный список и (угрозы ≥50, или угрозы ≥25 и мошенничество ≥85), либо мошенничество ≥90 при репутации ≥25 и совместимости ≥30; потолок имеет приоритет над полом (пол не применяется при угрозах ≤15)
+  [Итого] = Угрозы×0.4 + Мошенничество×0.3 + Репутация×0.15 + Совместимость×0.15; при угрозах ≤15 итого не выше 49; не ниже 50 при попадании в вредоносный список и (угрозы ≥50, или угрозы ≥25 и мошенничество ≥85), либо мошенничество ≥90 при репутации ≥25 и совместимости ≥30; пол серьёзного мошенничества (мошенничество ≥90, репутация ≥25, совместимость ≥30) выше потолка
   [Чистота] = 100 - Итого (собственный расчёт, не сторонняя оценка)
   [Способы разблокировки стриминга]
     Нативная: платформа напрямую принимает регион и репутацию исходящего IP
@@ -7520,9 +7604,9 @@ Scoring rules (v4.16.1 Keyless Public Edition):
     نبود رکورد PTR                    +5
   [سازگاری پلتفرم 0-100] ویژگی دیتاسنتر/پروکسی (امتیاز مخرب نیست)
     ویژگی دیتاسنتر، یا میزبانی بر اساس اجماع چند منبع (آرای موافق بیشتر از مخالف) +30
-    پروکسی +40، VPN +40 بر اساس اجماع چند منبع (اکثریت proxycheck/ipwho.is/freeipapi/iplocate/ipquery برای پروکسی، اکثریت proxycheck/ipwho.is/iplocate/ipquery/X4BNet برای VPN؛ هرگاه آرای موافق از مخالف بیشتر شود برقرار است؛ منابع در دسترس‌نبوده یا فیلدهای بدون مقدار رأی ممتنع محسوب می‌شوند؛ هر دو جداگانه جمع می‌شوند)
+    پروکسی +40، VPN +40 بر اساس اجماع چند منبع (اکثریت proxycheck/ipwho.is/freeipapi/iplocate/ipquery/ipapi.is برای پروکسی، اکثریت proxycheck/ipwho.is/iplocate/ipquery/X4BNet/ipapi.is برای VPN؛ هرگاه آرای موافق از مخالف بیشتر شود برقرار است؛ منابع در دسترس‌نبوده یا فیلدهای بدون مقدار رأی ممتنع محسوب می‌شوند؛ هر دو جداگانه جمع می‌شوند)
     گره Tor                           +30
-  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15؛ وقتی تهدید ≤15 است ترکیبی حداکثر 49 است؛ در صورت ثبت در فهرست مخرب و (تهدید ≥50، یا تهدید ≥25 و تقلب ≥85)، یا تقلب ≥90 با اعتبار ≥25 و پلتفرم ≥30، ترکیبی حداقل 50 است؛ سقف بر کف مقدم است (وقتی تهدید ≤15 است کف اعمال نمی‌شود)
+  [ترکیبی] = تهدید×0.4 + تقلب×0.3 + اعتبار×0.15 + پلتفرم×0.15؛ وقتی تهدید ≤15 است ترکیبی حداکثر 49 است؛ در صورت ثبت در فهرست مخرب و (تهدید ≥50، یا تهدید ≥25 و تقلب ≥85)، یا تقلب ≥90 با اعتبار ≥25 و پلتفرم ≥30، ترکیبی حداقل 50 است؛ کف تقلب شدید (تقلب ≥90، اعتبار ≥25، پلتفرم ≥30) بر سقف مقدم است
   [خلوص] = 100 - ترکیبی (محاسبه داخلی ابزار، امتیاز شخص ثالث نیست)
   [روش‌های رفع مسدودیت استریم]
     بومی: پلتفرم مستقیماً منطقه و اعتبار IP خروجی را می‌پذیرد
@@ -7719,12 +7803,14 @@ def _combined_score(t_pts, f_pts, r_pts, p_pts, malicious_listed):
     时保底 50 (Spamhaus+高欺诈、Tor+高欺诈等高危组合不被权重稀释
     成轻微档)。普通机房 (威胁 0) 与稀疏单源均不触发保底。"""
     combined = round(t_pts * 0.4 + f_pts * 0.3 + r_pts * 0.15 + p_pts * 0.15)
+    # F-10: 严重欺诈保底压过威胁封顶——Tor 出口 (威胁15) + 欺诈100
+    # 不得封顶 49 读成轻微档；封顶仍压恶意名单保底 (威胁≤15 不可达)。
+    if f_pts >= 90 and r_pts >= 25 and p_pts >= 30:
+        return max(combined, 50)
     if t_pts <= 15:
         return min(combined, 49)
     if malicious_listed and (t_pts >= 50
                              or (t_pts >= 25 and f_pts >= 85)):
-        return max(combined, 50)
-    if f_pts >= 90 and r_pts >= 25 and p_pts >= 30:
         return max(combined, 50)
     return combined
 
@@ -7749,18 +7835,18 @@ _THREAT_KEYS_V6 = ("shodan_idb", "spamhaus")
 RESIDENTIAL_ISPS = (
     "broadband", "cable", "dsl", "fiber", "fibre", "mobile", "wireless",
     "residential", "consumer", "internet service", "broadband service",
-    "china telecom", "chinanet", "cn2", "163 net",
+    "china telecom", "chinanet", "163 net",
     "china mobile", "cmcc", "tietong",
     "china unicom", "cnc", "cncnet",
     "china broadnet", "cbn", "dr.peng", "pengbo",
     "great wall broadband", "changcheng", "fangzheng",
     "中国电信", "中国移动", "中国联通", "中国广电", "鹏博士", "长城宽带",
     "comcast", "xfinity", "spectrum", "charter", "at&t", "verizon",
-    "cox communications", "centurylink", "lumen", "frontier",
+    "cox communications", "centurylink", "frontier",
     "optimum", "altice", "windstream", "mediacom", "suddenlink",
     "bt group", "british telecom", "sky broadband", "virgin media",
     "talktalk", "plusnet", "ee limited",
-    "deutsche telekom", "vodafone de", "telefonica de", "o2 germany", "1&1",
+    "deutsche telekom", "vodafone de", "telefonica de", "o2 germany",
     "orange france", "sfr", "free sas", "bouygues telecom",
     "ntt docomo", "kddi", "softbank", "rakuten mobile",
     "kt corporation", "sk broadband", "lg u+",
@@ -7770,7 +7856,7 @@ RESIDENTIAL_ISPS = (
     "telia", "telenor", "mtn", "airtel", "reliance jio",
     "singtel", "starhub", "m1 limited", "chunghwa telecom",
     "hinet", "taiwan mobile", "far eastone",
-    "pccw", "hkbn", "hgc", "smartone", "csl mobile", "3 hong kong",
+    "hkbn", "hgc", "smartone", "csl mobile", "3 hong kong",
 )
 
 DATACENTER_KEYWORDS = (
@@ -7789,7 +7875,7 @@ DATACENTER_KEYWORDS = (
     "leaseweb", "worldstream", "servers.com", "psychz",
     "quadranet", "reliablesite", "interserver", "hostwinds",
     "kamatera", "cloudsigma", "upcloud", "scaleway",
-    "datacamp", "cdn77", "bunnycdn",
+    "datacamp", "cdn77", "bunnycdn", "cloud",
 )
 
 
@@ -7807,8 +7893,10 @@ def _term_in(term, text):
 # 强机房词 (裁决10③ A/B 比选胜者 B): 明确托管/云产品词压过家宽品牌
 # 白名单——运营商云臂 (China Telecom Cloud Computing / AT&T Hosting /
 # Orange Cloud) 不得被品牌词短路成家宽; 弱机房词仍让位于白名单。
+# F-09: 裸 "cloud" 降为弱词（家宽品牌含 cloud 不得被强压机房）；
+# cn2/1&1/lumen/pccw 为骨干/托管/企业品牌，移出家宽白名单。
 _STRONG_DC_KEYWORDS = (
-    "hosting", "cloud computing", "cloud", "datacenter", "data center",
+    "hosting", "cloud computing", "datacenter", "data center",
     "datacentr", "colocation", "vps", "virtual private server",
     "dedicated server", "天翼云", "ctyun", "alibabacloud", "tencent cloud",
     "huawei cloud", "oracle cloud", "google cloud",
@@ -7961,6 +8049,7 @@ def _residential_assessment(s, prof):
         elif _types:
             ev.append("peeringdb=" + "/".join(str(t) for t in _types[:3]))
     _bb = s.get("blackbox", {})
+    _bb_anon = False
     if _bb.get("ok"):
         _cls = _clean_str(_bb.get("classification")).lower()
         _conf = _bb.get("confidence")
@@ -7973,10 +8062,15 @@ def _residential_assessment(s, prof):
             ev.append(f"blackbox={_cls}"
                       + (f"({_conf:.2f})" if _conf_ok else ""))
             if _conf_ok and _conf >= 0.6:
+                # F-10: vpn/tor 是匿名属性非机房证据 (住宅 VPN 出口
+                # 不得投机房票), 只喂 conflict 辅判; mobile 无独立
+                # label 类, 投住宅票 (证据 token 保留 blackbox=mobile)。
                 if _cls in ("residential", "mobile"):
                     res_votes += 1
-                else:
+                elif _cls == "hosting":
                     dc_votes += 1
+                else:
+                    _bb_anon = True
         elif _cls:
             ev.append(f"blackbox={_cls}")
     _xd = s.get("x4bdc", {})
@@ -7986,7 +8080,8 @@ def _residential_assessment(s, prof):
         ev.append("x4b_dc=listed")
     _host = []
     for _d, _f in ((wi, "hosting"), (il, "hosting"),
-                   (iq, "datacenter"), (pc, "hosting"), (ti, "hosting")):
+                   (iq, "datacenter"), (pc, "hosting"), (ti, "hosting"),
+                   (s.get("ipapiis", {}), "hosting")):
         if _d.get("ok"):
             _b = _strict_bool(_d.get(_f))
             if _b is not None:
@@ -8001,28 +8096,41 @@ def _residential_assessment(s, prof):
     elif is_residential_isp(_isp, _org):
         res_votes += 2
         ev.append("isp_keyword=residential")
-    _low_risk = False
+    # F-10: risk=low 须在场分数全低; 单源低分不得洗白他源 100 分。
+    _risk_seen = False
+    _low_risk = True
     for _d, _f in ((iq, "risk_score"), (s.get("scamalytics", {}),
                                         "fraud_score")):
         if _d.get("ok"):
             _r = _clamp_score(_d.get(_f))
-            if _r is not None and _r < 25:
-                _low_risk = True
+            if _r is not None:
+                _risk_seen = True
+                if _r >= 25:
+                    _low_risk = False
+    _low_risk = _risk_seen and _low_risk
     if _low_risk:
         ev.append("risk=low")
+    # F-02: 旧 len(_host)>=2 子句为死门控 (dc>=res 已先行 claim);
+    # 单个 hosting=True 一票否决任意住宅余量 (10 票 -> unknown 且
+    # certainty=100%)。异议托管旗标按一整票 (2 半票) 抵扣余量。
+    _host_true = sum(1 for _b in _host if _b)
+    _host_false = len(_host) - _host_true
     if dc_votes > 0 and dc_votes >= res_votes:
         label = "datacenter"
-    elif not any(_host) and ((res_votes > 0 and len(_host) >= 2)
-                              or res_votes > dc_votes):
-        # 住宅须组合成立：接入型证据 + 托管双 false 以上 + 无托管
-        # 阳性票（样本: asn_type=isp + peeringdb + hosting 0/3），
-        # 或接入票严格多于机房票且无托管阳性票。
+    elif res_votes > dc_votes and 2 * _host_true < res_votes - dc_votes:
         label = "residential"
     else:
         label = "unknown"
-    # 确定度标注 (egress 方法借鉴): 胜方半票占比; <60% 标 ?
-    # (uncertain), 无票为 None。只标注不改 label 口径。
-    _tot = res_votes + dc_votes
+    # 确定度: 异议托管旗标计入分母 (同 2 半票权); <60% 标 ?。
+    if label == "datacenter":
+        _dissent = _host_false
+    elif label == "residential" or res_votes > dc_votes:
+        _dissent = _host_true
+    elif dc_votes > res_votes:
+        _dissent = _host_false
+    else:
+        _dissent = max(_host_true, _host_false)
+    _tot = res_votes + dc_votes + 2 * _dissent
     certainty = (round(100 * max(res_votes, dc_votes) / _tot)
                  if _tot > 0 else None)
     uncertain = certainty is not None and certainty < 60
@@ -8033,13 +8141,22 @@ def _residential_assessment(s, prof):
         _gu = s.get("ipguide") or {}
         _reg = _clean_str(_gu.get("reg_country")).upper() if _gu.get("ok") else ""
     _loc = _clean_str(prof.get("country_code")).upper()
-    if len(_reg) == 2 and len(_loc) == 2:
+    # F-10: EU/AP/A1/A2/ZZ 为 RIR/地理占位码非国家; registry=EU vs
+    # geo=DE 是未知, 不是广播。
+    if _reg in _GEO_CC_OK and _loc in _GEO_CC_OK:
         native = _reg == _loc
         ev.append(f"registry={_reg} geo={_loc}")
     else:
         native = None
     _op = _clean_str(pc.get("operator")) if pc.get("ok") else ""
-    conflict = bool(label == "residential" and _op)
+    # F-10 conflict 辅判: 住宅判定与代理/VPN 归因并存 (operator、
+    # proxycheck proxy/vpn 旗标、Blackbox vpn/tor 类), 不止 operator。
+    _anon = _bb_anon or (pc.get("ok") and (
+        _strict_bool(pc.get("proxy")) is True
+        or _strict_bool(pc.get("vpn")) is True))
+    conflict = bool(label == "residential" and (_op or _anon))
+    if conflict and not _op:
+        _op = "proxy/vpn"
     return {"label": label, "native": native, "evidence": ev,
             "conflict": conflict, "operator": _op,
             "certainty": certainty, "uncertain": uncertain}
@@ -8061,6 +8178,7 @@ def score_platform(s):
     xv = s.get("x4bvpn", {})
     xd = s.get("x4bdc", {})
     te = s.get("tor_exit", {})
+    ai = s.get("ipapiis", {})
 
     def _consensus(*vals):
         # 与 _print_streaming_inference 同口径：True 票多于 False 票即成立；
@@ -8133,6 +8251,7 @@ def score_platform(s):
         if _consensus(_host_vote(wi, "hosting"), _pc_host, _il_host,
                       _host_vote(iq, "datacenter"),
                       _host_vote(ti, "hosting"),
+                      _host_vote(ai, "hosting"),
                       # X4B DC 命中强信号票; 未命中弃权 (低召回)。
                       True if (xd.get("ok")
                                and _strict_bool(xd.get("listed")) is True)
@@ -8145,12 +8264,14 @@ def score_platform(s):
         None if (not fp.get("ok") or fp.get("proxy") is None) else _strict_bool(fp.get("proxy")),
         None if (not il.get("ok") or il.get("proxy") is None) else _strict_bool(il.get("proxy")),
         None if (not iq.get("ok") or iq.get("proxy") is None) else _strict_bool(iq.get("proxy")),
+        _p(ai),
     )
     is_vpn = _consensus(
         _v(pc), _v(wi),
         None if (not il.get("ok") or il.get("vpn") is None) else _strict_bool(il.get("vpn")),
         None if (not iq.get("ok") or iq.get("vpn") is None) else _strict_bool(iq.get("vpn")),
         None if (not xv.get("ok") or xv.get("listed") is None) else _strict_bool(xv.get("listed")),
+        _v(ai),
     )
     if is_prx:
         pts += 40
@@ -8174,7 +8295,7 @@ def score_platform(s):
     # (与托管同口径, 裁决10③), 不再一票触发。
     if ((te.get("ok") and te.get("is_tor_exit"))
             or _consensus(_tor_vote(wi), _pc_tor,
-                          _tor_vote(il), _tor_vote(iq))):
+                          _tor_vote(il), _tor_vote(iq), _tor_vote(ai))):
         pts += 30
         ev.append("Tor node +30")
     return min(pts, 100), ev
@@ -8725,10 +8846,8 @@ def _fetch_coordgeo(latitude, longitude, deadline=None):
 
 
 def _is_rate_limited_err(err):
-    """04-01：源失败是否为 HTTP 429 限流。http_get 的 HTTP 错误格式固定为
-    \"HTTP {code}: ...\"（见 http_get），429 即 Too Many Requests；其余
-    错误（连接失败/解析失败/他状态码）一律不算限流。"""
-    return isinstance(err, str) and err.startswith("HTTP 429")
+    """04-01：源失败是否为 HTTP 429 限流（F-01 边界匹配）。"""
+    return _is_http_status(err, 429)
 
 
 def _source_names(value):
@@ -9054,31 +9173,18 @@ def _print_streaming_inference(res):
     country = prof.get("country", "") or ""
     isp = prof.get("isp", "") or ""
     org = prof.get("org", "") or ""
-    is_dc, _ = is_datacenter_heuristic(isp, org)
-    is_res = is_residential_isp(isp, org)
-
     pc = s.get("proxycheck", {})
     wi = s.get("ipwhois", {})
     il = s.get("iplocate", {})
     iq = s.get("ipquery", {})
     xv = s.get("x4bvpn", {})
     fp = s.get("freeipapi", {})
-    ti = s.get("twoip", {})
-    if pc.get("ok") and (_strict_bool(pc.get("hosting"))
-                         or str(pc.get("type") or "").strip().lower()
-                         == "hosting"):
-        is_dc = True
-    # B-8-2: 同 score_platform, Hosting/DC 旗标须经 _strict_bool 判定；
-    # 字符串 "false" 不得置 is_dc (truthiness 误判)。
-    if wi.get("ok") and _strict_bool(wi.get("hosting")):
-        is_dc = True
-    if il.get("ok") and (_strict_bool(il.get("hosting"))
-                         or il.get("asn_type") == "hosting"):
-        is_dc = True
-    if iq.get("ok") and _strict_bool(iq.get("datacenter")):
-        is_dc = True
-    if ti.get("ok") and _strict_bool(ti.get("hosting")):
-        is_dc = True
+    # F-09 全报告一套判定: 旧推论任一 hosting=True/关键词即判机房,
+    # 与住宅投票判定打架且忽略 peeringdb/x4bdc/blackbox; 直接复用
+    # _residential_assessment label。
+    _asm_label = _residential_assessment(s, prof).get("label")
+    is_dc = _asm_label == "datacenter"
+    is_res = _asm_label == "residential"
 
     def _consensus(*vals):
         """多源共识: True 票多于 False 票才成立；None 为弃权票（源不可用），
@@ -9853,6 +9959,26 @@ def _factor_rows(s, wi_server, v6=False):
         _b = _strict_bool(v)
         return None if _b is None else _h(d, _b)
 
+    def _pc_server():
+        # F-09: pc server 列此前只读 type, hosting=True + type=Business
+        # 漏报机房。合并 hosting 旗标/type/usage_type 三态或。
+        votes = []
+        if pc.get("hosting") is not None:
+            votes.append(_strict_bool(pc.get("hosting")))
+        _ty = pc.get("type")
+        if _ty is not None:
+            votes.append("hosting" in _ty.lower()
+                         if isinstance(_ty, str) else None)
+        _ut = pc.get("usage_type")
+        if _ut is not None:
+            votes.append("hosting" in _ut.lower()
+                         if isinstance(_ut, str) else None)
+        if any(v is True for v in votes):
+            return True
+        if not votes or any(v is None for v in votes):
+            return None
+        return False
+
     def _il_server():
         # D-03：iplocate server 双字段三态或——缺失字段不入票，在场但非法
         # 计未知票；任一 True 即 True；无票或有未知票即 None；其余 False。
@@ -9889,6 +10015,7 @@ def _factor_rows(s, wi_server, v6=False):
     xv = _as_dict(s.get("x4bvpn"))
     xd = _as_dict(s.get("x4bdc"))
     bb = _as_dict(s.get("blackbox"))
+    ai = _as_dict(s.get("ipapiis"))
     isum = _as_dict(s.get("ipsum"))
     bd = _as_dict(s.get("blocklistde"))
     ox = _as_dict(s.get("otx"))
@@ -9917,8 +10044,7 @@ def _factor_rows(s, wi_server, v6=False):
             _hb(pc, pc.get("vpn")),
             _h(pc, lambda: None if not isinstance(pc.get("type"), str)
                 else pc.get("type").upper() == "TOR"),
-            _h(pc, lambda: None if not isinstance(pc.get("type"), str)
-                else "hosting" in pc.get("type").lower()),
+            _h(pc, _pc_server),
             None, None]),
         ("ipwho.is", [
             _hb(wi, wi.get("proxy")),
@@ -9948,6 +10074,13 @@ def _factor_rows(s, wi_server, v6=False):
             None, None, None,
             _hb(ti, ti.get("hosting")),
             None, None]),
+        ("ipapi.is", [
+            _hb(ai, ai.get("proxy")),
+            _hb(ai, ai.get("vpn")),
+            _hb(ai, ai.get("tor")),
+            _hb(ai, ai.get("hosting")),
+            None,
+            _hb(ai, ai.get("is_abuser"))]),
         ("X4BNet VPN", [
             None,
             _hb(xv, xv.get("listed")),
@@ -10067,6 +10200,13 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
             # 严格布尔 True 才认机房（False/未知走启发式/未知分支）。
             if _strict_bool(wi.get("hosting")) is True:
                 type_sources.append(("ipwho.is", T("dc")))
+            elif _strict_bool(wi.get("hosting")) is False:
+                # F-09 归属: 源显式 hosting=False 不得被机房关键词
+                # 启发式反转; 住宅关键词行才标 heuristic。
+                if is_residential_isp(wi.get("isp", ""), wi.get("org", "")):
+                    type_sources.append((T("heuristic"), T("residential")))
+                else:
+                    type_sources.append(("ipwho.is", T("unknown")))
             else:
                 dc, _ = is_datacenter_heuristic(wi.get("isp", ""), wi.get("org", ""))
                 if dc:
@@ -10080,7 +10220,8 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
             if _strict_bool(il.get("hosting")) is True or il.get("asn_type") == "hosting":
                 type_sources.append(("iplocate.io", T("dc")))
             elif il.get("asn_type") == "isp":
-                type_sources.append((T("heuristic"), T("residential")))
+                # asn_type 是 iplocate 自有字段, 非启发式。
+                type_sources.append(("iplocate.io", T("residential")))
             else:
                 type_sources.append(("iplocate.io", T("unknown")))
         iq = (s.get("ipquery") or {})
@@ -10093,6 +10234,14 @@ def print_report(res, include_streaming_inference=True, sysinfo=None,
                 type_sources.append((T("heuristic"), T("residential")
                                      if is_residential_isp(iq.get("isp", ""), iq.get("org", ""))
                                      else T("unknown")))
+        ai = (s.get("ipapiis") or {})
+        if ai.get("ok"):
+            if _strict_bool(ai.get("hosting")) is True:
+                type_sources.append(("ipapi.is", T("dc")))
+            elif _strict_bool(ai.get("mobile")) is True:
+                type_sources.append(("ipapi.is", T("mobile")))
+            elif _strict_bool(ai.get("hosting")) is False:
+                type_sources.append(("ipapi.is", T("unknown")))
         if not wi.get("ok") and prof.get("ok"):
             dc, _ = is_datacenter_heuristic(prof.get("isp", ""), prof.get("org", ""))
             if dc:
@@ -17202,8 +17351,9 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
     (代理诊断场景: 代理出口未知时拿直连出口做基准会误报为一致)。"""
     deadline = time.monotonic() + timeout
     if not egress_ip and require_egress:
+        # F-06 schema: 每分支都带 verdict。
         return None, {"error": "egress unknown", "egress": None,
-                      "resolvers": []}
+                      "verdict": "unknown", "resolvers": []}
 
     def left():
         return max(0.0, deadline - time.monotonic())
@@ -17297,7 +17447,7 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
 
         if not egress or not resolvers:
             return None, {"error": "query failed", "egress": egress,
-                          "resolvers": resolvers}
+                          "verdict": "unknown", "resolvers": resolvers}
 
         # ASN 查询已在发现 IP 时陆续提交；此处只取结果，仍共用原截止。
         info = {ip: take(f, na) for ip, f in jobs.items()}
@@ -17328,8 +17478,13 @@ def dns_leak_check(egress_ip=None, timeout=8, require_egress=False):
                     _asn_num = int(str(r_asn).strip())
                 except Exception:
                     _asn_num = None
-                if _asn_num in (13335, 15169, 19281, 36692, 209242) \
-                        and _e_cc and _e_cc == _r_cc:
+                # F-06 anycast: 已知公共 DNS 解析器多 PoP 应答, ipwhois
+                # 给解析器 IP 的国家是注册/anycast 地理非实际服务地;
+                # 要求同国会把自设公共 DNS 误报泄漏。已知公共 DNS ASN
+                # 即 public_dns。边界: 同 ASN/同国不能证明无泄漏 (本地
+                # ISP 解析器 + 同 ISP 出口不可区分), 探测仅 IPv4 系统
+                # 解析器 (scope 文案明示)。
+                if _asn_num in (13335, 15169, 19281, 36692, 209242):
                     _public_dns = True
                 else:
                     asn_mismatch = True

@@ -1650,3 +1650,51 @@ fn audit3_streaming_sample_cap_covers_past_python_cap() {
     assert_eq!(seen[0].cap_bytes, 2 * 1024 * 1024);
     assert!(seen[0].sample_cap);
 }
+
+#[test]
+fn neon10_f01_http404_clean_ip_mock() {
+    // F-01 full-stack: MockTransport 404 -> HttpClient "HTTP 404"
+    // (no colon) -> providers must read clean/no-record, not failure.
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let m = MockTransport::new()
+        .route("https://api.greynoise.io/v3/community/8.8.8.8", 404, "{}")
+        .route("https://internetdb.shodan.io/8.8.8.8", 404, "{}")
+        .route("https://rdap.arin.net/registry/ip/8.8.8.8", 404, "{}")
+        .route("https://rdap.db.ripe.net/ip/8.8.8.8", 404, "{}")
+        .route(
+            "https://api.ipapi.is/?ip=8.8.8.8",
+            200,
+            r#"{"location":{"country":"United States","country_code":"US"},"is_datacenter":true,"is_proxy":true,"is_vpn":false,"is_tor":false,"is_mobile":false,"is_abuser":true}"#,
+        );
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let get = |k: &str| {
+        providers::check_one(
+            &ctx,
+            providers::PROVIDERS.iter().find(|d| d.key == k).unwrap(),
+            ip,
+        )
+    };
+    let gn = get("greynoise");
+    assert_eq!(gn["ok"], true, "{gn}");
+    assert_eq!(gn["unobserved"], true);
+    let sh = get("shodan_idb");
+    assert_eq!(sh["ok"], true, "{sh}");
+    assert_eq!(sh["no_data"], true);
+    let rd = get("rdap");
+    // All-404 = definitive no-record, not "rdap lookup failed: HTTP 404".
+    assert_eq!(rd["err"], "no rdap record", "{rd}");
+    // F-09 ipapi.is flags parsed through.
+    let ai = get("ipapiis");
+    assert_eq!(ai["hosting"], true, "{ai}");
+    assert_eq!(ai["proxy"], true);
+    assert_eq!(ai["is_abuser"], true);
+    assert!(transport::is_http_status("HTTP 404", 404));
+    assert!(transport::is_http_status("HTTP 404: nope", 404));
+    assert!(!transport::is_http_status("HTTP 4040", 404));
+    assert!(!transport::is_http_status("HTTP 403", 404));
+}

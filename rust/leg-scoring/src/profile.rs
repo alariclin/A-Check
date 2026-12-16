@@ -131,31 +131,111 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         field(ht, "asn"),
         field(ox, "asn"),
     ];
-    let asn_raw = asn_chain.into_iter().find(|v| truthy(*v)).flatten();
-    let mut asn: Option<i64> = match asn_raw {
-        None => None,
-        Some(v) => {
-            let text = py_str(v).to_uppercase().replace("AS", "");
-            let text = text.trim();
-            if text.is_empty() {
-                None // int("" or 0) or None -> None
-            } else {
-                // Python int() accepts +/- and underscores between digits
-                parse_py_int(text).filter(|n| *n != 0)
-            }
+    // F-03: first *parseable* ASN wins; an illegal truthy head value
+    // ("garbage", true, []) must not short-circuit valid later sources.
+    let mut asn: Option<i64> = None;
+    for v in asn_chain.into_iter().flatten() {
+        if !truthy(Some(v)) {
+            continue;
         }
-    };
+        let text = py_str(v).to_uppercase().replace("AS", "");
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        // Python int() accepts +/- and underscores between digits
+        if let Some(n) = parse_py_int(text).filter(|n| *n != 0) {
+            asn = Some(n);
+            break;
+        }
+    }
 
-    // Country: first source (in chain order) with a non-empty cleaned name.
-    let country_chain = [wi, db, fp, ii, pc, wa, ai, gu, gj, il, iq, co, ti, ht, ox];
+    // F-03 country majority vote: the old first-source-wins let one
+    // poisoned ipwhois answer dictate same_country filtering, city/
+    // coordinate votes and the native judgement. Sources vote by
+    // normalized ISO code (country_code, else 2-letter country, else
+    // CC_EN English name); ties break by chain priority. The display
+    // name prefers a winning source whose name is canonical English
+    // (in CC_EN), so a ?lang=-localized ipwhois name does not tear
+    // the vote; country.is (code-only geo) votes last. RDAP registry
+    // country is not geo evidence and never votes.
+    let country_chain = [
+        wi, db, fp, ii, pc, wa, ai, gu, gj, il, iq, co, ti, ht, ox, ci,
+    ];
+    let src_code = |src: Src| -> String {
+        let cc = cs(src, "country_code").trim().to_uppercase();
+        if cc.len() == 2 && cc.is_ascii() && cc.chars().all(|c| c.is_alphabetic()) {
+            return cc;
+        }
+        let name = cs(src, "country");
+        let n = name.trim();
+        if n.len() == 2 && n.is_ascii() && n.chars().all(|c| c.is_alphabetic()) {
+            return n.to_uppercase();
+        }
+        cc_en()
+            .get(n.to_lowercase().as_str())
+            .map(|c| c.to_string())
+            .unwrap_or_default()
+    };
     let mut country = String::new();
     let mut country_src: Src = None;
-    for src in country_chain {
-        let c = cs(src, "country");
-        if !c.is_empty() {
-            country = c;
-            country_src = src;
-            break;
+    {
+        // groups: code -> (count, first_idx)
+        let mut groups: Vec<(String, i64, usize)> = Vec::new();
+        for (idx, src) in country_chain.iter().enumerate() {
+            let code = src_code(*src);
+            if code.is_empty() {
+                continue;
+            }
+            if let Some(g) = groups.iter_mut().find(|g| g.0 == code) {
+                g.1 += 1;
+            } else {
+                groups.push((code, 1, idx));
+            }
+        }
+        if let Some(win) = groups
+            .into_iter()
+            .max_by(|a, b| (a.1, std::cmp::Reverse(a.2)).cmp(&(b.1, std::cmp::Reverse(b.2))))
+        {
+            let winners: Vec<Src> = country_chain
+                .iter()
+                .copied()
+                .filter(|src| src_code(*src) == win.0)
+                .collect();
+            // Prefer canonical-English name, then any non-code name,
+            // then the highest-priority winner (code-only).
+            country_src = winners
+                .iter()
+                .copied()
+                .find(|src| {
+                    cc_en().contains_key(cs(*src, "country").trim().to_lowercase().as_str())
+                })
+                .or_else(|| {
+                    winners.iter().copied().find(|src| {
+                        let n = cs(*src, "country");
+                        !n.is_empty() && n.trim().len() != 2
+                    })
+                })
+                .or_else(|| winners.first().copied())
+                .flatten();
+            if let Some(src) = country_src {
+                country = cs(Some(src), "country");
+                if country.is_empty() {
+                    country = win.0.clone();
+                }
+            }
+        }
+    }
+    if country.is_empty() {
+        // No code derivable anywhere (unknown/localized names only):
+        // fall back to first non-empty name in chain order.
+        for src in country_chain {
+            let c = cs(src, "country");
+            if !c.is_empty() {
+                country = c;
+                country_src = src;
+                break;
+            }
         }
     }
     let mut country_code = match country_src {
@@ -307,10 +387,16 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 groups.push((k, 1, idx, v.clone()));
             }
         }
-        match groups
-            .into_iter()
-            .max_by(|a, b| (a.1, std::cmp::Reverse(a.2)).cmp(&(b.1, std::cmp::Reverse(b.2))))
-        {
+        // F-03: on a count tie prefer the ASCII (unlocalized) value --
+        // ipwhois ?lang= city/region must not win a 1-1 tie over the
+        // English form other sources use; then chain priority.
+        match groups.into_iter().max_by(|a, b| {
+            (a.1, a.3.is_ascii(), std::cmp::Reverse(a.2)).cmp(&(
+                b.1,
+                b.3.is_ascii(),
+                std::cmp::Reverse(b.2),
+            ))
+        }) {
             Some(g) => (g.3, g.1, total),
             None => (String::new(), 0, 0),
         }
@@ -346,12 +432,15 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         (ht, cs(ht, "city")),
         (ox, cs(ox, "city")),
     ]);
-    // Coordinate vote: whole-degree cells group same-city sources;
-    // the winning cell yields its highest-priority exact coords.
+    // Coordinate vote (F-03): seed-anchored 1-degree clustering --
+    // whole-degree buckets split same-city points straddling a .5
+    // boundary (37.49 vs 37.51). A point joins the first cluster
+    // whose seed (highest-priority member) is within 1 degree on
+    // both axes; the winning cluster yields its seed's exact coords.
     let (mut latitude, mut longitude) = (None, None);
     {
-        #[allow(clippy::type_complexity)]
-        let mut cells: Vec<((i64, i64), i64, usize, f64, f64)> = Vec::new();
+        // cells: (seed_lat, seed_lon, count, first_idx)
+        let mut cells: Vec<(f64, f64, i64, usize)> = Vec::new();
         for (idx, src) in [wi, wa, ai, gu, gj, il, iq, co, ti, ht]
             .into_iter()
             .enumerate()
@@ -362,20 +451,22 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 if !same_country(src) {
                     continue;
                 }
-                let k = ((la + 0.5).floor() as i64, (lo + 0.5).floor() as i64);
-                if let Some(g) = cells.iter_mut().find(|g| g.0 == k) {
-                    g.1 += 1;
+                if let Some(g) = cells
+                    .iter_mut()
+                    .find(|g| (la - g.0).abs() <= 1.0 && (lo - g.1).abs() <= 1.0)
+                {
+                    g.2 += 1;
                 } else {
-                    cells.push((k, 1, idx, la, lo));
+                    cells.push((la, lo, 1, idx));
                 }
             }
         }
         if let Some(g) = cells
             .into_iter()
-            .max_by(|a, b| (a.1, std::cmp::Reverse(a.2)).cmp(&(b.1, std::cmp::Reverse(b.2))))
+            .max_by(|a, b| (a.2, std::cmp::Reverse(a.3)).cmp(&(b.2, std::cmp::Reverse(b.3))))
         {
-            latitude = Some(g.3);
-            longitude = Some(g.4);
+            latitude = Some(g.0);
+            longitude = Some(g.1);
         }
     }
     let timezone = first_consistent(&[
