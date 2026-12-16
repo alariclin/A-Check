@@ -81,14 +81,15 @@ fn parse_ip_asn_org(
 pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egress: bool) -> Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let left = |d: std::time::Instant| d.saturating_duration_since(std::time::Instant::now());
-    if egress_ip.is_none() && require_egress {
-        return json!({"asn_mismatch": null,
+    // N-06: callers already discovered egress; re-discovering it
+    // here (and probing resolvers whose verdict cannot be judged
+    // without egress) duplicated the whole egress round.
+    let _ = require_egress;
+    if egress_ip.is_none() {
+        return json!({"asn_mismatch": null, "verdict": "unknown",
             "detail": {"error": "egress unknown", "egress": null, "resolvers": []}});
     }
-    let egress = match egress_ip {
-        Some(ip) => Some(ip.to_string()),
-        None => egress::get_egress_ip(&app.client, Some(left(deadline))).map(|i| i.to_string()),
-    };
+    let egress = egress_ip.map(|i| i.to_string());
     // 3 concurrent probes
     let mut resolvers: Vec<String> = Vec::new();
     {
@@ -118,11 +119,11 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egres
         }
     }
     let Some(egress) = egress else {
-        return json!({"asn_mismatch": null,
+        return json!({"asn_mismatch": null, "verdict": "unknown",
             "detail": {"error": "query failed", "egress": null, "resolvers": resolvers}});
     };
     if resolvers.is_empty() {
-        return json!({"asn_mismatch": null,
+        return json!({"asn_mismatch": null, "verdict": "unknown",
             "detail": {"error": "query failed", "egress": egress, "resolvers": resolvers}});
     }
     let (e_asn, e_org, e_cc) = ip_asn_org(app, &egress, left(deadline));
@@ -141,13 +142,21 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egres
                     same = false;
                 }
                 if !same {
-                    // Three-state: known public-DNS ASN in the same
-                    // country as egress = custom public DNS, not a leak.
+                    // F-06 anycast: known public-DNS resolvers answer
+                    // from many PoPs; the country ipwhois assigns the
+                    // resolver IP is registration/anycast geography,
+                    // not where the query was served. Requiring
+                    // same-country misreported custom public DNS as a
+                    // leak. Known public-DNS ASN alone = public_dns.
+                    // Residual boundary (scope note): same-ASN/country
+                    // cannot prove no leak (local ISP resolver under
+                    // a same-ISP egress is indistinguishable), and
+                    // probing is IPv4 system-resolver only.
                     let asn_num = a
                         .as_u64()
                         .or_else(|| a.as_str().and_then(|s| s.trim().parse::<u64>().ok()));
                     let is_public = matches!(asn_num, Some(13335 | 15169 | 19281 | 36692 | 209242));
-                    if is_public && !ec.is_empty() && ec == rc {
+                    if is_public {
                         public_dns = true;
                     } else {
                         mismatch = true;
@@ -235,8 +244,7 @@ pub(crate) fn parse_batch_cli(spec: &str) -> (Vec<batch::Node>, Vec<Value>) {
     )
 }
 pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchResult> {
-    // pool=8 concurrent, rank usable-then-avg (leg batch_node_test is sequential;
-    // run per-node slices concurrently then merge+sort same criterion).
+    // pool=8 concurrent, rank usable-then-avg.
     // Total deadline: ceil(nodes/8) waves x 20s per-node worst case
     // (tcp resolve+5 pings, socks probe) + grace. Nodes not finished
     // by then report timeout instead of extending the run unbounded.
@@ -264,7 +272,7 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
             };
             match node {
                 Some((i, n)) => {
-                    let r = batch::batch_node_test(std::slice::from_ref(&n), 5);
+                    let r = vec![batch::test_one_node(&n, 5)];
                     for x in r {
                         let _ = tx.send((i, x));
                     }
@@ -313,8 +321,7 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
             a.tcp
                 .avg_ms
                 .unwrap_or(1e9)
-                .partial_cmp(&b.tcp.avg_ms.unwrap_or(1e9))
-                .unwrap(),
+                .total_cmp(&b.tcp.avg_ms.unwrap_or(1e9)),
         )
     });
     results

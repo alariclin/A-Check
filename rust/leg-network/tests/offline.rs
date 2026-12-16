@@ -117,7 +117,7 @@ fn egress_dual_stack_mock() {
         );
     // 203.0.113.0/24 is documentation: rejected, falls through; add next source
     let m = m.route("https://ipv4.icanhazip.com", 200, "8.8.4.4\n");
-    let c = client(m);
+    let c = std::sync::Arc::new(client(m));
     assert_eq!(
         egress::get_egress_ip(&c, None),
         Some("8.8.4.4".parse().unwrap())
@@ -702,7 +702,7 @@ fn http_cache_and_retry() {
         routes,
         seen: Default::default(),
     };
-    let c = client(m);
+    let c = std::sync::Arc::new(client(m));
     let mut req = transport::HttpRequest::get("https://ipwho.is/8.8.8.8");
     req.use_cache = true;
     c.get(&req).unwrap();
@@ -1432,7 +1432,7 @@ fn self_audit2_redirect_residue_not_success_not_cached() {
         302,
         r#"{"ip":"8.8.8.8"}"#,
     );
-    let c = client(m);
+    let c = std::sync::Arc::new(client(m));
     let mut req = transport::HttpRequest::get("https://api4.ipify.org?format=json");
     req.attempts = 1;
     assert!(c.get(&req).is_err(), "302 must not be Ok");
@@ -1522,9 +1522,11 @@ fn self_audit2_threat_list_validity_gate() {
         None
     );
     assert_eq!(providers::parse_threat_list("tor_exit", "1.2.3.6\n"), None);
+    // F-13 supersedes audit3 P-11 for feodo: its recommended list
+    // is routinely single-digit, so a valid 1-entry list parses.
     assert_eq!(
-        providers::parse_threat_list("feodo", "[{\"ip_address\":\"1.2.3.4\"}]"),
-        None
+        providers::parse_threat_list("feodo", "[{\"ip_address\":\"1.2.3.4\"}]").map(|v| v.len()),
+        Some(1)
     );
 }
 
@@ -1649,4 +1651,144 @@ fn audit3_streaming_sample_cap_covers_past_python_cap() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].cap_bytes, 2 * 1024 * 1024);
     assert!(seen[0].sample_cap);
+}
+
+#[test]
+fn neon10_portal_blocked_is_unknown() {
+    use streaming::Unlock::*;
+    // F-07: portal page with lock phrases on a foreign host.
+    for (key, body) in [
+        ("youtube", "<p>YouTube is not available in your country</p>"),
+        ("primevideo", "<p>not available in your region</p>"),
+        ("reddit", "<title>Blocked</title>"),
+        ("disney", "<h1>not available in your region</h1>"),
+    ] {
+        let p = probe(200, "https://captive-portal.example.net/login", body);
+        assert_eq!(
+            streaming::classify(svc_of(key), &p, None, "Orig?").0,
+            Unknown,
+            "{key} portal must be unknown, not blocked"
+        );
+    }
+}
+
+#[test]
+fn neon10_f01_http404_clean_ip_mock() {
+    // F-01 full-stack: MockTransport 404 -> HttpClient "HTTP 404"
+    // (no colon) -> providers must read clean/no-record, not failure.
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let m = MockTransport::new()
+        .route("https://api.greynoise.io/v3/community/8.8.8.8", 404, "{}")
+        .route("https://internetdb.shodan.io/8.8.8.8", 404, "{}")
+        .route("https://rdap.arin.net/registry/ip/8.8.8.8", 404, "{}")
+        .route("https://rdap.db.ripe.net/ip/8.8.8.8", 404, "{}")
+        .route(
+            "https://api.ipapi.is/?ip=8.8.8.8",
+            200,
+            r#"{"location":{"country":"United States","country_code":"US"},"is_datacenter":true,"is_proxy":true,"is_vpn":false,"is_tor":false,"is_mobile":false,"is_abuser":true}"#,
+        );
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let get = |k: &str| {
+        providers::check_one(
+            &ctx,
+            providers::PROVIDERS.iter().find(|d| d.key == k).unwrap(),
+            ip,
+        )
+    };
+    let gn = get("greynoise");
+    assert_eq!(gn["ok"], true, "{gn}");
+    assert_eq!(gn["unobserved"], true);
+    let sh = get("shodan_idb");
+    assert_eq!(sh["ok"], true, "{sh}");
+    assert_eq!(sh["no_data"], true);
+    let rd = get("rdap");
+    // All-404 = definitive no-record, not "rdap lookup failed: HTTP 404".
+    assert_eq!(rd["err"], "no rdap record", "{rd}");
+    // F-09 ipapi.is flags parsed through.
+    let ai = get("ipapiis");
+    assert_eq!(ai["hosting"], true, "{ai}");
+    assert_eq!(ai["proxy"], true);
+    assert_eq!(ai["is_abuser"], true);
+    assert!(transport::is_http_status("HTTP 404", 404));
+    assert!(transport::is_http_status("HTTP 404: nope", 404));
+    assert!(!transport::is_http_status("HTTP 4040", 404));
+    assert!(!transport::is_http_status("HTTP 403", 404));
+}
+
+#[test]
+fn neon10_provider_ip_mismatch_and_edges() {
+    // F-24: all 12 sources reject a response echoing another IP.
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let m = MockTransport::new()
+        .route("https://api.db-ip.com/v2/free/8.8.8.8", 200, r#"{"ipAddress":"1.1.1.1","countryName":"United States","countryCode":"US"}"#)
+        .route("https://ipwhois.app/json/8.8.8.8", 200, r#"{"success":true,"ip":"1.1.1.1","country":"United States"}"#)
+        .route("https://ip.guide/8.8.8.8", 200, r#"{"ip":"1.1.1.1","network":{},"location":{"country":"United States"}}"#)
+        .route("https://get.geojs.io/v1/ip/geo/8.8.8.8.json", 200, r#"{"ip":"1.1.1.1","country":"United States"}"#)
+        .route("https://iplocate.io/api/lookup/8.8.8.8", 200, r#"{"ip":"1.1.1.1","country":"United States"}"#)
+        .route("https://api.ipquery.io/8.8.8.8", 200, r#"{"ip":"1.1.1.1","location":{"country":"United States"}}"#)
+        .route("https://ipapi.co/8.8.8.8/json/", 200, r#"{"ip":"1.1.1.1","country_name":"United States"}"#)
+        .route("https://api.2ip.io/8.8.8.8", 200, r#"{"ip":"1.1.1.1","country":"United States"}"#)
+        .route("https://otx.alienvault.com/api/v1/indicators/IPv4/8.8.8.8/general", 200, r#"{"indicator":"1.1.1.1","reputation":1}"#)
+        .route("https://api.country.is/8.8.8.8", 200, r#"{"ip":"1.1.1.1","country":"US"}"#)
+        .route("https://free.freeipapi.com/api/json/8.8.8.8", 200, r#"{"ipAddress":"1.1.1.1","countryName":"United States","isProxy":false}"#)
+        .route("https://api.ipapi.is/?ip=8.8.8.8", 200, r#"{"ip":"1.1.1.1","location":{"country":"United States","country_code":"US"}}"#)
+        .route("https://api.blocklist.de/api.php?ip=8.8.8.8", 200, "Attacks: 3<BR>REPORTS: 2<BR/>")
+        .route("https://api.hackertarget.com/geoip/?q=8.8.8.8", 200, "Country: United States\nCountry: Germany\nState: CA\nCity: MV\n")
+        .route("https://api.hackertarget.com/aslookup/?q=8.8.8.8", 200, "\"1.1.1.1\",\"13335\",\"1.1.1.0/24\",\"WRONG\"\n\"8.8.8.8\",\"15169\",\"8.8.8.0/24\",\"GOOGLE\"\n");
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let get = |k: &str| {
+        providers::check_one(
+            &ctx,
+            providers::PROVIDERS.iter().find(|d| d.key == k).unwrap(),
+            ip,
+        )
+    };
+    for k in [
+        "dbip",
+        "ipwhoisapp",
+        "ipguide",
+        "geojs",
+        "iplocate",
+        "ipquery",
+        "ipapico",
+        "twoip",
+        "otx",
+        "countryis",
+        "freeipapi",
+        "ipapiis",
+    ] {
+        assert_eq!(
+            get(k)["ok"],
+            false,
+            "{k} must reject ip mismatch: {}",
+            get(k)
+        );
+    }
+    // F-34 blocklistde case-insensitive, hackertarget first-row + IP row.
+    assert_eq!(get("blocklistde")["attacks"], 3);
+    assert_eq!(get("blocklistde")["reports"], 2);
+    let ht = get("hackertarget");
+    assert_eq!(ht["country"], "United States");
+    assert_eq!(ht["asn"], 15169);
+    assert_eq!(ht["netname"], "GOOGLE");
+    // F-33 CNAME-only answer is not a valid A resolution.
+    let q = dns::build_query(0x1234, "google.com", dns::QTYPE_A).unwrap();
+    let mut resp = q.clone();
+    resp[2] = 0x81;
+    resp[3] = 0x80;
+    resp[6] = 0;
+    resp[7] = 1;
+    // CNAME answer pointing at root-ish name via pointer to question
+    resp.extend_from_slice(&[0xC0, 0x0C, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xC0, 0x0C]);
+    assert!(!dns::dns_test_ok(&resp, 0x1234, &q));
 }

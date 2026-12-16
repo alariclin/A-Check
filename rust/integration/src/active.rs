@@ -7,6 +7,10 @@ pub(crate) fn orig_tag(lang: Lang) -> &'static str {
 
 pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
     let client = app.client.clone();
+    // N-09: resolve/order system nameservers once per table,
+    // not once per unlocked service (resolv.conf re-read +
+    // route probes per service before).
+    let unlock_ns = Arc::new(unlock_nameservers(family == Family::V6));
     // Unlock-type check runs inside each service thread right after
     // classify (baseline pool behaviour). The 10s budget starts at
     // that callback, per service — starting it before run_table let
@@ -18,8 +22,30 @@ pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
         10.0,
         orig_tag(app.lang),
         move |host| {
+            // N-08: memoize per (host, family) for 60s; dual-stack
+            // tables and menu repeats otherwise redo identical
+            // DNS unlock probes.
+            use std::sync::OnceLock;
+            type MemoMap = std::collections::HashMap<(String, u8), (std::time::Instant, bool)>;
+            static MEMO: OnceLock<Mutex<MemoMap>> = OnceLock::new();
+            let memo = MEMO.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+            let key = (host.to_string(), family.code());
+            if let Some((at, v)) = memo
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .copied()
+            {
+                if at.elapsed() < Duration::from_secs(60) {
+                    return if v { Some("native".to_string()) } else { None };
+                }
+            }
             let deadline = std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE;
-            if get_unlock_type_deadline(host, family, deadline) == Some(true) {
+            let v = get_unlock_type_deadline_ns(host, family, deadline, &unlock_ns) == Some(true);
+            memo.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, (std::time::Instant::now(), v));
+            if v {
                 Some("native".to_string())
             } else {
                 None
@@ -107,10 +133,20 @@ pub(crate) fn unlock_ns_order(mut ns: Vec<IpAddr>, v6: bool) -> Vec<IpAddr> {
     ns.sort_by_key(|ip| ip.is_ipv6() != v6);
     ns
 }
+#[cfg(test)]
 pub(crate) fn get_unlock_type_deadline(
     domain: &str,
     family: Family,
     deadline: std::time::Instant,
+) -> Option<bool> {
+    let ns = unlock_nameservers(family == Family::V6);
+    get_unlock_type_deadline_ns(domain, family, deadline, &ns)
+}
+pub(crate) fn get_unlock_type_deadline_ns(
+    domain: &str,
+    family: Family,
+    deadline: std::time::Instant,
+    sys_ns_list: &[IpAddr],
 ) -> Option<bool> {
     let v6 = family == Family::V6;
     let qtype = if v6 { dns::QTYPE_AAAA } else { dns::QTYPE_A };
@@ -129,17 +165,29 @@ pub(crate) fn get_unlock_type_deadline(
         }
         let timeout = Duration::from_millis(2500).min(remain);
         let r = dns::query_udp(server, domain, qtype, timeout)?;
-        Some(
-            r.answers
-                .iter()
-                .filter(|a| a.qtype == qtype)
-                .filter_map(|a| a.text.clone())
-                .collect(),
-        )
+        // F-23: SERVFAIL/NXDOMAIN/other rcode and empty answers
+        // are not a verdict — the caller keeps trying the next
+        // nameserver instead of breaking on the first response
+        // and reporting method=unknown for a native unlock.
+        if r.rcode != 0 {
+            return None;
+        }
+        let ips: Vec<String> = r
+            .answers
+            .iter()
+            .filter(|a| a.qtype == qtype && !a.malformed)
+            .filter_map(|a| a.text.clone())
+            .filter(|t| t.parse::<IpAddr>().is_ok())
+            .collect();
+        if ips.is_empty() {
+            None
+        } else {
+            Some(ips)
+        }
     };
     let mut sys_ns = None;
     let mut sys_ips: Vec<String> = Vec::new();
-    for cand in unlock_nameservers(v6).into_iter().take(3) {
+    for cand in sys_ns_list.iter().copied().take(3) {
         if let Some(ips) = query(cand) {
             sys_ns = Some(cand);
             sys_ips = ips;
@@ -147,9 +195,6 @@ pub(crate) fn get_unlock_type_deadline(
         }
     }
     let sys_ns = sys_ns?;
-    if sys_ips.is_empty() {
-        return None;
-    }
     // Public pair in parallel (baseline OPT-02), skipping the system NS
     // itself (self-compare guard: only the other public resolver counts).
     let targets: Vec<IpAddr> = public.into_iter().filter(|p| *p != sys_ns).collect();
@@ -209,45 +254,64 @@ type DnsJob = (
     Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
 );
 fn collect_dns_rows(jobs: Vec<DnsJob>, budget: Duration) -> Vec<dns::DnsTestRow> {
+    // N-04: bounded workers instead of one thread per job
+    // (plain+DoH+DoT = 53 threads bypassing the shared pool).
+    // 32 workers keep the section budgets (plain 2x3s serial IPs
+    // per provider) while capping fan-out.
     let deadline = std::time::Instant::now() + budget;
     let (tx, rx) = mpsc::channel::<(usize, dns::DnsTestRow)>();
     let mut meta: Vec<(String, String, &'static str)> = Vec::new();
-    for (i, (name, ep, proto, job)) in jobs.into_iter().enumerate() {
-        meta.push((name, ep, proto));
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send((i, job()));
-        });
+    let mut queue: std::collections::VecDeque<(usize, DnsJob)> = std::collections::VecDeque::new();
+    for (i, job) in jobs.into_iter().enumerate() {
+        meta.push((job.0.clone(), job.1.clone(), job.2));
+        queue.push_back((i, job));
     }
-    drop(tx);
-    let mut out: Vec<Option<dns::DnsTestRow>> = (0..meta.len()).map(|_| None).collect();
-    loop {
-        if out.iter().all(|o| o.is_some()) {
-            break;
+    let queue = Mutex::new(queue);
+    let workers = 32usize.min(meta.len().max(1));
+    std::thread::scope(|sc| {
+        for _ in 0..workers {
+            let (queue, tx) = (&queue, tx.clone());
+            sc.spawn(move || loop {
+                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                let Some((i, (_, _, _, job))) = item else {
+                    break;
+                };
+                if std::time::Instant::now() >= deadline {
+                    break; // expired queued job: never runs late
+                }
+                let _ = tx.send((i, job()));
+            });
         }
-        let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
-            break;
-        };
-        match rx.recv_timeout(remain) {
-            Ok((i, row)) => out[i] = Some(row),
-            Err(_) => break,
+        drop(tx);
+        let mut out: Vec<Option<dns::DnsTestRow>> = (0..meta.len()).map(|_| None).collect();
+        loop {
+            if out.iter().all(|o| o.is_some()) {
+                break;
+            }
+            let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                break;
+            };
+            match rx.recv_timeout(remain) {
+                Ok((i, row)) => out[i] = Some(row),
+                Err(_) => break,
+            }
         }
-    }
-    let mut rows: Vec<dns::DnsTestRow> = out
-        .into_iter()
-        .zip(meta)
-        .map(|(o, (name, ep, proto))| {
-            o.unwrap_or(dns::DnsTestRow {
-                name,
-                endpoint: ep,
-                proto,
-                ok: false,
-                rtt_ms: None,
+        let mut rows: Vec<dns::DnsTestRow> = out
+            .into_iter()
+            .zip(meta)
+            .map(|(o, (name, ep, proto))| {
+                o.unwrap_or(dns::DnsTestRow {
+                    name,
+                    endpoint: ep,
+                    proto,
+                    ok: false,
+                    rtt_ms: None,
+                })
             })
-        })
-        .collect();
-    dns::sort_rows(&mut rows);
-    rows
+            .collect();
+        dns::sort_rows(&mut rows);
+        rows
+    })
 }
 
 pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
@@ -255,145 +319,179 @@ pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
     // Section budgets: plain = up to 2 serial IPs x timeout;
     // DoH/DoT = one timeout each (test_dot_one self-bounds).
     if family == 6 {
-        let plain = collect_dns_rows(
-            dns::DNS_V6
-                .iter()
-                .map(|(n, ip, _)| {
-                    let (n, ip) = (n.to_string(), ip.to_string());
-                    let (n2, ip2) = (n.clone(), ip.clone());
-                    (
-                        n,
-                        ip,
-                        "UDP53",
-                        Box::new(move || dns::test_plain_one(&n2, &ip2, timeout))
-                            as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
-                    )
-                })
-                .collect(),
-            timeout * 2,
-        );
-        let doh = collect_dns_rows(
-            dns::DNS_DOH6
-                .iter()
-                .map(|(n, ip, host, path)| {
-                    let (n, ip, url) = (
-                        format!("{n}-DoH"),
-                        ip.to_string(),
-                        format!("https://{host}{path}"),
-                    );
-                    let client = app.client.clone();
-                    let (n2, ip2) = (n.clone(), ip.clone());
-                    (
-                        n,
-                        ip,
-                        "DoH",
-                        Box::new(move || {
-                            let mut row =
-                                dns::test_doh_one(&client, &n2, &url, Family::V6, timeout);
-                            row.endpoint = ip2;
-                            row
-                        }) as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
-                    )
-                })
-                .collect(),
-            timeout,
-        );
-        let dot = collect_dns_rows(
-            dns::DNS_V6
-                .iter()
-                .map(|(n, ip, host)| {
-                    let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
-                    let (n2, ip2) = (n.clone(), ip.clone());
-                    (
-                        n,
-                        ip,
-                        "DoT853",
-                        Box::new(move || test_dot_one(&n2, &host, &ip2, timeout))
-                            as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
-                    )
-                })
-                .collect(),
-            timeout,
-        );
+        // O-08: plain/DoH/DoT segments run concurrently
+        // (worst case max(6s,3s,3s) instead of their sum).
+        let (plain, doh, dot) = std::thread::scope(|s| {
+            let h_plain = s.spawn(|| {
+                collect_dns_rows(
+                    dns::DNS_V6
+                        .iter()
+                        .map(|(n, ip, _)| {
+                            let (n, ip) = (n.to_string(), ip.to_string());
+                            let (n2, ip2) = (n.clone(), ip.clone());
+                            (
+                                n,
+                                ip,
+                                "UDP53",
+                                Box::new(move || dns::test_plain_one(&n2, &ip2, timeout))
+                                    as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                            )
+                        })
+                        .collect(),
+                    timeout * 2,
+                )
+            });
+            let h_doh = s.spawn(|| {
+                collect_dns_rows(
+                    dns::DNS_DOH6
+                        .iter()
+                        .map(|(n, ip, host, path)| {
+                            let (n, ip, url) = (
+                                format!("{n}-DoH"),
+                                ip.to_string(),
+                                format!("https://{host}{path}"),
+                            );
+                            let client = app.client.clone();
+                            let (n2, ip2) = (n.clone(), ip.clone());
+                            (
+                                n,
+                                ip,
+                                "DoH",
+                                Box::new(move || {
+                                    let mut row =
+                                        dns::test_doh_one(&client, &n2, &url, Family::V6, timeout);
+                                    row.endpoint = ip2;
+                                    row
+                                })
+                                    as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                            )
+                        })
+                        .collect(),
+                    timeout,
+                )
+            });
+            let h_dot = s.spawn(|| {
+                collect_dns_rows(
+                    dns::DNS_V6
+                        .iter()
+                        .map(|(n, ip, host)| {
+                            let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
+                            let (n2, ip2) = (n.clone(), ip.clone());
+                            (
+                                n,
+                                ip,
+                                "DoT853",
+                                Box::new(move || test_dot_one(&n2, &host, &ip2, timeout))
+                                    as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                            )
+                        })
+                        .collect(),
+                    timeout,
+                )
+            });
+            (
+                h_plain.join().unwrap_or_default(),
+                h_doh.join().unwrap_or_default(),
+                h_dot.join().unwrap_or_default(),
+            )
+        });
         return json!({"plain6": dns_rows_json(&plain), "doh6": dns_rows_json(&doh), "dot6": dns_rows_json(&dot)});
     }
     // Plain: probe every IP, aggregate one best row per provider (26 rows).
-    let plain = collect_dns_rows(
-        dns::DNS_PLAIN
-            .iter()
-            .map(|(n, ips)| {
-                let n = n.to_string();
-                let ips: Vec<String> = ips.iter().map(|s| s.to_string()).collect();
-                let (n2, ep) = (n.clone(), ips.first().cloned().unwrap_or_default());
-                (
-                    n,
-                    ep,
-                    "UDP53",
-                    Box::new(move || {
-                        let rows: Vec<_> = ips
-                            .iter()
-                            .map(|ip| dns::test_plain_one(&n2, ip, timeout))
-                            .collect();
-                        let best = rows
-                            .iter()
-                            .filter(|r| r.ok)
-                            .min_by(|a, b| {
-                                a.rtt_ms
-                                    .unwrap_or(f64::INFINITY)
-                                    .total_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
+    // O-08: three segments concurrent, as the v6 path.
+    let (plain, doh, dot) = std::thread::scope(|s| {
+        let h_plain = s.spawn(|| {
+            collect_dns_rows(
+                dns::DNS_PLAIN
+                    .iter()
+                    .map(|(n, ips)| {
+                        let n = n.to_string();
+                        let ips: Vec<String> = ips.iter().map(|s| s.to_string()).collect();
+                        let (n2, ep) = (n.clone(), ips.first().cloned().unwrap_or_default());
+                        (
+                            n,
+                            ep,
+                            "UDP53",
+                            Box::new(move || {
+                                let rows: Vec<_> = ips
+                                    .iter()
+                                    .map(|ip| dns::test_plain_one(&n2, ip, timeout))
+                                    .collect();
+                                let best = rows
+                                    .iter()
+                                    .filter(|r| r.ok)
+                                    .min_by(|a, b| {
+                                        a.rtt_ms
+                                            .unwrap_or(f64::INFINITY)
+                                            .total_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
+                                    })
+                                    .cloned();
+                                // audit3 core scan: never unwrap an empty
+                                // provider IP list into a job panic.
+                                best.or_else(|| rows.into_iter().next()).unwrap_or(
+                                    dns::DnsTestRow {
+                                        name: n2.clone(),
+                                        endpoint: ips.first().cloned().unwrap_or_default(),
+                                        proto: "UDP53",
+                                        ok: false,
+                                        rtt_ms: None,
+                                    },
+                                )
                             })
-                            .cloned();
-                        // audit3 core scan: never unwrap an empty
-                        // provider IP list into a job panic.
-                        best.or_else(|| rows.into_iter().next())
-                            .unwrap_or(dns::DnsTestRow {
-                                name: n2.clone(),
-                                endpoint: ips.first().cloned().unwrap_or_default(),
-                                proto: "UDP53",
-                                ok: false,
-                                rtt_ms: None,
+                                as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                        )
+                    })
+                    .collect(),
+                timeout * 2,
+            )
+        });
+        let h_doh = s.spawn(|| {
+            collect_dns_rows(
+                dns::DNS_DOH
+                    .iter()
+                    .map(|(n, url)| {
+                        let (n, url) = (n.to_string(), url.to_string());
+                        let client = app.client.clone();
+                        let (n2, ep) = (n.clone(), url.clone());
+                        (
+                            n,
+                            ep,
+                            "DoH",
+                            Box::new(move || {
+                                dns::test_doh_one(&client, &n2, &url, Family::V4, timeout)
                             })
-                    }) as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
-                )
-            })
-            .collect(),
-        timeout * 2,
-    );
-    let doh = collect_dns_rows(
-        dns::DNS_DOH
-            .iter()
-            .map(|(n, url)| {
-                let (n, url) = (n.to_string(), url.to_string());
-                let client = app.client.clone();
-                let (n2, ep) = (n.clone(), url.clone());
-                (
-                    n,
-                    ep,
-                    "DoH",
-                    Box::new(move || dns::test_doh_one(&client, &n2, &url, Family::V4, timeout))
-                        as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
-                )
-            })
-            .collect(),
-        timeout,
-    );
-    let dot = collect_dns_rows(
-        dns::DNS_DOT
-            .iter()
-            .map(|(n, ip, host)| {
-                let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
-                let (n2, ip2) = (n.clone(), ip.clone());
-                (
-                    n,
-                    ip,
-                    "DoT853",
-                    Box::new(move || test_dot_one(&n2, &host, &ip2, timeout))
-                        as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
-                )
-            })
-            .collect(),
-        timeout,
-    );
+                                as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                        )
+                    })
+                    .collect(),
+                timeout,
+            )
+        });
+        let h_dot = s.spawn(|| {
+            collect_dns_rows(
+                dns::DNS_DOT
+                    .iter()
+                    .map(|(n, ip, host)| {
+                        let (n, host, ip) = (n.to_string(), host.to_string(), ip.to_string());
+                        let (n2, ip2) = (n.clone(), ip.clone());
+                        (
+                            n,
+                            ip,
+                            "DoT853",
+                            Box::new(move || test_dot_one(&n2, &host, &ip2, timeout))
+                                as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                        )
+                    })
+                    .collect(),
+                timeout,
+            )
+        });
+        (
+            h_plain.join().unwrap_or_default(),
+            h_doh.join().unwrap_or_default(),
+            h_dot.join().unwrap_or_default(),
+        )
+    });
     json!({"plain": dns_rows_json(&plain), "doh": dns_rows_json(&doh), "dot": dns_rows_json(&dot)})
 }
 pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) -> dns::DnsTestRow {
@@ -428,7 +526,7 @@ pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) 
                 acheck_leg_network::transport::DeadlineStream::new(sock, deadline),
             );
             let resp = dns::dot_exchange(&mut stream, "google.com", dns::QTYPE_A)?;
-            Some(resp.rcode == 0 && !resp.answers.is_empty())
+            Some(resp.rcode == 0 && dns::has_valid_a(&resp))
         })()
         .unwrap_or(false);
         let _ = tx.send(ok);
@@ -553,18 +651,15 @@ pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
                 .map(|(n, h)| (n.to_string(), h.to_string()))
                 .collect()
         };
-        let handles: Vec<_> = targets
-            .into_iter()
-            .map(|(name, host)| {
-                std::thread::spawn(move || {
-                    let lat =
-                        tcp_ping::tcp_ping_stats(&host, 443, 3, Duration::from_secs(2), family)
-                            .avg_ms;
-                    (name, lat)
-                })
-            })
-            .collect();
-        handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        // N-04: 28 preprobe threads -> bounded 14 workers.
+        acheck_leg_network::pool::map_scoped(targets, 14, move |(name, host)| {
+            let lat =
+                tcp_ping::tcp_ping_stats(&host, 443, 3, Duration::from_secs(2), family).avg_ms;
+            (name, lat)
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     };
     let rows = speed::regional_run(family, |name, url, allot| {
         let latency = preprobe.get(name).copied().flatten();
@@ -591,9 +686,13 @@ pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
                     if budget.load(Ordering::Relaxed) == 0 {
                         break;
                     }
+                    let remain = stop.saturating_duration_since(std::time::Instant::now());
+                    if remain.is_zero() {
+                        break;
+                    }
                     let mut req = HttpRequest::direct(url.clone(), fam)
                         .header("User-Agent", &acheck_leg_network::transport::ua_tool());
-                    req.timeout = stop.saturating_duration_since(std::time::Instant::now());
+                    req.timeout = remain;
                     req.cap_bytes = allot as usize;
                     let (bytes, ok2xx) =
                         acheck_leg_network::transport::Transport::download_count_shared(
@@ -606,7 +705,16 @@ pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
                         settled.fetch_add(bytes, Ordering::Relaxed);
                     } else {
                         fails += 1;
-                        std::thread::sleep(Duration::from_millis(200));
+                        // F-34: never sleep past the window —
+                        // a failure at the deadline used to add
+                        // a dead 200ms per stream.
+                        let nap = stop
+                            .saturating_duration_since(std::time::Instant::now())
+                            .min(Duration::from_millis(200));
+                        if nap.is_zero() {
+                            break;
+                        }
+                        std::thread::sleep(nap);
                     }
                 }
             }));
@@ -686,9 +794,14 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
             t(app.lang, "active_mode")
         );
         println!("{}", "=".repeat(60));
+    }
+    // F-34: ask the stack question before announcing egress
+    // detection (the prompt used to appear under a misleading
+    // "detecting" line while nothing was running yet).
+    let stack = ask_stack(app)?;
+    if !json_mode {
         println!("  {}", t(app.lang, "detecting_egress"));
     }
-    let stack = ask_stack(app)?;
     if stack == StackChoice::V6 {
         return run_active6(app, None);
     }
@@ -709,9 +822,7 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
         Some(ip) => ip,
         None => {
             if let Some(ip6) = egress6 {
-                if !v4_only {
-                    return run_active6(app, Some(ip6));
-                }
+                return run_active6(app, Some(ip6));
             }
             if json_mode {
                 println!(
@@ -731,9 +842,18 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
         }
         println!("  {}\n", report::dim(t(app.lang, "egress_note")));
     }
-    let res = run_passive(app, egress_ip, json_mode);
-    let si = system_info(app.lang);
-    let io_res = disk_io_test().unwrap_or(Value::Null);
+    // O-07: system_info/disk run alongside passive instead of
+    // serially after it (disk test alone can take seconds).
+    let (res, si, io_res) = std::thread::scope(|s| {
+        let h_res = s.spawn(|| run_passive(app, egress_ip, json_mode));
+        let h_si = s.spawn(|| system_info(app.lang));
+        let h_io = s.spawn(|| disk_io_test().unwrap_or(Value::Null));
+        (
+            h_res.join().unwrap_or_else(|_| json!({})),
+            h_si.join().unwrap_or_else(|_| json!({})),
+            h_io.join().unwrap_or(Value::Null),
+        )
+    });
     // Progressive text output: passive report prints while streaming/
     // DNS/mail run concurrently; sections print as they land, speed
     // is asked after DNS (not after a long silent block).
@@ -834,17 +954,15 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
             let hs = s.spawn(|| streaming_json(app, Family::V6));
             let hd = s.spawn(|| dns_test_json(app, 6));
             let hm = s.spawn(|| mail_json(app, ip6, 6));
+            let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
             if !json_mode {
+                report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
+                report::print_streaming(app.lang, &streaming6);
                 report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
             }
             let dns6 = hd.join().unwrap_or_else(|_| json!({}));
             if !json_mode {
                 report::print_dns(app.lang, &dns6);
-                report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
-            }
-            let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
-            if !json_mode {
-                report::print_streaming(app.lang, &streaming6);
             }
             let speed6: Vec<Value> = if speed_allowed(app, json_mode) {
                 speed_rows(app, 6)
@@ -895,9 +1013,23 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
 
 pub(crate) fn wd_fetch(app: &App) -> impl Fn(&str) -> Option<String> + Sync + '_ {
     // baseline http_get(timeout=5, retries=1, use_cache=False), UA_BROWSER
+    // O-10: one shared 6s total deadline per fetch closure
+    // (started lazily on first use so a closure created before
+    // a long section does not arrive expired); each call gets
+    // min(5s, remaining), exhausted budget returns None at once
+    // instead of stacking 5s per localized field.
+    let start: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
     move |url: &str| {
+        let deadline = {
+            let mut g = start.lock().unwrap_or_else(|e| e.into_inner());
+            *g.get_or_insert_with(std::time::Instant::now) + Duration::from_secs(6)
+        };
+        let remain = deadline.checked_duration_since(std::time::Instant::now())?;
+        if remain.is_zero() {
+            return None;
+        }
         let mut req = HttpRequest::get(url.to_string());
-        req.timeout = Duration::from_secs(5);
+        req.timeout = Duration::from_secs(5).min(remain);
         req.attempts = 1;
         req.use_cache = false;
         match app.client.get(&req) {
@@ -951,9 +1083,16 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
     if !json_mode {
         println!("  {}: {}", t(app.lang, "current_egress6"), egress6);
     }
-    let res = run_passive(app, egress6, json_mode);
-    let si = system_info(app.lang);
-    let io_res = disk_io_test().unwrap_or(Value::Null);
+    let (res, si, io_res) = std::thread::scope(|s| {
+        let h_res = s.spawn(|| run_passive(app, egress6, json_mode));
+        let h_si = s.spawn(|| system_info(app.lang));
+        let h_io = s.spawn(|| disk_io_test().unwrap_or(Value::Null));
+        (
+            h_res.join().unwrap_or_else(|_| json!({})),
+            h_si.join().unwrap_or_else(|_| json!({})),
+            h_io.join().unwrap_or(Value::Null),
+        )
+    });
     let fetch = wd_fetch(app);
     if !json_mode {
         report::sec_begin();
@@ -976,15 +1115,17 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
         let hs = s.spawn(|| streaming_json(app, Family::V6));
         let hd = s.spawn(|| dns_test_json(app, 6));
         let hm = s.spawn(|| mail_json(app, egress6, 6));
-        let dns6 = hd.join().unwrap_or_else(|_| json!({}));
-        if !json_mode {
-            report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
-            report::print_dns(app.lang, &dns6);
-        }
+        // F-14: same section order as the IPv4 path
+        // (streaming -> DNS -> speed -> mail).
         let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
         if !json_mode {
             report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
             report::print_streaming(app.lang, &streaming6);
+        }
+        let dns6 = hd.join().unwrap_or_else(|_| json!({}));
+        if !json_mode {
+            report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
+            report::print_dns(app.lang, &dns6);
         }
         let speed6: Vec<Value> = if speed_allowed(app, json_mode) {
             speed_rows(app, 6)
@@ -996,12 +1137,22 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
         }
         let mail6 = hm.join().unwrap_or_else(|_| json!({}));
         if !json_mode {
-            report::section(t(app.lang, "sec_mail"));
+            report::section(&format!("{} (IPv6)", t(app.lang, "sec_mail")));
             report::print_mail_v(app.lang, &mail6, true);
         }
         (streaming6, dns6, mail6, speed6)
     });
     let mut active = Map::new();
+    // F-14: IPv6-only JSON carries the same top-level section
+    // keys as IPv4 (streaming/dns/speed/mail/dnsbl) in addition
+    // to the *_ipv6 aliases, so consumers need no family branch.
+    active.insert("streaming".into(), streaming6.clone());
+    active.insert("dns".into(), dns6.clone());
+    active.insert("speed".into(), json!(speed6.clone()));
+    active.insert(
+        "dnsbl".into(),
+        mail6.get("dnsbl").cloned().unwrap_or(json!({})),
+    );
     active.insert("egress_ipv6".into(), json!(egress6.to_string()));
     active.insert("ipv6_report".into(), res.clone());
     active.insert("streaming_ipv6".into(), streaming6.clone());

@@ -18,6 +18,7 @@ pub(crate) struct Args {
     pub(crate) proxy: Option<String>,
     pub(crate) proxy_user: Option<String>,
     pub(crate) proxy_pass: Option<String>,
+    pub(crate) proxy_pass_env: Option<String>,
     pub(crate) speed: bool,
     pub(crate) no_speed: bool,
     pub(crate) with_speed: bool,
@@ -212,9 +213,11 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--proxy-user" => a.proxy_user = Some(take_value("--proxy-user", &mut i)?),
             "--proxy-pass" => a.proxy_pass = Some(take_value("--proxy-pass", &mut i)?),
             // ML-08: password via env var, never in argv/ps/history.
+            // F-22: keep the var name; resolution (and the
+            // missing-var error) happens in the proxy branch, and
+            // presence alone drives the irrelevant-flag warning.
             "--proxy-pass-env" => {
-                let var = take_value("--proxy-pass-env", &mut i)?;
-                a.proxy_pass = std::env::var(&var).ok();
+                a.proxy_pass_env = Some(take_value("--proxy-pass-env", &mut i)?);
             }
             "--batch" => a.batch = Some(take_value("--batch", &mut i)?),
             f if Lang::from_flag(f).is_some() => {
@@ -260,15 +263,15 @@ pub(crate) fn no_inline(flag: &str, inline: &Option<String>) -> Result<(), Strin
 }
 
 pub(crate) fn warn_meta(lang: Lang, meta: &str, ignored: &[String]) {
-    let tpl = inline_template(lang, "L0176").unwrap_or("<missing:L0176>");
+    let tpl = inline_template(lang, "L0177").unwrap_or("<missing:L0176>");
     eprintln!("{}", pct_format(tpl, &[meta, &ignored.join(", ")]));
 }
 pub(crate) fn warn_modes(lang: Lang, first: &str, rest: &[String]) {
-    let tpl = inline_template(lang, "L0177").unwrap_or("<missing:L0177>");
+    let tpl = inline_template(lang, "L0178").unwrap_or("<missing:L0177>");
     eprintln!("{}", pct_format(tpl, &[first, &rest.join(", ")]));
 }
 pub(crate) fn ip_ignored_tpl(lang: Lang) -> &'static str {
-    inline_template(lang, "L0178").unwrap_or("<missing:L0178>")
+    inline_template(lang, "L0179").unwrap_or("<missing:L0178>")
 }
 
 /// Python json.dumps(..., ensure_ascii=False) default separators (', ', ': ').

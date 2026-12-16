@@ -1,4 +1,4 @@
-// GENERATED from baseline acheck.py v4.16.1 tables (extraction script in progress.md); do not hand-edit values.
+// GENERATED from baseline acheck.py v4.16.2 tables (extraction script in progress.md); do not hand-edit values.
 pub const GEO_CC_OK: &[&str] = &[
     "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX", "AZ",
     "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS",
@@ -406,7 +406,6 @@ pub const RESIDENTIAL_ISPS: &[&str] = &[
     "broadband service",
     "china telecom",
     "chinanet",
-    "cn2",
     "163 net",
     "china mobile",
     "cmcc",
@@ -435,7 +434,6 @@ pub const RESIDENTIAL_ISPS: &[&str] = &[
     "verizon",
     "cox communications",
     "centurylink",
-    "lumen",
     "frontier",
     "optimum",
     "altice",
@@ -453,7 +451,6 @@ pub const RESIDENTIAL_ISPS: &[&str] = &[
     "vodafone de",
     "telefonica de",
     "o2 germany",
-    "1&1",
     "orange france",
     "sfr",
     "free sas",
@@ -490,7 +487,6 @@ pub const RESIDENTIAL_ISPS: &[&str] = &[
     "hinet",
     "taiwan mobile",
     "far eastone",
-    "pccw",
     "hkbn",
     "hgc",
     "smartone",
@@ -557,6 +553,7 @@ pub const DATACENTER_KEYWORDS: &[&str] = &[
     "interserver",
     "hostwinds",
     "kamatera",
+    "cloud",
     "cloudsigma",
     "upcloud",
     "scaleway",
@@ -567,7 +564,6 @@ pub const DATACENTER_KEYWORDS: &[&str] = &[
 pub const STRONG_DC_KEYWORDS: &[&str] = &[
     "hosting",
     "cloud computing",
-    "cloud",
     "datacenter",
     "data center",
     "datacentr",

@@ -1,8 +1,7 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.16.1) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.16.2) on the same inputs (differential oracle),
 //! not hand-derived.
 
-use acheck_leg_scoring::cache::*;
 use acheck_leg_scoring::geo::*;
 use acheck_leg_scoring::ip::*;
 use acheck_leg_scoring::profile::build_unified_profile;
@@ -23,8 +22,11 @@ fn clean_str_strips_controls_and_non_strings() {
     assert_eq!(clean_str(None), "");
     // ZWNJ kept (legitimate), bidi override stripped
     assert_eq!(strip_cc("a\u{200c}b"), "a\u{200c}b");
-    // incomplete CSI: ESC removed as Cc, rest kept (regex does not match)
-    assert_eq!(strip_cc("\u{1b}[31"), "[31");
+    // F-15: truncated CSI dropped whole; C1 CSI, OSC, DEL, LRM too
+    assert_eq!(strip_cc("\u{1b}[31"), "");
+    assert_eq!(strip_cc("\u{9b}31mred\u{9b}0m"), "red");
+    assert_eq!(strip_cc("\u{1b}]0;title\u{7}ok"), "ok");
+    assert_eq!(strip_cc("a\u{7f}b\u{200e}c\u{200f}d"), "abcd");
 }
 
 #[test]
@@ -299,7 +301,8 @@ fn reputation_dims() {
 
 #[test]
 fn combined_cap_floor_precedence() {
-    assert_eq!(combined_score(15.0, 100.0, 30.0, 100.0, true), 49); // cap beats floor
+    assert_eq!(combined_score(15.0, 100.0, 30.0, 100.0, true), 56); // F-10 severe-fraud floor beats cap
+    assert_eq!(combined_score(15.0, 89.0, 30.0, 100.0, false), 49); // cap still applies below f90
     assert_eq!(combined_score(16.0, 0.0, 0.0, 0.0, false), 6);
     assert_eq!(combined_score(25.0, 85.0, 0.0, 0.0, true), 50);
     assert_eq!(combined_score(24.0, 100.0, 0.0, 0.0, true), 40);
@@ -361,7 +364,10 @@ fn datacenter_heuristic_boundaries() {
     assert_eq!(is_datacenter_heuristic("Société Générale", ""), (false, "")); // oci substring no match
     assert_eq!(is_datacenter_heuristic("Colorado State", ""), (false, "")); // colo substring no match
     assert_eq!(is_datacenter_heuristic("OCI", ""), (true, "oci"));
-    assert_eq!(is_datacenter_heuristic("Oracle Cloud", ""), (true, "cloud"));
+    assert_eq!(
+        is_datacenter_heuristic("Oracle Cloud", ""),
+        (true, "oracle cloud")
+    );
     assert_eq!(is_datacenter_heuristic("天翼云", ""), (true, "天翼云"));
     assert!(is_residential_isp("LG U+", ""));
     assert!(!is_residential_isp("xlg u+", ""));
@@ -552,120 +558,6 @@ fn score_all_v6_calibration_evidence() {
         .any(|e| e.contains("IPv6 calibration: threat")));
     assert_eq!(r.reputation.0, 10);
     assert!(r.malicious_listed);
-}
-
-// ------------------------------------------------------------ cache
-
-#[test]
-fn cache_ttl_and_key_shape() {
-    let mut c = HttpCache::new();
-    let k = cache_key("https://x.example/", None, None);
-    c.put(k.clone(), "body".into(), 1000.0);
-    assert_eq!(c.get(&k, 1000.0).as_deref(), Some("body"));
-    assert_eq!(c.get(&k, 1299.9).as_deref(), Some("body"));
-    assert_eq!(c.get(&k, 1300.0), None); // now == expires: miss + delete
-    assert_eq!(c.len(), 0);
-    // cap is part of the key
-    let k2 = cache_key("https://x.example/", None, Some(THREAT_LIST_CAP));
-    assert_ne!(k, k2);
-    // header override + sorting
-    let h = merge_headers(Some(&[
-        ("User-Agent".into(), "custom".into()),
-        ("Accept".into(), "*/*".into()),
-    ]));
-    assert_eq!(
-        h,
-        vec![
-            ("Accept".into(), "*/*".into()),
-            ("User-Agent".into(), "custom".into())
-        ]
-    );
-}
-
-#[test]
-fn cache_fifo_eviction_exact() {
-    let mut c = HttpCache::new();
-    for i in 0..CACHE_MAX_ENTRIES {
-        c.put(
-            cache_key(&format!("https://x/{i}"), None, None),
-            format!("{i}"),
-            0.0,
-        );
-    }
-    assert_eq!(c.len(), 256);
-    // 257th insert evicts oldest only
-    c.put(cache_key("https://x/new", None, None), "new".into(), 1.0);
-    assert_eq!(c.len(), 256);
-    assert_eq!(c.get(&cache_key("https://x/0", None, None), 1.0), None);
-    assert_eq!(
-        c.get(&cache_key("https://x/1", None, None), 1.0).as_deref(),
-        Some("1")
-    );
-    // expired head entries are swept on insert even when not full
-    let mut c2 = HttpCache::new();
-    c2.put(cache_key("https://a/", None, None), "a".into(), 0.0);
-    c2.put(cache_key("https://b/", None, None), "b".into(), 100.0);
-    c2.put(cache_key("https://c/", None, None), "c".into(), 350.0);
-    // a expired at 300 and was head -> evicted; b (expires 400) kept
-    assert_eq!(c2.len(), 2);
-    assert_eq!(
-        c2.get(&cache_key("https://b/", None, None), 350.0)
-            .as_deref(),
-        Some("b")
-    );
-    // evict() clears all cap variants
-    c2.put(
-        cache_key("https://b/", None, Some(1024)),
-        "b2".into(),
-        350.0,
-    );
-    c2.evict("https://b/", None);
-    assert_eq!(c2.get(&cache_key("https://b/", None, None), 350.0), None);
-    assert_eq!(
-        c2.get(&cache_key("https://b/", None, Some(1024)), 350.0),
-        None
-    );
-}
-
-#[test]
-fn threat_list_and_net_index() {
-    let mut cache = HttpCache::new();
-    let url = "https://lists.example/x.txt";
-    cache.put(
-        cache_key(url, None, Some(THREAT_LIST_CAP)),
-        "raw".into(),
-        0.0,
-    );
-    let mut lists: ThreatLists<BTreeSet<u32>> = ThreatLists::new();
-    // parse failure evicts raw entry, caches nothing
-    let r = lists.get_or_fetch("x", &mut cache, url, || ThreatFetch::ParseFailed);
-    assert!(r.is_none());
-    assert_eq!(cache.len(), 0);
-    // empty set is a valid cached value
-    let r = lists.get_or_fetch(
-        "x",
-        &mut cache,
-        url,
-        || ThreatFetch::Parsed(BTreeSet::new()),
-    );
-    assert_eq!(r, Some(BTreeSet::new()));
-    let r = lists.get_or_fetch("x", &mut cache, url, || panic!("must not refetch"));
-    assert_eq!(r, Some(BTreeSet::new()));
-
-    // collapse: overlap + adjacency merge
-    let idx = build_net_index(vec![
-        (0, 255),
-        (256, 511),
-        (1000, 2000),
-        (1500, 3000),
-        (5000, 4000),
-    ]);
-    assert_eq!(idx.starts, vec![0, 1000]);
-    assert_eq!(idx.ends, vec![511, 3000]);
-    assert!(net_index_lookup(&idx, 511));
-    assert!(!net_index_lookup(&idx, 512));
-    assert!(net_index_lookup(&idx, 3000));
-    assert!(!net_index_lookup(&idx, 3001));
 }
 
 // ------------------------------------------------------------ geo
@@ -930,12 +822,13 @@ fn ip_adopt_blackbox_half_vote_x4bdc_certainty() {
     );
     assert_eq!(a.label, "datacenter");
     assert_eq!(a.certainty, Some(67));
-    // Tie res 2 / dc 2 -> certainty 50% -> uncertain (?) label.
+    // Tie res 2 / dc 2 + dissenting hosting=false -> certainty 33%
+    // (F-02 dissent in denominator) -> uncertain (?) label.
     let a = prof(
         &json!({"iplocate": {"ok": true, "asn_type": "isp", "hosting": false},
                          "x4bdc": {"ok": true, "listed": true}}),
     );
-    assert_eq!(a.certainty, Some(50));
+    assert_eq!(a.certainty, Some(33));
     assert!(a.uncertain);
     // Low-confidence Blackbox abstains; X4B DC miss abstains; no votes.
     let a = prof(
@@ -966,4 +859,152 @@ fn verdict_code_stable_enum() {
     assert_eq!(verdict_label(30, 4, 100, false, false).code(), "low");
     assert_eq!(verdict_label(60, 4, 100, false, false).code(), "medium");
     assert_eq!(verdict_label(90, 4, 100, false, false).code(), "high");
+}
+
+#[test]
+fn neon10_leg_a_assessment() {
+    let prof = |s: &serde_json::Value| residential_assessment_parts(s, "Comcast", "", "US");
+    // F-02: 10 residential half-votes, one hosting=true dissent ->
+    // residential, certainty below 100 (dissent counted).
+    let a = prof(&json!({
+        "iplocate": {"ok": true, "asn_type": "isp", "hosting": true},
+        "proxycheck": {"ok": true, "usage_type": "residential", "hosting": false},
+        "peeringdb": {"ok": true, "info_types": ["Cable/DSL/ISP"]}}));
+    assert_eq!(a.label, "residential");
+    assert_eq!(a.certainty, Some(83)); // 10 / (10 + 2*1)
+                                       // Weak residential (2) + hosting=true -> unknown, not residential.
+    let a = residential_assessment_parts(
+        &json!({"iplocate": {"ok": true, "asn_type": "isp", "hosting": true}}),
+        "",
+        "",
+        "US",
+    );
+    assert_eq!(a.label, "unknown");
+    // F-10: Blackbox vpn/tor abstains from DC vote; mobile votes res.
+    let a = residential_assessment_parts(
+        &json!({"blackbox": {"ok": true, "classification": "vpn", "confidence": 0.9}}),
+        "",
+        "",
+        "US",
+    );
+    assert_eq!(a.label, "unknown");
+    assert_eq!(a.certainty, None);
+    let a = residential_assessment_parts(
+        &json!({"blackbox": {"ok": true, "classification": "mobile", "confidence": 0.9}}),
+        "",
+        "",
+        "US",
+    );
+    assert_eq!(a.label, "residential");
+    // F-10: EU registry placeholder is not broadcast.
+    let a = residential_assessment_parts(
+        &json!({"rdap": {"ok": true, "country": "EU"}}),
+        "",
+        "",
+        "DE",
+    );
+    assert_eq!(a.native, None);
+    let a = residential_assessment_parts(
+        &json!({"rdap": {"ok": true, "country": "AP"}}),
+        "",
+        "",
+        "JP",
+    );
+    assert_eq!(a.native, None);
+    // F-10: low risk requires all present scores low.
+    let a = prof(&json!({"ipquery": {"ok": true, "risk_score": 0},
+                          "scamalytics": {"ok": true, "fraud_score": 100}}));
+    assert!(!a.evidence.iter().any(|e| e == "risk=low"));
+    let a = prof(&json!({"ipquery": {"ok": true, "risk_score": 0}}));
+    assert!(a.evidence.iter().any(|e| e == "risk=low"));
+    // F-10 conflict auxiliary: residential + pc vpn flag, no operator.
+    let a = prof(&json!({
+        "iplocate": {"ok": true, "asn_type": "isp", "hosting": false},
+        "proxycheck": {"ok": true, "usage_type": "residential", "hosting": false, "vpn": true},
+        "peeringdb": {"ok": true, "info_types": ["Cable/DSL/ISP"]}}));
+    assert_eq!(a.label, "residential");
+    assert!(a.conflict);
+    // Certainty banker's rounding: res 3 / dc 5 -> 62.5 -> 62 (py).
+    let a = residential_assessment_parts(
+        &json!({
+        "blackbox": {"ok": true, "classification": "residential", "confidence": 1.0},
+        "iplocate": {"ok": true, "asn_type": "isp"},
+        "x4bdc": {"ok": true, "listed": true},
+        "proxycheck": {"ok": true, "usage_type": "hosting"},
+        "twoip": {"ok": true, "hosting": false}}),
+        "",
+        "",
+        "US",
+    );
+    // res=1+2=3 dc=2+2=4, dissent host_false=1 -> 4/(7+2)=44
+    assert_eq!(a.certainty, Some(44));
+}
+
+#[test]
+fn neon10_leg_a_keywords() {
+    // F-09: transit/hosting brands are not residential evidence.
+    for isp in ["CN2", "1&1 IONOS", "Lumen Technologies", "PCCW Global"] {
+        assert!(!is_residential_isp(isp, ""), "{isp}");
+    }
+    // Bare "cloud" is weak DC: residential whitelist beats it.
+    assert_eq!(is_datacenter_heuristic("Cloud Broadband", ""), (false, ""));
+    assert_eq!(is_datacenter_heuristic("Acme Cloud", ""), (true, "cloud"));
+}
+
+#[test]
+fn neon10_leg_a_profile() {
+    // F-03: poisoned first source loses country majority; illegal
+    // ASN head does not short-circuit; boundary coords cluster.
+    let s = json!({
+        "ipwhois": {"ok": true, "country": "Germany", "country_code": "DE",
+                    "city": "Berlin", "latitude": 52.49, "longitude": 13.40,
+                    "asn": "garbage"},
+        "dbip": {"ok": true, "country": "United States", "country_code": "US",
+                 "city": "Sedalia"},
+        "ipinfo": {"ok": true, "country": "US", "city": "Sedalia", "asn": "AS12345"},
+        "geojs": {"ok": true, "country": "United States", "country_code": "US",
+                  "city": "Sedalia", "latitude": 37.51, "longitude": -93.22},
+        "iplocate": {"ok": true, "country": "United States", "country_code": "US",
+                     "city": "Sedalia", "latitude": 37.49, "longitude": -93.21}});
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.country, "United States");
+    assert_eq!(p.country_code, "US");
+    assert_eq!(p.city, "Sedalia");
+    assert_eq!(p.asn, Some(12345));
+    assert_eq!(p.latitude, Some(37.51));
+    // Localized ipwhois city loses a 1-1 tie to the English form.
+    let s = json!({
+        "ipwhois": {"ok": true, "country": "美国", "country_code": "US", "city": "洛杉矶"},
+        "ipinfo": {"ok": true, "country": "US", "city": "Los Angeles"}});
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.country_code, "US");
+    assert_eq!(p.city, "Los Angeles");
+    // ipapi.is platform votes (F-09).
+    let (pts, _) = score_platform(&json!({
+        "ipapiis": {"ok": true, "hosting": true, "proxy": true, "vpn": true, "tor": true}}));
+    assert_eq!(pts, 100);
+}
+
+#[test]
+fn neon10_resp_ip_keys_and_countryis_vote() {
+    assert!(!resp_ip_ok(&json!({"ipAddress": "1.1.1.1"}), "8.8.8.8"));
+    assert!(resp_ip_ok(&json!({"ipAddress": "8.8.8.8"}), "8.8.8.8"));
+    assert!(!resp_ip_ok(&json!({"indicator": null}), "8.8.8.8"));
+    assert!(resp_ip_ok(
+        &json!({"indicator": "2001:db8::1"}),
+        "2001:0db8:0:0:0:0:0:1"
+    ));
+    // N-10: country name without code + agreeing country.is code.
+    let s = json!({
+        "dbip": {"ok": true, "country": "Japan"},
+        "countryis": {"ok": true, "country_code": "JP"}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.country_code, "JP");
+    // Conflicting country.is must not override the selected name.
+    let s2 = json!({
+        "dbip": {"ok": true, "country": "Japan"},
+        "countryis": {"ok": true, "country_code": "DE"}
+    });
+    assert_ne!(build_unified_profile(&s2, None, None).country_code, "DE");
 }

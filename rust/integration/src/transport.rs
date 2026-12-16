@@ -17,7 +17,7 @@ use acheck_leg_network::transport::{Family, HttpRequest, HttpResponse, Transport
 use acheck_leg_scoring::ip::is_public_unicast;
 use std::collections::HashMap;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -55,39 +55,10 @@ pub(crate) fn shared_client_config() -> Arc<rustls::ClientConfig> {
     .clone()
 }
 
-/// Resolve with a hard timeout (musl getaddrinfo can hang): worker thread
-/// + channel; on timeout the thread is abandoned, request fails closed.
+/// Resolve with a hard timeout. N-07: single implementation in
+/// leg-network dns::resolve_timed (bounded abandoned workers).
 fn resolve_timed(host: &str, timeout: Duration) -> Result<Vec<SocketAddr>, String> {
-    // Bound abandoned getaddrinfo workers (hung resolver pile-up)
-    // and turn spawn failure into an error, never a panic/abort.
-    static INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    const MAX_INFLIGHT: usize = 64;
-    if INFLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_INFLIGHT {
-        INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        return Err("too many concurrent dns resolutions".into());
-    }
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
-    let host = host.to_string();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let spawned = std::thread::Builder::new().spawn(move || {
-        let _guard = Guard;
-        let r = (host.as_str(), 0u16)
-            .to_socket_addrs()
-            .map(|it| it.collect::<Vec<_>>())
-            .map_err(|e| e.to_string());
-        let _ = tx.send(r);
-    });
-    if spawned.is_err() {
-        INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        return Err("dns resolution thread spawn failed".into());
-    }
-    rx.recv_timeout(timeout)
-        .map_err(|_| "dns resolution timed out".to_string())?
+    acheck_leg_network::dns::resolve_timed(host, 0, timeout)
 }
 
 /// TUN fake-IP ranges: 198.18.0.0/15 (RFC 2544 benchmarking;
@@ -146,13 +117,17 @@ fn validate_addrs(addrs: Vec<SocketAddr>, family: Family) -> Result<Vec<SocketAd
 #[derive(Debug)]
 struct ValidatingResolver {
     family: Family,
+    // F-16: DNS gets at most the request's own timeout (capped
+    // 5s), not a flat 5s that overruns short-deadline callers.
+    timeout: Duration,
 }
 impl reqwest::dns::Resolve for ValidatingResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let family = self.family;
+        let timeout = self.timeout;
         let host = name.as_str().to_string();
         Box::pin(async move {
-            let addrs = resolve_timed(&host, Duration::from_secs(5))
+            let addrs = resolve_timed(&host, timeout)
                 .and_then(|a| validate_addrs(a, family))
                 .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
@@ -163,6 +138,7 @@ impl reqwest::dns::Resolve for ValidatingResolver {
 fn build_client(
     family: Family,
     proxy_url: Option<&str>,
+    dns_timeout: Duration,
 ) -> Result<reqwest::blocking::Client, String> {
     let mut b = reqwest::blocking::Client::builder()
         .use_preconfigured_tls((*shared_client_config()).clone())
@@ -189,13 +165,18 @@ fn build_client(
         let proxy = reqwest::Proxy::all(px).map_err(|e| e.to_string())?;
         b = b.proxy(proxy);
     } else {
-        b = b.dns_resolver(Arc::new(ValidatingResolver { family }));
+        b = b.dns_resolver(Arc::new(ValidatingResolver {
+            family,
+            timeout: dns_timeout.min(Duration::from_secs(5)),
+        }));
     }
     b.build().map_err(|e| e.to_string())
 }
 
+type ClientCache = HashMap<(u8, Option<String>, u64), reqwest::blocking::Client>;
+
 pub struct ReqwestTransport {
-    clients: Mutex<HashMap<(u8, Option<String>), reqwest::blocking::Client>>,
+    clients: Mutex<ClientCache>,
     /// Test-only SSRF-guard relaxation for loopback mock servers.
     /// Never compiled into release builds.
     #[cfg(test)]
@@ -213,13 +194,18 @@ impl ReqwestTransport {
         &self,
         family: Family,
         proxy_url: Option<&str>,
+        dns_timeout: Duration,
     ) -> Result<reqwest::blocking::Client, String> {
-        let key = (family.code(), proxy_url.map(|s| s.to_string()));
+        // Bucket DNS timeout to whole seconds (min 1) so the
+        // client cache stays small while short requests are not
+        // stuck behind a flat 5s resolver.
+        let bucket = dns_timeout.as_secs().clamp(1, 5);
+        let key = (family.code(), proxy_url.map(|s| s.to_string()), bucket);
         let mut map = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = map.get(&key) {
             return Ok(c.clone());
         }
-        let c = build_client(family, proxy_url)?;
+        let c = build_client(family, proxy_url, Duration::from_secs(bucket))?;
         map.insert(key, c.clone());
         Ok(c)
     }
@@ -510,7 +496,11 @@ impl ReqwestTransport {
             } else {
                 None
             };
-            let client = self.client(req.family, proxy_url.as_deref())?;
+            let client = self.client(
+                req.family,
+                proxy_url.as_deref(),
+                deadline.saturating_duration_since(Instant::now()),
+            )?;
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err("request deadline exceeded".into());
@@ -520,8 +510,18 @@ impl ReqwestTransport {
                 rb = rb.header(k.as_str(), v.as_str());
             }
             let resp = rb.send().map_err(|e| {
-                let s = e.to_string();
-                s.chars().take(160).collect::<String>()
+                // F-28: reqwest's top Display hides the cause
+                // ("error sending request"); the source chain
+                // carries dns/connect/timeout detail callers
+                // classify on. Join the whole chain.
+                let mut s = e.to_string();
+                let mut src = std::error::Error::source(&e);
+                while let Some(inner) = src {
+                    s.push_str(": ");
+                    s.push_str(&inner.to_string());
+                    src = inner.source();
+                }
+                s.chars().take(240).collect::<String>()
             })?;
             let status = resp.status().as_u16();
             if matches!(status, 301 | 302 | 303 | 307 | 308) && req.follow_redirects {
@@ -559,14 +559,14 @@ impl ReqwestTransport {
                                     | "x-access-token"
                             )
                         });
-                        // URL userinfo must not become Basic auth
-                        // for the new origin either.
-                        let mut next = next;
-                        let _ = next.set_username("");
-                        let _ = next.set_password(None);
-                        url = next;
-                        continue;
                     }
+                    // F-34: redirect userinfo never becomes Basic
+                    // auth, same-origin included (a Location of
+                    // https://user:pass@same-host/ must not mint
+                    // credentials the caller never supplied).
+                    let mut next = next;
+                    let _ = next.set_username("");
+                    let _ = next.set_password(None);
                     url = next;
                     continue;
                 }
@@ -716,10 +716,12 @@ impl<R: Read> Read for CountingReader<R> {
 
 /// HTTP "deflate" is ambiguous: zlib-wrapped (RFC 1950) or raw
 /// (RFC 1951). Sniff the 2-byte zlib header (CM=8, FCHECK %31==0),
-/// matching the baseline; anything else is raw.
+/// matching the baseline; anything else is raw. F-16: if the
+/// sniffed decoder errors before producing any output (raw
+/// stream whose first bytes coincidentally pass the zlib sniff,
+/// or vice versa), fall back to the other decoder replaying the
+/// teed input, mirroring Python's _deflate_retry.
 fn deflate_reader<R: Read + 'static>(inner: R) -> Box<dyn Read> {
-    // Read the 2-byte sniff prefix with a loop: a fragmented stream may
-    // deliver 1 byte first, and fill_buf would mis-sniff zlib as raw.
     let mut inner = inner;
     let mut prefix = [0u8; 2];
     let mut got = 0usize;
@@ -727,21 +729,121 @@ fn deflate_reader<R: Read + 'static>(inner: R) -> Box<dyn Read> {
         match inner.read(&mut prefix[got..]) {
             Ok(0) => break,
             Ok(n) => got += n,
-            // EINTR must retry: breaking would mis-sniff zlib as raw.
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            // A hard error on the sniff bytes must surface as a read
-            // error, never be swallowed into a clean empty body.
             Err(e) => return Box::new(FailedReader(Some(e))),
         }
     }
     let zlib = got == 2
         && (prefix[0] & 0x0F) == 8
         && (prefix[0] as u32 * 256 + prefix[1] as u32).is_multiple_of(31);
-    let chained = std::io::Cursor::new(prefix[..got].to_vec()).chain(inner);
-    if zlib {
-        Box::new(flate2::read::ZlibDecoder::new(chained))
-    } else {
-        Box::new(flate2::read::DeflateDecoder::new(chained))
+    Box::new(DeflateFallback::new(
+        prefix[..got].to_vec(),
+        Box::new(inner),
+        zlib,
+    ))
+}
+
+type RestCell = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Read>>>>;
+
+struct DeflateFallback {
+    decoder: Option<Box<dyn Read>>,
+    tee: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+    rest_cell: Option<RestCell>,
+    zlib_first: bool,
+    produced: bool,
+    retried: bool,
+}
+impl DeflateFallback {
+    fn new(prefix: Vec<u8>, inner: Box<dyn Read>, zlib_first: bool) -> Self {
+        let tee = std::rc::Rc::new(std::cell::RefCell::new(prefix.clone()));
+        // The decoder reads prefix from a cursor, then the tee'd
+        // remainder; `rest` is only reachable via the tee reader,
+        // so on retry we replay tee + whatever the tee reader had
+        // not yet consumed is unavailable — instead the tee reader
+        // owns inner and we keep a handle through the Arc tee plus
+        // a shared rest cell.
+        let rest_cell: RestCell = std::rc::Rc::new(std::cell::RefCell::new(Some(inner)));
+        let tee_reader = SharedRestReader {
+            rest: rest_cell.clone(),
+            tee: tee.clone(),
+        };
+        let chained = std::io::Cursor::new(prefix).chain(tee_reader);
+        let decoder: Box<dyn Read> = if zlib_first {
+            Box::new(flate2::read::ZlibDecoder::new(chained))
+        } else {
+            Box::new(flate2::read::DeflateDecoder::new(chained))
+        };
+        Self {
+            decoder: Some(decoder),
+            tee,
+            rest_cell: None,
+            zlib_first,
+            produced: false,
+            retried: false,
+        }
+        .with_rest(rest_cell)
+    }
+    fn with_rest(mut self, cell: RestCell) -> Self {
+        self.rest_cell = Some(cell);
+        self
+    }
+}
+
+impl Read for DeflateFallback {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            let dec = self.decoder.as_mut().expect("decoder present");
+            match dec.read(buf) {
+                Ok(n) => {
+                    if n > 0 {
+                        self.produced = true;
+                    }
+                    return Ok(n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => {
+                    if self.produced || self.retried {
+                        return Err(e);
+                    }
+                    // Sniff was wrong: replay teed bytes + the
+                    // unconsumed remainder through the other
+                    // decoder.
+                    self.retried = true;
+                    self.decoder = None;
+                    let replay = self.tee.borrow().clone();
+                    let rest = self.rest_cell.as_ref().and_then(|c| c.borrow_mut().take());
+                    let chained: Box<dyn Read> = match rest {
+                        Some(r) => Box::new(std::io::Cursor::new(replay).chain(r)),
+                        None => Box::new(std::io::Cursor::new(replay)),
+                    };
+                    self.decoder = Some(if self.zlib_first {
+                        Box::new(flate2::read::DeflateDecoder::new(chained))
+                    } else {
+                        Box::new(flate2::read::ZlibDecoder::new(chained))
+                    });
+                }
+            }
+        }
+    }
+}
+
+struct SharedRestReader {
+    rest: RestCell,
+    tee: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+}
+impl Read for SharedRestReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let mut guard = self.rest.borrow_mut();
+        match guard.as_mut() {
+            Some(r) => {
+                let n = r.read(buf)?;
+                if n > 0 {
+                    self.tee.borrow_mut().extend_from_slice(&buf[..n]);
+                }
+                Ok(n)
+            }
+            None => Ok(0),
+        }
     }
 }
 
@@ -796,7 +898,7 @@ fn read_capped<R: Read>(
             let mut reserved: u64;
             loop {
                 let avail = b.load(Ordering::SeqCst);
-                reserved = avail.min(32768).min(cap - done);
+                reserved = avail.min(16384).min(cap - done);
                 if b.compare_exchange(avail, avail - reserved, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
@@ -836,6 +938,9 @@ fn read_capped<R: Read>(
                     break;
                 }
             }
+            // F-16: EINTR is not truncation; retry the read
+            // (budget reservation is still held for this slot).
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => {
                 if let Some(b) = budget {
                     b.fetch_add(allowance, Ordering::SeqCst);
@@ -1175,6 +1280,18 @@ mod tests {
         let mut r = std::io::Cursor::new(b"12".to_vec());
         let (_, _, c, _) = read_capped(&mut r, 5, false, false, None, dl);
         assert!(c);
+    }
+    #[test]
+    fn neon10_read_capped_budget_reserve_aligned() {
+        // F-27: reserve == read chunk (16KiB); a 20KiB budget
+        // must not be drained by a 32KiB reservation for a
+        // 16KiB read (other streams starved).
+        let dl = Instant::now() + Duration::from_secs(5);
+        let budget = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(20 * 1024));
+        let mut r = std::io::Cursor::new(vec![b'x'; 64 * 1024]);
+        let (_, counted, _, _) = read_capped(&mut r, 1 << 20, false, true, Some(&budget), dl);
+        assert_eq!(counted, 20 * 1024);
+        assert_eq!(budget.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
     #[test]
     fn encoding_decoders_multi_gzip_deflate() {

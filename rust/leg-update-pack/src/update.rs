@@ -65,7 +65,13 @@ pub fn parse_version(v: &str) -> Option<Vec<u64>> {
     }
     let mut out = Vec::new();
     for p in pieces {
-        if p.is_empty() || p.len() > 10 || !p.bytes().all(|b| b.is_ascii_digit()) {
+        // F-34: leading zeros ("04.16", "00") are not a canonical
+        // version — reject instead of silently equating with 4.16.
+        if p.is_empty()
+            || p.len() > 10
+            || !p.bytes().all(|b| b.is_ascii_digit())
+            || (p.len() > 1 && p.starts_with('0'))
+        {
             return None;
         }
         out.push(p.parse::<u64>().ok()?);
@@ -119,7 +125,7 @@ pub enum UpdateStatus {
 
 /// Classify a fetched GitHub `releases/latest` body exactly as baseline:
 /// non-object JSON / missing, empty or unparseable tag -> response;
-/// strip exactly one leading `v` (`vv4.16.1` stays invalid).
+/// strip exactly one leading `v` (`vv4.16.2` stays invalid).
 pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
     let parsed: Result<Value, _> = serde_json::from_slice(body);
     let tag = match parsed {
@@ -303,6 +309,23 @@ mod signed {
         }
         let v: Value = serde_json::from_slice(bytes).map_err(|_| Reject::BadJson)?;
         let o = v.as_object().ok_or(Reject::BadJson)?;
+        // F-34 manifest校验: unknown top-level fields are refused
+        // (a future/foreign field must not ride a valid signature
+        // into semantics this verifier does not understand).
+        if o.keys().any(|k| {
+            !matches!(
+                k.as_str(),
+                "format_version"
+                    | "seq"
+                    | "version"
+                    | "issued_at"
+                    | "expires_at"
+                    | "key_id"
+                    | "assets"
+            )
+        }) {
+            return Err(Reject::BadField("manifest"));
+        }
         if o.get("format_version").and_then(Value::as_u64) != Some(1) {
             return Err(Reject::BadField("format_version"));
         }
@@ -329,7 +352,12 @@ mod signed {
         let key_id = o
             .get("key_id")
             .and_then(Value::as_str)
-            .filter(|s| !s.is_empty() && s.len() <= 64)
+            .filter(|s| {
+                !s.is_empty()
+                    && s.len() <= 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            })
             .ok_or(Reject::BadField("key_id"))?
             .to_string();
         let raw_assets = o
@@ -340,6 +368,11 @@ mod signed {
         let mut assets = Vec::new();
         for a in raw_assets {
             let a = a.as_object().ok_or(Reject::BadField("assets[]"))?;
+            if a.keys()
+                .any(|k| !matches!(k.as_str(), "name" | "sha256" | "size" | "url"))
+            {
+                return Err(Reject::BadField("assets[]"));
+            }
             let name = a
                 .get("name")
                 .and_then(Value::as_str)
@@ -403,9 +436,27 @@ mod signed {
             let url = a
                 .get("url")
                 .and_then(Value::as_str)
-                .filter(|s| s.starts_with("https://") && s.len() <= 2048)
+                .filter(|s| {
+                    // No userinfo / fragment / whitespace in an
+                    // asset URL (credential smuggling, ambiguous
+                    // fetch target).
+                    s.starts_with("https://")
+                        && s.len() <= 2048
+                        && !s[8..].split('/').next().unwrap_or("").contains('@')
+                        && !s.contains('#')
+                        && !s.chars().any(|c| c.is_whitespace() || (c as u32) < 0x20)
+                })
                 .ok_or(Reject::BadField("assets[].url"))?
                 .to_string();
+            // Duplicate asset names (case-insensitive: Windows/
+            // macOS filesystems) would make install pick one
+            // nondeterministically.
+            if assets
+                .iter()
+                .any(|x: &Asset| x.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(Reject::BadField("assets[].name"));
+            }
             assets.push(Asset {
                 name,
                 sha256_hex: sha,
@@ -470,11 +521,36 @@ mod signed {
         // Bounded read: a replaced state path (symlink to /dev/zero, huge
         // file) must fail closed, not buffer unboundedly before the cap.
         use std::io::Read as _;
-        let mut f = match fs::File::open(path) {
+        // F-34: O_NOFOLLOW|O_NONBLOCK + regular-file check — a
+        // planted symlink must not redirect seq state, and a
+        // FIFO must fail closed instead of blocking open()
+        // forever. Windows opens the reparse point itself.
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let mut f = match opts.open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // ELOOP (symlink under O_NOFOLLOW) is corrupt state,
+            // not a transient IO failure.
+            #[cfg(unix)]
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(Reject::StateCorrupt),
             Err(e) => return Err(Reject::StateIo(e.to_string())),
         };
+        match f.metadata() {
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() => {}
+            _ => return Err(Reject::StateCorrupt),
+        }
         let mut raw = Vec::new();
         std::io::Read::take(&mut f, 64 * 1024 + 1)
             .read_to_end(&mut raw)

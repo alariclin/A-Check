@@ -50,12 +50,12 @@ fn version_parse_baseline_edges() {
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
     assert_eq!(parse_version(""), None);
-    assert_eq!(parse_version("4.16.1-rc1"), None);
+    assert_eq!(parse_version("4.16.2-rc1"), None);
 }
 
 #[test]
 fn github_classify_baseline() {
-    let cur = "4.16.1";
+    let cur = "4.16.2";
     assert_eq!(
         classify_github_latest(format!(r#"{{"tag_name":"v4.{}.0"}}"#, 17).as_bytes(), cur),
         UpdateStatus::Available {
@@ -63,7 +63,7 @@ fn github_classify_baseline() {
         }
     );
     assert_eq!(
-        classify_github_latest(br#"{"tag_name":"v4.16.1"}"#, cur),
+        classify_github_latest(br#"{"tag_name":"v4.16.2"}"#, cur),
         UpdateStatus::Latest
     );
     assert_eq!(
@@ -358,4 +358,63 @@ fn self_audit_seq_lock_wait_is_bounded() {
     unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) };
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn neon10_version_leading_zero_and_manifest_edges() {
+    assert_eq!(parse_version("05.16.2"), None);
+    assert_eq!(parse_version("5.06.2"), None);
+    assert_eq!(parse_version("0.1"), Some(vec![0, 1]));
+    let now = 1_800_000_000i64;
+    let s = signer("k1");
+    let ring = vec![s.key.clone()];
+    let sign = |b: &[u8]| b64_encode(s.kp.sign(b).as_ref());
+    // unknown top-level field
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&manifest(1, "9.9.9", now - 60, now + 86400, "k1")).unwrap();
+    v["extra"] = serde_json::json!(1);
+    let b = v.to_string().into_bytes();
+    assert!(matches!(
+        verify_manifest_signature(&b, &sign(&b), &ring, &[], now),
+        Err(Reject::BadField("manifest"))
+    ));
+    // duplicate asset name (case-insensitive)
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&manifest(1, "9.9.9", now - 60, now + 86400, "k1")).unwrap();
+    let a = v["assets"][0].clone();
+    let mut a2 = a.clone();
+    a2["name"] = serde_json::json!("ACHECK-MACOS-UNIVERSAL.ZIP");
+    v["assets"] = serde_json::json!([a, a2]);
+    let b = v.to_string().into_bytes();
+    assert!(matches!(
+        verify_manifest_signature(&b, &sign(&b), &ring, &[], now),
+        Err(Reject::BadField("assets[].name"))
+    ));
+    // userinfo asset URL
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&manifest(1, "9.9.9", now - 60, now + 86400, "k1")).unwrap();
+    v["assets"][0]["url"] = serde_json::json!("https://user:pass@example.invalid/a.zip");
+    let b = v.to_string().into_bytes();
+    assert!(matches!(
+        verify_manifest_signature(&b, &sign(&b), &ring, &[], now),
+        Err(Reject::BadField("assets[].url"))
+    ));
+    // seq state symlink refused (unix)
+    #[cfg(unix)]
+    {
+        let d = tmpdir("neon10-link");
+        let real = d.join("real.json");
+        std::fs::write(
+            &real,
+            format!(
+                "{{\"accepted_seq\":3,\"manifest_sha256\":\"{}\"}}",
+                "a".repeat(64)
+            ),
+        )
+        .unwrap();
+        let link = d.join("state.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(load_seq_state(&link).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

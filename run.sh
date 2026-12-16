@@ -43,7 +43,7 @@ while [ -L "$_SRC" ]; do
     esac
 done
 _FINAL_DIR="$(dirname "$_SRC"; printf 'x')"; _FINAL_DIR="${_FINAL_DIR%x}"; _FINAL_DIR="${_FINAL_DIR%$'\n'}"
-# Rust default (v4.16.1): bundled acheck-rs runs without Python;
+# Rust default (v4.16.2): bundled acheck-rs runs without Python;
 # Python is only the fallback when no executable Rust binary exists.
 if [ -x "$_FINAL_DIR/acheck-rs" ]; then exec "$_FINAL_DIR/acheck-rs" "$@"; fi
 _py_ok() {  # $1=解释器路径：存在、可执行且版本 >= 3.8 即真

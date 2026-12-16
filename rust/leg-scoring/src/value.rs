@@ -22,28 +22,62 @@ pub fn truthy(v: Option<&Value>) -> bool {
     }
 }
 
-/// `_BIDI_CTRL` (L1572): bidi embedding/override/isolate + ALM. ZWNJ/ZWJ and
-/// LRM/RLM are deliberately kept.
+/// Bidi controls incl. LRM/RLM (F-15: marks can reorder a
+/// displayed org/hostname just like overrides). ZWNJ/ZWJ kept:
+/// legitimate in Persian/Arabic text.
 fn is_bidi_ctrl(ch: char) -> bool {
-    matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{061c}')
+    matches!(
+        ch,
+        '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+    )
 }
 
-/// `_strip_cc` (L1580): strip complete CSI sequences, Cc controls and the
-/// bidi subset above. CSI regex: `(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]`.
+/// Strip terminal escape sequences and controls from untrusted
+/// text (F-15): CSI (ESC[ and C1 U+009B, complete or truncated),
+/// OSC/DCS/APC/PM/SOS string sequences (ESC ] P X ^ _ and C1
+/// equivalents, through BEL or ST), other ESC sequences, Cc
+/// controls incl. DEL and C1, and bidi controls above.
 pub fn strip_cc(s: &str) -> String {
     let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < chars.len() {
-        let csi_start = if chars[i] == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == '[' {
+        let c = chars[i];
+        // String sequences: consume through BEL or ST (ESC\\ / U+009C).
+        let string_seq = (c == '\u{1b}'
+            && i + 1 < chars.len()
+            && matches!(chars[i + 1], ']' | 'P' | 'X' | '^' | '_'))
+            || matches!(c, '\u{9d}' | '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}');
+        if string_seq {
+            i += if c == '\u{1b}' { 2 } else { 1 };
+            while i < chars.len() {
+                if chars[i] == '\u{7}' || chars[i] == '\u{9c}' {
+                    i += 1;
+                    break;
+                }
+                if chars[i] == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == '\\' {
+                    i += 2;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // CSI: ESC[ or C1 U+009B, params/intermediates/final.
+        // Truncated CSI at end-of-string is dropped whole, not
+        // left as visible "[31" residue.
+        let csi_start = if c == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == '[' {
             Some(i + 2)
-        } else if chars[i] == '\u{9b}' {
+        } else if c == '\u{9b}' {
             Some(i + 1)
         } else {
             None
         };
         if let Some(mut j) = csi_start {
-            let param_start = j;
             while j < chars.len() && ('\u{30}'..='\u{3f}').contains(&chars[j]) {
                 j += 1;
             }
@@ -51,16 +85,25 @@ pub fn strip_cc(s: &str) -> String {
                 j += 1;
             }
             if j < chars.len() && ('\u{40}'..='\u{7e}').contains(&chars[j]) {
-                i = j + 1; // complete CSI: drop it
-                continue;
+                j += 1;
             }
-            // Incomplete CSI: regex does not match; fall through and let the
-            // Cc filter remove ESC/\x9b while keeping the rest, as Python.
-            let _ = param_start;
+            i = j;
+            continue;
         }
-        let ch = chars[i];
-        if !ch.is_control() && !is_bidi_ctrl(ch) {
-            out.push(ch);
+        // Other ESC sequences (charset designate, etc.): drop ESC
+        // plus its intermediate/final bytes.
+        if c == '\u{1b}' {
+            i += 1;
+            while i < chars.len() && ('\u{20}'..='\u{2f}').contains(&chars[i]) {
+                i += 1;
+            }
+            if i < chars.len() && ('\u{30}'..='\u{7e}').contains(&chars[i]) {
+                i += 1;
+            }
+            continue;
+        }
+        if !c.is_control() && !is_bidi_ctrl(c) {
+            out.push(c);
         }
         i += 1;
     }
@@ -300,16 +343,26 @@ pub fn resp_ip_ok(d: &Value, ip: &str) -> bool {
         Some(o) => o,
         None => return true, // Python would raise on non-dict; callers pass dicts
     };
-    let rip = match obj.get("ip") {
-        None => return true,
-        Some(Value::Null) => return false,
-        Some(v) => v,
-    };
-    let rip_s = py_str(rip);
-    match (rip_s.parse::<IpAddr>(), ip.parse::<IpAddr>()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => rip_s == ip,
+    // Unified IP semantics (F-24): providers echo the queried
+    // address as `ip`, `ipAddress` (dbip/freeipapi) or `indicator`
+    // (otx). Every such field present must match by address value;
+    // explicit null fails, absence passes.
+    for key in ["ip", "ipAddress", "indicator"] {
+        let rip = match obj.get(key) {
+            None => continue,
+            Some(Value::Null) => return false,
+            Some(v) => v,
+        };
+        let rip_s = py_str(rip);
+        let ok = match (rip_s.trim().parse::<IpAddr>(), ip.parse::<IpAddr>()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => rip_s.trim() == ip,
+        };
+        if !ok {
+            return false;
+        }
     }
+    true
 }
 
 /// Python `str(v)` for JSON scalars (used in a few defensive paths).

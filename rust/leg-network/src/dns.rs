@@ -513,9 +513,21 @@ pub fn parse_response(pkt: &[u8]) -> Option<DnsResponse> {
 /// at least one answer.
 pub fn dns_test_ok(resp: &[u8], tid: u16, query: &[u8]) -> bool {
     match validate_response(resp, tid, query) {
-        Some(r) => r.rcode == 0 && !r.answers.is_empty(),
+        Some(r) => r.rcode == 0 && has_valid_a(&r),
         None => false,
     }
+}
+/// F-33: a DNS test (google.com A) only passes with at least one
+/// well-formed A record; CNAME-only / TXT / malformed-A answers
+/// from a filtering resolver are not a successful resolution.
+pub fn has_valid_a(r: &DnsResponse) -> bool {
+    r.answers.iter().any(|a| {
+        a.qtype == QTYPE_A
+            && !a.malformed
+            && a.text
+                .as_deref()
+                .is_some_and(|t| t.parse::<std::net::Ipv4Addr>().is_ok())
+    })
 }
 /// Cryptographically random transaction ID in 1..=65534 (baseline
 /// secrets.randbelow(65534)+1). Fail-closed: no weak fallback.
@@ -554,7 +566,6 @@ pub fn validate_response(resp: &[u8], tid: u16, query: &[u8]) -> Option<DnsRespo
     if query.get(qn_end..qn_end + 4)? != resp.get(rn_end..rn_end + 4)? {
         return None;
     }
-    let qtype = u16::from_be_bytes([query[qn_end], query[qn_end + 1]]);
     let qclass = u16::from_be_bytes([query[qn_end + 2], query[qn_end + 3]]);
     // Owner/class binding: every answer must belong to the qname or
     // to a name reached through the answer section's own CNAME
@@ -587,7 +598,6 @@ pub fn validate_response(resp: &[u8], tid: u16, query: &[u8]) -> Option<DnsRespo
         if !allowed.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) {
             return None;
         }
-        let _ = qtype;
     }
     Some(r)
 }
@@ -662,11 +672,11 @@ impl UdpResolver {
             }
             seen.push(current.clone());
             let mut got: Option<DnsResponse> = None;
-            // Empty verdict requires unanimity: every server must
-            // answer NXDOMAIN/NODATA. A silent, SERVFAIL or
-            // malformed server is not agreement — one filtering
-            // resolver plus one dead server must not verdict
-            // DNSBL "clean" (false clean).
+            // Neon final10 F-04: a dead backup nameserver must not
+            // fail every DNSBL/PTR query when another server gave a
+            // definitive NXDOMAIN/NODATA. Silence is no evidence
+            // either way; SERVFAIL/malformed still veto the empty
+            // verdict (they signal resolver trouble, not absence).
             let mut empty_votes = 0usize;
             let mut other_votes = 0usize;
             for srv in servers {
@@ -681,8 +691,7 @@ impl UdpResolver {
                     qtype,
                     self.timeout.min(remain),
                 ) else {
-                    other_votes += 1;
-                    continue;
+                    continue; // silent server: no vote (F-04)
                 };
                 if r.rcode == 3 {
                     empty_votes += 1;
@@ -906,8 +915,7 @@ pub fn sort_rows(rows: &mut [DnsTestRow]) {
         b.ok.cmp(&a.ok).then(
             a.rtt_ms
                 .unwrap_or(f64::INFINITY)
-                .partial_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY))
-                .unwrap(),
+                .total_cmp(&b.rtt_ms.unwrap_or(f64::INFINITY)),
         )
     });
 }
@@ -999,10 +1007,10 @@ mod neon5_tests {
 
     #[test]
     fn audit3_empty_plus_silent_server_is_unknown_not_clean() {
-        // One filtering resolver says NXDOMAIN, the other never
-        // answers: that is not unanimous empty. Returning
-        // Some(vec![]) here verdicts DNSBL "clean" on a single
-        // possibly-filtering answer (false clean).
+        // Neon final10 F-04 supersedes audit3 unanimity: NXDOMAIN
+        // from one server + a dead backup is a definitive empty
+        // (otherwise one dead NS fails all DNSBL/PTR). SERVFAIL
+        // still vetoes.
         let resolver = UdpResolver {
             servers: vec![],
             timeout: Duration::from_millis(300),
@@ -1010,10 +1018,10 @@ mod neon5_tests {
         let addrs = vec![mock_dns(3), silent_dns()];
         assert_eq!(
             resolver.query_addrs(&addrs, "example.com", QTYPE_A),
-            None,
-            "NXDOMAIN + silent server must be unknown"
+            Some(vec![]),
+            "NXDOMAIN + silent backup must be empty (F-04)"
         );
-        // SERVFAIL + NXDOMAIN is likewise not unanimous empty.
+        // SERVFAIL + NXDOMAIN still vetoes the empty verdict.
         let addrs = vec![mock_dns(3), mock_dns(2)];
         assert_eq!(resolver.query_addrs(&addrs, "example.com", QTYPE_A), None);
         // Unanimous NXDOMAIN is a real empty answer.

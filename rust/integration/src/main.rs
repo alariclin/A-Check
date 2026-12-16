@@ -1,4 +1,4 @@
-//! acheck-rs — A-Check v4.16.1 Rust integration binary ().
+//! acheck-rs — A-Check v4.16.2 Rust integration binary ().
 //! Rust default entry; Python acheck.py is the fallback.
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]
@@ -136,7 +136,7 @@ fn main() -> std::process::ExitCode {
 }
 
 fn geo_conflict_warning(lang: Lang) -> String {
-    inline_template(lang, "L0175")
+    inline_template(lang, "L0176")
         .unwrap_or("<missing:L0175>")
         .to_string()
 }
@@ -243,6 +243,9 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         if args.proxy_pass.is_some() {
             ignored.push("--proxy-pass".into());
         }
+        if args.proxy_pass_env.is_some() {
+            ignored.push("--proxy-pass-env".into());
+        }
     }
     if let Some(m) = meta {
         if !ignored.is_empty() {
@@ -299,8 +302,11 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     if args.proxy.is_none() && args.proxy_pass.is_some() {
         irrelevant.push("--proxy-pass");
     }
+    if args.proxy.is_none() && args.proxy_pass_env.is_some() {
+        irrelevant.push("--proxy-pass-env");
+    }
     if !irrelevant.is_empty() {
-        let tpl = inline_template(lang, "L0182").unwrap_or("<missing:L0182>");
+        let tpl = inline_template(lang, "L0183").unwrap_or("<missing:L0182>");
         eprintln!("{}", pct_format(tpl, &[&irrelevant.join(", ")]));
     }
     // --ipv4-only/--ipv6-only conflicting with the passive IP family
@@ -542,13 +548,13 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
             Ok(()) => {
                 println!(
                     "{}",
-                    inline_template(lang, "L0180").unwrap_or("<missing:L0180>")
+                    inline_template(lang, "L0181").unwrap_or("<missing:L0180>")
                 );
                 return 0;
             }
             Err(reason) => {
                 // audit3 E-11: per-source reason, baseline shape.
-                let tpl = inline_template(lang, "L0179").unwrap_or("<missing:L0179>");
+                let tpl = inline_template(lang, "L0180").unwrap_or("<missing:L0179>");
                 eprintln!("{}", pct_format(tpl, &[&reason]));
                 return 1;
             }

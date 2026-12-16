@@ -212,50 +212,37 @@ impl BatchResult {
             && (self.node.proto != "socks5" || self.socks5.as_ref().map(|s| s.ok).unwrap_or(false))
     }
 }
-pub fn batch_node_test(nodes: &[Node], ping_count: usize) -> Vec<BatchResult> {
-    // Baseline pool=8; sequential here keeps ordering deterministic for replay,
-    // integration may parallelise. Probe skipped when TCP refused/dns.
-    let mut results: Vec<BatchResult> = nodes
-        .iter()
-        .map(|nd| {
-            let tcp = tcp_ping_stats(&nd.host, nd.port, ping_count, Duration::from_secs(2), 0);
-            let socks5 = if nd.proto != "socks5" {
-                None
-            } else if !tcp.ok && matches!(tcp.error_kind, Some("refused") | Some("dns")) {
-                Some(ProbeResult {
-                    ok: false,
-                    error: Some("tcp unreachable (probe skipped)".into()),
-                    auth_unused: false,
-                    latency_ms: None,
-                    handshake_ms: None,
-                    total_ms: 0.0,
-                })
-            } else {
-                Some(socks5_probe(
-                    &nd.host,
-                    nd.port,
-                    nd.user.as_deref(),
-                    nd.pass.as_deref(),
-                    Duration::from_secs(8),
-                ))
-            };
-            BatchResult {
-                node: nd.clone(),
-                tcp,
-                socks5,
-            }
+/// Test one node (TCP ping + SOCKS5 probe). N-02: the old
+/// sequential batch_node_test was only ever called with a
+/// single-node slice by the integration pool, so its sort was
+/// dead code; the pool owns concurrency and ranking.
+pub fn test_one_node(nd: &Node, ping_count: usize) -> BatchResult {
+    let tcp = tcp_ping_stats(&nd.host, nd.port, ping_count, Duration::from_secs(2), 0);
+    let socks5 = if nd.proto != "socks5" {
+        None
+    } else if !tcp.ok && matches!(tcp.error_kind, Some("refused") | Some("dns")) {
+        Some(ProbeResult {
+            ok: false,
+            error: Some("tcp unreachable (probe skipped)".into()),
+            auth_unused: false,
+            latency_ms: None,
+            handshake_ms: None,
+            total_ms: 0.0,
         })
-        .collect();
-    results.sort_by(|a, b| {
-        b.usable().cmp(&a.usable()).then(
-            a.tcp
-                .avg_ms
-                .unwrap_or(1e9)
-                .partial_cmp(&b.tcp.avg_ms.unwrap_or(1e9))
-                .unwrap(),
-        )
-    });
-    results
+    } else {
+        Some(socks5_probe(
+            &nd.host,
+            nd.port,
+            nd.user.as_deref(),
+            nd.pass.as_deref(),
+            Duration::from_secs(8),
+        ))
+    };
+    BatchResult {
+        node: nd.clone(),
+        tcp,
+        socks5,
+    }
 }
 /// Hard cap on batch size: per-node worst case is ~20s at 8
 /// workers, so an unbounded list is an unbounded runtime.

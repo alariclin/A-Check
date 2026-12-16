@@ -34,10 +34,10 @@ fn embedded_resource_matches_asset_and_is_compressed() {
         "zst {EMBEDDED_ZST_LEN} vs raw {}",
         asset.len()
     );
-    assert_eq!(resource()["source"]["version"].as_str(), Some("4.16.1"));
+    assert_eq!(resource()["source"]["version"].as_str(), Some("4.16.2"));
     assert_eq!(
         resource()["source"]["sha256"].as_str(),
-        Some("1aeeffa17369c94f74f135b994d10c4754650dcc99fffd588a3ba52b26b30835")
+        Some("b0346f2f5117bcdb25efa55d29b0f38393c6048db0694d0870f6b5e50663784a")
     );
 }
 
@@ -117,7 +117,7 @@ fn placeholders_consistent_across_languages() {
 #[test]
 fn inline_entries_complete() {
     let inline = resource()["inline"].as_array().unwrap();
-    assert_eq!(inline.len(), 184);
+    assert_eq!(inline.len(), 185);
     let fallback = inline
         .iter()
         .filter(|e| e["zhtw_fallback_zh"].as_bool() == Some(true))
@@ -153,8 +153,8 @@ fn inline_entries_complete() {
 fn help_and_explain_six_languages() {
     for lang in Lang::ALL {
         assert_eq!(fields_of(help_template(lang)), vec!["title", "version"]);
-        let rendered = help(lang, "4.16.1");
-        assert!(rendered.contains("v4.16.1"), "help {} version", lang.code());
+        let rendered = help(lang, "4.16.2");
+        assert!(rendered.contains("v4.16.2"), "help {} version", lang.code());
         assert!(
             rendered.contains(t(lang, "title")),
             "help {} title",
@@ -163,9 +163,9 @@ fn help_and_explain_six_languages() {
         assert!(!rendered.contains("{title}") && !rendered.contains("{version}"));
         assert!(explain(lang).len() > 1000, "explain {}", lang.code());
     }
-    assert!(help(Lang::En, "4.16.1").contains("Usage: python3 acheck.py"));
+    assert!(help(Lang::En, "4.16.2").contains("Usage: python3 acheck.py"));
     // baseline SCORING_RULES texts start with a leading newline, kept verbatim
-    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.16.1"));
+    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.16.2"));
 }
 
 #[test]
