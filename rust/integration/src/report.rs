@@ -220,6 +220,7 @@ pub fn truncate_disp(s: &str, max_width: usize) -> String {
     let mut w = 0usize;
     let mut chars = s.chars().peekable();
     let mut sgr_open = false;
+    let mut prev_zwj = false;
     while let Some(ch) = chars.next() {
         if ch == '\x1b' && chars.peek() == Some(&'[') {
             let mut seq = String::from("\x1b[");
@@ -240,8 +241,17 @@ pub fn truncate_disp(s: &str, max_width: usize) -> String {
             out.push_str(&seq);
             continue;
         }
-        let cw = char_w(ch);
+        // F-34 (fa): mirror disp_width — the glyph joined by a
+        // ZWJ adds no width; counting it here truncated Persian /
+        // emoji sequences one column early vs pad().
+        let cw = if prev_zwj { 0 } else { char_w(ch) };
+        prev_zwj = ch == '\u{200d}';
         if w + cw > budget {
+            // Never leave a dangling ZWNJ/ZWJ (fa word joiner)
+            // glued to the ellipsis.
+            while out.ends_with(['\u{200c}', '\u{200d}']) {
+                out.pop();
+            }
             if max_width > 3 {
                 if budget > w {
                     out.push_str(&" ".repeat(budget - w));
@@ -2397,18 +2407,53 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
             continue;
         };
         let entries: Vec<(&String, &Value)> = obj.iter().collect();
+        // F-29: per-column width = max(11, every cell in the
+        // column); a long name/status/region (e.g. fa labels)
+        // must widen its column in all four rows, not shift
+        // only its own row out of alignment.
+        let widths: Vec<usize> = entries
+            .iter()
+            .map(|(n, r)| {
+                let rg = gs(r, "region");
+                let region = if rg.is_empty() {
+                    String::new()
+                } else {
+                    format!("[{rg}]")
+                };
+                let method = if gs(r, "method") == "native" {
+                    t(lang, "native")
+                } else {
+                    t(lang, "unknown")
+                };
+                [
+                    disp_width(n),
+                    disp_width(&gs(r, "status")),
+                    disp_width(&region),
+                    disp_width(method),
+                ]
+                .into_iter()
+                .max()
+                .unwrap_or(11)
+                .max(11)
+            })
+            .collect();
         println!("  {}:", bold(t(lang, label)));
         println!(
             "    {}",
-            entries.iter().map(|(n, _)| pad(n, 11)).collect::<String>()
+            entries
+                .iter()
+                .zip(&widths)
+                .map(|((n, _), w)| pad(n, *w))
+                .collect::<String>()
         );
         println!(
             "    {}",
             entries
                 .iter()
-                .map(|(_, r)| {
+                .zip(&widths)
+                .map(|((_, r), w)| {
                     let status = gs(r, "status");
-                    let padded = pad(&status, 11);
+                    let padded = pad(&status, *w);
                     if status == t(lang, "unlocked") {
                         green(&padded)
                     } else if status == t(lang, "reachable") {
@@ -2435,21 +2480,26 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
         if regions.iter().any(|r| !r.is_empty()) {
             println!(
                 "    {}",
-                regions.iter().map(|r| pad(r, 11)).collect::<String>()
+                regions
+                    .iter()
+                    .zip(&widths)
+                    .map(|(r, w)| pad(r, *w))
+                    .collect::<String>()
             );
         }
         println!(
             "    {}",
             entries
                 .iter()
-                .map(|(_, r)| {
+                .zip(&widths)
+                .map(|((_, r), w)| {
                     let native = gs(r, "method") == "native";
                     let lbl = if native {
                         t(lang, "native")
                     } else {
                         t(lang, "unknown")
                     };
-                    let padded = pad(lbl, 11);
+                    let padded = pad(lbl, *w);
                     if native {
                         green(&padded)
                     } else {

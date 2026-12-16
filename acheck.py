@@ -1840,15 +1840,22 @@ def _resp_ip_ok(d, ip):
     展开式/压缩式 IPv6 等价）；无 ip 字段时不校验、不拒收。"""
     # fix440g G-041：缺键才豁免；显式 ip: null（有字段但值不是地址）
     # 不得与缺键同等豁免，须校验不通过。
-    if "ip" not in d:
-        return True
-    rip = d.get("ip")
-    if rip is None:
-        return False
-    try:
-        return ipaddress.ip_address(str(rip)) == ipaddress.ip_address(str(ip))
-    except ValueError:
-        return str(rip) == str(ip)
+    # F-24 unified semantics: ip / ipAddress (dbip, freeipapi) /
+    # indicator (otx); every present field must match by value.
+    for _k in ("ip", "ipAddress", "indicator"):
+        if _k not in d:
+            continue
+        rip = d.get(_k)
+        if rip is None:
+            return False
+        try:
+            if ipaddress.ip_address(str(rip).strip()) != \
+                    ipaddress.ip_address(str(ip)):
+                return False
+        except ValueError:
+            if str(rip).strip() != str(ip):
+                return False
+    return True
 
 
 def _valid_country(v):
@@ -1897,7 +1904,12 @@ def _disp_width(s):
     """按截断器的 CSI 口径计算显示列宽。"""
     clean = _WIDTH_CSI_RE.sub("", str(s))
     w = 0
+    _prev_zwj = False
     for ch in clean:
+        if _prev_zwj:
+            _prev_zwj = False
+            continue
+        _prev_zwj = ch == "\u200d"
         if _is_zero_width(ch):
             continue
         eaw = unicodedata.east_asian_width(ch)
@@ -1971,8 +1983,10 @@ def _truncate_disp(s, max_width):
                 i = j + 1
                 continue
         ch = s[i]
-        cw = 0 if _is_zero_width(ch) else (2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1)
+        cw = 0 if (_is_zero_width(ch) or (out and out[-1] == "\u200d")) else (2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1)
         if w + cw > _budget:
+            while out and out[-1] in ("\u200c", "\u200d"):
+                out.pop()
             # 双宽字符凑不满预算时用空格补齐到预算，截断结果恒为 max_width 列
             #（固定宽进度栏对齐用；调用方 _render_progress_locked 本就会补空格到 _lim）。
             if _budget > w:
@@ -3112,7 +3126,22 @@ def _secondary_ns(tried):
     return None if _cand in _tried else _cand
 
 
+_NS_CACHE = [0.0, None]
+
+
 def _get_system_nameservers():
+    # N-09: 60s memo — streaming unlock checks call this per
+    # service; resolv.conf/ipconfig/scutil re-reads each time.
+    _now = time.monotonic()
+    if _NS_CACHE[1] is not None and _now - _NS_CACHE[0] < 60:
+        return list(_NS_CACHE[1])
+    _result = _get_system_nameservers_uncached()
+    _NS_CACHE[0] = _now
+    _NS_CACHE[1] = list(_result)
+    return _result
+
+
+def _get_system_nameservers_uncached():
     """跨平台读取系统默认 DNS 服务器列表（IPv4/IPv6，支持 Linux / macOS / Windows）。
     H-07：IPv6 系统 DNS 亦返回；无系统 DNS 时，IPv6 模式或无 IPv4 出口
     回退 IPv6 公共 DNS，否则回退 IPv4 公共 DNS。"""
@@ -3181,33 +3210,41 @@ def _get_system_nameservers():
                                 pass
             except Exception:
                 pass
-        # systemd-resolved 本地 stub (127.0.0.53) 时读取真实上游；
-        # M-07(b)：仅恰为 ["127.0.0.53"] 才替换，用户自设的 127.0.0.1
-        # 本地 DNS（SmartDNS/dnsmasq/Clash/AdGuardHome）不得动。
-        if ns == ["127.0.0.53"]:
+        # systemd-resolved 本地 stub (127.0.0.53)：以真实上游替换
+        # stub 条目（F-34：不再仅恰为 ["127.0.0.53"] 时替换，stub 与
+        # 用户 NS 并存时亦替换；用户自设 127.0.0.1 本地 DNS 不动；
+        # 无上游时保留 stub 兜底）。
+        if "127.0.0.53" in ns:
+            _orig_ns = list(ns)
+            _up = []
             for rp in ("/run/systemd/resolve/resolv.conf", "/run/systemd/resolve/stub-resolv.conf"):
                 try:
                     if os.path.exists(rp):
                         with open(rp, encoding="utf-8", errors="replace") as f:
                             for line in f:
-                                line = line.strip()
-                                parts = line.split()
+                                parts = line.strip().split()
                                 if len(parts) >= 2 and parts[0] == "nameserver":
                                     try:
-                                        ip = ipaddress.ip_address(parts[1])
-                                        if not str(ip).startswith("127.") and str(ip) != "::1" \
-                                                and str(ip) not in ns:
-                                            ns.append(str(ip))
+                                        ip = str(ipaddress.ip_address(parts[1]))
                                     except ValueError:
-                                        pass
-                        if len(ns) > 1 or (ns and not ns[0].startswith("127.")):
+                                        continue
+                                    if not ip.startswith("127.") and ip != "::1" \
+                                            and ip not in _up:
+                                        _up.append(ip)
+                        if _up:
                             break
                 except Exception:
                     pass
-            # 过滤掉本地回环，只保留真实上游
-            real_ns = [x for x in ns if not x.startswith("127.")]
-            if real_ns:
-                ns = real_ns
+            if _up:
+                _new = []
+                for x in _orig_ns:
+                    if x == "127.0.0.53":
+                        for u in _up:
+                            if u not in _new:
+                                _new.append(u)
+                    elif x not in _new:
+                        _new.append(x)
+                ns = _new
         if not ns and sys.platform == "darwin":
             try:
                 out = subprocess.run(
@@ -5910,6 +5947,8 @@ class DBIP(Provider):
             _cn = _clean_str(d.get("countryName"))  # F-15
             if not _cn:
                 return {"ok": False, "err": "empty country"}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 "country": _cn,
@@ -5977,10 +6016,12 @@ class FreeIPAPI(Provider):
             # 国家留空；无旗标时仍按空国家失败。
             if not _valid_country(_cn) and _proxy is not True:
                 return {"ok": False, "err": "empty country"}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 "proxy": _proxy,
-                "country": _cn.strip() if _valid_country(_cn) else "",
+                "country": _clean_str(_cn) if _valid_country(_cn) else "",
                 "country_code": _clean_str(d.get("countryCode")),
                 "city": _clean_str(d.get("cityName")),
                 "asn": _parse_asn(asn_val),
@@ -6246,6 +6287,8 @@ class IPApiIs(Provider):
             # fix440b F3：国家只认非空字符串。
             if not _valid_country(_country):
                 return {"ok": False, "err": "empty country"}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             _asn_field = d.get("asn")
             if isinstance(_asn_field, dict):
                 _asn_num = _asn_field.get("asn")
@@ -6280,6 +6323,8 @@ class IPApiIs(Provider):
                         if _v is not None and _v != "":
                             return _v
                 return None
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 "isp": _clean_str(company),
@@ -6329,6 +6374,8 @@ class IPGuide(Provider):
             if not _valid_country(loc.get("country")):
                 return {"ok": False, "err": "empty country"}
             _isp = _clean_str(asys.get("organization")) or _clean_str(asys.get("name"))
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 "isp": _isp,
@@ -6376,6 +6423,8 @@ class GeoJS(Provider):
             # 错型上游值（int/list/dict）不得原样进 --json。org 先清洗再
             # 回退：错型 organization_name 不得遮住有效的 organization。
             _org_name = _clean_str(d.get("organization_name"))
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 "isp": _org_name,
@@ -6481,6 +6530,8 @@ class IPLocate(Provider):
                     f is True for f in (_proxy, _vpn, _tor, _hosting, _abuser,
                                         _icloud)):
                 return {"ok": False, "err": "empty response"}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 # fix440b F4：自由文本只认字符串；r3-6：经纬度须范围校验。
@@ -6537,6 +6588,8 @@ class IPQuery(Provider):
             if not _valid_country(loc.get("country")) and not any(
                     f is True for f in (_proxy, _vpn, _tor, _dc, _mobile)):
                 return {"ok": False, "err": "empty response"}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 # fix440b F4：自由文本只认字符串；r3-6：经纬度须范围校验。
@@ -6615,6 +6668,8 @@ class IpapiCo(Provider):
                     or not _valid_country(d.get("country_name")):
                 _reason = d.get("reason", "error") if isinstance(d, dict) else "error"
                 return {"ok": False, "err": str(_reason)[:60]}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 "country": _clean_str(d.get("country_name")),
@@ -6658,6 +6713,8 @@ class TwoIp(Provider):
             # 不得丢弃——返 ok True 保旗标，国家留空。
             if not _valid_country(d.get("country")) and _hosting is not True:
                 return {"ok": False, "err": "empty response"}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 # fix440b F4：自由文本只认字符串；r3-6：经纬度须范围校验。
@@ -6741,6 +6798,8 @@ class OTX(Provider):
             if _rep is None and _pul is None and not cloud \
                     and not _country and not _city and _asn is None:
                 return {"ok": False, "err": "unexpected response"}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {
                 "ok": True,
                 "reputation": _rep,
@@ -6776,16 +6835,16 @@ class BlocklistDE(Provider):
             # 接受 `e`（`1e3` 截成 1）。改为按换行或 <br> 切分字段，再
             # 要求值完整匹配整数（段首即字段名、段尾即数值末尾）。
             _attacks = _reports = None
-            for _seg in re.split(r"<br\s*/?>|\r\n|\r|\n", raw):
+            for _seg in re.split(r"<br\s*/?>|\r\n|\r|\n", raw, flags=re.I):
                 _seg = _seg.strip()
                 if not _seg:
                     continue
-                _m = re.match(r"attacks:\s*(\d+)$", _seg)
+                _m = re.match(r"attacks:\s*(\d+)$", _seg, re.I)
                 if _m:
                     if _attacks is None:
                         _attacks = int(_m.group(1))
                     continue
-                _m = re.match(r"reports:\s*(\d+)$", _seg)
+                _m = re.match(r"reports:\s*(\d+)$", _seg, re.I)
                 if _m and _reports is None:
                     _reports = int(_m.group(1))
             if _attacks is None and _reports is None:
@@ -7085,14 +7144,16 @@ class HackerTarget(Provider):
 
     def check(self, ip):
         ok, raw = http_get(f"https://api.hackertarget.com/geoip/?q={_q_ip(ip)}", use_cache=False)
-        if not ok or "Country:" not in raw:
-            return {"ok": False, "err": raw if not ok else "unexpected response"}
+        if not ok:
+            return {"ok": False, "err": raw}
         try:
             kv = {}
             for line in raw.splitlines():
                 if ":" in line:
                     k, v = line.split(":", 1)
-                    kv[k.strip().lower()] = v.strip()
+                    kv.setdefault(k.strip().lower(), v.strip())
+            if "country" not in kv:
+                return {"ok": False, "err": "unexpected response"}
             asn = prefix = netname = ""
             ok2, raw2 = http_get(f"https://api.hackertarget.com/aslookup/?q={_q_ip(ip)}",
                                  use_cache=False)
@@ -7100,11 +7161,21 @@ class HackerTarget(Provider):
                 # fix440b F7/r3-12：aslookup 是引号 CSV——含引号的网络名
                 # （"Example ""Labs"""）须按 CSV 转义解析，手工拆 '","' 会
                 # 把名字切碎；字段不足 4 个时仍取已有的 ASN/前缀。
+                _parts = []
                 try:
-                    _parts = next(csv.reader(io.StringIO(raw2.strip())))
+                    for _row in csv.reader(io.StringIO(raw2.strip())):
+                        _row = [p.strip() for p in _row]
+                        # F-34 wrong-row guard: only the queried
+                        # IP's row supplies ASN/prefix/netname.
+                        try:
+                            if _row and ipaddress.ip_address(_row[0]) == \
+                                    ipaddress.ip_address(ip):
+                                _parts = _row
+                                break
+                        except ValueError:
+                            continue
                 except Exception:
                     _parts = []
-                _parts = [p.strip() for p in _parts]
                 if len(_parts) >= 2:
                     asn = _parts[1]
                 if len(_parts) >= 3:
@@ -7163,6 +7234,8 @@ class CountryIs(Provider):
             _cc = _clean_str(d.get("country"))
             if not _valid_country(_cc):
                 return {"ok": False, "err": "empty response"}
+            if not _resp_ip_ok(d, ip):
+                return {"ok": False, "err": "ip mismatch"}
             return {"ok": True, "country_code": _cc, "ts": now_iso()}
         except Exception as e:
             return {"ok": False, "err": str(e)[:80]}
@@ -7286,6 +7359,15 @@ def _build_unified_profile(s, ip=None):
                 country_code = _clean_str(_cc_code)
                 if country_code:
                     break
+    if not country_code:
+        # N-10: country.is joins code determination when a name
+        # exists but no code; only on agreement with the name.
+        _ci_code = _clean_str(ci.get("country_code")).strip().upper()
+        if len(_ci_code) == 2 and _ci_code.isalpha() and _ci_code.isascii() \
+                and (not country
+                     or _CC_EN.get(country.strip().lower(), "") == _ci_code
+                     or country.strip().upper() == _ci_code):
+            country_code = _ci_code
     if not country_code and not country:
         # 未选出国家名时无拼接可言：单凭代码的源（country.is / RDAP）是唯一地理证据，沿旧链取值。
         # 链上逐源 strip：空白源不截断链（链后 strip 会把首个空白误作终值，
@@ -11614,6 +11696,16 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         _target = urllib.parse.urljoin(req.full_url, newurl)
         _parts = urllib.parse.urlsplit(_target)
+        # F-34: redirect userinfo never becomes Basic auth and
+        # never leaks into error text; strip before any use.
+        if _parts.username or _parts.password:
+            _host = _parts.hostname or ""
+            if ":" in _host and not _host.startswith("["):
+                _host = "[%s]" % _host
+            _netloc = _host + (":%d" % _parts.port if _parts.port else "")
+            _target = urllib.parse.urlunsplit(
+                (_parts.scheme, _netloc, _parts.path, _parts.query, ""))
+            _parts = urllib.parse.urlsplit(_target)
         _old_scheme = urllib.parse.urlsplit(req.full_url).scheme.lower()
         _new_scheme = _parts.scheme.lower()
         _blocked = None
@@ -12417,7 +12509,9 @@ def get_unlock_type(domain, local_ip=None):
     sys_ips = sys_cnames = None
     for _cand in _ns_list[:3]:
         sys_ips, sys_cnames = _dns_query_udp(domain, qtype=qtype, server=_cand, timeout=2.5, return_cnames=True)
-        if sys_ips is not None:
+        # F-23: empty answer (NODATA/NXDOMAIN) is not a verdict;
+        # keep trying the next NS (SERVFAIL already returns None).
+        if sys_ips:
             sys_ns = _cand
             break
     if sys_ns is None:
@@ -14039,7 +14133,9 @@ def _dl_direct_worker(url, stop, counter, lock, opener=None, registry=None,
                     registry.discard(_resp)
             fails += 1
             if fails < 3:
-                time.sleep(0.2)
+                _nap = min(0.2, stop - time.monotonic())
+                if _nap > 0:
+                    time.sleep(_nap)
 
 
 def measure_download_direct(url, duration=5, streams=3, family=0, cap_bytes=None):
@@ -15991,20 +16087,20 @@ def _run_streaming_table_impl(egress, json_mode=False):
         ),
     ]
 
-    def _st(s):
+    def _st(s, w=11):
         if s == T("unlocked"):
-            return _c(C.green, _pad(s, 11))
+            return _c(C.green, _pad(s, w))
         if s == T("reachable"):
-            return _c(C.cyan, _pad(s, 11))
+            return _c(C.cyan, _pad(s, w))
         if s == T("blocked"):
-            return _c(C.red, _pad(s, 11))
-        return _c(C.dim, _pad(s, 11))
+            return _c(C.red, _pad(s, w))
+        return _c(C.dim, _pad(s, w))
 
-    def _ul(ul):
+    def _ul(ul, w=11):
         lbl = _unlock_label(ul)
         if ul is True:
-            return _c(C.green, _pad(lbl, 11))
-        return _c(C.dim, _pad(lbl, 11))
+            return _c(C.green, _pad(lbl, w))
+        return _c(C.dim, _pad(lbl, w))
 
     streaming_json = {}
     for cat_key, cat_name, tests in categories:
@@ -16033,12 +16129,16 @@ def _run_streaming_table_impl(egress, json_mode=False):
         if not json_mode:
             print("\r" + " " * max(0, min(76, shutil.get_terminal_size((80, 24)).columns - 2)) + "\r", end="", flush=True)
             print(f"  {_c(C.bold, cat_name)}:")
-            print("    " + "".join(_pad(n, 11) for n, _ in results))
-            print("    " + "".join(_st(st) for _, (st, _, _) in results))
+            # F-29 per-column width from all four rows.
+            _widths = [max(11, _disp_width(n), _disp_width(st),
+                           _disp_width(rg), _disp_width(_unlock_label(ul)))
+                       for n, (st, rg, ul) in results]
+            print("    " + "".join(_pad(n, w) for (n, _), w in zip(results, _widths)))
+            print("    " + "".join(_st(st, w) for (_, (st, _, _)), w in zip(results, _widths)))
             regions = [rg for _, (_, rg, _) in results if rg]
             if regions:
-                print("    " + "".join(_pad(rg, 11) for _, (_, rg, _) in results))
-            print("    " + "".join(_ul(ul) for _, (_, _, ul) in results))
+                print("    " + "".join(_pad(rg, w) for (_, (_, rg, _)), w in zip(results, _widths)))
+            print("    " + "".join(_ul(ul, w) for (_, (_, _, ul)), w in zip(results, _widths)))
             print()
     return streaming_json
 
@@ -16829,13 +16929,15 @@ def socks5_probe(ph, pp, username=None, password=None, timeout=8):
         # M-08(b)：握手结束时 _sock_readn 按剩余时间重设过超时，残留值可
         # 近乎为零；发探测前先恢复到完整 timeout，否则 sendall/recv
         # 会立即超时。
-        s.settimeout(timeout)
+        _dl_probe = t0 + timeout
+        s.settimeout(max(0.001, _dl_probe - time.monotonic()))
         s.sendall(b"GET /generate_204 HTTP/1.1\r\n"
                   b"Host: clients3.google.com\r\n"
-                  b"User-Agent: A-Check/%s\r\n\r\n" % VERSION.encode())
+                  b"User-Agent: A-Check/%s\r\n"
+                  b"Connection: close\r\n\r\n" % VERSION.encode())
         # 严格验状态行：协议版本 + 三位状态码（子串匹配会把 b"garbage200xx" 当成功）。
         # /generate_204 优先 204；200 兼容须另验预期内容（此处为空体：CL=0）。
-        _deadline = time.monotonic() + timeout
+        _deadline = _dl_probe
         _reader = _SockReader(s, deadline=_deadline)
         ok = False
         line = b""; code = b""
@@ -17281,12 +17383,16 @@ def _dl_proxy_worker(ph, pp, user, pwd, host, path, stop, counter, lock,
                     stage_box[1] += 1
             fails += 1
             if fails < 3:
-                time.sleep(0.2)
+                _nap = min(0.2, stop - time.monotonic())
+                if _nap > 0:
+                    time.sleep(_nap)
         except Exception:
             _cleanup(conn, resp)
             fails += 1
             if fails < 3:
-                time.sleep(0.2)
+                _nap = min(0.2, stop - time.monotonic())
+                if _nap > 0:
+                    time.sleep(_nap)
 
 
 def measure_download_proxy(ph, pp, user, pwd, host, path, duration=4,
@@ -18325,8 +18431,14 @@ def run_batch_nodes(json_mode=False):
             return None
         _line_no += 1
         nd = _parse_node_line(ln)
-        if nd:
+        if nd and len(nodes) < 256:
             nodes.append(nd)
+        elif nd:
+            if json_mode:
+                invalid_lines.append({"line": _line_no,
+                                      "reason": "too many nodes (max 256)"})
+            else:
+                print("too many nodes (max 256)")
         elif json_mode:
             invalid_lines.append({"line": _line_no,
                                   "reason": _node_line_reason(ln)})
@@ -19114,7 +19226,8 @@ def _parse_version(v):
         return None
     parts = []
     for piece in _pieces:
-        if not piece.isascii() or not piece.isdigit() or len(piece) > 10:
+        if not piece.isascii() or not piece.isdigit() or len(piece) > 10 \
+                or (len(piece) > 1 and piece.startswith("0")):
             return None
         try:
             parts.append(int(piece))
@@ -20030,6 +20143,9 @@ def _shortcut_load_state(paths):
     if state.get("managed_pyc_sha256") not in (None, "") \
             and not _is_sha(state["managed_pyc_sha256"]):
         return None, True
+    if state.get("legacy_managed_pyc_sha256") not in (None, "") \
+            and not _is_sha(state["legacy_managed_pyc_sha256"]):
+        return None, True
     for _f in ("scope", "managed_script", "managed_pyc", "interpreter",
                "bin_dir", "install_status", "installed_version"):
         if _f in state and not isinstance(state[_f], str):
@@ -20049,13 +20165,17 @@ def _shortcut_load_state(paths):
 
 
 def _shortcut_save_state(paths, state):
+    # F-32: refuse a state whose pretty form exceeds the load
+    # cap instead of writing a self-locking state file.
+    _body = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
+    if len(_body.encode("utf-8")) > 262144:
+        raise ShortcutError("shortcut state too large")
     os.makedirs(paths["data_dir"], exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix=".shortcut-state-",
                                dir=paths["data_dir"])
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False, indent=2)
-            f.write("\n")
+            f.write(_body)
             # v4150 N-29：replace 前 fsync 文件、后 fsync 目录——
             # 保存瞬间断电不得留下 0 字节状态文件锁死管理入口。
             f.flush()
@@ -21212,14 +21332,14 @@ def shortcut_status(scope="user", home=None, sysroot=None, path_dirs=None,
         if as_json:
             return (json.dumps({"scope": scope, "error": str(e)},
                                ensure_ascii=False) + "\n", 2)
-        return str(e), 2
+        return str(e) + "\n", 2
     try:
         paths = shortcut_paths(scope, home=home, sysroot=sysroot)
     except ShortcutError as e:
         if as_json:
             return (json.dumps({"scope": scope, "error": str(e)},
                                ensure_ascii=False) + "\n", 2)
-        return str(e), 2
+        return str(e) + "\n", 2
     try:
         state, corrupt = _shortcut_load_state(paths)
     except ShortcutError:
@@ -21243,7 +21363,7 @@ def shortcut_status(scope="user", home=None, sysroot=None, path_dirs=None,
         if as_json:
             return (json.dumps({"scope": scope, "error": _msg},
                                ensure_ascii=False) + "\n", 1)
-        return (_msg, 1)
+        return (_msg + "\n", 1)
     lines = []
     def _status_doc():
         # R3-M-17：--shortcut status --json 的结构化状态（与文本行同源数据）。
@@ -21334,7 +21454,7 @@ def shortcut_status(scope="user", home=None, sysroot=None, path_dirs=None,
             return (json.dumps({"scope": scope, "corrupt": True,
                                 "error": _msg}, ensure_ascii=False)
                     + "\n", 1)
-        return (_msg, 1)
+        return (_msg + "\n", 1)
     lines.append(_L("命令入口状态 (%s):" % scope,
                    "Command shortcut status (%s):" % scope,
                    "コマンド入口の状態 (%s):" % scope,
@@ -21410,7 +21530,7 @@ def shortcut_status(scope="user", home=None, sysroot=None, path_dirs=None,
             _doc = _status_doc()
             _doc["error"] = _msg
             return (json.dumps(_doc, ensure_ascii=False) + "\n", 1)
-        return (_msg, 1)
+        return (_msg + "\n", 1)
     lines.append("  %s: %s" % (_L("已安装脚本版本", "Installed script version",
                                  "インストール済みスクリプトの版",
                                  "Версия установленного скрипта",
@@ -25411,8 +25531,11 @@ def _main_impl():
         if ns.batch.strip():
             for _i, _spec in enumerate(ns.batch.split(","), 1):
                 _nd = _parse_node_line(_spec)
-                if _nd:
+                if _nd and len(_nodes) < 256:
                     _nodes.append(_nd)
+                elif _nd:
+                    _invalid.append({"line": _i,
+                                     "reason": "too many nodes (max 256)"})
                 else:
                     _invalid.append({"line": _i,
                                      "reason": _node_line_reason(_spec)})

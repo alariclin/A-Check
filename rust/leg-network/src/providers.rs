@@ -737,10 +737,13 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             if cn.is_empty() {
                 return err("empty country");
             }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
+            }
             json!({"ok":true,"country":cn,"country_code":cs(&d,"countryCode"),
                    "state":cs(&d,"stateProv"),"city":cs(&d,"city"),"ts":ts})
         }
-        "freeipapi" => freeipapi(ctx, &q, &ts),
+        "freeipapi" => freeipapi(ctx, &q, &ips, &ts),
         "shodan_idb" => match ctx.fetch(&format!("https://internetdb.shodan.io/{q}"), false) {
             Err(e) => {
                 if is_http_status(&e, 404) {
@@ -800,6 +803,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             if !valid_country(d.get("country")) {
                 return err("empty country");
             }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
+            }
             geo_std(
                 &d,
                 &ts,
@@ -815,7 +821,7 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 "timezone",
             )
         }
-        "ipapiis" => ipapiis(ctx, &q, &ts),
+        "ipapiis" => ipapiis(ctx, &q, &ips, &ts),
         "ipguide" => {
             let d = match ctx.json(&format!("https://ip.guide/{q}"), false) {
                 Ok(v) => v,
@@ -829,6 +835,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             let loc = as_dict(d.get("location"));
             if !valid_country(loc.get("country")) {
                 return err("empty country");
+            }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
             }
             let isp = {
                 let a = cs(&asys, "organization");
@@ -859,6 +868,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             }
             if !valid_country(d.get("country")) {
                 return err("empty country");
+            }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
             }
             let org_name = cs(&d, "organization_name");
             let org = if org_name.is_empty() {
@@ -896,6 +908,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             {
                 return err("empty response");
             }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
+            }
             let network = {
                 let a = cs(&ho, "network");
                 if a.is_empty() {
@@ -931,6 +946,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 && !flags.iter().any(|k| strict_bool(risk.get(k)) == Some(true))
             {
                 return err("empty response");
+            }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
             }
             json!({"ok":true,"country":cs(&loc,"country"),"country_code":cs(&loc,"country_code"),
                 "region":cs(&loc,"state"),"city":cs(&loc,"city"),
@@ -988,6 +1006,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 };
                 return err(trunc(&reason, 60));
             }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
+            }
             json!({"ok":true,"country":cs(&d,"country_name"),"country_code":cs(&d,"country_code"),
                 "region":cs(&d,"region"),"city":cs(&d,"city"),
                 "latitude":coord(&d,"latitude",-90.0,90.0),"longitude":coord(&d,"longitude",-180.0,180.0),
@@ -1005,6 +1026,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             let asn = as_dict(d.get("asn"));
             if !valid_country(d.get("country")) && strict_bool(asn.get("hosting")) != Some(true) {
                 return err("empty response");
+            }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
             }
             json!({"ok":true,"country":cs(&d,"country"),"country_code":cs(&d,"code"),
                 "region":cs(&d,"region"),"city":cs(&d,"city"),
@@ -1026,6 +1050,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             }
             if d.get("reputation").is_none() && d.get("pulse_info").is_none() {
                 return err("unexpected response");
+            }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
             }
             let mut cloud = String::new();
             if let Some(arr) = d.get("validation").and_then(|v| v.as_array()) {
@@ -1074,6 +1101,10 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 Err(e) => return err(e),
             };
             let (mut attacks, mut reports) = (None::<i64>, None::<i64>);
+            // F-34: keys/tags are case-insensitive upstream
+            // ("Attacks:", "<BR>"); values are numeric, so folding
+            // the whole body loses nothing.
+            let raw = raw.to_lowercase();
             for seg in raw.split(['\n', '\r']) {
                 for seg in seg
                     .split("<br>")
@@ -1112,13 +1143,12 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             if !valid_country(Some(&json!(cc.clone()))) {
                 return err("empty response");
             }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
+            }
             json!({"ok":true,"country_code":cc,"ts":ts})
         }
-        _ => {
-            // Unknown/disabled: never egress (ipapi disabled in defs).
-            let _ = def.kind == Kind::Disabled;
-            err("disabled: free endpoint does not support HTTPS")
-        }
+        _ => err("disabled: free endpoint does not support HTTPS"),
     }
 }
 
@@ -1727,7 +1757,7 @@ fn proxycheck<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value
         "city":cs(&loc,"city_name"),"country":cs(&loc,"country_code"),"ts":ts})
 }
 
-fn freeipapi<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
+fn freeipapi<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value {
     let fetch = |url: String| -> (Option<Value>, Option<String>) {
         match ctx.fetch(&url, false) {
             Err(e) => (None, Some(e)),
@@ -1771,12 +1801,13 @@ fn freeipapi<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
     if !valid_country(d.get("countryName")) && proxy != Some(true) {
         return err("empty country");
     }
+    if !resp_ip_ok(&d, ips) {
+        return err("ip mismatch");
+    }
+    // F-30: country goes through clean_str like every other
+    // free-text field (control/bidi stripping), not a bare trim.
     let country = if valid_country(d.get("countryName")) {
-        d.get("countryName")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string()
+        cs(&d, "countryName")
     } else {
         String::new()
     };
@@ -1785,7 +1816,7 @@ fn freeipapi<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
         "asn":asn_v(Some(&json!(asn_val))),"ts":ts})
 }
 
-fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
+fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value {
     let d = match ctx.json(&format!("https://api.ipapi.is/?ip={q}"), false) {
         Ok(v) => v,
         Err(e) => return e,
@@ -1795,6 +1826,9 @@ fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
     }
     if truthy(d.get("error")) {
         return err(trunc(&py_str(d.get("error").unwrap()), 80));
+    }
+    if !resp_ip_ok(&d, ips) {
+        return err("ip mismatch");
     }
     let loc = as_dict(d.get("location"));
     let (country, cc_raw) = if valid_country(loc.get("country")) {
@@ -2335,33 +2369,44 @@ fn hackertarget<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
         Ok(r) => r,
         Err(e) => return err(e),
     };
-    if !raw.contains("Country:") {
-        return err("unexpected response");
-    }
     let mut kv: std::collections::HashMap<String, String> = Default::default();
     for line in raw.lines() {
         if let Some((k, v)) = line.split_once(':') {
-            kv.insert(k.trim().to_lowercase(), v.trim().to_string());
+            // F-34: first row wins; a later duplicate key (error
+            // footer / injected row) must not overwrite geo data.
+            kv.entry(k.trim().to_lowercase())
+                .or_insert_with(|| v.trim().to_string());
         }
+    }
+    if !kv.contains_key("country") {
+        return err("unexpected response");
     }
     let (mut asn, mut prefix, mut netname) = (String::new(), String::new(), String::new());
     if let Ok(raw2) = ctx.fetch(
         &format!("https://api.hackertarget.com/aslookup/?q={q}"),
         false,
     ) {
-        let first = raw2.trim().lines().next().unwrap_or("");
-        let parts: Vec<String> = csv_first_row(first)
-            .iter()
-            .map(|p| p.trim().to_string())
-            .collect();
-        if parts.len() >= 2 {
-            asn = parts[1].clone();
-        }
-        if parts.len() >= 3 {
-            prefix = parts[2].clone();
-        }
-        if parts.len() >= 4 {
-            netname = parts[3].clone();
+        // F-34: pick the row for the queried IP, not blindly the
+        // first line (header/error/wrong-IP rows must not supply
+        // another network's ASN/prefix).
+        for line in raw2.lines() {
+            let parts: Vec<String> = csv_first_row(line.trim())
+                .iter()
+                .map(|p| p.trim().trim_matches('"').to_string())
+                .collect();
+            if parts.len() >= 2
+                && parts[0].parse::<IpAddr>().ok() == q.parse::<IpAddr>().ok()
+                && parts[0].parse::<IpAddr>().is_ok()
+            {
+                asn = parts[1].clone();
+                if parts.len() >= 3 {
+                    prefix = parts[2].clone();
+                }
+                if parts.len() >= 4 {
+                    netname = parts[3].clone();
+                }
+                break;
+            }
         }
     }
     let s = |x: Option<&String>| match x.map(|v| v.as_str()) {

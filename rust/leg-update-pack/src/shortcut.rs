@@ -1125,6 +1125,9 @@ mod imp {
             && v.get("managed_pyc_sha256")
                 .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
                 .unwrap_or(true)
+            && v.get("legacy_managed_pyc_sha256")
+                .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
+                .unwrap_or(true)
             && [
                 "scope",
                 "managed_script",
@@ -1218,8 +1221,12 @@ mod imp {
                 .as_object()
                 .map(|e| e.iter().all(|(k, val)| valid_name(k) && val.is_object()))
                 .unwrap_or(false)
-            && serde_json::to_string(state)
-                .map(|b| b.len())
+            // F-32: validate the pretty form actually written
+            // (+ newline); compact-only validation let a state
+            // save fine and then load as corrupt (>STATE_MAX
+            // pretty), locking shortcut management.
+            && serde_json::to_string_pretty(state)
+                .map(|b| b.len() + 1)
                 .unwrap_or(usize::MAX)
                 <= STATE_MAX;
         if !shape_ok {

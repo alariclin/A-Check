@@ -369,7 +369,7 @@ pub fn socks5_probe(
     };
     let hs = (conn.handshake_ms * 10.0).round() / 10.0;
     let req = format!(
-        "GET /generate_204 HTTP/1.1\r\nHost: clients3.google.com\r\nUser-Agent: A-Check/{}\r\n\r\n",
+        "GET /generate_204 HTTP/1.1\r\nHost: clients3.google.com\r\nUser-Agent: A-Check/{}\r\nConnection: close\r\n\r\n",
         crate::transport::VERSION
     );
     // Write shares the probe's overall deadline (t0 + timeout):
@@ -525,7 +525,33 @@ pub fn probe_http_status(raw: &[u8]) -> Option<String> {
     }
 }
 fn probe_http_complete(raw: &[u8]) -> bool {
-    probe_http_status(raw).is_some()
+    if probe_http_status(raw).is_some() {
+        return true;
+    }
+    // F-26: a complete final head that probe_http_status rejects
+    // (e.g. 200 with Content-Length > 0 / chunked, malformed
+    // fields) is already decided — waiting for the body or the
+    // 8s deadline cannot change the verdict. Interim 1xx heads
+    // are not final: keep reading for the real status.
+    let mut rest = raw;
+    loop {
+        let Some(pos) = rest.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return false;
+        };
+        let head = &rest[..pos];
+        let line_end = head
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .unwrap_or(head.len());
+        let status = std::str::from_utf8(&head[..line_end]).unwrap_or("");
+        let code: Option<u16> = status.split(' ').nth(1).and_then(|c| c.parse().ok());
+        match code {
+            Some(c) if (100..200).contains(&c) && c != 101 => {
+                rest = &rest[pos + 4..];
+            }
+            _ => return true,
+        }
+    }
 }
 /// Proxy egress IP via ipify over SOCKS5+TLS. TLS leg is injected (integration
 /// rustls, SNI=host); this builds the target list + parse, zero new endpoints.

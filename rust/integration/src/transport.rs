@@ -510,8 +510,18 @@ impl ReqwestTransport {
                 rb = rb.header(k.as_str(), v.as_str());
             }
             let resp = rb.send().map_err(|e| {
-                let s = e.to_string();
-                s.chars().take(160).collect::<String>()
+                // F-28: reqwest's top Display hides the cause
+                // ("error sending request"); the source chain
+                // carries dns/connect/timeout detail callers
+                // classify on. Join the whole chain.
+                let mut s = e.to_string();
+                let mut src = std::error::Error::source(&e);
+                while let Some(inner) = src {
+                    s.push_str(": ");
+                    s.push_str(&inner.to_string());
+                    src = inner.source();
+                }
+                s.chars().take(240).collect::<String>()
             })?;
             let status = resp.status().as_u16();
             if matches!(status, 301 | 302 | 303 | 307 | 308) && req.follow_redirects {
@@ -549,14 +559,14 @@ impl ReqwestTransport {
                                     | "x-access-token"
                             )
                         });
-                        // URL userinfo must not become Basic auth
-                        // for the new origin either.
-                        let mut next = next;
-                        let _ = next.set_username("");
-                        let _ = next.set_password(None);
-                        url = next;
-                        continue;
                     }
+                    // F-34: redirect userinfo never becomes Basic
+                    // auth, same-origin included (a Location of
+                    // https://user:pass@same-host/ must not mint
+                    // credentials the caller never supplied).
+                    let mut next = next;
+                    let _ = next.set_username("");
+                    let _ = next.set_password(None);
                     url = next;
                     continue;
                 }
@@ -888,7 +898,7 @@ fn read_capped<R: Read>(
             let mut reserved: u64;
             loop {
                 let avail = b.load(Ordering::SeqCst);
-                reserved = avail.min(32768).min(cap - done);
+                reserved = avail.min(16384).min(cap - done);
                 if b.compare_exchange(avail, avail - reserved, Ordering::SeqCst, Ordering::SeqCst)
                     .is_ok()
                 {
@@ -1270,6 +1280,18 @@ mod tests {
         let mut r = std::io::Cursor::new(b"12".to_vec());
         let (_, _, c, _) = read_capped(&mut r, 5, false, false, None, dl);
         assert!(c);
+    }
+    #[test]
+    fn neon10_read_capped_budget_reserve_aligned() {
+        // F-27: reserve == read chunk (16KiB); a 20KiB budget
+        // must not be drained by a 32KiB reservation for a
+        // 16KiB read (other streams starved).
+        let dl = Instant::now() + Duration::from_secs(5);
+        let budget = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(20 * 1024));
+        let mut r = std::io::Cursor::new(vec![b'x'; 64 * 1024]);
+        let (_, counted, _, _) = read_capped(&mut r, 1 << 20, false, true, Some(&budget), dl);
+        assert_eq!(counted, 20 * 1024);
+        assert_eq!(budget.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
     #[test]
     fn encoding_decoders_multi_gzip_deflate() {

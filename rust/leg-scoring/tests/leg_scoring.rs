@@ -984,3 +984,27 @@ fn neon10_leg_a_profile() {
         "ipapiis": {"ok": true, "hosting": true, "proxy": true, "vpn": true, "tor": true}}));
     assert_eq!(pts, 100);
 }
+
+#[test]
+fn neon10_resp_ip_keys_and_countryis_vote() {
+    assert!(!resp_ip_ok(&json!({"ipAddress": "1.1.1.1"}), "8.8.8.8"));
+    assert!(resp_ip_ok(&json!({"ipAddress": "8.8.8.8"}), "8.8.8.8"));
+    assert!(!resp_ip_ok(&json!({"indicator": null}), "8.8.8.8"));
+    assert!(resp_ip_ok(
+        &json!({"indicator": "2001:db8::1"}),
+        "2001:0db8:0:0:0:0:0:1"
+    ));
+    // N-10: country name without code + agreeing country.is code.
+    let s = json!({
+        "dbip": {"ok": true, "country": "Japan"},
+        "countryis": {"ok": true, "country_code": "JP"}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.country_code, "JP");
+    // Conflicting country.is must not override the selected name.
+    let s2 = json!({
+        "dbip": {"ok": true, "country": "Japan"},
+        "countryis": {"ok": true, "country_code": "DE"}
+    });
+    assert_ne!(build_unified_profile(&s2, None, None).country_code, "DE");
+}

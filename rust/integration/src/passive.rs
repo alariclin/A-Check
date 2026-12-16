@@ -111,20 +111,39 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
     #[cfg(not(windows))]
     {
         ns = parse_resolv_conf("/etc/resolv.conf");
-        // systemd-resolved stub: replace exact [127.0.0.53] with real upstreams.
-        if ns.len() == 1 && ns[0].to_string() == "127.0.0.53" {
+        // systemd-resolved stub (F-34): splice real upstreams in
+        // place of any 127.0.0.53 entry (not only the exact
+        // [127.0.0.53] list — a stub plus a user NS still sent
+        // unlock checks to the stub first). No upstream found:
+        // keep the stub as fallback rather than dropping DNS.
+        if ns.iter().any(|ip| ip.to_string() == "127.0.0.53") {
+            let mut up: Vec<IpAddr> = Vec::new();
             for rp in [
                 "/run/systemd/resolve/resolv.conf",
                 "/run/systemd/resolve/stub-resolv.conf",
             ] {
-                let up: Vec<IpAddr> = parse_resolv_conf(rp)
+                up = parse_resolv_conf(rp)
                     .into_iter()
                     .filter(|ip| !ip.is_loopback())
                     .collect();
                 if !up.is_empty() {
-                    ns = up;
                     break;
                 }
+            }
+            if !up.is_empty() {
+                let mut spliced: Vec<IpAddr> = Vec::new();
+                for ip in ns {
+                    if ip.to_string() == "127.0.0.53" {
+                        for u in &up {
+                            if !spliced.contains(u) {
+                                spliced.push(*u);
+                            }
+                        }
+                    } else if !spliced.contains(&ip) {
+                        spliced.push(ip);
+                    }
+                }
+                ns = spliced;
             }
         }
         #[cfg(target_os = "macos")]

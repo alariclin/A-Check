@@ -1010,7 +1010,11 @@ pub(crate) fn run_batch_nodes(app: &App) {
         match read_secret_line() {
             SecretLine::Line(l) if l.trim().eq_ignore_ascii_case("b") => return,
             SecretLine::Line(l) if !l.trim().is_empty() => match batch::parse_node_line(&l) {
-                Some(n) => nodes.push(n),
+                // F-25: menu batch shares the CLI 256-node cap;
+                // excess nodes are refused, not silently queued
+                // into an unbounded probe pool.
+                Some(n) if nodes.len() < batch::MAX_BATCH_NODES => nodes.push(n),
+                Some(_) => println!("too many nodes (max {})", batch::MAX_BATCH_NODES),
                 None => println!("{}", t(app.lang, "invalid_input")),
             },
             SecretLine::EchoUnavailable => {
