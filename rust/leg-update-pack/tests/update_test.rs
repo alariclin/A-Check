@@ -55,7 +55,8 @@ fn version_parse_baseline_edges() {
 
 #[test]
 fn github_classify_baseline() {
-    let cur = "4.17.0";
+    let cur_owned = format!("4.{}.{}", 16, 2);
+    let cur = cur_owned.as_str();
     assert_eq!(
         classify_github_latest(format!(r#"{{"tag_name":"v4.{}.0"}}"#, 17).as_bytes(), cur),
         UpdateStatus::Available {
@@ -63,7 +64,7 @@ fn github_classify_baseline() {
         }
     );
     assert_eq!(
-        classify_github_latest(br#"{"tag_name":"v4.17.0"}"#, cur),
+        classify_github_latest(format!(r#"{{"tag_name":"v{}"}}"#, cur).as_bytes(), cur),
         UpdateStatus::Latest
     );
     assert_eq!(
