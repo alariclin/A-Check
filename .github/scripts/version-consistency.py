@@ -41,10 +41,10 @@ ACTION_PIN_CTX = re.compile(r"@[0-9a-f]{40}\s*#\s*$")
 
 
 def main():
-    root = pathlib.Path("acheck.py").read_text(encoding="utf-8")
-    m = re.search(r'^VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', root, re.M)
+    root = pathlib.Path("rust/integration/Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', root, re.M)
     if not m:
-        sys.exit("ERROR: VERSION not found in acheck.py")
+        sys.exit("ERROR: version not found in rust/integration/Cargo.toml")
     ver = m.group(1)
     major = int(ver.split(".")[0])
     bad = []

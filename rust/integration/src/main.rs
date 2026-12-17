@@ -1,5 +1,5 @@
-//! acheck-rs — A-Check v4.16.2 Rust integration binary ().
-//! Rust default entry; Python acheck.py is the fallback.
+//! acheck-rs — A-Check v4.17.0 Rust binary.
+//! Rust only since v4.17.0 (Python build removed).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]
 mod out;
@@ -118,8 +118,8 @@ fn main() -> std::process::ExitCode {
             // first (usage + error on stderr) before the main
             // parser's [Error] line, even in --json mode.
             if let Some((flag, val)) = lang_explicit_arg(&argv) {
-                eprintln!("usage: acheck.py [--zh] [--zh-tw] [--en] [--ja] [--ru] [--fa]");
-                eprintln!("acheck.py: error: argument {flag}: ignored explicit argument '{val}'");
+                eprintln!("usage: acheck-rs [--zh] [--zh-tw] [--en] [--ja] [--ru] [--fa]");
+                eprintln!("acheck-rs: error: argument {flag}: ignored explicit argument '{val}'");
             }
             if argv.iter().any(|x| x == "--json") {
                 println!("{}", py_dumps(&json!({"error": e})));

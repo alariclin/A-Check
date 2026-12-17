@@ -32,7 +32,7 @@ while [ -L "$_SRC" ]; do
     _TGT="$(readlink "$_SRC"; printf 'x')"; _TGT="${_TGT%x}"; _TGT="${_TGT%$'\n'}"
     # A62-A18：readlink 失败（缺失/损坏/环路过深）时命令替换得空串；
     # 空目标不是合法链接目标，必是解析失败——立即报错退出，不得
-    # 静默按目录路径继续（会跑错上一级目录的 acheck.py）。
+    # 静默按目录路径继续（会跑错上一级目录的二进制）。
     if [ -z "$_TGT" ]; then
         echo "run.sh: 无法解析符号链接 / cannot resolve symlink: $_SRC (readlink 失败或不可用 / readlink failed or unavailable)" >&2
         exit 1
@@ -43,55 +43,7 @@ while [ -L "$_SRC" ]; do
     esac
 done
 _FINAL_DIR="$(dirname "$_SRC"; printf 'x')"; _FINAL_DIR="${_FINAL_DIR%x}"; _FINAL_DIR="${_FINAL_DIR%$'\n'}"
-# Rust default (v4.16.2): bundled acheck-rs runs without Python;
-# Python is only the fallback when no executable Rust binary exists.
+# Rust only (v4.17.0): bundled acheck-rs binary, no Python needed.
 if [ -x "$_FINAL_DIR/acheck-rs" ]; then exec "$_FINAL_DIR/acheck-rs" "$@"; fi
-_py_ok() {  # $1=解释器路径：存在、可执行且版本 >= 3.8 即真
-    [ -x "$1" ] || return 1
-    "$1" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null
-}
-
-PY=""
-if [ "$(uname -s 2>/dev/null)" = "Darwin" ]; then
-    # macOS：候选解释器按序与 A-Check.app 启动器一致（R4-L-02）：
-    # Homebrew (Apple Silicon)、Homebrew (Intel)、python.org 框架版，
-    # 最后取 PATH 中的 python3。/usr/bin/python3 在未装 CLT 时是 xcrun 桩，
-    # 调用会弹安装提示；仅该路径须先用 xcode-select -p 确认 CLT 已装，
-    # 其余 PATH 中的 python3 只验版本，不要求 xcode-select -p 成功。
-    for _cand in /opt/homebrew/bin/python3 /usr/local/bin/python3 \
-        /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
-        if [ -x "$_cand" ]; then
-            if _py_ok "$_cand"; then
-                PY="$_cand"
-                break
-            fi
-        fi
-    done
-    if [ -z "$PY" ]; then
-        _pv="$(command -v python3 || true)"
-        if [ -n "$_pv" ]; then
-            if [ "$_pv" = "/usr/bin/python3" ]; then
-                # xcrun 桩：先确认 CLT 已装，否则调用会弹安装提示
-                if xcode-select -p >/dev/null 2>&1 && _py_ok "$_pv"; then
-                    PY="$_pv"
-                fi
-            elif _py_ok "$_pv"; then
-                PY="$_pv"
-            fi
-        fi
-    fi
-else
-    for cand in python3 python; do
-        if command -v "$cand" >/dev/null 2>&1; then
-            if _py_ok "$(command -v "$cand")"; then
-                PY=$(command -v "$cand")
-                break
-            fi
-        fi
-    done
-fi
-if [ -z "$PY" ]; then
-    echo "未找到 Python 3.8+，请先安装 / Python 3.8+ not found, please install it first: https://www.python.org/downloads/"
-    exit 1
-fi
-exec "$PY" "$_FINAL_DIR/acheck.py" "$@"
+echo "未找到 acheck-rs 二进制，请从 Releases 下载对应平台包 / acheck-rs binary not found, download the package for your platform: https://github.com/alariclin/A-Check/releases" >&2
+exit 1

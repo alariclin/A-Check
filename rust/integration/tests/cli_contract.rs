@@ -25,7 +25,7 @@ fn help_all_langs() {
     for lg in ["--zh", "--zh-tw", "--en", "--ja", "--ru", "--fa"] {
         let (rc, out, _) = run(&["--help", lg]);
         assert_eq!(rc, 0, "{lg}");
-        assert!(out.contains("4.16.2"), "{lg}: {out:.80}");
+        assert!(out.contains("4.17.0"), "{lg}: {out:.80}");
     }
 }
 #[test]
@@ -124,8 +124,8 @@ fn audit3_argparse_edges() {
     assert_eq!(rc, 2);
     assert!(
         err.starts_with(
-            "usage: acheck.py [--zh] [--zh-tw] [--en] [--ja] [--ru] [--fa]\n\
-             acheck.py: error: argument --en: ignored explicit argument 'x'\n\
+            "usage: acheck-rs [--zh] [--zh-tw] [--en] [--ja] [--ru] [--fa]\n\
+             acheck-rs: error: argument --en: ignored explicit argument 'x'\n\
              [Error] argument --en: ignored explicit argument 'x'"
         ),
         "{err}"

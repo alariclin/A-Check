@@ -4,6 +4,11 @@ Decided 2026-12-11 (Neon strategy review, user-approved). This document
 records the standing rules; publishing a release still needs a separate
 user decision each time.
 
+**Update 2026-12-17 (user-approved): Python build deleted in v4.17.0;
+Rust is the only build. Old Releases (up to the previous release) stay as the Python
+archive. Sections below describing dual-track/Python gates are
+historical record, superseded by this note where they conflict.**
+
 ## Retain recent releases / 保留近 3–5 版 Release
 
 - Keep the most recent 3–5 GitHub Releases (with their assets) available
@@ -18,16 +23,14 @@ user decision each time.
 - The in-app update check (menu 6) only queries the GitHub Releases API
   and compares version numbers. It downloads nothing, installs nothing,
   and there is no signed-update mechanism (no Ed25519 or other signature
-  verification) in the Python build. Documentation must not claim
+  verification). Documentation must not claim
   otherwise; users update by downloading a release package themselves.
 
-## Debian 10 / Python floor
+## Debian 10
 
-- The Python build requires Python 3.8+. Debian 10 (buster) ships
-  Python 3.7 and has no official 3.8+ package: **Debian 10 is formally
-  unsupported for the Python build** (decided 2026-12-11). It is removed
-  from the 14-system test matrix (now 13 systems, no SKIP row).
-- Debian 10 users should use the Rust musl static build instead, which
+- The Rust musl static build runs on Debian 10; it is back in the
+  14-system test matrix (14/14, no SKIP row).
+- The musl static build
   has no Python runtime dependency.
 
 ## Rust cutover criteria / Rust 切默认判据（单一真源）
@@ -232,7 +235,7 @@ fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
 
 ## 发版操作清单（资产组装真源）
 
-1. 版本 bump 同批：acheck.py VERSION + 双副本 + README×6 徽章/链接 +
+1. 版本 bump 同批：Cargo.toml version + README×6 徽章/链接 +
    Formula url/version/sha256 + A-Check.app Info.plist +
    rust/integration Cargo.toml + report/ipv6/menu 18 张截图重渲
    （version-consistency 正向断言 + PNG 门强制，漏一项 CI 红）。
@@ -254,7 +257,7 @@ fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
 ## Release assets / Release 资产（2026-12-15）
 
 - Tagging `vX.Y.Z` runs `.github/workflows/release.yml`: a verify job
-  (tag == acheck.py VERSION == Cargo version == Formula version ==
+  (tag == Cargo version == Formula version ==
   Info.plist version, plus `cargo test --workspace`) gates five
   platform zips and a universal `A-Check-vX.Y.Z-mac-app.zip`
   (`lipo` arm64+x86_64 `acheck-rs` inside `A-Check.app`, ad-hoc

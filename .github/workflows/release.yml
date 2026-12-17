@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - name: Tag equals in-tree version (acheck.py/Cargo/Formula/plist)
+      - name: Tag equals in-tree version (Cargo/Formula/plist)
         run: |
           python3 - <<'PY'
           import os, plistlib, re, sys
@@ -27,8 +27,6 @@ jobs:
           assert re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"bad tag {tag}"
           ver = tag[1:]
           checks = {
-              "acheck.py": re.search(r'^VERSION\s*=\s*"([^"]+)"',
-                                     open("acheck.py").read(), re.M).group(1),
               "rust/integration/Cargo.toml": re.search(
                   r'^version\s*=\s*"([^"]+)"',
                   open("rust/integration/Cargo.toml").read(), re.M).group(1),
@@ -79,7 +77,7 @@ jobs:
           D="acheck-${{ matrix.asset }}"
           mkdir -p "$D"
           cp "rust/target/${{ matrix.target }}/release/${{ matrix.exe }}" "$D/"
-          cp acheck.py README.md LICENSE "$D/"
+          cp README.md LICENSE "$D/"
           case "${{ matrix.asset }}" in
             windows*) cp run.bat "$D/" ;;
             mac*) cp run.command "$D/" ;;
@@ -89,7 +87,7 @@ jobs:
           import os, sys, zipfile
           src, out = sys.argv[1], sys.argv[2]
           DT = (1980, 1, 1, 0, 0, 0)
-          EXEC = {"acheck-rs", "acheck-rs.exe", "acheck.py",
+          EXEC = {"acheck-rs", "acheck-rs.exe",
                   "run.sh", "run.command", "run.bat", "A-Check"}
           names = []
           for root, dirs, files in os.walk(src):
@@ -150,7 +148,7 @@ jobs:
           import os, sys, zipfile
           src, out = sys.argv[1], sys.argv[2]
           DT = (1980, 1, 1, 0, 0, 0)
-          EXEC = {"acheck-rs", "acheck.py", "A-Check"}
+          EXEC = {"acheck-rs", "A-Check"}
           names = []
           for root, dirs, files in os.walk(src):
               dirs.sort()

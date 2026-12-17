@@ -1,6 +1,6 @@
 //! A-Check Rust rewrite , leg A: scoring + Geo.
 //!
-//! Pure-computation port of acheck.py v4.16.2 (24263 lines). No I/O, no
+//! Pure-computation port of acheck.py v4.17.0 (24263 lines). No I/O, no
 //! network, no clock reads except `build_geo_bytes`' optional timestamp.
 //! Each module header cites the Python line ranges it ports; evidence
 //! strings and the GeoDB binary format are byte-compatible with Python.

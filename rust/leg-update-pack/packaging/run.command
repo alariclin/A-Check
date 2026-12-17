@@ -1,6 +1,6 @@
 #!/bin/bash
 # A-Check - macOS double-click (no .app): run bundled binary beside us.
-# Baseline run.command found Python >=3.8; Rust binary needs none.
+# Rust binary needs no Python.
 # Resolve symlink chain (<=40 hops, packaging run.sh semantics) so a
 # linked launcher runs the binary beside the real file, not the link.
 _SRC="$0"; _HOPS=0
@@ -20,11 +20,6 @@ esac
 for _bin in acheck-rs acheck; do
     if [ -x "./$_bin" ]; then exec "./$_bin" "$@"; fi
 done
-for _py in /opt/homebrew/bin/python3 /usr/local/bin/python3 python3; do
-    if [ -x "$(command -v "$_py" 2>/dev/null || echo "$_py")" ] && "$_py" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>/dev/null; then
-        exec "$_py" ./acheck.py "$@"
-    fi
-done
-echo "未找到 acheck-rs/acheck 二进制或 Python 3.8+ / no Rust binary or Python 3.8+ found"
+echo "未找到 acheck-rs/acheck 二进制 / no Rust binary found"
 read -r -p "按回车退出 / Press Enter to exit..."
 exit 1

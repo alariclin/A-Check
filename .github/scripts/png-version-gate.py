@@ -47,7 +47,7 @@ PNGS = [f"docs/showcase-{kind}-{lang}.png"
 ALL_PNGS = [f"docs/showcase-{kind}-{lang}.png"
             for kind in ("menu", "report", "ipv6", "scope", "batch")
             for lang in ("en", "zh", "zh-TW", "ja", "ru", "fa")]
-VER_RE = re.compile(r'^VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', re.M)
+VER_RE = re.compile(r'^version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"', re.M)
 TAG_RE = re.compile(r"^v([0-9]+)\.([0-9]+)\.([0-9]+)\Z")
 ZERO_SHA = "0" * 40
 
@@ -58,12 +58,11 @@ def git(*args):
 
 
 def version_at(ref):
-    # VERSION sits near the top of acheck.py; reading the whole 1.3MB
-    # blob per commit made the cumulative walk O(history x file).
+    # version sits near the top of Cargo.toml; head chunk first.
     # Read a head chunk first, fall back to the full blob.
     try:
         proc = subprocess.Popen(["git", "cat-file", "blob",
-                                 f"{ref}:acheck.py"],
+                                 f"{ref}:rust/integration/Cargo.toml"],
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
         head = proc.stdout.read(16384)
@@ -75,7 +74,7 @@ def version_at(ref):
     m = VER_RE.search(head.decode("utf-8", "replace"))
     if m:
         return m.group(1)
-    r = git("show", f"{ref}:acheck.py")
+    r = git("show", f"{ref}:rust/integration/Cargo.toml")
     if r.returncode != 0:
         return None
     m = VER_RE.search(r.stdout)
@@ -257,7 +256,7 @@ def main():
         return 1
     head_ver = version_at("HEAD")
     if head_ver is None:
-        print("ERROR: VERSION not found in acheck.py at HEAD")
+        print("ERROR: version not found in rust/integration/Cargo.toml at HEAD")
         print("VERDICT: ERROR")
         return 2
 
@@ -298,7 +297,7 @@ def main():
             # from a branch that changed no version (false red).
             tip_ver = version_at(tip)
             if tip_ver is None:
-                print("ERROR: VERSION not found in acheck.py at PR tip")
+                print("ERROR: version not found in rust/integration/Cargo.toml at PR tip")
                 print("VERDICT: ERROR")
                 return 2
             return check_range(mb, version_at(mb), tip_ver,

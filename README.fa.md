@@ -4,7 +4,7 @@
   <p><b>بررسی تمیزی IP و کیفیت خروجی شبکه</b> — مسکونی یا دیتاسنتر، پروکسی/VPN/Tor، امتیاز ریسک · بررسی خود یا هر IP</p>
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
-    <img src="https://img.shields.io/badge/Rust%20default-Python%20fallback-green" alt="Rust default, Python fallback">
+    <img src="https://img.shields.io/badge/Rust-orange" alt="rust">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
   </p>
   <p>
@@ -47,7 +47,7 @@
 
 ## این ابزار چیست
 
-A-Check **اعتبار و پاکی** یک آدرس IP را ارزیابی می‌کند و **کیفیت خروجی** شبکه خودتان را بررسی می‌کند. از نسخهٔ v4.16.2 به بعد، نسخهٔ پیش‌فرض یک باینری بومی Rust است (`acheck-rs`، که در بسته‌های انتشار گنجانده شده است — بدون نیاز به Python)؛ یک نسخهٔ تک‌فایلی Python (`acheck.py`، فقط با کتابخانهٔ استاندارد، بدون هیچ وابستگی خارجی، Python 3.8+) به عنوان پشتیبان و به عنوان یک جایگزین تک‌فایلی برای هر سیستمی حفظ شده است. این ابزار از ۳۲ منبع دادهٔ عمومی استعلام می‌گیرد و آن‌ها را در یک گزارش واحد با یکدیگر تطبیق می‌دهد. امتیازها تجمیع چند منبع‌اند، اما یک سیگنال پرخطر واحد همچنان می‌تواند نتیجه را تغییر دهد — برای مثال امتیاز بالای کلاهبرداری در Scamalytics، یا قرارگرفتن در فهرست IPهای مخرب، که دست‌کم «ریسک جزئی» را تحمیل می‌کند. این یک کف ایمنی عمدی است، نه رأی‌گیری.
+A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون هیچ وابستگی زمان اجرا) که **اعتبار و پاکی** یک آدرس IP را ارزیابی می‌کند و **کیفیت خروجی** شبکه خودتان را می‌سنجد. اطلاعات ۳۲ منبع داده عمومی را در یک گزارش با راستی‌آزمایی متقابل گرد می‌آورد — امتیازها تجمیع چند منبع‌اند، اما یک سیگنال پرخطر به‌تنهایی می‌تواند نتیجه را تغییر دهد — برای نمونه امتیاز کلاهبرداری بالای Scamalytics یا قرارگرفتن در فهرست IPهای مخرب (دست‌کم «ریسک جزئی» تحمیل می‌شود). این یک کف ایمنی عمدی است، نه رأی‌گیری.
 
 ## دو حالت
 
@@ -91,7 +91,7 @@ A-Check **اعتبار و پاکی** یک آدرس IP را ارزیابی می�
 
 تست واقعی استریم ۱۸ پلتفرم را پوشش می‌دهد: هوش مصنوعی (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub)، ویدیو (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+)، اجتماعی و دیگر (Facebook / Instagram / Reddit / X / WhatsApp / Line)، رفع مسدودیت بومی فقط وقتی گزارش می‌شود که پلتفرم IP خروجی را مستقیم بپذیرد؛ وقتی رفع مسدودیت DNS از GeoDNS چند PoP مشروع قابل تمایز نیست، نتیجه نامشخص گزارش می‌شود، هرگز به‌عنوان رفع مسدودیت DNS نتیجه‌گیری نمی‌شود.
 
-- Debian 10 در نسخهٔ Python پشتیبانی نمی‌شود (Python 3.7 دارد، پایین‌تر از حداقل 3.8+ و بستهٔ رسمی جدیدتری نیست)؛ روی Debian 10 از نسخهٔ ایستای Rust musl استفاده کنید.
+- بیلد استاتیک Linux musl روی Debian 10 و توزیع‌های قدیمی‌تر هم اجرا می‌شود؛ روی هیچ پلتفرمی به Python یا ران‌تایم دیگری نیاز نیست.
 
 ## شروع سریع
 
@@ -105,59 +105,45 @@ A-Check **اعتبار و پاکی** یک آدرس IP را ارزیابی می�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 برنامه macOS (یونیورسال، دوبار کلیک):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
-هر سیستم (تک‌فایل، Python 3.8+ لازم است):
-```
-curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-
-**آینهٔ CDN — برای مناطقی که دسترسی مستقیم به GitHub دشوار است (مانند چین). نسخهٔ تک‌فایل، با امکانات کامل:**
-gh-proxy (دسترسی مستقیم از چین):
-```
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-jsDelivr:
-```
-curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-یا اسکریپت را مستقیم اجرا کنید (Python 3.8+ لازم است):
+یا باینری را مستقیم اجرا کنید:
 
 ```
-python3 acheck.py            # منوی تعاملی
-python3 acheck.py 8.8.8.8    # استعلام یک IP
+./acheck-rs            # منوی تعاملی
+./acheck-rs 8.8.8.8    # استعلام یک IP
 ```
 
 ## خط فرمان
 
 ```
-python3 acheck.py [IP] [گزینه‌ها]
+./acheck-rs [IP] [گزینه‌ها]
 ```
 
 | گزینه | توضیح |

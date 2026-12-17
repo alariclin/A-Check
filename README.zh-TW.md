@@ -4,7 +4,7 @@
   <p><b>IP 純淨度與出口品質檢測工具</b> — 住宅還是機房、代理/VPN/Tor、風險評分 · 自檢本機或查任意 IP</p>
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
-    <img src="https://img.shields.io/badge/Rust%20default-Python%20fallback-green" alt="Rust default, Python fallback">
+    <img src="https://img.shields.io/badge/Rust-orange" alt="rust">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
   </p>
   <p>
@@ -47,7 +47,7 @@ IPv6 報告（前綴粒度：地理 / ASN / 類型 / 逐源信譽信號 + 同權
 
 ## 這是什麼
 
-A-Check 會評估 IP 位址的**信譽與純淨度**，並檢查您自身網路的**出口品質**。自 v4.16.2 起，預設版本為原生 Rust 二進位檔（`acheck-rs`，已內建於發行套件中——無需 Python）；單檔案 Python 版本（`acheck.py`，僅使用標準函式庫，零外部依賴，需 Python 3.8+）則作為備選保留，並可作為任何系統的單檔案替代方案。它會查詢 32 個公開資料來源，並將結果交叉比對後彙整於單一報告中。評分雖為多來源的聚合結果，但單一高風險訊號仍可能影響最終判定——例如 Scamalytics 的詐欺評分過高，或被惡意 IP 清單比對中，這將強制產生至少「輕微風險」的判定。此為刻意設定的安全下限，而非多數決。
+A-Check 是一個單檔案 Rust 二進位（`acheck-rs`，零執行時依賴），用於評估一個 IP 位址的**信譽與純淨度**，並檢測本機網路的**出口品質**。它向 32 個公開資料來源查詢並交叉核對，彙總為一份報告。評分均為多源聚合，但單個高危訊號仍可改變結論——例如 Scamalytics 欺詐分很高，或命中惡意 IP 名單（強制至少判為輕微風險）；這是刻意設置的安全底線，不是投票。
 
 ## 雙模式
 
@@ -91,7 +91,7 @@ A-Check 會評估 IP 位址的**信譽與純淨度**，並檢查您自身網路�
 
 串流實測覆蓋 18 個平台：AI（ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub）、影片（TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+）、社交及其他（Facebook / Instagram / Reddit / X / WhatsApp / Line），僅當平台直接認可出口 IP 時才報原生解鎖；DNS 解鎖與合法多 PoP GeoDNS 無法區分時報未知，絕不下 DNS 解鎖結論。
 
-- Debian 10 不受 Python 版支援（自帶 Python 3.7，低於 3.8+ 下限且無官方新版套件）；Debian 10 上請改用 Rust musl 靜態版。
+- Linux musl 靜態版同樣可在 Debian 10 等舊發行版上執行；所有平台均無需 Python 或其他執行時。
 
 ## 快速開始
 
@@ -105,59 +105,45 @@ A-Check 會評估 IP 位址的**信譽與純淨度**，並檢查您自身網路�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS 應用程式（通用二進位，雙擊執行）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
-任意系統（單一檔案，需 Python 3.8+）：
-```
-curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-
-**CDN 鏡像——GitHub 直連困難的地區（如中國大陸）可用。單文件版，功能完整：**
-gh-proxy（大陸直連）：
-```
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-jsDelivr：
-```
-curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-也可以直接執行腳本本體（需 Python 3.8+）：
+也可以直接執行二進位本體：
 
 ```
-python3 acheck.py            # 進入互動選單
-python3 acheck.py 8.8.8.8    # 直接查一個 IP
+./acheck-rs            # 進入互動選單
+./acheck-rs 8.8.8.8    # 直接查一個 IP
 ```
 
 ## 命令列用法
 
 ```
-python3 acheck.py [IP] [選項]
+./acheck-rs [IP] [選項]
 ```
 
 | 選項 | 說明 |
