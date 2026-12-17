@@ -1,16 +1,15 @@
 # A-Check Rust 版（rust/）
 
-与 Python 版 `../acheck.py` 并行的 Rust 重写，**已切默认（Rust 默认、Python 回退）、未发 Release**；
-默认入口仍是 Python 版。切默认判据见 `../docs/release-process.md`
-「Rust cutover criteria」节，未达标不切、不删旧版。
+A-Check 的 Rust 实现，**v4.17.0 起为唯一版本**（Python 版已删除，
+旧 Release 保留存档）。发版流程见 `../docs/release-process.md`。
 
 ## 结构
 - `Cargo.toml` / `Cargo.lock`：workspace（edition 2021）
 - `integration/`：统一二进制 `acheck-rs`（CLI/菜单/active/proxy/batch/
   shortcut/update/geo/report/transport）
 - `leg-scoring/`、`leg-i18n/`、`leg-network/`、`leg-update-pack/`：四腿库
-- `replay/`：离线回放/golden/CLI 对比 harness（基线为仓库根 `acheck.py`，
-  可用 `ACHECK_BASELINE` 覆盖；`results/` 为生成物不入仓）
+- `replay/`：离线回放 fixtures + 14 系统容器冒烟（`container_smoke.sh`；
+  `results/` 为生成物不入仓）
 
 ## MSRV
 **1.88**（用户 2026-12-11 批准记录）。实测：1.85 因锁定依赖

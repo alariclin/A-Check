@@ -1,5 +1,5 @@
 //! A-Check leg C — network/providers.
-//! Baseline acheck.py v4.16.2; contracts acheck-cli.md / acheck-egress.md.
+//! Baseline acheck.py v4.17.0; contracts acheck-cli.md / acheck-egress.md.
 //! Zero new egress endpoints: every URL/host below is copied from baseline.
 //! HTTPS/TLS opening is injected via transport::Transport (integration wires
 //! Phase1 reqwest+rustls, strict verify, family pinning, env-proxy split);

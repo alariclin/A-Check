@@ -1,13 +1,13 @@
 # acheck-rs — 集成腿
 
-四腿组装的统一二进制，与旧版 `acheck.py` v4.16.2 并行，**已切默认（Rust 默认、Python 回退）**。
+四腿组装的统一二进制，**v4.17.0 起为唯一版本**（Python 版已删除）。
 
 ## 结构
-- `Cargo.toml`：package `acheck-rs` 4.16.2（workspace 根在上一级），path 依赖 `../leg-{scoring,i18n,network,update-pack}`；reqwest 0.12 blocking+rustls（平台根、webpki 兜底、严格验证）、mimalloc；release opt=s/LTO fat/strip/panic=abort。MSRV 1.88（见根 README）。
+- `Cargo.toml`：package `acheck-rs` 4.17.0（workspace 根在上一级），path 依赖 `../leg-{scoring,i18n,network,update-pack}`；reqwest 0.12 blocking+rustls（平台根、webpki 兜底、严格验证）、mimalloc；release opt=s/LTO fat/strip/panic=abort。MSRV 1.88（见根 README）。
 - `src/main.rs`：CLI 全参数解析（argparse 语义：不缩写、--flag=value、冲突/优先级告警六语原文）、菜单 1–13、active/speed/proxy/batch/shortcut/update 分发、被动并发池 14 worker/30s 截止、coordgeo、PTR、离线 Geo 更新、system/disk_io、streaming/DNS/mail/speed 接线。
 - `src/providers.rs`：provider 适配薄层（实现在 leg-network）。
 - `src/transport.rs`：reqwest+rustls Transport（族钉栈、env proxy/direct、body cap）+ ReplayTransport。
-- `src/geo_tables.rs`：`tools/extract_geo_l10n.py` AST 提取生成（国家 250×5、地区 73×5、城市 169×5、时区、测速名、DNS 国家映射；含基线 `.update()` 补表）。
+- `src/geo_tables.rs`：由旧 Python 基线 AST 提取生成（提取工具随 Python 版删除）（国家 250×5、地区 73×5、城市 169×5、时区、测速名、DNS 国家映射；含基线 `.update()` 补表）。
 - `src/geo_l10n.rs` / `src/report.rs`：本地化与文本报告渲染。
 - `tests/cli_contract.rs`：二进制级契约测试 5 项。
 

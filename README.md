@@ -4,7 +4,7 @@
   <p><b>IP cleanliness &amp; egress quality checker</b> — residential or datacenter, proxy/VPN/Tor, risk score · self-check or look up any IP</p>
   <p>
     <img src="https://img.shields.io/badge/license-MIT-blue" alt="license">
-    <img src="https://img.shields.io/badge/Rust%20default-Python%20fallback-green" alt="Rust default, Python fallback">
+    <img src="https://img.shields.io/badge/Rust-orange" alt="rust">
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows%20%7C%20Linux-orange" alt="platform">
   </p>
   <p>
@@ -47,7 +47,7 @@ Batch node speed test & ranking:
 
 ## What it is
 
-A-Check evaluates the **reputation and cleanliness** of an IP address and checks your own network's **egress quality**. Since v4.16.2, the default build is a native Rust binary (`acheck-rs`, bundled in the release packages — no Python required); a single-file Python edition (`acheck.py`, standard library only, zero external dependencies, Python 3.8+) is kept as a fallback and as a one-file alternative for any system. It queries 32 public data sources and cross-checks them in a single report. Scores are multi-source aggregates, but a single high-risk signal can still move the verdict — for example a high Scamalytics fraud score, or a hit on a malicious-IP list, which forces at least a Minor risk verdict. That is a deliberate safety floor, not a vote.
+A-Check is a single Rust binary (`acheck-rs`, zero runtime dependencies) that evaluates the **reputation and cleanliness** of an IP address and checks your own network's **egress quality**. It queries 32 public data sources and cross-checks them in a single report. Scores are multi-source aggregates, but a single high-risk signal can still move the verdict — for example a high Scamalytics fraud score, or a hit on a malicious-IP list, which forces at least a Minor risk verdict. That is a deliberate safety floor, not a vote.
 
 ## Dual mode
 
@@ -91,7 +91,7 @@ Self-check mode numbers its sections too. IPv4 runs **[1]–[7]**: measured stre
 
 Measured streaming coverage spans 18 platforms: AI (ChatGPT / Gemini / Claude / Grok / DeepSeek / GitHub), video (TikTok / Disney+ / Netflix / YouTube / Amazon Prime Video / Apple TV+), social & more (Facebook / Instagram / Reddit / X / WhatsApp / Line), reporting a native unlock only when the platform accepts the egress IP directly; when DNS unlocking cannot be distinguished from legitimate multi-PoP GeoDNS the result is reported as unknown, never as a DNS unlock.
 
-- Debian 10 is not supported by the Python build (it ships Python 3.7, below the 3.8+ floor, with no official newer package); on Debian 10 use the Rust musl static build instead.
+- The Linux musl static build also runs on Debian 10 and other older distributions; no Python or other runtime is needed on any platform.
 
 ## Quick start
 
@@ -105,59 +105,45 @@ Download the package for your system from [Releases](https://github.com/alaricli
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS app (universal, double-click):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-linux-x64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-linux-arm64.zip -o acheck.zip && python3 -c "import zipfile; zipfile.ZipFile('acheck.zip').extractall()" && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.16.2/A-Check-v4.16.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.0/A-Check-v4.17.0-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
-Any system (single file, Python 3.8+):
-```
-curl -fsSL https://raw.githubusercontent.com/alariclin/A-Check/v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-
-**CDN mirror — for regions where GitHub is hard to reach (e.g. mainland China). Single file, full features:**
-gh-proxy (mainland China direct):
-```
-curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/alariclin/A-Check/v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-jsDelivr:
-```
-curl -fsSL https://cdn.jsdelivr.net/gh/alariclin/A-Check@v4.16.2/acheck.py -o acheck.py && python3 acheck.py
-```
-Or run the script directly (Python 3.8+):
+Or run the binary directly:
 
 ```
-python3 acheck.py            # interactive menu
-python3 acheck.py 8.8.8.8    # look up one IP
+./acheck-rs            # interactive menu
+./acheck-rs 8.8.8.8    # look up one IP
 ```
 
 ## Command line
 
 ```
-python3 acheck.py [IP] [options]
+./acheck-rs [IP] [options]
 ```
 
 | Option | Description |
@@ -182,7 +168,7 @@ python3 acheck.py [IP] [options]
 
 ### JSON output for scripts & AI agents
 
-`acheck-rs --json <IP>` (or `python3 acheck.py --json <IP>`) prints one JSON object, schema v1. Top-level keys: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (per-source raw results), `scores`, `completeness`, `verdict` (localized display text), `verdict_code` (stable enum: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Prefer `summary` — `combined_risk` (lower is cleaner), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (proxy/VPN operator attribution), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — and do not parse the localized `verdict` string. Thin data yields `verdict_code: "insufficient"`, never a false "clean". Exit codes: 0 = report with ≥1 source answering, 1 = invalid/non-public IP or all sources failed (JSON still printed), 2 = usage conflict. See also [`llms.txt`](llms.txt).
+`acheck-rs --json <IP>` prints one JSON object, schema v1. Top-level keys: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (per-source raw results), `scores`, `completeness`, `verdict` (localized display text), `verdict_code` (stable enum: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Prefer `summary` — `combined_risk` (lower is cleaner), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (proxy/VPN operator attribution), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — and do not parse the localized `verdict` string. Thin data yields `verdict_code: "insufficient"`, never a false "clean". Exit codes: 0 = report with ≥1 source answering, 1 = invalid/non-public IP or all sources failed (JSON still printed), 2 = usage conflict. See also [`llms.txt`](llms.txt).
 
 ## Data sources
 

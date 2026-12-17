@@ -4,15 +4,12 @@ chcp 65001 >nul 2>&1
 title A-Check
 cd /d "%~dp0" || exit /b 1
 if exist "%~dp0acheck-rs.exe" goto :run_rs
-if not exist "%~dp0acheck.exe" goto :try_python
+if not exist "%~dp0acheck.exe" goto :no_binary
 "%~dp0acheck.exe" %*
 goto :done
 :run_rs
 "%~dp0acheck-rs.exe" %*
 goto :done
-:try_python
-where python >nul 2>&1 && python "%~dp0acheck.py" %* && goto :done
-goto :no_binary
 :done
 set "EXIT_CODE=%errorlevel%"
 if "%~1"=="" pause

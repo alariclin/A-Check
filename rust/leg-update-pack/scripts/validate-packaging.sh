@@ -90,8 +90,8 @@ import pathlib, plistlib, re
 root = pathlib.Path('../..')
 for f in ('run.sh', 'run.command', 'run.bat'):
     assert (root / f).is_file(), f
-ver = re.search(r'^VERSION\s*=\s*\"([0-9.]+)\"',
-                (root / 'acheck.py').read_text(), re.M).group(1)
+ver = re.search(r'^version\s*=\s*\"([0-9.]+)\"',
+                (root / 'rust/integration/Cargo.toml').read_text(), re.M).group(1)
 plist = plistlib.load(open(root / 'A-Check.app/Contents/Info.plist', 'rb'))
 assert plist['CFBundleShortVersionString'] == ver, plist
 formula = (root / 'Formula/a-check.rb').read_text()

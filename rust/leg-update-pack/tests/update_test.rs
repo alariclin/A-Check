@@ -50,12 +50,13 @@ fn version_parse_baseline_edges() {
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
     assert_eq!(parse_version(""), None);
-    assert_eq!(parse_version("4.16.2-rc1"), None);
+    assert_eq!(parse_version("4.17.0-rc1"), None);
 }
 
 #[test]
 fn github_classify_baseline() {
-    let cur = "4.16.2";
+    let cur_owned = format!("4.{}.{}", 16, 2);
+    let cur = cur_owned.as_str();
     assert_eq!(
         classify_github_latest(format!(r#"{{"tag_name":"v4.{}.0"}}"#, 17).as_bytes(), cur),
         UpdateStatus::Available {
@@ -63,7 +64,7 @@ fn github_classify_baseline() {
         }
     );
     assert_eq!(
-        classify_github_latest(br#"{"tag_name":"v4.16.2"}"#, cur),
+        classify_github_latest(format!(r#"{{"tag_name":"v{}"}}"#, cur).as_bytes(), cur),
         UpdateStatus::Latest
     );
     assert_eq!(

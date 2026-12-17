@@ -1,6 +1,6 @@
 # Leg D — update / packaging / shortcut
 
-Baseline: acheck.py v4.16.2 `check_update` L17995, shortcut L18260–21764,
+Baseline: 旧 Python 基线 acheck.py（已删除） v4.17.0 `check_update` L17995, shortcut L18260–21764,
 Info.plist min macOS 10.15, run.bat/run.command/run.sh. Only this
 directory was written; no real signing/publishing.
 

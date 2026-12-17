@@ -3,7 +3,7 @@
 BIN=${1:-/tmp/acheck-rs}
 # Expected version from the repo baseline, not a hardcoded literal
 # that silently goes stale on the next VERSION bump.
-VER=${ACHECK_VERSION:-$(sed -n 's/^VERSION = "\([0-9.]*\)"/\1/p' "$(dirname "$0")/../../acheck.py" | head -1)}
+VER=${ACHECK_VERSION:-$(sed -n 's/^version = "\([0-9.]*\)"/\1/p' "$(dirname "$0")/../integration/Cargo.toml" | head -1)}
 [ -n "$VER" ] || { echo "FAIL: cannot determine expected version"; exit 1; }
 IMAGES="debian:trixie-slim debian:bookworm-slim debian:bullseye-slim debian:buster-slim ubuntu:24.04 ubuntu:22.04 ubuntu:20.04 rockylinux:9 rockylinux:8 almalinux:9 almalinux:8 alpine:3.19 alpine:3.18 fedora:40"
 pass=0; fail=0

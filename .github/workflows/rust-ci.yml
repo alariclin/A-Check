@@ -5,21 +5,20 @@ name: Rust CI
 # ubuntu（clippy workspace + workspace/replay 双口径）/ MSRV 1.88 /
 # macos / windows-x64 / windows-11-arm（均 cargo test + release
 # build + --help 冒烟）+
-# drift（acheck.py 漂移：i18n/replay57/golden36/cli40/interop +
-# fixture 冻结门 + measure_rss 趋势 artifact，非硬门）+
+# drift（fixture 冻结门 + 版本一致性 + PNG 版本门）+
 # deny（advisories/licenses/bans/sources，禁 OpenSSL，版本固定）+
 # packaging（validate-packaging 真门）+ linux-musl（x86_64 静态
 # 构建+冒烟、aarch64 cross-build）。
-# rust/**、acheck.py 或打包相关文件（Formula/README/docs/.app/
+# rust/** 或打包相关文件（Formula/README/docs/.app/
 # run.*）变更触发；每周 schedule 全跑防工具链/advisory 漂移。
-# 未切默认、未发 Release。
+# Rust only（v4.17.0 起删 Python）。
 
 on:
   push:
     branches: ["main", "fix/**"]
-    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py"]
+    paths: ["rust/**", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py"]
   pull_request:
-    paths: ["rust/**", "acheck.py", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py"]
+    paths: ["rust/**", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py"]
   schedule:
     - cron: "17 3 * * 1" # weekly Mon 03:17 UTC
   workflow_dispatch:
@@ -146,52 +145,15 @@ jobs:
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || echo "::warning::fetch origin/main failed; fixture gate will fail closed if its baseline is missing"
           python3 .github/scripts/fixture-freeze-gate.py --self-test
           python3 .github/scripts/fixture-freeze-gate.py
-      - run: python3 --version
-      - run: rustup toolchain install stable && rustup default stable
-      - run: cargo build --release --locked -p acheck-rs --features replay
-      - name: i18n drift vs acheck.py
-        working-directory: .
-        run: |
-          python3 rust/leg-i18n/tools/validate_i18n.py acheck.py
-          python3 rust/leg-i18n/tools/test_validate_i18n.py
-      - name: replay 57 + golden 36 + cli 40 + shortcut interop
+      - name: version consistency + PNG version gate
         working-directory: .
         env:
-          ACHECK_BASELINE_COMMIT: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          python3 rust/replay/run_replay.py
-          python3 rust/replay/run_text_golden.py
-          python3 rust/replay/run_cli_compare.py
-          python3 rust/replay/run_shortcut_interop.py
-      - name: RSS trend (measure_rss.py, recorded not gated)
-        working-directory: .
-        # Neon5 B2: trend only. Runner RSS is noisy (shared host,
-        # page cache), so a hard median gate here would flake;
-        # the release gate-10 judgement stays a same-machine
-        # manual measurement. Record the numbers as an artifact
-        # + job summary every drift run so regressions are
-        # visible in the trend instead of discovered at cutover.
-        run: |
-          set +e
-          python3 rust/replay/measure_rss.py > rss-trend.txt 2>&1
-          rc=$?
-          set -e
-          echo "measure_rss rc=$rc" >> rss-trend.txt
-          if [ "$rc" -ne 0 ]; then
-            echo "::warning::measure_rss.py failed rc=$rc; RSS trend absent this run (trend step is non-gating)"
-          fi
-          cat rss-trend.txt
-          {
-            echo "### RSS trend (measure_rss.py, not a gate)"
-            echo '```'
-            cat rss-trend.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: rss-trend
-          path: rss-trend.txt
-          if-no-files-found: error
+          python3 .github/scripts/version-consistency.py
+          python3 .github/scripts/png-version-gate.py
 
   deny:
     timeout-minutes: 20
