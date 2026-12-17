@@ -1,14 +1,14 @@
 # Prepared Homebrew formula (see docs/homebrew-tap.md).
 # The tap repository does not exist yet; creating it needs a separate
-# user decision. sha256 must be recomputed from the real v4.17.0
-# release tarball after tagging, before copying this file into the
-# tap (CI fails on an all-zero placeholder -- M5).
+# user decision. sha256 is the real v4.17.0 release tarball digest
+# (CI fails on an all-zero placeholder -- M5); recompute it on every
+# version bump before copying this file into the tap.
 class ACheck < Formula
   desc "IP reputation and network quality checker (Rust)"
   homepage "https://github.com/alariclin/A-Check"
   url "https://github.com/alariclin/A-Check/archive/refs/tags/v4.17.0.tar.gz"
   version "4.17.0"
-  sha256 "fd57ed97143a27bb3cf7dbfcac798e3df7c767cceaa265fceb6f682a5df91ce0"
+  sha256 "f56c158a5900d0852135946882ce6a8ee81aab92dd7f2a4cc8ce613bb258f074"
   license "MIT"
 
   depends_on "rust" => :build
