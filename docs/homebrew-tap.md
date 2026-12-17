@@ -1,15 +1,12 @@
 # Homebrew tap plan / Homebrew tap 方案
 
-Decided 2026-12-11. **Status: plan only — the tap repository has not
-been created.** Creating `alariclin/homebrew-tap` is a new-repository
-action and needs a separate user go-ahead; this document plus the
-prepared formula in `Formula/a-check.rb` are the ready-to-publish
-artifacts.
+Decided 2026-12-11. **Status: live — `alariclin/homebrew-tap`
+created 2026-12-18 (user-approved) with `Formula/a-check.rb`
+v4.17.0.** Install: `brew tap alariclin/tap && brew install a-check`.
 
 ## Plan
 
-1. Create the tap repository `alariclin/homebrew-tap` (awaiting user
-   approval to create the repo).
+1. ~~Create the tap repository~~ done 2026-12-18.
 2. Copy `Formula/a-check.rb` from this repo into the tap and push.
    The in-repo formula already carries the real release-tarball
    `sha256` for its version (CI fails on an all-zero placeholder);
