@@ -1,6 +1,5 @@
 # Prepared Homebrew formula (see docs/homebrew-tap.md).
-# The tap repository does not exist yet; creating it needs a separate
-# user decision. sha256 is the real v4.17.0 release tarball digest
+# Tap live since 2026-12-18: alariclin/homebrew-tap. sha256 is the real v4.17.0 release tarball digest
 # (CI fails on an all-zero placeholder -- M5); recompute it on every
 # version bump before copying this file into the tap.
 class ACheck < Formula

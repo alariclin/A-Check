@@ -35,7 +35,7 @@ accuracy instead of eyeballing single IPs.
     university buckets (the individual address may be CPE/infra);
     re-verify after 90 days — IPs change hands.
 
-- `evaluate.py` — offline evaluator skeleton. It reads `samples.jsonl`
+- `backtest-eval` (Rust bin in `rust/integration/src/bin/`, ported from the former `evaluate.py` 2026-12-18) — offline evaluator. It reads `samples.jsonl`
   plus a results file (`--results results.jsonl`, one
   `{"id": ..., "verdict": ..., "type": ...}` per line, produced by
   whatever run you are evaluating) and reports per-kind accuracy and
@@ -47,8 +47,8 @@ accuracy instead of eyeballing single IPs.
 1. Fill placeholders with verified IPs (record `label_source` and date;
    re-verify stale labels before trusting them — IPs change hands).
 2. Produce results for the labelled set with the build under test.
-3. `python3 backtest/evaluate.py --results results.jsonl`
-4. Gate: `evaluate.py` exits 3 when false-positive rate > `--max-fpr`
+3. `cargo run --release --manifest-path rust/Cargo.toml -p acheck-rs --bin backtest-eval -- --results results.jsonl`
+4. Gate: `backtest-eval` exits 3 when false-positive rate > `--max-fpr`
    (default 0.10), recall < `--min-recall` (default 0.80), accuracy <
    `--min-accuracy` (default 0.80), any of those metrics is NA (zero
    denominator — NA never silently passes), or labelled results are
@@ -58,7 +58,7 @@ accuracy instead of eyeballing single IPs.
    `--type-only` flag: it waives only the NA breaches (accuracy and
    missing results still gate) and is rejected if any labelled row
    carries an `expected_verdict`. Without the flag the gate stays
-   strict. Gate fixtures: `python3 backtest/evaluate.py --self-test`.
+   strict. Gate fixtures: `backtest-eval --self-test`.
    A scoring change
    ships only if the gate passes and accuracy does not regress vs the
    previous recorded run.
