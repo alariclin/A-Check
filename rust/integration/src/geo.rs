@@ -72,6 +72,20 @@ pub(crate) fn geo_path() -> Option<std::path::PathBuf> {
     }
     dirs.into_iter().next().map(|d| d.join("geo-v1.bin.gz"))
 }
+/// B-1: publish candidates. An existing cache file pins publishing
+/// to its own directory (the read path); with no file yet, any
+/// candidate is visible once published, so keep the full order.
+fn geo_publish_dirs(
+    dirs: Vec<std::path::PathBuf>,
+    read_path: Option<&std::path::Path>,
+) -> Vec<std::path::PathBuf> {
+    if let Some(p) = read_path.filter(|p| p.is_file()) {
+        if let Some(parent) = p.parent() {
+            return vec![parent.to_path_buf()];
+        }
+    }
+    dirs
+}
 /// Deterministic FNV-1a 64 (DefaultHasher is randomly seeded per
 /// instance and must never name cross-process objects or fingerprints).
 #[cfg(test)]
@@ -351,8 +365,13 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
     v4a = merge(v4a);
     v6a = merge(v6a);
     // Choose a writable publish dir + take its lock (critical section).
+    // B-1: when a cache file already exists, publish ONLY into its
+    // directory. Falling through to a later candidate (lock held /
+    // probe failed) landed the update where geo_path() never looks,
+    // so every round re-downloaded and the update stayed invisible.
+    // Fail this round instead; the next round retries the same dir.
     let mut chosen: Option<(std::path::PathBuf, ReentrantFileLock)> = None;
-    for dir in geo_dirs() {
+    for dir in geo_publish_dirs(geo_dirs(), read_path.as_deref()) {
         if std::fs::create_dir_all(&dir).is_err() {
             continue;
         }
@@ -385,8 +404,11 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
         &dir, &target, &read_path, &before, from_dbip, v4c, v6c, v4a, v6a, source,
     );
     GEO_PUBLISHING.store(false, std::sync::atomic::Ordering::SeqCst);
-    if published {
+    if published && geo_path().as_deref() == Some(target.as_path()) {
         Ok(())
+    } else if published {
+        // B-1 belt: never report success for an invisible publish.
+        Err("geo publish landed outside the read path".into())
     } else {
         Err("geo publish failed".into())
     }
@@ -481,7 +503,9 @@ fn geo_publish_locked(
     if geo_fingerprint(target) != *before && Some(target) == read_path.as_deref() {
         return true;
     }
-    let gz = gzip_bytes(&bytes);
+    let Some(gz) = gzip_bytes(&bytes) else {
+        return false;
+    };
     let Some((tmp, mut f)) = create_random_temp(dir, ".geo-v1-", ".tmp") else {
         return false;
     };
@@ -898,11 +922,13 @@ pub(crate) fn cleanup_stale_geo_temps(dir: &std::path::Path) {
     }
 }
 
-pub(crate) fn gzip_bytes(data: &[u8]) -> Vec<u8> {
+/// B-6: a gzip failure must abort the publish, never land an
+/// empty/corrupt file reported as success.
+pub(crate) fn gzip_bytes(data: &[u8]) -> Option<Vec<u8>> {
     use std::io::Write as _;
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-    let _ = enc.write_all(data);
-    enc.finish().unwrap_or_default()
+    enc.write_all(data).ok()?;
+    enc.finish().ok()
 }
 pub(crate) fn current_ym() -> (i32, i32) {
     let iso = providers::now_iso();
@@ -988,6 +1014,35 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         None
+    }
+
+    #[test]
+    fn legb_publish_dirs_pin_to_existing_read_file() {
+        // B-1: existing cache in dir1 pins publishing there even
+        // though dir2 is also a candidate; no file -> full order.
+        let d1 = tmpdir("pin1");
+        let d2 = tmpdir("pin2");
+        let read = d1.join("geo-v1.bin.gz");
+        std::fs::write(&read, b"old").unwrap();
+        assert_eq!(
+            geo_publish_dirs(vec![d1.clone(), d2.clone()], Some(&read)),
+            vec![d1.clone()]
+        );
+        let missing = d1.join("nope.bin.gz");
+        assert_eq!(
+            geo_publish_dirs(vec![d1.clone(), d2.clone()], Some(&missing)),
+            vec![d1.clone(), d2.clone()]
+        );
+        assert_eq!(geo_publish_dirs(vec![d2.clone()], None), vec![d2]);
+        // B-6: gzip success is Some(non-empty) and round-trips.
+        let gz = gzip_bytes(b"hello geo").expect("gzip ok");
+        assert!(!gz.is_empty());
+        use std::io::Read as _;
+        let mut out = String::new();
+        flate2::read::GzDecoder::new(&gz[..])
+            .read_to_string(&mut out)
+            .unwrap();
+        assert_eq!(out, "hello geo");
     }
 
     #[test]
@@ -1175,7 +1230,7 @@ mod tests {
             None,
         )
         .unwrap();
-        std::fs::write(cache.join("geo-v1.bin.gz"), gzip_bytes(&bytes)).unwrap();
+        std::fs::write(cache.join("geo-v1.bin.gz"), gzip_bytes(&bytes).unwrap()).unwrap();
         let _env = EnvGuard::set("XDG_CACHE_HOME", &dir);
         let _ = std::panic::catch_unwind(|| {
             let _g = geo_snap_cell().lock().unwrap();
@@ -1207,7 +1262,7 @@ mod tests {
                 None,
             )
             .unwrap();
-            gzip_bytes(&bytes)
+            gzip_bytes(&bytes).unwrap()
         };
         let a = mk("src-aaaa");
         let b = mk("src-bbbb");

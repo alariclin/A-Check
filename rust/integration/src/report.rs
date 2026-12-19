@@ -750,8 +750,6 @@ fn print_basic_block(
         low.split_whitespace().collect::<Vec<_>>().join(" ")
     }
     struct Group {
-        #[allow(dead_code)]
-        loc: String,
         names: Vec<String>,
         co: String,
         mid: String,
@@ -772,7 +770,6 @@ fn print_basic_block(
             g.names.push(name.clone());
         } else {
             groups.push(Group {
-                loc: loc.clone(),
                 names: vec![name.clone()],
                 co: co.clone(),
                 mid,
@@ -1689,14 +1686,13 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
     let isp = gs(prof, "isp");
     let org = gs(prof, "org");
     let g = |k: &str| src(res, k).clone();
-    let (pc, wi, il, iq, xv, fp, ti) = (
+    let (pc, wi, il, iq, xv, fp) = (
         g("proxycheck"),
         g("ipwhois"),
         g("iplocate"),
         g("ipquery"),
         g("x4bvpn"),
         g("freeipapi"),
-        g("twoip"),
     );
     // F-09: one verdict for the whole report. The old inference let
     // any single hosting=true (or keyword) claim DC while the
@@ -1711,7 +1707,6 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
     );
     let is_dc = asm.label == "datacenter";
     let is_res = asm.label == "residential";
-    let _ = &ti;
     let consensus = |vals: &[Option<bool>]| -> Option<bool> {
         let tt = vals.iter().filter(|v| **v == Some(true)).count();
         let ff = vals.iter().filter(|v| **v == Some(false)).count();

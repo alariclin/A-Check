@@ -27,16 +27,12 @@ pub fn shared_root_store() -> Arc<rustls::RootCertStore> {
         .get_or_init(|| {
             let mut roots = rustls::RootCertStore::empty();
             let native = rustls_native_certs::load_native_certs();
-            let mut added = 0usize;
             for cert in native.certs {
-                if roots.add(cert).is_ok() {
-                    added += 1;
-                }
+                let _ = roots.add(cert);
             }
             // Always supplement with webpki roots (L-07): a partial
             // or damaged native store must not strand HTTPS. Native
             // roots stay first, so enterprise/private CAs still work.
-            let _ = added;
             roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
             Arc::new(roots)
         })
@@ -938,9 +934,16 @@ fn read_capped<R: Read>(
                     break;
                 }
             }
-            // F-16: EINTR is not truncation; retry the read
-            // (budget reservation is still held for this slot).
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            // F-16: EINTR is not truncation; retry the read.
+            // B-3: refund this round's budget reservation first —
+            // the loop top reserves afresh, so keeping it leaked
+            // shared budget on every EINTR.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {
+                if let Some(b) = budget {
+                    b.fetch_add(allowance, Ordering::SeqCst);
+                }
+                continue;
+            }
             Err(_) => {
                 if let Some(b) = budget {
                     b.fetch_add(allowance, Ordering::SeqCst);
@@ -1292,6 +1295,39 @@ mod tests {
         let (_, counted, _, _) = read_capped(&mut r, 1 << 20, false, true, Some(&budget), dl);
         assert_eq!(counted, 20 * 1024);
         assert_eq!(budget.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+    #[test]
+    fn legb_read_capped_eintr_refunds_budget() {
+        // B-3: EINTR retries must refund the round's reservation;
+        // leaking it drained the shared budget to zero.
+        struct Flaky {
+            eintr_left: usize,
+            data: std::io::Cursor<Vec<u8>>,
+        }
+        impl std::io::Read for Flaky {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.eintr_left > 0 {
+                    self.eintr_left -= 1;
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                self.data.read(buf)
+            }
+        }
+        let dl = Instant::now() + Duration::from_secs(5);
+        let budget = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(100));
+        let mut r = Flaky {
+            eintr_left: 3,
+            data: std::io::Cursor::new(b"12345".to_vec()),
+        };
+        let (_, counted, complete, _) =
+            read_capped(&mut r, 1 << 20, false, true, Some(&budget), dl);
+        assert_eq!(counted, 5);
+        assert!(complete);
+        assert_eq!(
+            budget.load(std::sync::atomic::Ordering::SeqCst),
+            95,
+            "only consumed bytes stay reserved"
+        );
     }
     #[test]
     fn encoding_decoders_multi_gzip_deflate() {

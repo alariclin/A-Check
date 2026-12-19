@@ -227,7 +227,7 @@ pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
         .map(|(_, flag, _)| *flag)
         .collect();
     if !bad.is_empty() {
-        let tpl = inline_template(app.lang, "L0182").unwrap_or("<missing:L0181>");
+        let tpl = inline_template(app.lang, "L0182").unwrap_or("<missing:L0182>");
         eprintln!("{}", pct_format(tpl, &[action, &bad.join(", ")]));
         return 2;
     }
@@ -667,7 +667,7 @@ pub(crate) fn classify_update_resp(
 pub(crate) fn classify_update_error(e: &str, elapsed: Duration) -> leg_update_pack::update::Cause {
     use leg_update_pack::update::Cause;
     let low = e.to_lowercase();
-    if elapsed >= Duration::from_secs(8)
+    if elapsed >= Duration::from_secs(leg_update_pack::update::DEADLINE_SECS)
         || low.contains("timed out")
         || low.contains("timeout")
         || low.contains("deadline")
@@ -688,12 +688,12 @@ pub(crate) fn classify_update_error(e: &str, elapsed: Duration) -> leg_update_pa
     }
 }
 pub(crate) fn check_update(app: &App) {
-    use leg_update_pack::update::{user_agent, Cause, UpdateStatus};
-    let mut req = HttpRequest::get(
-        "https://api.github.com/repos/alariclin/A-Check/releases/latest".to_string(),
-    )
-    .header("User-Agent", &user_agent(VERSION));
-    req.timeout = Duration::from_secs(8);
+    use leg_update_pack::update::{
+        user_agent, Cause, UpdateStatus, DEADLINE_SECS, GITHUB_LATEST_URL,
+    };
+    let mut req =
+        HttpRequest::get(GITHUB_LATEST_URL.to_string()).header("User-Agent", &user_agent(VERSION));
+    req.timeout = Duration::from_secs(DEADLINE_SECS);
     req.attempts = 1;
     req.use_cache = false;
     let t0 = std::time::Instant::now();
