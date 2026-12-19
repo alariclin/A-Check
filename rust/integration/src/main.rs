@@ -1,5 +1,5 @@
-//! acheck-rs — A-Check v4.17.0 Rust binary.
-//! Rust only since v4.17.0 (Python build removed).
+//! acheck-rs — A-Check v4.17.1 Rust binary.
+//! Rust only since v4.17.1 (Python build removed).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]
 mod out;

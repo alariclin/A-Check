@@ -1,7 +1,7 @@
 # leg-i18n — A-Check Rust 重写 腿B (i18n 六语言)
 
 基线: `../../旧 Python 基线 acheck.py（已删除）`（仓库根）
-(v4.17.0, 24263 行, sha256 `e6ea918c…09b4`, 与契约 `contracts/acheck-cli.md` 一致)。
+(v4.17 系列基线, 24263 行, sha256 `e6ea918c…09b4`, 与契约 `contracts/acheck-cli.md` 一致)。
 语言: zh / zh-TW / en / ja / ru / fa, 默认 zh, T() 回退 en。
 
 ## 交付物

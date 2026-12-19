@@ -31,7 +31,7 @@ case "${LANG:-}" in
     ""|C|POSIX) export LANG="en_US.UTF-8" ;;
 esac
 
-# Rust only (v4.17.0): bundled acheck-rs binary, no Python needed.
+# Rust only (v4.17.1): bundled acheck-rs binary, no Python needed.
 if [ -x "$PWD/acheck-rs" ]; then exec "$PWD/acheck-rs" "$@"; fi
 echo "未找到 acheck-rs 二进制，请从 Releases 下载 macOS 包 / acheck-rs binary not found, download the macOS package: https://github.com/alariclin/A-Check/releases"
 read -r -p "按回车退出 / Press Enter to exit..."

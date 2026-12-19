@@ -1,6 +1,6 @@
 # A-Check Rust 版（rust/）
 
-A-Check 的 Rust 实现，**v4.17.0 起为唯一版本**（Python 版已删除，
+A-Check 的 Rust 实现，**v4.17 系列起为唯一版本**（Python 版已删除，
 旧 Release 保留存档）。发版流程见 `../docs/release-process.md`。
 
 ## 结构
