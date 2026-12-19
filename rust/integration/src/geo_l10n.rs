@@ -190,6 +190,14 @@ pub fn loc_country_name(lang: Lang, text: &str) -> String {
 
 /// Region: static table via any2en; Georgia/GE context guard (baseline C-01).
 pub fn loc_region(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
+    loc_region_ctx(lang, text, ctx_country, None)
+}
+fn loc_region_ctx(
+    lang: Lang,
+    text: &str,
+    ctx_country: Option<&str>,
+    full_ctx: Option<&str>,
+) -> String {
     let text = clean(text);
     if lang == Lang::En || text.is_empty() {
         return text;
@@ -205,7 +213,7 @@ pub fn loc_region(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
             }
         }
     }
-    if let Some(v) = geo_extra_lookup(lang, "region", &text, ctx_country) {
+    if let Some(v) = geo_extra_lookup(lang, "region", &text, ctx_country, full_ctx) {
         return v;
     }
     let key = if text.eq_ignore_ascii_case("Georgia") {
@@ -224,6 +232,14 @@ pub fn loc_region(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
 /// if ctx country code is known and city is Alexandria(non-EG)/Berlin(non-DE)
 /// return original (baseline B-06a-3/G-009).
 pub fn loc_city(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
+    loc_city_ctx(lang, text, ctx_country, None)
+}
+fn loc_city_ctx(
+    lang: Lang,
+    text: &str,
+    ctx_country: Option<&str>,
+    full_ctx: Option<&str>,
+) -> String {
     let text = clean(text);
     if lang == Lang::En || text.is_empty() {
         return text;
@@ -246,7 +262,7 @@ pub fn loc_city(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
             }
         }
     }
-    if let Some(v) = geo_extra_lookup(lang, "city", &text, ctx_country) {
+    if let Some(v) = geo_extra_lookup(lang, "city", &text, ctx_country, full_ctx) {
         return v;
     }
     let key = if text.eq_ignore_ascii_case("Alexandria") {
@@ -304,17 +320,51 @@ pub fn localize_profile(lang: Lang, prof: &serde_json::Value) -> serde_json::Val
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let region = prof
+        .get("region")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let city = prof
+        .get("city")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    // S09-01/05: cache lookup uses the same full context the
+    // online job was keyed by ("city, region-en, country" /
+    // "region, country"), so same-country other-region entries
+    // cannot hit and region-only contexts can.
+    let region_en = region_any2en()
+        .get(region.trim())
+        .cloned()
+        .unwrap_or_else(|| region.clone());
+    let join = |parts: &[&str]| {
+        parts
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let city_ctx = join(&[&city, &region_en, &country]);
+    let region_ctx = join(&[&region, &country]);
     if let Some(o) = out.as_object_mut() {
-        if o.contains_key("country") {
+        // S09-04: only string values are localized; null (unknown)
+        // and other types keep their JSON type.
+        if matches!(o.get("country"), Some(serde_json::Value::String(_))) {
             o.insert("country".into(), loc_country_name(lang, &country).into());
         }
-        if o.contains_key("region") {
-            let r = prof.get("region").and_then(|v| v.as_str()).unwrap_or("");
-            o.insert("region".into(), loc_region(lang, r, Some(&country)).into());
+        if matches!(o.get("region"), Some(serde_json::Value::String(_))) {
+            o.insert(
+                "region".into(),
+                loc_region_ctx(lang, &region, Some(&country), Some(&region_ctx)).into(),
+            );
         }
-        if o.contains_key("city") {
-            let c = prof.get("city").and_then(|v| v.as_str()).unwrap_or("");
-            o.insert("city".into(), loc_city(lang, c, Some(&country)).into());
+        if matches!(o.get("city"), Some(serde_json::Value::String(_))) {
+            o.insert(
+                "city".into(),
+                loc_city_ctx(lang, &city, Some(&country), Some(&city_ctx)).into(),
+            );
         }
     }
     out
@@ -733,7 +783,10 @@ fn wd_context_ok(
         .map(|t| t.trim())
         .filter(|t| !t.is_empty() && t.to_lowercase() != name.to_lowercase())
         .collect();
-    let mut qids: Vec<String> = Vec::new();
+    // S09-02: keep QIDs per context token. Merging region+country
+    // into one set let a country hit mask a conflicting region
+    // (Springfield@Missouri validated by United States alone).
+    let mut token_qids: Vec<Vec<String>> = Vec::new();
     let mut unresolved = false;
     let mut unresolved_specific = false;
     for tok in toks {
@@ -744,27 +797,67 @@ fn wd_context_ok(
                 unresolved_specific = true;
             }
         }
-        qids.extend(qs);
+        token_qids.push(qs);
     }
-    if qids.is_empty() {
+    if token_qids.iter().all(|qs| qs.is_empty()) {
         return false;
     }
     if unresolved && wd.calls >= 20 {
         return false;
     }
-    if fallback_damaged && unresolved_specific {
-        return qids
-            .iter()
-            .filter(|q| !countries.contains(*q))
-            .any(|q| placed_set.contains(q));
-    }
-    if qids.iter().any(|q| placed_set.contains(q)) {
-        return true;
-    }
-    if qids.iter().any(|q| !countries.contains(q)) {
+    wd_context_tokens_ok(
+        &token_qids,
+        &placed_set,
+        &countries,
+        fallback_damaged,
+        unresolved_specific,
+    )
+}
+/// Every resolved context token must be satisfied by the placed-in
+/// chain or the country claim; one token's hit cannot cover
+/// another token's conflict. Unresolved tokens are unverifiable
+/// (ignored, except the damaged-fallback rule below).
+fn wd_context_tokens_ok(
+    token_qids: &[Vec<String>],
+    placed_set: &BTreeSet<String>,
+    countries: &BTreeSet<String>,
+    fallback_damaged: bool,
+    unresolved_specific: bool,
+) -> bool {
+    let resolved: Vec<&Vec<String>> = token_qids.iter().filter(|qs| !qs.is_empty()).collect();
+    if resolved.is_empty() {
         return false;
     }
-    qids.iter().any(|q| countries.contains(q))
+    if fallback_damaged && unresolved_specific {
+        // Damaged fallback: require a non-country placed hit.
+        return resolved.iter().any(|qs| {
+            qs.iter()
+                .filter(|q| !countries.contains(*q))
+                .any(|q| placed_set.contains(q))
+        });
+    }
+    resolved.iter().all(|qs| {
+        qs.iter()
+            .any(|q| placed_set.contains(q) || countries.contains(q))
+    })
+}
+fn geo_extra_store(
+    g: &mut GeoExtra,
+    lang: Lang,
+    kind: &str,
+    name: String,
+    ctx: String,
+    v: String,
+) -> bool {
+    if g.lang != Some(lang) {
+        return false;
+    }
+    if kind == "city" {
+        g.city.insert((name, ctx), v);
+    } else {
+        g.region.insert((name, ctx), v);
+    }
+    true
 }
 /// Baseline _resolve_geo_online(jobs): jobs (kind,name,context).
 pub fn resolve_geo_online(lang: Lang, jobs: &[(&str, &str, &str)], fetch: WdFetch) {
@@ -792,8 +885,10 @@ pub fn resolve_geo_online(lang: Lang, jobs: &[(&str, &str, &str)], fetch: WdFetc
         }
         {
             let g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
+            // S09-03: a cache entry from another language must not
+            // suppress resolving for this language.
             let map = if *kind == "city" { &g.city } else { &g.region };
-            if map.contains_key(&(name.to_string(), ctx.to_string())) {
+            if g.lang == Some(lang) && map.contains_key(&(name.to_string(), ctx.to_string())) {
                 continue;
             }
         }
@@ -826,11 +921,10 @@ pub fn resolve_geo_online(lang: Lang, jobs: &[(&str, &str, &str)], fetch: WdFetc
     for ((kind, name, ctx), v) in todo.into_iter().zip(results) {
         if let Some(v) = v {
             let mut g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
-            if kind == "city" {
-                g.city.insert((name, ctx), v);
-            } else {
-                g.region.insert((name, ctx), v);
-            }
+            // S09-03: a concurrent other-language batch may have
+            // switched (and cleared) the cache while we resolved;
+            // never write this language's labels into its cache.
+            geo_extra_store(&mut g, lang, &kind, name, ctx, v);
         }
     }
 }
@@ -893,11 +987,13 @@ fn wd_run_parallel(
 /// require the caller's country to be that trailing component
 /// (case-insensitive), or a context-free entry (ctx == name).
 /// No caller country => only context-free entries may hit.
+/// S09-01/05: full-context callers require exact context match.
 fn geo_extra_lookup(
     lang: Lang,
     kind: &str,
     name: &str,
     ctx_country: Option<&str>,
+    full_ctx: Option<&str>,
 ) -> Option<String> {
     let g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
     if g.lang != Some(lang) {
@@ -905,16 +1001,32 @@ fn geo_extra_lookup(
     }
     let map = if kind == "city" { &g.city } else { &g.region };
     let want = ctx_country.map(str::trim).filter(|c| !c.is_empty());
+    let full = full_ctx.map(str::trim).filter(|c| !c.is_empty());
     let matches: BTreeSet<&String> = map
         .iter()
         .filter(|((n, ctx), _)| {
-            n == name
-                && (ctx == name
-                    || want.is_some_and(|c| {
-                        ctx.rsplit(", ")
-                            .next()
-                            .is_some_and(|last| last.eq_ignore_ascii_case(c))
-                    }))
+            if n != name {
+                return false;
+            }
+            if ctx.eq_ignore_ascii_case(name) {
+                return true; // context-free entry
+            }
+            match full {
+                // S09-01/05: caller knows the full context; only an
+                // exact (case-insensitive) context match may hit.
+                // Springfield@Missouri no longer inherits the
+                // Springfield@Illinois label, and "Exampletown,
+                // Illinois" (no country) hits its own entry.
+                Some(f) => ctx.eq_ignore_ascii_case(f),
+                // Country-only caller (report rows): trailing
+                // component must be that country; uniqueness below
+                // still guards ambiguous same-country entries.
+                None => want.is_some_and(|c| {
+                    ctx.rsplit(", ")
+                        .next()
+                        .is_some_and(|last| last.eq_ignore_ascii_case(c))
+                }),
+            }
         })
         .map(|(_, v)| v)
         .collect();
@@ -1063,20 +1175,23 @@ mod tests {
             );
         }
         assert_eq!(
-            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("United States")).as_deref(),
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("United States"), None).as_deref(),
             Some("莱格镇")
         );
         assert_eq!(
-            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("united states")).as_deref(),
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("united states"), None).as_deref(),
             Some("莱格镇")
         );
         assert_eq!(
-            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("Canada")),
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("Canada"), None),
             None
         );
-        assert_eq!(geo_extra_lookup(Lang::Zh, "city", "Legbtown", None), None);
         assert_eq!(
-            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("")),
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", None, None),
+            None
+        );
+        assert_eq!(
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some(""), None),
             None
         );
     }
@@ -1088,6 +1203,133 @@ mod tests {
             panic!("poison geo_extra");
         });
         // Lookup must recover instead of panicking on every later call.
-        let _ = geo_extra_lookup(Lang::Zh, "city", "Nowhereville", None);
+        let _ = geo_extra_lookup(Lang::Zh, "city", "Nowhereville", None, None);
+    }
+
+    #[test]
+    fn s09_full_context_cache_and_null_preservation() {
+        {
+            let mut g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
+            g.lang = Some(Lang::Zh);
+            g.city.insert(
+                (
+                    "Springfield".to_string(),
+                    "Springfield, Illinois, United States".to_string(),
+                ),
+                "斯普林菲尔德IL".to_string(),
+            );
+            g.city.insert(
+                (
+                    "Exampletown".to_string(),
+                    "Exampletown, Illinois".to_string(),
+                ),
+                "示例镇".to_string(),
+            );
+        }
+        // S09-01: same country, different region -> no hit.
+        assert_eq!(
+            geo_extra_lookup(
+                Lang::Zh,
+                "city",
+                "Springfield",
+                Some("United States"),
+                Some("Springfield, Missouri, United States")
+            ),
+            None
+        );
+        assert_eq!(
+            geo_extra_lookup(
+                Lang::Zh,
+                "city",
+                "Springfield",
+                Some("United States"),
+                Some("springfield, illinois, united states")
+            )
+            .as_deref(),
+            Some("斯普林菲尔德IL")
+        );
+        // S09-05: region-only context hits its own entry.
+        assert_eq!(
+            geo_extra_lookup(
+                Lang::Zh,
+                "city",
+                "Exampletown",
+                None,
+                Some("Exampletown, Illinois")
+            )
+            .as_deref(),
+            Some("示例镇")
+        );
+        // S09-04: null stays null in every language mode.
+        let prof = serde_json::json!({"country": null, "region": null, "city": null});
+        assert_eq!(localize_profile(Lang::Zh, &prof), prof);
+        assert_eq!(localize_profile(Lang::En, &prof), prof);
+    }
+
+    #[test]
+    fn s09_03_store_rejects_other_language() {
+        let mut g = GeoExtra {
+            lang: Some(Lang::Ja),
+            ..Default::default()
+        };
+        assert!(!geo_extra_store(
+            &mut g,
+            Lang::Zh,
+            "city",
+            "Xtown".into(),
+            "Xtown, Y".into(),
+            "译名".into()
+        ));
+        assert!(g.city.is_empty());
+        assert!(geo_extra_store(
+            &mut g,
+            Lang::Ja,
+            "city",
+            "Xtown".into(),
+            "Xtown, Y".into(),
+            "訳名".into()
+        ));
+        assert_eq!(g.city.len(), 1);
+    }
+
+    #[test]
+    fn s09_02_context_tokens_checked_independently() {
+        let placed: BTreeSet<String> = ["Q1204".to_string(), "Q30".to_string()]
+            .into_iter()
+            .collect(); // Illinois chain incl. US
+        let countries: BTreeSet<String> = ["Q30".to_string()].into_iter().collect();
+        // Missouri + United States vs Illinois candidate: country
+        // hit must not mask the region conflict.
+        assert!(!wd_context_tokens_ok(
+            &[vec!["Q508".into()], vec!["Q30".into()]],
+            &placed,
+            &countries,
+            false,
+            false
+        ));
+        // Illinois + United States: both satisfied.
+        assert!(wd_context_tokens_ok(
+            &[vec!["Q1204".into()], vec!["Q30".into()]],
+            &placed,
+            &countries,
+            false,
+            false
+        ));
+        // Country-only context via P17.
+        assert!(wd_context_tokens_ok(
+            &[vec!["Q30".into()]],
+            &BTreeSet::new(),
+            &countries,
+            false,
+            false
+        ));
+        // Ambiguous token: any candidate QID may satisfy it.
+        assert!(wd_context_tokens_ok(
+            &[vec!["Q508".into(), "Q1204".into()]],
+            &placed,
+            &countries,
+            false,
+            false
+        ));
     }
 }
