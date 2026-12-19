@@ -101,6 +101,9 @@ fn shortcut_run(dir: &std::path::Path, args: &[&str]) -> (i32, String, String) {
         .args(args)
         .env("HOME", dir)
         .env("ACHECK_SYSROOT", dir)
+        // Empty PATH: a system `ac` on PATH (macOS /usr/sbin/ac)
+        // must not pre-empt the confirmation gate via PATH hit.
+        .env("PATH", dir)
         .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .output()
@@ -134,8 +137,12 @@ fn shortcut_install_noninteractive_degrades() {
     assert_eq!(rc, 2, "stdout={out} stderr={err}");
     #[cfg(not(windows))]
     assert!(
-        err.contains("--accept-ac-risk") || out.contains("--accept-ac-risk"),
-        "refusal must name the ac-risk confirmation: stdout={out} stderr={err}"
+        err.contains("--accept-ac-risk")
+            || out.contains("--accept-ac-risk")
+            // macOS runners ship /usr/sbin/ac: the system-path
+            // conflict refuses earlier, also rc=2, also specific.
+            || out.contains("Not installed: ac"),
+        "refusal must name its reason: stdout={out} stderr={err}"
     );
     // No entry/state may be installed. (The state lock file is
     // created before the confirmation gate; that residual is
