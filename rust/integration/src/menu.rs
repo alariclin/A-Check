@@ -564,22 +564,37 @@ pub(crate) fn print_banner(app: &App) {
             Some((at, n, true)) if at.elapsed() < Duration::from_secs(300) => n,
             Some((at, n, false)) if at.elapsed() < Duration::from_secs(60) => n,
             _ => {
+                // S12-01: banner probes honor --ipv4-only/--ipv6-only;
+                // the excluded family is shown untested, not probed.
                 let (v4, v6) = std::thread::scope(|sc| {
                     // audit3 E-1: a 6s total budget lets the first
                     // source (6s cap) starve the rest; baseline
                     // banner budget is 15s for egress+geo. 10s here
                     // (v4/v6 parallel) + 5s geo keeps that wall.
-                    let h4 = sc.spawn(|| {
-                        egress::get_egress_ip(&app.client, Some(Duration::from_secs(10)))
-                            .map(|i| i.to_string())
-                    });
-                    let h6 = sc.spawn(|| {
-                        egress::get_egress_ip6(&app.client, Some(Duration::from_secs(10)))
-                            .map(|i| i.to_string())
-                    });
-                    (h4.join().unwrap_or(None), h6.join().unwrap_or(None))
+                    let h4 = if app.args.ipv6_only {
+                        None
+                    } else {
+                        Some(sc.spawn(|| {
+                            egress::get_egress_ip(&app.client, Some(Duration::from_secs(10)))
+                                .map(|i| i.to_string())
+                        }))
+                    };
+                    let h6 = if app.args.ipv4_only {
+                        None
+                    } else {
+                        Some(sc.spawn(|| {
+                            egress::get_egress_ip6(&app.client, Some(Duration::from_secs(10)))
+                                .map(|i| i.to_string())
+                        }))
+                    };
+                    (
+                        h4.and_then(|h| h.join().unwrap_or(None)),
+                        h6.and_then(|h| h.join().unwrap_or(None)),
+                    )
                 });
-                let v6_state = if v6.is_some() {
+                let v6_state = if app.args.ipv4_only {
+                    None // excluded by flag: untested, not "none"
+                } else if v6.is_some() {
                     Some(true)
                 } else {
                     // UDP route probe distinguishes "no v6" from untested.
@@ -619,12 +634,15 @@ pub(crate) fn print_banner(app: &App) {
                             o
                         }
                     };
-                    Some((
-                        clean(d.get("country")),
-                        clean(d.get("city")),
-                        org,
-                        d.pointer("/security/hosting").and_then(|v| v.as_bool()),
-                    ))
+                    let (country, city) = (clean(d.get("country")), clean(d.get("city")));
+                    let hosting = d.pointer("/security/hosting").and_then(|v| v.as_bool());
+                    // S12-05: success with no displayable field is
+                    // incomplete (60s retry), not a complete geo.
+                    if country.is_empty() && city.is_empty() && org.is_empty() && hosting.is_none()
+                    {
+                        return None;
+                    }
+                    Some((country, city, org, hosting))
                 });
                 let n = BannerNet {
                     v4,
@@ -632,7 +650,10 @@ pub(crate) fn print_banner(app: &App) {
                     v6_state,
                     geo,
                 };
-                let permanent = n.v4.is_some() && n.geo.is_some() && n.v6_state.is_some();
+                // S12-01: an excluded family does not make the
+                // banner permanently incomplete.
+                let permanent = (app.args.ipv6_only || (n.v4.is_some() && n.geo.is_some()))
+                    && (app.args.ipv4_only || n.v6_state.is_some());
                 *cell.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((std::time::Instant::now(), n.clone(), permanent));
                 n
@@ -719,7 +740,18 @@ pub(crate) fn print_banner(app: &App) {
             );
             format!("{} {}", report::green("●"), white(&txt))
         }
-        None => format!("{} {}", report::dim("○"), white(t(app.lang, "bn_none"))),
+        None => format!(
+            "{} {}",
+            report::dim("○"),
+            white(t(
+                app.lang,
+                if app.args.ipv6_only {
+                    "bn_untested"
+                } else {
+                    "bn_none"
+                }
+            ))
+        ),
     };
     println!(
         " {}:  {}{}",
@@ -983,6 +1015,16 @@ pub(crate) fn menu(app: &App) -> i32 {
                     continue;
                 }
                 match parse_any_ip(&inp_t) {
+                    // S12-02: same family check as CLI passive.
+                    Ok((_, ver))
+                        if passive_family_conflict(cur.args.ipv4_only, cur.args.ipv6_only, ver)
+                            .is_some() =>
+                    {
+                        let msg =
+                            passive_family_conflict(cur.args.ipv4_only, cur.args.ipv6_only, ver)
+                                .unwrap();
+                        println!("[Error] {msg}");
+                    }
                     Ok((ip, ver)) => {
                         let res = run_passive(&cur, ip, false);
                         let fetch = wd_fetch(&cur);
@@ -1014,7 +1056,22 @@ pub(crate) fn run_batch_nodes(app: &App) {
                 // excess nodes are refused, not silently queued
                 // into an unbounded probe pool.
                 Some(n) if nodes.len() < batch::MAX_BATCH_NODES => nodes.push(n),
-                Some(_) => println!("too many nodes (max {})", batch::MAX_BATCH_NODES),
+                // S12-07: localized (inline match precedent: the
+                // language picker prompt in menu()).
+                Some(_) => println!(
+                    "{}",
+                    match app.lang {
+                        Lang::Zh => format!("节点过多（上限 {}）", batch::MAX_BATCH_NODES),
+                        Lang::ZhTw => format!("節點過多（上限 {}）", batch::MAX_BATCH_NODES),
+                        Lang::En => format!("too many nodes (max {})", batch::MAX_BATCH_NODES),
+                        Lang::Ja =>
+                            format!("ノードが多すぎます（上限 {}）", batch::MAX_BATCH_NODES),
+                        Lang::Ru =>
+                            format!("слишком много узлов (макс. {})", batch::MAX_BATCH_NODES),
+                        Lang::Fa =>
+                            format!("گره‌ها بیش از حد هستند (حداکثر {})", batch::MAX_BATCH_NODES),
+                    }
+                ),
                 None => println!("{}", t(app.lang, "invalid_input")),
             },
             SecretLine::EchoUnavailable => {
@@ -1044,11 +1101,8 @@ pub(crate) fn run_dnsleak_only(app: &App) {
                     for r in rows {
                         // Upstream text: strip_cc against terminal escape injection.
                         let org = r.get("org").and_then(|v| v.as_str()).unwrap_or("?");
-                        let asn = r
-                            .get("asn")
-                            .filter(|v| !v.is_null())
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| "?".into());
+                        // S12-06: string ASN must not gain JSON quotes.
+                        let asn = asn_display(r.get("asn"));
                         println!(
                             "    {} ({}, AS{})",
                             report::strip_cc(
@@ -1116,17 +1170,38 @@ pub(crate) fn inl(lang: Lang, id: &str) -> String {
         .map(|t| t.to_string())
         .unwrap_or_else(|| format!("<missing:{id}>"))
 }
-pub(crate) fn shortcut_menu_scope(app: &App) -> bool {
+/// S12-06: ASN display without JSON quoting for string values.
+pub(crate) fn asn_display(v: Option<&Value>) -> String {
+    match v {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Null) | None => "?".into(),
+        Some(other) => other.to_string(),
+    }
+}
+
+/// S12-03: scope answer parsing. Prompt declares default 1, so
+/// empty = user-level; "1"/"2" explicit; anything else invalid
+/// (caller re-prompts); EOF is handled by the caller as cancel.
+pub(crate) fn parse_scope_answer(ans: &str) -> Option<bool> {
+    match ans.trim() {
+        "" | "1" => Some(false),
+        "2" => Some(true),
+        _ => None,
+    }
+}
+
+/// Returns Some(system?) or None when the user cancels (EOF).
+pub(crate) fn shortcut_menu_scope(app: &App) -> Option<bool> {
     #[cfg(not(unix))]
     {
         let _ = app;
-        return false;
+        return Some(false);
     }
     #[cfg(unix)]
     return shortcut_menu_scope_unix(app);
 }
 #[cfg(unix)]
-fn shortcut_menu_scope_unix(app: &App) -> bool {
+fn shortcut_menu_scope_unix(app: &App) -> Option<bool> {
     // returns system? baseline _shortcut_menu_scope: both installed -> ask
     let sysroot = std::env::var("ACHECK_SYSROOT")
         .ok()
@@ -1162,12 +1237,19 @@ fn shortcut_menu_scope_unix(app: &App) -> bool {
     };
     let (u, sy) = (installed(false), installed(true));
     if u && sy {
-        match read_line_prompt(&inl(app.lang, "L0150")) {
-            Some(ans) => ans.trim() == "2",
-            None => false,
+        // S12-03: invalid input re-prompts; EOF cancels instead of
+        // silently choosing user-level.
+        loop {
+            match read_line_prompt(&inl(app.lang, "L0150")) {
+                Some(ans) => match parse_scope_answer(&ans) {
+                    Some(system) => return Some(system),
+                    None => println!("{}", t(app.lang, "invalid_input")),
+                },
+                None => return None,
+            }
         }
     } else {
-        sy
+        Some(sy)
     }
 }
 pub(crate) fn shortcut_menu(app: &App) {
@@ -1198,21 +1280,40 @@ pub(crate) fn shortcut_menu(app: &App) {
         match sel.as_str() {
             "0" | "b" | "q" => return,
             "2" => {
-                sub.args.system = shortcut_menu_scope(app);
+                let Some(system) = shortcut_menu_scope(app) else {
+                    continue;
+                };
+                sub.args.system = system;
                 cmd_shortcut(&sub, "status");
                 println!();
             }
             "1" => {
                 println!("{}", inl(lang, "L0157"));
-                let sc = match read_line_prompt(&inl(lang, "L0158")) {
-                    Some(v) => v.trim().to_string(),
-                    None => continue,
+                // S12-03: invalid scope re-prompts, EOF cancels.
+                let mut system = None;
+                loop {
+                    match read_line_prompt(&inl(lang, "L0158")) {
+                        Some(v) => match parse_scope_answer(&v) {
+                            Some(s) => {
+                                system = Some(s);
+                                break;
+                            }
+                            None => println!("{}", t(lang, "invalid_input")),
+                        },
+                        None => break,
+                    }
+                }
+                let Some(system) = system else {
+                    continue;
                 };
-                sub.args.system = sc == "2";
+                sub.args.system = system;
                 cmd_shortcut(&sub, "install");
             }
             "3" => {
-                sub.args.system = shortcut_menu_scope(app);
+                let Some(system) = shortcut_menu_scope(app) else {
+                    continue;
+                };
+                sub.args.system = system;
                 cmd_shortcut(&sub, "status");
                 println!();
                 let old = match read_line_prompt(&inl(lang, "L0159")) {
@@ -1235,7 +1336,10 @@ pub(crate) fn shortcut_menu(app: &App) {
                 cmd_shortcut(&sub, "change");
             }
             "4" => {
-                sub.args.system = shortcut_menu_scope(app);
+                let Some(system) = shortcut_menu_scope(app) else {
+                    continue;
+                };
+                sub.args.system = system;
                 cmd_shortcut_menu_remove(&sub);
             }
             _ => println!("{}", t(lang, "invalid_input")),
@@ -1257,5 +1361,20 @@ mod neon10_tests {
         assert_eq!(read_line_capped(&mut cur).unwrap(), "next");
         let mut empty = std::io::Cursor::new(Vec::<u8>::new());
         assert!(read_line_capped(&mut empty).is_none());
+    }
+    #[test]
+    fn s12_03_scope_answer_parsing() {
+        assert_eq!(parse_scope_answer(""), Some(false)); // declared default 1
+        assert_eq!(parse_scope_answer("1"), Some(false));
+        assert_eq!(parse_scope_answer(" 2 "), Some(true));
+        assert_eq!(parse_scope_answer("3"), None);
+        assert_eq!(parse_scope_answer("x"), None);
+    }
+    #[test]
+    fn s12_06_asn_display_no_json_quotes() {
+        assert_eq!(asn_display(Some(&json!("64500"))), "64500");
+        assert_eq!(asn_display(Some(&json!(64500))), "64500");
+        assert_eq!(asn_display(Some(&Value::Null)), "?");
+        assert_eq!(asn_display(None), "?");
     }
 }

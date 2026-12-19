@@ -65,7 +65,10 @@ fn ns_usable(ip: IpAddr) -> bool {
     // Drop site-local / unscoped link-local / unspecified / multicast,
     // and global NS with no local route to that address itself.
     let basic = match ip {
-        IpAddr::V4(v4) => !v4.is_unspecified() && !v4.is_multicast() && !v4.is_link_local(),
+        // S13-05: broadcast is not a usable DNS server.
+        IpAddr::V4(v4) => {
+            !v4.is_unspecified() && !v4.is_multicast() && !v4.is_link_local() && !v4.is_broadcast()
+        }
         IpAddr::V6(v6) => {
             !v6.is_unspecified()
                 && !v6.is_multicast()
@@ -122,9 +125,12 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
                 "/run/systemd/resolve/resolv.conf",
                 "/run/systemd/resolve/stub-resolv.conf",
             ] {
+                // S13-01: usability-filter upstreams before
+                // deciding to replace the stub; all-unusable
+                // upstreams keep the working stub fallback.
                 up = parse_resolv_conf(rp)
                     .into_iter()
-                    .filter(|ip| !ip.is_loopback())
+                    .filter(|ip| !ip.is_loopback() && ns_usable(*ip))
                     .collect();
                 if !up.is_empty() {
                     break;
@@ -146,8 +152,10 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
                 ns = spliced;
             }
         }
+        // S13-04: fall back to scutil when no *usable* resolver
+        // remains, not only when the raw list is empty.
         #[cfg(target_os = "macos")]
-        if ns.is_empty() {
+        if !ns.iter().any(|ip| ns_usable(*ip)) {
             if let Some(text) = run_cmd_timeout("scutil", &["--dns"], 4) {
                 for line in text.lines() {
                     let line = line.trim();
@@ -182,7 +190,17 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
     ns
 }
 
-pub(crate) fn ptr_result(ip: IpAddr) -> Value {
+/// S13-02: PTR honoring the shared collect deadline; no query is
+/// started at/after it and the resolver timeout is clamped to it.
+pub(crate) fn ptr_result_deadline(ip: IpAddr, deadline: std::time::Instant) -> Value {
+    let remain = deadline.saturating_duration_since(std::time::Instant::now());
+    if remain.is_zero() {
+        return json!({"ok": false, "err": "PTR query timeout"});
+    }
+    ptr_result_timeout(ip, remain.min(Duration::from_millis(2500)))
+}
+
+fn ptr_result_timeout(ip: IpAddr, timeout: Duration) -> Value {
     if let Some(doc) = replay_doc() {
         if let Some(ptr) = doc.get("ptr") {
             let mut v = ptr.clone();
@@ -196,7 +214,7 @@ pub(crate) fn ptr_result(ip: IpAddr) -> Value {
     }
     let resolver = dns::UdpResolver {
         servers: system_nameservers(),
-        timeout: Duration::from_millis(2500),
+        timeout,
     };
     let mut v = dns::ptr_check(&resolver, ip);
     // baseline err text on timeout
@@ -291,7 +309,17 @@ pub(crate) fn fetch_peeringdb(app: &App, asn: u32) -> Option<Value> {
 }
 
 pub(crate) fn fmt_coord(x: f64) -> String {
-    // Python str(float)
+    // Python str(float): scientific below 1e-4 / at 1e16+, with a
+    // signed, at-least-two-digit exponent (S13-06).
+    if x != 0.0 && (x.abs() < 1e-4 || x.abs() >= 1e16) {
+        let s = format!("{x:e}");
+        if let Some((mant, exp)) = s.split_once('e') {
+            if let Ok(e) = exp.parse::<i32>() {
+                return format!("{mant}e{e:+03}");
+            }
+        }
+        return s;
+    }
     if x == x.trunc() && x.abs() < 1e16 {
         format!("{x:.1}")
     } else {
@@ -304,7 +332,9 @@ pub(crate) fn fmt_coord(x: f64) -> String {
 pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     let defs = netprov::providers_for(ip);
     let total = defs.len();
-    let (tx, rx) = mpsc::channel::<(String, Value)>();
+    // S13-03: results carry their completion time so queued
+    // pre-deadline results survive the collect loop exit.
+    let (tx, rx) = mpsc::channel::<(String, Value, std::time::Instant)>();
     // baseline skipped semantics: only never-started (cancel() succeeded)
     // count as skipped; started-but-late = err "timeout", not skipped.
     let started: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
@@ -342,14 +372,18 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                 // Atomic vs the close-out clone: either this insert
                 // lands before it (started-but-late = timeout) or stop
                 // is already set and the job never starts (skipped).
+                // S13-02: also never start at/after the deadline,
+                // even before the collector sets stop.
                 let mut st = started.lock().unwrap_or_else(|e| e.into_inner());
-                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                if stop.load(std::sync::atomic::Ordering::SeqCst)
+                    || std::time::Instant::now() >= collect_deadline
+                {
                     break;
                 }
                 st.insert(def.key.to_string());
             }
             let res = if def.kind == netprov::Kind::Ptr {
-                ptr_result(ip)
+                ptr_result_deadline(ip, collect_deadline)
             } else {
                 let ctx = providers::Ctx {
                     client: &client,
@@ -358,7 +392,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                 };
                 providers::check_one(&ctx, def, ip)
             };
-            let _ = tx.send((def.key.to_string(), res));
+            let _ = tx.send((def.key.to_string(), res, std::time::Instant::now()));
         }));
     }
     drop(tx);
@@ -371,7 +405,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             break;
         }
         match rx.recv_timeout(remain) {
-            Ok((k, v)) => {
+            Ok((k, v, _done_at)) => {
                 sources_map.insert(k, v);
                 done += 1;
                 if !json_mode {
@@ -382,6 +416,15 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             Err(_) => break,
         }
     }
+    // S13-03: drain results already queued whose completion time
+    // is not after the deadline; later completions stay timeout.
+    while let Ok((k, v, done_at)) = rx.try_recv() {
+        if done_at <= deadline && !sources_map.contains_key(&k) {
+            sources_map.insert(k, v);
+            done += 1;
+        }
+    }
+    let _ = done;
     if !json_mode {
         eprint!("\r{}\r", " ".repeat(40));
     }
@@ -544,5 +587,29 @@ mod self_audit_tests {
         let ns = parse_resolv_conf(f.to_str().unwrap());
         assert_eq!(ns.len(), 2, "{ns:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn s13_05_broadcast_ns_not_usable() {
+        assert!(!ns_usable("255.255.255.255".parse().unwrap()));
+        assert!(!ns_usable("0.0.0.0".parse().unwrap()));
+        assert!(ns_usable("127.0.0.53".parse().unwrap()));
+    }
+    #[test]
+    fn s13_06_fmt_coord_python_float() {
+        assert_eq!(fmt_coord(0.00001), "1e-05");
+        assert_eq!(fmt_coord(0.000001), "1e-06");
+        assert_eq!(fmt_coord(-0.00001), "-1e-05");
+        assert_eq!(fmt_coord(0.0001), "0.0001");
+        assert_eq!(fmt_coord(51.5074), "51.5074");
+        assert_eq!(fmt_coord(180.0), "180.0");
+        assert_eq!(fmt_coord(0.0), "0.0");
+    }
+    #[test]
+    fn s13_02_ptr_past_deadline_starts_no_query() {
+        let v = ptr_result_deadline(
+            "8.8.8.8".parse().unwrap(),
+            std::time::Instant::now() - Duration::from_secs(1),
+        );
+        assert_eq!(v.get("ok").and_then(|x| x.as_bool()), Some(false));
     }
 }
