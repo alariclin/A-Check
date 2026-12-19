@@ -42,70 +42,62 @@ fn is_bidi_ctrl(ch: char) -> bool {
 /// equivalents, through BEL or ST), other ESC sequences, Cc
 /// controls incl. DEL and C1, and bidi controls above.
 pub fn strip_cc(s: &str) -> String {
-    let chars: Vec<char> = s.chars().collect();
+    // D-9: single pass over chars with one-char lookahead; no
+    // Vec<char> copy of the whole string.
     let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
         // String sequences: consume through BEL or ST (ESC\\ / U+009C).
-        let string_seq = (c == '\u{1b}'
-            && i + 1 < chars.len()
-            && matches!(chars[i + 1], ']' | 'P' | 'X' | '^' | '_'))
+        let string_seq = (c == '\u{1b}' && matches!(it.peek(), Some(']' | 'P' | 'X' | '^' | '_')))
             || matches!(c, '\u{9d}' | '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}');
         if string_seq {
-            i += if c == '\u{1b}' { 2 } else { 1 };
-            while i < chars.len() {
-                if chars[i] == '\u{7}' || chars[i] == '\u{9c}' {
-                    i += 1;
+            if c == '\u{1b}' {
+                it.next();
+            }
+            while let Some(d) = it.next() {
+                if d == '\u{7}' || d == '\u{9c}' {
                     break;
                 }
-                if chars[i] == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == '\\' {
-                    i += 2;
+                if d == '\u{1b}' && it.peek() == Some(&'\\') {
+                    it.next();
                     break;
                 }
-                i += 1;
             }
             continue;
         }
         // CSI: ESC[ or C1 U+009B, params/intermediates/final.
         // Truncated CSI at end-of-string is dropped whole, not
         // left as visible "[31" residue.
-        let csi_start = if c == '\u{1b}' && i + 1 < chars.len() && chars[i + 1] == '[' {
-            Some(i + 2)
-        } else if c == '\u{9b}' {
-            Some(i + 1)
-        } else {
-            None
-        };
-        if let Some(mut j) = csi_start {
-            while j < chars.len() && ('\u{30}'..='\u{3f}').contains(&chars[j]) {
-                j += 1;
+        let csi = (c == '\u{1b}' && it.peek() == Some(&'[')) || c == '\u{9b}';
+        if csi {
+            if c == '\u{1b}' {
+                it.next();
             }
-            while j < chars.len() && ('\u{20}'..='\u{2f}').contains(&chars[j]) {
-                j += 1;
+            while matches!(it.peek(), Some(d) if ('\u{30}'..='\u{3f}').contains(d)) {
+                it.next();
             }
-            if j < chars.len() && ('\u{40}'..='\u{7e}').contains(&chars[j]) {
-                j += 1;
+            while matches!(it.peek(), Some(d) if ('\u{20}'..='\u{2f}').contains(d)) {
+                it.next();
             }
-            i = j;
+            if matches!(it.peek(), Some(d) if ('\u{40}'..='\u{7e}').contains(d)) {
+                it.next();
+            }
             continue;
         }
         // Other ESC sequences (charset designate, etc.): drop ESC
         // plus its intermediate/final bytes.
         if c == '\u{1b}' {
-            i += 1;
-            while i < chars.len() && ('\u{20}'..='\u{2f}').contains(&chars[i]) {
-                i += 1;
+            while matches!(it.peek(), Some(d) if ('\u{20}'..='\u{2f}').contains(d)) {
+                it.next();
             }
-            if i < chars.len() && ('\u{30}'..='\u{7e}').contains(&chars[i]) {
-                i += 1;
+            if matches!(it.peek(), Some(d) if ('\u{30}'..='\u{7e}').contains(d)) {
+                it.next();
             }
             continue;
         }
         if !c.is_control() && !is_bidi_ctrl(c) {
             out.push(c);
         }
-        i += 1;
     }
     out
 }
@@ -395,12 +387,8 @@ pub fn lucene_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// `_json_safe` (L1749): non-finite floats -> null, recursively. serde_json
-/// Numbers cannot hold NaN/Inf (they become null at construction), so this
-/// is identity on Value; kept for API parity with the Python boundary.
-pub fn json_safe(v: &Value) -> Value {
-    v.clone()
-}
+// D-2: json_safe deleted — it was an identity clone (serde_json
+// cannot hold NaN/Inf); callers serialize the value directly.
 
 /// `_parse_asn` (L2648): int / integral float / `[AS ]digits` string,
 /// range 0..=0xFFFFFFFF. Bool rejected.

@@ -17,6 +17,13 @@ pub const GEO_CC_OK: &[&str] = &[
     "TR", "TT", "TV", "TW", "TZ", "UA", "UG", "UM", "US", "UY", "UZ", "VA", "VC", "VE", "VG", "VI",
     "VN", "VU", "WF", "WS", "XK", "YE", "YT", "ZA", "ZM", "ZW",
 ];
+
+/// D-10: GEO_CC_OK is sorted (250 codes); binary search instead of
+/// a linear `contains` scan on every lookup.
+pub fn geo_cc_ok(code: &str) -> bool {
+    debug_assert!(GEO_CC_OK.is_sorted());
+    GEO_CC_OK.binary_search(&code).is_ok()
+}
 pub const CC_EN: &[(&str, &str)] = &[
     ("afghanistan", "AF"),
     ("aland", "AX"),

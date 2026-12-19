@@ -868,10 +868,7 @@ pub(crate) fn run_proxy_diag(
             "egress_reputation": Value::Null, "dns_leak": Value::Null,
             "tcp_ping": Value::Null});
         if json_mode {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json_safe(&out)).unwrap()
-            );
+            println!("{}", serde_json::to_string_pretty(&out).unwrap());
         } else {
             println!("  {}", report::red(t(lang, "proxy_auth_one_sided")));
         }
@@ -1128,10 +1125,7 @@ pub(crate) fn run_proxy_diag(
     );
     let out = Value::Object(out);
     if json_mode {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json_safe(&out)).unwrap()
-        );
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
         note(report::green(t(lang, "done")));
     }

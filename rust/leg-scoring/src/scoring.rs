@@ -9,7 +9,7 @@
 
 use crate::profile::build_unified_profile;
 use crate::profile::Profile;
-use crate::tables::{DATACENTER_KEYWORDS, GEO_CC_OK, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
+use crate::tables::{geo_cc_ok, DATACENTER_KEYWORDS, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
 use crate::value::{
     clamp_score, clean_str, coerce_score, field, py_round, py_str, safe_nonneg_int, source, src_ok,
     strict_bool, truthy, Score,
@@ -352,35 +352,38 @@ pub fn term_in(term: &str, text: &str) -> bool {
     })
 }
 
-/// `is_datacenter_heuristic` (L7474): strong DC words beat the residential
-/// whitelist; weak DC words yield to it. Returns (is_dc, matched_keyword).
-pub fn is_datacenter_heuristic(isp: &str, org: &str) -> (bool, &'static str) {
+/// D-7: one pass over the keyword tables returning
+/// (is_dc, matched_keyword, is_residential). Strong DC words beat
+/// the residential whitelist; weak DC words yield to it. The old
+/// is_residential_isp re-ran the heuristic then rescanned the
+/// residential table (assessment path: three full scans).
+fn isp_class(isp: &str, org: &str) -> (bool, &'static str, bool) {
     let text = format!("{} {}", isp, org).to_lowercase();
     for pat in STRONG_DC_KEYWORDS {
         if term_in(pat, &text) {
-            return (true, pat);
+            return (true, pat, false);
         }
     }
-    for w in RESIDENTIAL_ISPS {
-        if term_in(w, &text) {
-            return (false, "");
-        }
+    if RESIDENTIAL_ISPS.iter().any(|w| term_in(w, &text)) {
+        return (false, "", true);
     }
     for pat in DATACENTER_KEYWORDS {
         if term_in(pat, &text) {
-            return (true, pat);
+            return (true, pat, false);
         }
     }
-    (false, "")
+    (false, "", false)
+}
+
+/// `is_datacenter_heuristic` (L7474): (is_dc, matched_keyword).
+pub fn is_datacenter_heuristic(isp: &str, org: &str) -> (bool, &'static str) {
+    let (dc, pat, _) = isp_class(isp, org);
+    (dc, pat)
 }
 
 /// `is_residential_isp` (L7491).
 pub fn is_residential_isp(isp: &str, org: &str) -> bool {
-    if is_datacenter_heuristic(isp, org).0 {
-        return false;
-    }
-    let text = format!("{} {}", isp, org).to_lowercase();
-    RESIDENTIAL_ISPS.iter().any(|w| term_in(w, &text))
+    isp_class(isp, org).2
 }
 
 /// `_strong_signal`: any source risk>=90 (parsed/gated口径 — raw
@@ -557,10 +560,11 @@ pub fn residential_assessment_parts(
             host.len()
         ));
     }
-    if is_datacenter_heuristic(isp, org).0 {
+    let (is_dc, _, is_res) = isp_class(isp, org);
+    if is_dc {
         dc_votes += 2;
         ev.push("isp_keyword=datacenter".into());
-    } else if is_residential_isp(isp, org) {
+    } else if is_res {
         res_votes += 2;
         ev.push("isp_keyword=residential".into());
     }
@@ -636,7 +640,7 @@ pub fn residential_assessment_parts(
     let loc = country_code.trim().to_uppercase();
     // F-10: EU/AP/A1/A2/ZZ are RIR/geo placeholders, not countries --
     // registry=EU vs geo=DE is unknown, not broadcast.
-    let native = if GEO_CC_OK.contains(&reg.as_str()) && GEO_CC_OK.contains(&loc.as_str()) {
+    let native = if geo_cc_ok(&reg) && geo_cc_ok(&loc) {
         ev.push(format!("registry={reg} geo={loc}"));
         Some(reg == loc)
     } else {
