@@ -46,6 +46,9 @@ fn verdict_map(v: &str) -> &str {
 
 fn norm_type(t: Option<&Value>) -> Option<String> {
     let s = t?.as_str()?.trim().to_lowercase();
+    if s.is_empty() {
+        return None; // S06-02: ""/whitespace is not a usable type
+    }
     Some(
         match s.as_str() {
             "hosting" | "dc" | "data_center" => "datacenter",
@@ -94,6 +97,10 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
+    parse_args_from(&std::env::args().skip(1).collect::<Vec<_>>())
+}
+
+fn parse_args_from(argv_in: &[String]) -> Result<Args, String> {
     let mut a = Args {
         samples: "backtest/samples.jsonl".into(),
         results: None,
@@ -103,7 +110,7 @@ fn parse_args() -> Result<Args, String> {
         type_only: false,
         self_test: false,
     };
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let argv: Vec<String> = argv_in.to_vec();
     let mut i = 0;
     while i < argv.len() {
         let (flag, inline) = match argv[i].split_once('=') {
@@ -129,8 +136,13 @@ fn parse_args() -> Result<Args, String> {
             "--min-accuracy" => {
                 a.min_accuracy = val(&mut i)?.parse().map_err(|_| "bad --min-accuracy")?
             }
-            "--type-only" => a.type_only = true,
-            "--self-test" => a.self_test = true,
+            // S06-03: boolean switches reject explicit values;
+            // --type-only=false must not silently enable it.
+            "--type-only" if inline.is_none() => a.type_only = true,
+            "--self-test" if inline.is_none() => a.self_test = true,
+            "--type-only" | "--self-test" => {
+                return Err(format!("{flag} takes no value"));
+            }
             other => return Err(format!("unknown argument {other}")),
         }
         i += 1;
@@ -347,12 +359,14 @@ fn evaluate(a: &Args) -> i32 {
                 .into(),
         );
     }
-    if a.type_only
-        && labelled
-            .iter()
-            .any(|s| norm_type(s.get("expected_type")).is_none())
-    {
-        breaches.push("--type-only given but labelled rows lack a usable expected_type".into());
+    // S06-01: in EVERY mode a labelled row without expected_verdict
+    // is scored by type, so it must carry a usable expected_type;
+    // otherwise missing==missing counted as a correct prediction.
+    if labelled.iter().any(|s| {
+        s.get("expected_verdict").and_then(Value::as_str).is_none()
+            && norm_type(s.get("expected_type")).is_none()
+    }) {
+        breaches.push("labelled rows without expected_verdict lack a usable expected_type".into());
     }
     match fpr {
         None if !a.type_only => breaches.push("FPR NA (no negative samples)".into()),
@@ -458,6 +472,39 @@ fn self_test() -> i32 {
             3,
             "missing type",
         ),
+        // S06-01: normal mode, row with neither verdict nor type and
+        // result without type must gate-fail, not count correct.
+        (
+            run(
+                &format!(
+                    "{verdict_rows}\n{}",
+                    r#"{"id":"x1","kind":"datacenter","expected_verdict":null,"status":"labelled"}"#
+                ),
+                Some(&format!(
+                    "{verdict_ok}\n{}",
+                    r#"{"id":"x1","verdict":"clean"}"#
+                )),
+                false,
+            ),
+            3,
+            "s06-01 no verdict no type",
+        ),
+        // S06-02: empty-string types on both sides are not a match.
+        (
+            run(
+                &format!(
+                    "{verdict_rows}\n{}",
+                    r#"{"id":"x1","kind":"datacenter","expected_verdict":null,"expected_type":"  ","status":"labelled"}"#
+                ),
+                Some(&format!(
+                    "{verdict_ok}\n{}",
+                    r#"{"id":"x1","verdict":"clean","type":""}"#
+                )),
+                false,
+            ),
+            3,
+            "s06-02 empty type",
+        ),
     ];
     let _ = std::fs::remove_dir_all(&dir);
     for (got, want, name) in &cases {
@@ -478,5 +525,35 @@ fn main() -> ExitCode {
             eprintln!("{e}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod astra_tests {
+    use super::*;
+    #[test]
+    fn s06_02_empty_type_is_none() {
+        assert_eq!(norm_type(Some(&Value::String(String::new()))), None);
+        assert_eq!(norm_type(Some(&Value::String("  ".into()))), None);
+        assert_eq!(
+            norm_type(Some(&Value::String(" Hosting ".into()))).as_deref(),
+            Some("datacenter")
+        );
+    }
+    #[test]
+    fn s06_03_boolean_switch_rejects_value() {
+        for f in ["--type-only=false", "--self-test=false", "--type-only=true"] {
+            assert!(parse_args_from(&[f.to_string()]).is_err(), "{f}");
+        }
+        assert!(
+            parse_args_from(&["--type-only".to_string()])
+                .unwrap()
+                .type_only
+        );
+        assert!(
+            parse_args_from(&["--self-test".to_string()])
+                .unwrap()
+                .self_test
+        );
     }
 }

@@ -911,6 +911,12 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
     active.insert("streaming".into(), streaming_j.clone());
     active.insert("dns".into(), dns_j.clone());
     active.insert("mail".into(), mail_j.clone());
+    // S05-02 (F-14 contract): top-level dnsbl alias in every
+    // family mode, matching IPv6-only; nested mail.dnsbl kept.
+    active.insert(
+        "dnsbl".into(),
+        mail_j.get("dnsbl").cloned().unwrap_or(json!({})),
+    );
     active.insert("speed".into(), json!(speed_j.clone()));
     let mut v6_parts = None;
     if let Some(ip6) = egress6 {
@@ -1157,6 +1163,8 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
     active.insert("system".into(), si.clone());
     active.insert("disk_io".into(), io_res.clone());
     active.insert("mail".into(), mail6.clone());
+    // S05-01: dual-stack carries mail_ipv6; IPv6-only must too.
+    active.insert("mail_ipv6".into(), mail6.clone());
     active.insert(
         "dnsbl_ipv6".into(),
         mail6.get("dnsbl").cloned().unwrap_or(json!({})),

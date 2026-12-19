@@ -198,6 +198,22 @@ pub(crate) fn geo_maybe_update(client: &HttpClient<AnyTransport>) {
 fn geo_fingerprint(path: &std::path::Path) -> Option<(u64, u64)> {
     geo_fp_of(path)
 }
+/// S08-02: another process refreshed iff the target now holds a
+/// DIFFERENT, parseable DB. A deleted/corrupt target (fingerprint
+/// None or unparseable) is not a refresh and must not report Ok.
+fn geo_refreshed_by_other(target: &std::path::Path, before: &Option<(u64, u64)>) -> bool {
+    match geo_fingerprint(target) {
+        Some(fp) if Some(fp) != *before => std::fs::File::open(target)
+            .map(|f| GeoDb::from_gzip_reader(std::io::BufReader::new(f)).is_ok())
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+/// S08-01: publish-side size cap mirrors the read-side fingerprint
+/// cap; an oversized gz would be unreadable by geo_snapshot().
+fn geo_gz_publishable(len: usize) -> bool {
+    (len as u64) <= GEO_FP_MAX_BYTES
+}
 
 /// Synchronous refresh (baseline update_geo_file): DB-IP (month, prev only
 /// on 404) else whole-source RIR fallback; sort+merge; per-family ASN
@@ -364,6 +380,11 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
     v6c = merge(v6c);
     v4a = merge(v4a);
     v6a = merge(v6a);
+    // S08-04: the 120s budget bounds the whole round, not only
+    // downloads: re-check after parse/sort/merge before locking.
+    if std::time::Instant::now() >= deadline {
+        return Err("geo update budget exhausted".into());
+    }
     // Choose a writable publish dir + take its lock (critical section).
     // B-1: when a cache file already exists, publish ONLY into its
     // directory. Falling through to a later candidate (lock held /
@@ -371,6 +392,9 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
     // so every round re-downloaded and the update stayed invisible.
     // Fail this round instead; the next round retries the same dir.
     let mut chosen: Option<(std::path::PathBuf, ReentrantFileLock)> = None;
+    // S08-05: track WHY no dir was chosen; lock contention on a
+    // writable dir is not "cache dir not writable".
+    let mut lock_contended = false;
     for dir in geo_publish_dirs(geo_dirs(), read_path.as_deref()) {
         if std::fs::create_dir_all(&dir).is_err() {
             continue;
@@ -387,17 +411,26 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
             chosen = Some((dir, lock));
             break;
         }
+        lock_contended = true;
     }
     let Some((dir, _lock)) = chosen else {
-        return Err("cache dir not writable".into());
+        return Err(if lock_contended {
+            "geo update lock held by another process".into()
+        } else {
+            "cache dir not writable".into()
+        });
     };
+    // S08-04: lock wait (Windows polls up to 10s) may cross the
+    // budget; do not start publishing past it.
+    if std::time::Instant::now() >= deadline {
+        return Err("geo update budget exhausted".into());
+    }
     let target = dir.join("geo-v1.bin.gz");
     cleanup_stale_geo_temps(&dir);
     // Someone else refreshed while we downloaded: keep theirs.
-    if read_path.as_deref().and_then(geo_fingerprint) != before
-        && geo_fingerprint(&target) != before
-    {
-        return Ok(()); // someone else refreshed while we downloaded
+    // S08-02: only a valid, changed DB counts (deletion does not).
+    if geo_refreshed_by_other(&target, &before) {
+        return Ok(());
     }
     GEO_PUBLISHING.store(true, std::sync::atomic::Ordering::SeqCst);
     let published = geo_publish_locked(
@@ -500,12 +533,15 @@ fn geo_publish_locked(
         Ok(b) => b,
         Err(_) => return false,
     };
-    if geo_fingerprint(target) != *before && Some(target) == read_path.as_deref() {
+    if Some(target) == read_path.as_deref() && geo_refreshed_by_other(target, before) {
         return true;
     }
     let Some(gz) = gzip_bytes(&bytes) else {
         return false;
     };
+    if !geo_gz_publishable(gz.len()) {
+        return false; // S08-01: keep old cache, never publish unreadable gz
+    }
     let Some((tmp, mut f)) = create_random_temp(dir, ".geo-v1-", ".tmp") else {
         return false;
     };
@@ -955,20 +991,34 @@ fn geo_registry() -> &'static Mutex<Vec<std::thread::JoinHandle<()>>> {
 }
 static GEO_PUBLISHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 fn geo_join_impl() {
+    geo_join_impl_with(Duration::from_secs(5), Duration::from_secs(60));
+}
+fn geo_join_impl_with(download_budget: Duration, publish_budget: Duration) {
     let handles: Vec<_> =
         std::mem::take(&mut *geo_registry().lock().unwrap_or_else(|e| e.into_inner()));
     // Download phase: detach after 5s (process exit kills it; the
     // publish rename is atomic and stale temps are cleaned next
     // run). Publish phase: wait for it to finish (bounded 60s) so
     // exit cannot kill a half-written publish.
-    let budget = if GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst) {
-        Duration::from_secs(60)
-    } else {
-        Duration::from_secs(5)
-    };
-    let deadline = std::time::Instant::now() + budget;
+    // S08-03: if publishing STARTS during the download wait, the
+    // deadline extends to the publish budget from first sighting;
+    // sampling GEO_PUBLISHING once at entry killed live publishes.
+    let mut deadline = std::time::Instant::now()
+        + if GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst) {
+            publish_budget
+        } else {
+            download_budget
+        };
+    let mut extended = GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst);
     for h in handles {
-        while !h.is_finished() && std::time::Instant::now() < deadline {
+        while !h.is_finished() {
+            if !extended && GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst) {
+                extended = true;
+                deadline = deadline.max(std::time::Instant::now() + publish_budget);
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         if h.is_finished() {
@@ -1033,7 +1083,7 @@ mod tests {
             geo_publish_dirs(vec![d1.clone(), d2.clone()], Some(&missing)),
             vec![d1.clone(), d2.clone()]
         );
-        assert_eq!(geo_publish_dirs(vec![d2.clone()], None), vec![d2]);
+        assert_eq!(geo_publish_dirs(vec![d2.clone()], None), vec![d2.clone()]);
         // B-6: gzip success is Some(non-empty) and round-trips.
         let gz = gzip_bytes(b"hello geo").expect("gzip ok");
         assert!(!gz.is_empty());
@@ -1043,6 +1093,9 @@ mod tests {
             .read_to_string(&mut out)
             .unwrap();
         assert_eq!(out, "hello geo");
+        // S08-06: do not leak the temp dirs.
+        let _ = std::fs::remove_dir_all(&d1);
+        let _ = std::fs::remove_dir_all(&d2);
     }
 
     #[test]
@@ -1386,8 +1439,6 @@ mod tests {
         // Python; after each release the other side re-acquires.
         // No Python: hard fail in CI (never a silent green skip);
         // local non-CI may skip loudly.
-        let dir = tmpdir("msvcrt");
-        let path = dir.join("geo-v1.bin.gz.lock");
         let py = ["python", "py", "python3"].into_iter().find(|c| {
             std::process::Command::new(c)
                 .arg("--version")
@@ -1403,6 +1454,10 @@ mod tests {
             eprintln!("no python on PATH; msvcrt interlock test skipped (non-CI)");
             return;
         };
+        // S09-06: create the temp dir only once Python is known
+        // present, so the skip path leaks nothing.
+        let dir = tmpdir("msvcrt");
+        let path = dir.join("geo-v1.bin.gz.lock");
         // Direction 1: Python holds -> Rust blocked -> release -> Rust gets it.
         let ready = dir.join("ready");
         let release = dir.join("release");
@@ -1470,5 +1525,48 @@ mod tests {
             .unwrap();
         assert_eq!(st.code(), Some(0), "python re-acquire after rust release");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s08_geo_publish_guards() {
+        // S08-01 size cap mirrors read cap.
+        assert!(geo_gz_publishable(GEO_FP_MAX_BYTES as usize));
+        assert!(!geo_gz_publishable(GEO_FP_MAX_BYTES as usize + 1));
+        // S08-02: deleted target is not a refresh; valid changed
+        // DB is; corrupt changed file is not.
+        let dir = tmpdir("s08");
+        let target = dir.join("geo-v1.bin.gz");
+        let before = Some((3u64, 42u64));
+        assert!(!geo_refreshed_by_other(&target, &before), "deleted");
+        std::fs::write(&target, b"not gzip").unwrap();
+        assert!(!geo_refreshed_by_other(&target, &before), "corrupt");
+        assert!(
+            !geo_refreshed_by_other(&target, &geo_fingerprint(&target)),
+            "unchanged"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn s08_03_join_extends_when_publishing_starts() {
+        use std::sync::atomic::Ordering::SeqCst;
+        GEO_PUBLISHING.store(false, SeqCst);
+        let h = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            GEO_PUBLISHING.store(true, SeqCst);
+            std::thread::sleep(Duration::from_millis(400));
+            GEO_PUBLISHING.store(false, SeqCst);
+        });
+        geo_register_handle(h);
+        let t0 = std::time::Instant::now();
+        // Download budget 150ms alone would detach at ~150ms; the
+        // publish transition at 50ms must extend the wait.
+        geo_join_impl_with(Duration::from_millis(150), Duration::from_secs(5));
+        assert!(
+            t0.elapsed() >= Duration::from_millis(400),
+            "detached during publish: {:?}",
+            t0.elapsed()
+        );
+        GEO_PUBLISHING.store(false, SeqCst);
     }
 }

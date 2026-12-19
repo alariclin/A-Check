@@ -62,7 +62,11 @@ fn parse_ip_asn_org(
     }
     let conn = d.get("connection").cloned().unwrap_or(json!({}));
     (
-        conn.get("asn").cloned().filter(|v| !v.is_null()),
+        // S07-01/02: normalize ASN to a JSON number here so the
+        // egress/resolver comparison never compares 64500 vs
+        // "64500" as different, and bool/array/object/empty-string
+        // values become None (unknown) instead of a fake ASN.
+        conn.get("asn").and_then(normalize_asn).map(|n| json!(n)),
         conn.get("org")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
@@ -70,6 +74,22 @@ fn parse_ip_asn_org(
             .and_then(|v| v.as_str())
             .map(|s| s.to_string()),
     )
+}
+/// Valid ASN: integer 1..=4294967295, as JSON number or digit
+/// string. Anything else (bool/array/object/float/empty/0) is None.
+fn normalize_asn(v: &Value) -> Option<u64> {
+    let n = match v {
+        Value::Number(n) => n.as_u64()?,
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() || !t.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            t.parse::<u64>().ok()?
+        }
+        _ => return None,
+    };
+    (1..=4294967295).contains(&n).then_some(n)
 }
 pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>) -> Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
@@ -239,8 +259,14 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
     let waves = nodes.len().div_ceil(8).max(1) as u64;
     let deadline = std::time::Instant::now() + Duration::from_secs(waves * 20 + 5);
     let (tx, rx) = mpsc::channel::<(usize, batch::BatchResult)>();
+    // S07-03: VecDeque pop_front is O(1); Vec::remove(0) was O(n)
+    // per dequeue inside the mutex (O(n^2) total).
     let queue = Arc::new(Mutex::new(
-        nodes.iter().cloned().enumerate().collect::<Vec<_>>(),
+        nodes
+            .iter()
+            .cloned()
+            .enumerate()
+            .collect::<std::collections::VecDeque<_>>(),
     ));
     let mut handles = Vec::new();
     for _ in 0..8usize.min(nodes.len().max(1)) {
@@ -252,11 +278,7 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
             }
             let node = {
                 let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-                if q.is_empty() {
-                    None
-                } else {
-                    Some(q.remove(0))
-                }
+                q.pop_front()
             };
             match node {
                 Some((i, n)) => {
@@ -483,5 +505,34 @@ mod neon5_tests {
         assert_eq!(org.as_deref(), Some("Example"));
         assert_eq!(cc.as_deref(), Some("US"));
         assert_eq!(parse_ip_asn_org(false, body), (None, None, None));
+    }
+
+    #[test]
+    fn s07_asn_normalization() {
+        // Number and digit-string forms normalize identically.
+        assert_eq!(normalize_asn(&json!(64500)), Some(64500));
+        assert_eq!(normalize_asn(&json!("64500")), Some(64500));
+        assert_eq!(normalize_asn(&json!(" 64500 ")), Some(64500));
+        // Invalid shapes are unknown, never a comparable ASN.
+        for v in [
+            json!(true),
+            json!([64500]),
+            json!({"a": 1}),
+            json!(""),
+            json!("AS64500"),
+            json!(0),
+            json!(-1),
+            json!(64500.5),
+            json!(4294967296u64),
+            Value::Null,
+        ] {
+            assert_eq!(normalize_asn(&v), None, "{v}");
+        }
+        // End-to-end parse: string ASN becomes numeric, bool -> None.
+        let body =
+            br#"{"success":true,"country":"US","connection":{"asn":"64500","org":"Example"}}"#;
+        assert_eq!(parse_ip_asn_org(true, body).0, Some(json!(64500)));
+        let body = br#"{"success":true,"country":"US","connection":{"asn":true,"org":"Example"}}"#;
+        assert_eq!(parse_ip_asn_org(true, body).0, None);
     }
 }

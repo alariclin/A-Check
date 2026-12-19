@@ -188,7 +188,12 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
                 // token (argparse consumes next non-option as value then validates).
                 let v = if let Some(v) = inline_val {
                     v
-                } else if i < argv.len() && !argv[i].starts_with('-') {
+                } else if i < argv.len()
+                    && (!argv[i].starts_with('-') || argv[i] == "-" || is_negative_number(&argv[i]))
+                {
+                    // S06-08: same option-like rule as take_value:
+                    // "-" and negative numbers are values (argparse),
+                    // so they reach choices validation below.
                     let v = argv[i].clone();
                     i += 1;
                     v
@@ -287,5 +292,27 @@ pub(crate) fn py_dumps(v: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+#[cfg(test)]
+mod astra_tests {
+    use super::*;
+    #[test]
+    fn s06_08_shortcut_negative_and_dash_are_choice_values() {
+        // "-" / negative numbers are argparse values, not positionals:
+        // they must reach --shortcut choices validation and error.
+        for v in ["-", "-5", "-1.5"] {
+            let argv: Vec<String> = vec!["--shortcut".into(), v.into()];
+            let err = parse_args(&argv).err().expect("invalid choice");
+            assert!(err.contains("invalid choice"), "{v}: {err}");
+            assert!(err.contains(v), "{v}: {err}");
+        }
+        // Option-like token still leaves the const default.
+        let argv: Vec<String> = vec!["--shortcut".into(), "--json".into()];
+        assert_eq!(
+            parse_args(&argv).unwrap().shortcut.as_deref(),
+            Some("status")
+        );
     }
 }

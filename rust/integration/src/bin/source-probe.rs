@@ -129,6 +129,71 @@ fn next_count(prev: u64, class: Class) -> u64 {
     }
 }
 
+/// S06-07: deterministic, order-independent recheck merge. The
+/// least-severe observation wins (a source that answered ok /
+/// rate-limited on either IP is alive); Transient+RateLimited
+/// previously depended on file order.
+fn merge_class(a: Class, b: Class) -> Class {
+    fn rank(c: Class) -> u8 {
+        match c {
+            Class::Ok => 0,
+            Class::RateLimited => 1,
+            Class::Transient => 2,
+            Class::Structural => 3,
+        }
+    }
+    if rank(a) <= rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
+/// UTC epoch day (days since 1970-01-01) and weekday Mon=0..Sun=6.
+fn today_epoch_day() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86400)
+        .unwrap_or(0)
+}
+fn weekday_of(epoch_day: u64) -> u32 {
+    // 1970-01-01 was Thursday (=3 with Mon=0).
+    ((epoch_day + 3) % 7) as u32
+}
+
+/// S06-04: structural counts at most once per UTC day. State per
+/// source is {count, last_counted_day}; legacy plain-number state
+/// reads as (count, None). Ok/RateLimited reset and clear the
+/// counted day; Transient holds both.
+fn apply_day(
+    prev: u64,
+    last_counted_day: Option<u64>,
+    today: u64,
+    class: Class,
+) -> (u64, Option<u64>) {
+    match class {
+        Class::Ok | Class::RateLimited => (0, None),
+        Class::Transient => (prev, last_counted_day),
+        Class::Structural => {
+            if last_counted_day == Some(today) {
+                (prev, last_counted_day)
+            } else {
+                (prev.saturating_add(1), Some(today))
+            }
+        }
+    }
+}
+fn state_entry(v: Option<&Value>) -> (u64, Option<u64>) {
+    match v {
+        Some(Value::Number(n)) => (n.as_u64().unwrap_or(0), None),
+        Some(Value::Object(o)) => (
+            o.get("count").and_then(Value::as_u64).unwrap_or(0),
+            o.get("last_counted_day").and_then(Value::as_u64),
+        ),
+        _ => (0, None),
+    }
+}
+
 struct ProbeArgs {
     state_path: String,
     weekday: u32,
@@ -137,7 +202,9 @@ struct ProbeArgs {
 
 fn parse_args(argv: &[String]) -> Result<ProbeArgs, String> {
     let mut state_path = ".source-probe-state.json".to_string();
-    let mut weekday: u32 = 1; // Mon=0..Sun=6; default counts low-quota
+    // S06-05: default is today's UTC weekday (Mon=0..Sun=6); the
+    // old fixed Tuesday silently never counted low-quota sources.
+    let mut weekday: u32 = weekday_of(today_epoch_day());
     let mut inputs: Vec<String> = Vec::new();
     let mut i = 0;
     while i < argv.len() {
@@ -168,6 +235,14 @@ fn parse_args(argv: &[String]) -> Result<ProbeArgs, String> {
     }
     if inputs.is_empty() {
         return Err("no probe input file".to_string());
+    }
+    if inputs.len() > 2 {
+        // S06-06: usage is probe.json [recheck.json]; extra inputs
+        // were silently ignored.
+        return Err(format!(
+            "expected at most 2 input files, got {}",
+            inputs.len()
+        ));
     }
     Ok(ProbeArgs {
         state_path,
@@ -205,13 +280,11 @@ fn main() -> ExitCode {
         match sources_of(second) {
             Ok(m2) => {
                 for (k, c) in m2 {
-                    let cur = merged.get(&k).copied();
-                    if c == Class::Ok
-                        || cur.is_none()
-                        || (cur == Some(Class::Structural) && c != Class::Structural)
-                    {
-                        merged.insert(k, c);
-                    }
+                    let next = match merged.get(&k).copied() {
+                        Some(cur) => merge_class(cur, c),
+                        None => c,
+                    };
+                    merged.insert(k, next);
                 }
             }
             Err(e) => eprintln!("warning: recheck unreadable: {e}"),
@@ -229,10 +302,13 @@ fn main() -> ExitCode {
             println!("{key}: skipped (low-quota, Mon/Thu only)");
             continue;
         }
-        let prev = state.get(key).and_then(Value::as_u64).unwrap_or(0);
-        let next = next_count(prev, *class);
+        let (prev, last_day) = state_entry(state.get(key));
+        let (next, counted_day) = apply_day(prev, last_day, today_epoch_day(), *class);
         println!("{key}: {class:?} consecutive_structural={next}");
-        state.insert(key.clone(), json!(next));
+        state.insert(
+            key.clone(),
+            json!({"count": next, "last_counted_day": counted_day}),
+        );
         if next >= ALERT_AFTER_DAYS {
             alerts.push(key.clone());
         }
@@ -318,6 +394,51 @@ fn self_test() -> i32 {
         println!("self-test FAIL: parse_args/low-quota roster");
         return 1;
     }
-    println!("self-test OK: 4-state classification + saturation + strict args");
+    // S06-07: merge is commutative for every pair.
+    for a in [
+        Class::Ok,
+        Class::RateLimited,
+        Class::Transient,
+        Class::Structural,
+    ] {
+        for b in [
+            Class::Ok,
+            Class::RateLimited,
+            Class::Transient,
+            Class::Structural,
+        ] {
+            if merge_class(a, b) != merge_class(b, a) {
+                println!("self-test FAIL: merge_class order {a:?} {b:?}");
+                return 1;
+            }
+        }
+    }
+    if merge_class(Class::Transient, Class::RateLimited) != Class::RateLimited {
+        println!("self-test FAIL: merge Transient/RateLimited");
+        return 1;
+    }
+    // S06-04: same-day structural repeats count once; next day adds.
+    let (c1, d1) = apply_day(0, None, 100, Class::Structural);
+    let (c2, d2) = apply_day(c1, d1, 100, Class::Structural);
+    let (c3, _) = apply_day(c2, d2, 101, Class::Structural);
+    if (c1, c2, c3) != (1, 1, 2)
+        || apply_day(5, Some(100), 100, Class::Ok) != (0, None)
+        || apply_day(5, Some(99), 100, Class::Transient) != (5, Some(99))
+        || state_entry(Some(&json!(7))) != (7, None)
+        || state_entry(Some(&json!({"count": 2, "last_counted_day": 100}))) != (2, Some(100))
+    {
+        println!("self-test FAIL: apply_day/state_entry");
+        return 1;
+    }
+    // S06-05/06: weekday math + >2 inputs rejected.
+    if weekday_of(0) != 3 || weekday_of(4) != 0 {
+        println!("self-test FAIL: weekday_of");
+        return 1;
+    }
+    if parse_args(&["a.json".into(), "b.json".into(), "c.json".into()]).is_ok() {
+        println!("self-test FAIL: 3 inputs accepted");
+        return 1;
+    }
+    println!("self-test OK: 4-state classification + saturation + strict args + day-count/merge");
     0
 }
