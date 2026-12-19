@@ -306,7 +306,7 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         irrelevant.push("--proxy-pass-env");
     }
     if !irrelevant.is_empty() {
-        let tpl = inline_template(lang, "L0183").unwrap_or("<missing:L0182>");
+        let tpl = inline_template(lang, "L0183").unwrap_or("<missing:L0183>");
         eprintln!("{}", pct_format(tpl, &[&irrelevant.join(", ")]));
     }
     // --ipv4-only/--ipv6-only conflicting with the passive IP family
@@ -466,7 +466,7 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     }
     if args.json {
         let parsed = args.ip.as_deref().and_then(|s| parse_any_ip(s).ok());
-        let (ip, ver) = match parsed {
+        let (ip, _ver) = match parsed {
             Some(v) => v,
             None => {
                 // Baseline self-audit2 P-5: --geo-update --json with
@@ -496,9 +496,7 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
                 "profile".into(),
                 geo_l10n::localize_profile_online(lang, &prof, &wd_fetch(&app)),
             );
-            if ver == 6 {
-                // key order: ip, ipv6, profile, sources, scores, completeness, verdict, ts
-            }
+            // key order: ip, ipv6, profile, sources, scores, completeness, verdict, ts
         }
         println!(
             "{}",
@@ -548,13 +546,13 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
             Ok(()) => {
                 println!(
                     "{}",
-                    inline_template(lang, "L0181").unwrap_or("<missing:L0180>")
+                    inline_template(lang, "L0181").unwrap_or("<missing:L0181>")
                 );
                 return 0;
             }
             Err(reason) => {
                 // audit3 E-11: per-source reason, baseline shape.
-                let tpl = inline_template(lang, "L0180").unwrap_or("<missing:L0179>");
+                let tpl = inline_template(lang, "L0180").unwrap_or("<missing:L0180>");
                 eprintln!("{}", pct_format(tpl, &[&reason]));
                 return 1;
             }

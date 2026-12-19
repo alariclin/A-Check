@@ -205,7 +205,7 @@ pub fn loc_region(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
             }
         }
     }
-    if let Some(v) = geo_extra_lookup(lang, "region", &text) {
+    if let Some(v) = geo_extra_lookup(lang, "region", &text, ctx_country) {
         return v;
     }
     let key = if text.eq_ignore_ascii_case("Georgia") {
@@ -246,7 +246,7 @@ pub fn loc_city(lang: Lang, text: &str, ctx_country: Option<&str>) -> String {
             }
         }
     }
-    if let Some(v) = geo_extra_lookup(lang, "city", &text) {
+    if let Some(v) = geo_extra_lookup(lang, "city", &text, ctx_country) {
         return v;
     }
     let key = if text.eq_ignore_ascii_case("Alexandria") {
@@ -886,15 +886,36 @@ fn wd_run_parallel(
         out
     })
 }
-fn geo_extra_lookup(lang: Lang, kind: &str, name: &str) -> Option<String> {
+/// B-5: a cached online label is only valid for the context it was
+/// resolved in. The old lookup ignored context and returned the
+/// sole cached value for a name, so Springfield@Illinois could label
+/// Springfield@Missouri. Cached contexts are "name, ..., country";
+/// require the caller's country to be that trailing component
+/// (case-insensitive), or a context-free entry (ctx == name).
+/// No caller country => only context-free entries may hit.
+fn geo_extra_lookup(
+    lang: Lang,
+    kind: &str,
+    name: &str,
+    ctx_country: Option<&str>,
+) -> Option<String> {
     let g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
     if g.lang != Some(lang) {
         return None;
     }
     let map = if kind == "city" { &g.city } else { &g.region };
+    let want = ctx_country.map(str::trim).filter(|c| !c.is_empty());
     let matches: BTreeSet<&String> = map
         .iter()
-        .filter(|((n, _), _)| n == name)
+        .filter(|((n, ctx), _)| {
+            n == name
+                && (ctx == name
+                    || want.is_some_and(|c| {
+                        ctx.rsplit(", ")
+                            .next()
+                            .is_some_and(|last| last.eq_ignore_ascii_case(c))
+                    }))
+        })
         .map(|(_, v)| v)
         .collect();
     if matches.len() == 1 {
@@ -1028,12 +1049,45 @@ mod tests {
     }
 
     #[test]
+    fn legb_geo_extra_lookup_requires_context() {
+        // B-5: sole cached value must not label another country.
+        {
+            let mut g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
+            g.lang = Some(Lang::Zh);
+            g.city.insert(
+                (
+                    "Legbtown".to_string(),
+                    "Legbtown, Illinois, United States".to_string(),
+                ),
+                "莱格镇".to_string(),
+            );
+        }
+        assert_eq!(
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("United States")).as_deref(),
+            Some("莱格镇")
+        );
+        assert_eq!(
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("united states")).as_deref(),
+            Some("莱格镇")
+        );
+        assert_eq!(
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("Canada")),
+            None
+        );
+        assert_eq!(geo_extra_lookup(Lang::Zh, "city", "Legbtown", None), None);
+        assert_eq!(
+            geo_extra_lookup(Lang::Zh, "city", "Legbtown", Some("")),
+            None
+        );
+    }
+
+    #[test]
     fn self_audit_geo_extra_survives_poison() {
         let _ = std::panic::catch_unwind(|| {
             let _g = geo_extra().lock().unwrap();
             panic!("poison geo_extra");
         });
         // Lookup must recover instead of panicking on every later call.
-        let _ = geo_extra_lookup(Lang::Zh, "city", "Nowhereville");
+        let _ = geo_extra_lookup(Lang::Zh, "city", "Nowhereville", None);
     }
 }

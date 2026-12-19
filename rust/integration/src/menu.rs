@@ -1034,7 +1034,7 @@ pub(crate) fn run_batch_nodes(app: &App) {
 
 pub(crate) fn run_dnsleak_only(app: &App) {
     let egress_ip = egress::get_egress_ip(&app.client, None);
-    let leak = dns_leak_check(app, egress_ip, false);
+    let leak = dns_leak_check(app, egress_ip);
     match leak.get("verdict").and_then(|v| v.as_str()) {
         Some("public_dns") => println!("  {}", report::dim(t(app.lang, "diag_dns_public"))),
         _ => match leak.get("asn_mismatch").and_then(|v| v.as_bool()) {

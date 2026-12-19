@@ -1,13 +1,6 @@
 //! Split from main.rs (Neon review: 9 modules).
 use super::*;
 
-pub(crate) fn dns_leak_json(
-    app: &App,
-    egress_ip: Option<IpAddr>,
-    _egress_profile: Option<&Value>,
-) -> Value {
-    dns_leak_check(app, egress_ip, true)
-}
 pub(crate) fn resolver_ips_one(timeout: Duration) -> Vec<String> {
     // getaddrinfo("whoami.akamai.net",80,AF_INET) via system resolver,
     // bounded by timeout (thread + recv_timeout; late thread is detached).
@@ -78,18 +71,17 @@ fn parse_ip_asn_org(
             .map(|s| s.to_string()),
     )
 }
-pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egress: bool) -> Value {
+pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>) -> Value {
     let deadline = std::time::Instant::now() + Duration::from_secs(8);
     let left = |d: std::time::Instant| d.saturating_duration_since(std::time::Instant::now());
     // N-06: callers already discovered egress; re-discovering it
     // here (and probing resolvers whose verdict cannot be judged
     // without egress) duplicated the whole egress round.
-    let _ = require_egress;
-    if egress_ip.is_none() {
+    let Some(egress_ip) = egress_ip else {
         return json!({"asn_mismatch": null, "verdict": "unknown",
             "detail": {"error": "egress unknown", "egress": null, "resolvers": []}});
-    }
-    let egress = egress_ip.map(|i| i.to_string());
+    };
+    let egress = egress_ip.to_string();
     // 3 concurrent probes
     let mut resolvers: Vec<String> = Vec::new();
     {
@@ -118,10 +110,6 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>, require_egres
             }
         }
     }
-    let Some(egress) = egress else {
-        return json!({"asn_mismatch": null, "verdict": "unknown",
-            "detail": {"error": "query failed", "egress": null, "resolvers": resolvers}});
-    };
     if resolvers.is_empty() {
         return json!({"asn_mismatch": null, "verdict": "unknown",
             "detail": {"error": "query failed", "egress": egress, "resolvers": resolvers}});

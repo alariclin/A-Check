@@ -7,6 +7,9 @@ use super::*;
 pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<String> {
     let mut child = std::process::Command::new(prog)
         .args(args)
+        // B-2: never inherit stdin (a helper must not consume
+        // menu input).
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -14,25 +17,42 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
     // F-05: drain stdout on a side thread while waiting. Polling
     // try_wait without reading deadlocks once the child fills
     // the pipe buffer (>64KiB: ipconfig /all, scutil --dns).
+    // B-2: chunks arrive over a channel and collection is
+    // time-bounded — a grandchild inheriting the pipe must not
+    // block the caller past the hard timeout via join().
     let mut out_pipe = child.stdout.take()?;
-    let drain = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
         use std::io::Read as _;
-        let mut buf = Vec::new();
         let mut chunk = [0u8; 8192];
         loop {
             match out_pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if buf.len() < 1024 * 1024 {
-                        let take = (1024 * 1024 - buf.len()).min(n);
-                        buf.extend_from_slice(&chunk[..take]);
+                    if tx.send(chunk[..n].to_vec()).is_err() {
+                        break;
                     }
                 }
             }
         }
-        buf
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
+    let mut buf: Vec<u8> = Vec::new();
+    let collect = |buf: &mut Vec<u8>, until: std::time::Instant| loop {
+        let remain = until.saturating_duration_since(std::time::Instant::now());
+        if remain.is_zero() {
+            return;
+        }
+        match rx.recv_timeout(remain) {
+            Ok(chunk) => {
+                if buf.len() < 1024 * 1024 {
+                    let take = (1024 * 1024 - buf.len()).min(chunk.len());
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+            Err(_) => return,
+        }
+    };
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -40,22 +60,30 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = drain.join();
                     return None;
                 }
-                std::thread::sleep(Duration::from_millis(20));
+                // Drain what is available without blocking past
+                // the poll interval; channel buffers the rest.
+                collect(
+                    &mut buf,
+                    std::time::Instant::now() + Duration::from_millis(20),
+                );
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = drain.join();
                 return None;
             }
         }
     }
-    let _ = child.wait();
-    let out = drain.join().ok()?;
-    Some(String::from_utf8_lossy(&out).to_string())
+    // Child exited; give the pipe a short grace to reach EOF,
+    // but a grandchild holding it open cannot hang us: return
+    // what was collected when the grace expires.
+    collect(
+        &mut buf,
+        (std::time::Instant::now() + Duration::from_secs(1)).min(deadline + Duration::from_secs(1)),
+    );
+    Some(String::from_utf8_lossy(&buf).to_string())
 }
 
 fn run_cmd(prog: &str, args: &[&str]) -> String {
@@ -794,5 +822,35 @@ mod neon3b_tests {
             .expect("large output command");
             assert!(out.len() > 65536 && out.contains("done"));
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod legb_tests {
+    use super::*;
+    #[test]
+    fn legb_run_cmd_timeout_grandchild_holding_pipe() {
+        // B-2: child exits at once, grandchild inherits stdout
+        // for 3s. Caller must return promptly with output so far.
+        let t0 = std::time::Instant::now();
+        let out = run_cmd_timeout("sh", &["-c", "(sleep 3) & echo hi"], 2);
+        assert!(
+            t0.elapsed() < Duration::from_millis(2500),
+            "blocked on grandchild pipe: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(out.as_deref().map(str::trim), Some("hi"));
+    }
+    #[test]
+    fn legb_run_cmd_timeout_normal_and_timeout() {
+        assert_eq!(
+            run_cmd_timeout("sh", &["-c", "echo ok"], 2)
+                .as_deref()
+                .map(str::trim),
+            Some("ok")
+        );
+        let t0 = std::time::Instant::now();
+        assert_eq!(run_cmd_timeout("sh", &["-c", "sleep 3"], 1), None);
+        assert!(t0.elapsed() < Duration::from_millis(2500));
     }
 }

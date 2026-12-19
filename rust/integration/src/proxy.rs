@@ -12,22 +12,39 @@ pub(crate) fn auth_pair<'a>(
         pass.filter(|p| !p.is_empty()),
     )
 }
+/// B-4: --proxy-pass and --proxy-pass-env together is an error,
+/// never a silent win for the plaintext flag (the named env var
+/// was not even checked, against F-22's no-silent-downgrade rule).
+fn pick_proxy_pass(
+    pass: Option<&str>,
+    env_var: Option<&str>,
+    env_val: Option<String>,
+) -> Result<Option<String>, ()> {
+    match (pass, env_var) {
+        (Some(_), Some(_)) => Err(()),
+        (Some(p), None) => Ok(Some(p.to_string())),
+        (None, Some(_)) => match env_val.filter(|v| !v.is_empty()) {
+            Some(v) => Ok(Some(v)),
+            None => Err(()),
+        },
+        (None, None) => Ok(None),
+    }
+}
 pub(crate) fn resolve_proxy_auth(app: &App) -> Result<(Option<String>, Option<String>), ()> {
     // F-22: an explicitly named env var that is unset/empty is
     // an error, never a silent downgrade to no-auth (or to an
     // interactive prompt the user did not ask for).
-    let env_pass;
-    let pass_ref = match (&app.args.proxy_pass, &app.args.proxy_pass_env) {
-        (Some(p), _) => Some(p.as_str()),
-        (None, Some(var)) => {
-            env_pass = std::env::var(var).ok().filter(|v| !v.is_empty());
-            match &env_pass {
-                Some(v) => Some(v.as_str()),
-                None => return Err(()),
-            }
-        }
-        (None, None) => None,
-    };
+    let env_val = app
+        .args
+        .proxy_pass_env
+        .as_deref()
+        .and_then(|var| std::env::var(var).ok());
+    let picked = pick_proxy_pass(
+        app.args.proxy_pass.as_deref(),
+        app.args.proxy_pass_env.as_deref(),
+        env_val,
+    )?;
+    let pass_ref = picked.as_deref();
     let (user, pass) = auth_pair(app.args.proxy_user.as_deref(), pass_ref);
     match (user, pass) {
         (Some(u), Some(p)) => Ok((Some(u.to_string()), Some(p.to_string()))),
@@ -969,18 +986,11 @@ pub(crate) fn run_proxy_diag(
     }
     // reputation of egress (passive scores condensed)
     let mut reputation = Value::Null;
-    let mut egress_profile: Option<Value> = None;
     if let Some(ip) = egress_ip.filter(|ip| egress::is_public_unicast(*ip)) {
         note(t(lang, "diag_reputation_testing").to_string());
         let res = run_passive(app, ip, true);
-        egress_profile = res.get("profile").cloned();
         let threat = res.pointer("/scores/threat/0").cloned().unwrap_or(json!(0));
         let fraud = res.pointer("/scores/fraud/0").cloned().unwrap_or(json!(0));
-        let combined = res
-            .pointer("/scores/combined")
-            .and_then(|v| v.as_i64())
-            .unwrap_or(0);
-        let _ = combined;
         reputation = json!({"risk_level": res.get("verdict").cloned().unwrap_or(Value::Null),
             "threat_score": threat, "fraud_score": fraud});
         if !json_mode {
@@ -1003,7 +1013,7 @@ pub(crate) fn run_proxy_diag(
     // by passive profile of resolver IP when public).
     note(t(lang, "diag_dns_testing").to_string());
     note(report::dim(t(lang, "diag_dns_scope")));
-    let dns_leak = dns_leak_json(app, egress_ip, egress_profile.as_ref());
+    let dns_leak = dns_leak_check(app, egress_ip);
     match dns_leak.get("verdict").and_then(|v| v.as_str()) {
         Some("public_dns") => note(report::dim(t(lang, "diag_dns_public"))),
         _ => match dns_leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
@@ -1141,6 +1151,25 @@ pub(crate) fn run_proxy_diag(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legb_proxy_pass_and_env_conflict() {
+        // B-4: both flags => error, env never silently ignored.
+        assert!(pick_proxy_pass(Some("p"), Some("VAR"), Some("v".into())).is_err());
+        assert!(pick_proxy_pass(Some("p"), Some("VAR"), None).is_err());
+        assert_eq!(
+            pick_proxy_pass(Some("p"), None, None).unwrap().as_deref(),
+            Some("p")
+        );
+        assert_eq!(
+            pick_proxy_pass(None, Some("VAR"), Some("v".into()))
+                .unwrap()
+                .as_deref(),
+            Some("v")
+        );
+        assert!(pick_proxy_pass(None, Some("VAR"), None).is_err());
+        assert!(pick_proxy_pass(None, Some("VAR"), Some(String::new())).is_err());
+        assert_eq!(pick_proxy_pass(None, None, None).unwrap(), None);
+    }
     #[test]
     fn audit3_tls_slow_drip_worker_dies_at_deadline() {
         // Server drips a TLS record header+payload 1 byte/150ms.

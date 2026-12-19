@@ -544,8 +544,7 @@ pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) 
         },
     }
 }
-pub(crate) fn mail_json(app: &App, ip: IpAddr, family: u8) -> Value {
-    let _ = app;
+pub(crate) fn mail_json(ip: IpAddr, family: u8) -> Value {
     let servers = system_nameservers();
     // DNSBL, port25 and the three MX checks all run concurrently.
     std::thread::scope(|sc| {
@@ -878,7 +877,7 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
     let (streaming_j, dns_j, mail_j, speed_j) = std::thread::scope(|s| {
         let hs = s.spawn(|| streaming_json(app, Family::V4));
         let hd = s.spawn(|| dns_test_json(app, 4));
-        let hm = s.spawn(|| mail_json(app, egress_ip, 4));
+        let hm = s.spawn(|| mail_json(egress_ip, 4));
         if !json_mode {
             report::section(t(app.lang, "sec_stream"));
         }
@@ -953,7 +952,7 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
         let (streaming6, dns6, mail6, speed6) = std::thread::scope(|s| {
             let hs = s.spawn(|| streaming_json(app, Family::V6));
             let hd = s.spawn(|| dns_test_json(app, 6));
-            let hm = s.spawn(|| mail_json(app, ip6, 6));
+            let hm = s.spawn(|| mail_json(ip6, 6));
             let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
             if !json_mode {
                 report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
@@ -1114,7 +1113,7 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
     let (streaming6, dns6, mail6, speed6) = std::thread::scope(|s| {
         let hs = s.spawn(|| streaming_json(app, Family::V6));
         let hd = s.spawn(|| dns_test_json(app, 6));
-        let hm = s.spawn(|| mail_json(app, egress6, 6));
+        let hm = s.spawn(|| mail_json(egress6, 6));
         // F-14: same section order as the IPv4 path
         // (streaming -> DNS -> speed -> mail).
         let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
