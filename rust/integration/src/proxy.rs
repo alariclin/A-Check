@@ -507,12 +507,12 @@ impl ChunkCounter {
 /// target CONNECT/TLS/HTTP failures keep the tunnel verdict so other
 /// hubs still get tried. Body counting is chunked-aware and bounded
 /// by a budget shared across streams (reserve before read).
-#[allow(clippy::too_many_arguments)]
 /// S14-02: one reservation never exceeds one read buffer.
 pub(crate) fn budget_allowance(avail: u64, buf_len: usize) -> u64 {
     avail.min(buf_len as u64)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn proxy_dl_once(
     host: &str,
     port: u16,

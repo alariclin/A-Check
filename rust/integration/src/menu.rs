@@ -1240,12 +1240,10 @@ fn shortcut_menu_scope_unix(app: &App) -> Option<bool> {
         // S12-03: invalid input re-prompts; EOF cancels instead of
         // silently choosing user-level.
         loop {
-            match read_line_prompt(&inl(app.lang, "L0150")) {
-                Some(ans) => match parse_scope_answer(&ans) {
-                    Some(system) => return Some(system),
-                    None => println!("{}", t(app.lang, "invalid_input")),
-                },
-                None => return None,
+            let ans = read_line_prompt(&inl(app.lang, "L0150"))?;
+            match parse_scope_answer(&ans) {
+                Some(system) => return Some(system),
+                None => println!("{}", t(app.lang, "invalid_input")),
             }
         }
     } else {
@@ -1291,16 +1289,13 @@ pub(crate) fn shortcut_menu(app: &App) {
                 println!("{}", inl(lang, "L0157"));
                 // S12-03: invalid scope re-prompts, EOF cancels.
                 let mut system = None;
-                loop {
-                    match read_line_prompt(&inl(lang, "L0158")) {
-                        Some(v) => match parse_scope_answer(&v) {
-                            Some(s) => {
-                                system = Some(s);
-                                break;
-                            }
-                            None => println!("{}", t(lang, "invalid_input")),
-                        },
-                        None => break,
+                while let Some(v) = read_line_prompt(&inl(lang, "L0158")) {
+                    match parse_scope_answer(&v) {
+                        Some(s) => {
+                            system = Some(s);
+                            break;
+                        }
+                        None => println!("{}", t(lang, "invalid_input")),
                     }
                 }
                 let Some(system) = system else {
