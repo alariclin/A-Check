@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PNG version gate: report/ipv6/menu screenshots follow a VERSION bump.
+"""PNG version gate: report/ipv6/menu/scope screenshots follow a VERSION bump.
 
 N-31 redesign (cumulative baseline on every run, not per-push range):
 The old gate compared VERSION between the push/PR range endpoints, so a
@@ -12,15 +12,15 @@ and workflow_dispatch had no usable base and errored. Now:
      not change (deletion/truncation/empty file is caught; M2).
   2. Branch / PR / dispatch-on-branch: base = merge-base(origin/main,
      HEAD) (PR: merge-base($BASE_SHA, HEAD)), recomputed every run.
-     If VERSION at base != VERSION at HEAD, all 18 follow PNGs
-     (report/ipv6/menu -- menu shows the banner/version) must change
+     If VERSION at base != VERSION at HEAD, all 24 follow PNGs
+     (report/ipv6/menu/scope -- all show the version) must change
      in base...HEAD. An empty follow-up push cannot wash the failure
      green because the cumulative range still contains the bump.
   3. main (push or dispatch): if VERSION equals the newest vX.Y.Z tag
      merged into HEAD, the bump is released and the gate is vacuous
      (existence still checked). Otherwise base = the newest first-parent
      ancestor whose VERSION differs from HEAD's (the pre-bump commit);
-     all 18 follow PNGs must change in base...HEAD. Direct-to-main bumps
+     all 24 follow PNGs must change in base...HEAD. Direct-to-main bumps
      therefore stay red on every push until PNGs land, and a manual
      dispatch on main is a real check, not an automatic pass.
   4. Already-merged branch (merge-base == HEAD) falls through to the
@@ -38,12 +38,14 @@ import subprocess
 import sys
 
 PNGS = [f"docs/showcase-{kind}-{lang}.png"
-        for kind in ("report", "ipv6", "menu")
+        for kind in ("report", "ipv6", "menu", "scope")
         for lang in ("en", "zh", "zh-TW", "ja", "ru", "fa")]
 # Existence+validity covers every README-referenced screenshot (5
-# kinds x 6 langs); report/ipv6/menu above must follow a VERSION bump
-# (menu carries the banner/version; scope/batch show no version and
-# are existence/validity only -- see docs/release-process.md).
+# kinds x 6 langs); report/ipv6/menu/scope above must follow a
+# VERSION bump (all four carry the version -- scope was wrongly
+# exempted until the 2026-12-19 exhaustive audit found it two
+# releases stale; batch shows no version and is existence/validity
+# only -- see docs/release-process.md).
 ALL_PNGS = [f"docs/showcase-{kind}-{lang}.png"
             for kind in ("menu", "report", "ipv6", "scope", "batch")
             for lang in ("en", "zh", "zh-TW", "ja", "ru", "fa")]
@@ -140,7 +142,7 @@ def check_range(base, base_ver, head_ver, how, tip="HEAD"):
         print("VERDICT: FAIL")
         return 1
     print(f"VERSION changed {base_ver} -> {head_ver} and all "
-          f"{len(PNGS)} report/ipv6/menu PNGs changed in "
+          f"{len(PNGS)} report/ipv6/menu/scope PNGs changed in "
           "cumulative range")
     print("VERDICT: PASS")
     return 0

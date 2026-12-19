@@ -1735,7 +1735,7 @@ fn neon10_provider_ip_mismatch_and_edges() {
         .route("https://api.2ip.io/8.8.8.8", 200, r#"{"ip":"1.1.1.1","country":"United States"}"#)
         .route("https://otx.alienvault.com/api/v1/indicators/IPv4/8.8.8.8/general", 200, r#"{"indicator":"1.1.1.1","reputation":1}"#)
         .route("https://api.country.is/8.8.8.8", 200, r#"{"ip":"1.1.1.1","country":"US"}"#)
-        .route("https://free.freeipapi.com/api/json/8.8.8.8", 200, r#"{"ipAddress":"1.1.1.1","countryName":"United States","isProxy":false}"#)
+        .route("https://free.freeipapi.com/api/v1/json/8.8.8.8", 200, r#"{"ipAddress":"1.1.1.1","countryName":"United States","isProxy":false}"#)
         .route("https://api.ipapi.is/?ip=8.8.8.8", 200, r#"{"ip":"1.1.1.1","location":{"country":"United States","country_code":"US"}}"#)
         .route("https://api.blocklist.de/api.php?ip=8.8.8.8", 200, "Attacks: 3<BR>REPORTS: 2<BR/>")
         .route("https://api.hackertarget.com/geoip/?q=8.8.8.8", 200, "Country: United States\nCountry: Germany\nState: CA\nCity: MV\n")
@@ -1913,4 +1913,31 @@ fn leg_a_audit_regressions_20261219() {
     assert!(!streaming::body_is_challenge(
         "<template>captcha</template>hello"
     ));
+}
+
+#[test]
+fn freeipapi_v1_endpoint_fields_20261219() {
+    // Old /api/json/ path died (2026-12-19 live probe: disconnect);
+    // /api/v1/json/ returns same field names, asn as string.
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let body = r#"{"ipVersion":4,"ipAddress":"8.8.8.8","countryName":"United States","countryCode":"US","cityName":"Mountain View","asn":"15169","asnOrganization":"GOOGLE","isProxy":false}"#;
+    let m = MockTransport::new().route("https://free.freeipapi.com/api/v1/json/8.8.8.8", 200, body);
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "freeipapi")
+        .unwrap();
+    assert!(def.urls.iter().all(|u| u.contains("/api/v1/json/")));
+    let v = providers::check_one(&ctx, def, ip);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["country"], "United States");
+    assert_eq!(v["country_code"], "US");
+    assert_eq!(v["city"], "Mountain View");
+    assert_eq!(v["proxy"], false);
+    assert_eq!(v["asn"], 15169, "{v}");
 }

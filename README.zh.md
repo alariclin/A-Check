@@ -29,7 +29,7 @@
 
 ![主菜单](docs/showcase-menu-zh.png)
 
-IP 检测报告（示例输出，数据为虚构）：
+IP 检测报告（示例输出——对公共 DNS 地址 8.8.8.8 的实际查询）：
 
 ![检测报告](docs/showcase-report-zh.png)
 
@@ -47,7 +47,7 @@ IPv6 报告（前缀粒度：地理 / ASN / 类型 / 逐源信誉信号 + 同权
 
 ## 这是什么
 
-A-Check 是一个单文件 Rust 二进制（`acheck-rs`，零运行时依赖），用于评估一个 IP 地址的**信誉与纯净度**，并检测本机网络的**出口质量**。它向 32 个公开数据源查询并交叉核对，汇总为一份报告。评分均为多源聚合，但单个高危信号仍可改变结论——例如 Scamalytics 欺诈分很高，或命中恶意 IP 名单（强制至少判为轻微风险）；这是刻意设置的安全底线，不是投票。
+A-Check 是一个单文件 Rust 二进制（`acheck-rs`，零运行时依赖），用于评估一个 IP 地址的**信誉与纯净度**，并检测本机网络的**出口质量**。它向 34 个公开数据源查询并交叉核对，汇总为一份报告。评分均为多源聚合，但单个高危信号仍可改变结论——例如 Scamalytics 欺诈分很高，或命中恶意 IP 名单（强制至少判为轻微风险）；这是刻意设置的安全底线，不是投票。
 
 ## 双模式
 
@@ -105,32 +105,32 @@ A-Check 是一个单文件 Rust 二进制（`acheck-rs`，零运行时依赖）�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS 应用（通用二进制，双击运行）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 也可以直接运行二进制本体：
@@ -153,6 +153,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 | `--ipv4-only` | 配合 `--active`：只测 IPv4（跳过 IPv6） |
 | `--ipv6-only` | 配合 `--active`：只测 IPv6 |
 | `--proxy HOST:PORT` | 代理诊断（可配 `--proxy-user` / `--proxy-pass`） |
+| `--proxy-pass-env NAME` | 代理诊断；从环境变量 NAME 读取代理密码，而非命令行（避免 shell 历史/进程列表暴露） |
 | `--batch 列表` | 批量节点测速优选（逗号分隔 host:port 或 socks5:// 代理） |
 | `--speed` | 多地区测速表 |
 | `--no-speed` | 配合 `--active`：跳过网速测试（交互自检默认先询问） |
@@ -166,14 +167,20 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 | `-h` / `--help` | 显示帮助 |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | 指定输出语言 |
 
+### 面向脚本与 AI 代理的 JSON 输出
+
+`acheck-rs --json <IP>` 输出一个 JSON 对象，schema v1。顶级键： `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` （逐源原始结果）, `scores`, `completeness`, `verdict` （本地化显示文本）, `verdict_code` （稳定枚举： `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. 优先使用 `summary` — `combined_risk` （越低越干净）, `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` （代理/VPN 运营商归属）, `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — 不要解析本地化的 `verdict` 字符串。数据稀薄时给出 `verdict_code: "insufficient"`, 绝不误报 "clean"。退出码：0 = 至少一个数据源有响应，1 = IP 无效/非公网或全部数据源失败（仍输出 JSON），2 = 用法冲突，或交互菜单无 TTY。另见 [`llms.txt`](llms.txt).
+
 ## 数据来源
 
 多源聚合、逐源署名，主要包括：
 
+计数：共 34 个启用数据源（注册 35 个；ip-api.com 因免费端点仅 HTTP 已禁用）。IPv4 完整度分母为 33（GreyNoise 不计入分母）；IPv6 子集 26 个。
+
 - **地理与归属**：ipwho.is、ipwhois.app、ipinfo.io、FreeIPAPI、ipapi.is、ip.guide、GeoJS、DB-IP、RIPEstat、iplocate.io、ipquery.io、ipapi.co、2ip.io、HackerTarget、country.is、RDAP、PTR/FCrDNS 反查
-- **信誉与欺诈**：Scamalytics、proxycheck.io、Shodan InternetDB、GreyNoise、SANS ISC、StopForumSpam、urlscan.io、AlienVault OTX、blocklist.de
+- **信誉与欺诈**：Scamalytics、proxycheck.io、Shodan InternetDB、GreyNoise、SANS ISC、StopForumSpam、urlscan.io、AlienVault OTX、blocklist.de, Blackbox (beta)
 - **离线地理兜底**：IP Geolocation by DB-IP (https://db-ip.com)，仅用于补全在线结果缺失的国家代码或 ASN，不覆盖已有值。备用源为 RIR delegated 统计（APNIC、RIPE NCC、ARIN、AFRINIC、LACNIC）。
-- **威胁与名单**：Spamhaus DROP、Feodo Tracker、Emerging Threats、Tor 出口节点名单、IPsum、X4BNet VPN ranges
+- **威胁与名单**：Spamhaus DROP、Feodo Tracker、Emerging Threats、Tor 出口节点名单、IPsum、X4BNet VPN ranges, X4BNet Datacenter Ranges
 
 因子与分数均为多源聚合，只有一个刻意的例外：单个高危信号（Scamalytics 欺诈分很高，或命中恶意名单）可凭一己之力抬高结论，作为安全底线；因此单一来源的误报也可能影响结论，请核对报告中的逐源证据。
 

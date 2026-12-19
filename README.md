@@ -29,7 +29,7 @@ Main menu (the banner shows live system / hardware / network status; 13 features
 
 ![Main menu](docs/showcase-menu-en.png)
 
-IP report (sample output — fictional data):
+IP report (sample output — real query of a public DNS address, 8.8.8.8):
 
 ![Report](docs/showcase-report-en.png)
 
@@ -47,7 +47,7 @@ Batch node speed test & ranking:
 
 ## What it is
 
-A-Check is a single Rust binary (`acheck-rs`, zero runtime dependencies) that evaluates the **reputation and cleanliness** of an IP address and checks your own network's **egress quality**. It queries 32 public data sources and cross-checks them in a single report. Scores are multi-source aggregates, but a single high-risk signal can still move the verdict — for example a high Scamalytics fraud score, or a hit on a malicious-IP list, which forces at least a Minor risk verdict. That is a deliberate safety floor, not a vote.
+A-Check is a single Rust binary (`acheck-rs`, zero runtime dependencies) that evaluates the **reputation and cleanliness** of an IP address and checks your own network's **egress quality**. It queries 34 public data sources and cross-checks them in a single report. Scores are multi-source aggregates, but a single high-risk signal can still move the verdict — for example a high Scamalytics fraud score, or a hit on a malicious-IP list, which forces at least a Minor risk verdict. That is a deliberate safety floor, not a vote.
 
 ## Dual mode
 
@@ -105,32 +105,32 @@ Download the package for your system from [Releases](https://github.com/alaricli
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS app (universal, double-click):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Or run the binary directly:
@@ -153,6 +153,7 @@ Or run the binary directly:
 | `--ipv4-only` | With `--active`: IPv4 only (skip IPv6) |
 | `--ipv6-only` | With `--active`: IPv6 only |
 | `--proxy HOST:PORT` | Proxy diagnostics (add `--proxy-user` / `--proxy-pass` if needed) |
+| `--proxy-pass-env NAME` | Proxy diagnostics; read the proxy password from environment variable NAME instead of the command line (avoids shell-history / process-list exposure) |
 | `--batch LIST` | Batch node ranking (comma-separated host:port or socks5:// proxies) |
 | `--speed` | Multi-region speed table |
 | `--no-speed` | With `--active`: skip the speed test (interactive self-checks ask first by default) |
@@ -168,16 +169,18 @@ Or run the binary directly:
 
 ### JSON output for scripts & AI agents
 
-`acheck-rs --json <IP>` prints one JSON object, schema v1. Top-level keys: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (per-source raw results), `scores`, `completeness`, `verdict` (localized display text), `verdict_code` (stable enum: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Prefer `summary` — `combined_risk` (lower is cleaner), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (proxy/VPN operator attribution), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — and do not parse the localized `verdict` string. Thin data yields `verdict_code: "insufficient"`, never a false "clean". Exit codes: 0 = report with ≥1 source answering, 1 = invalid/non-public IP or all sources failed (JSON still printed), 2 = usage conflict. See also [`llms.txt`](llms.txt).
+`acheck-rs --json <IP>` prints one JSON object, schema v1. Top-level keys: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (per-source raw results), `scores`, `completeness`, `verdict` (localized display text), `verdict_code` (stable enum: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Prefer `summary` — `combined_risk` (lower is cleaner), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (proxy/VPN operator attribution), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — and do not parse the localized `verdict` string. Thin data yields `verdict_code: "insufficient"`, never a false "clean". Exit codes: 0 = report with ≥1 source answering, 1 = invalid/non-public IP or all sources failed (JSON still printed), 2 = usage conflict / no TTY for the interactive menu. See also [`llms.txt`](llms.txt).
 
 ## Data sources
 
 Multi-source aggregation with per-source attribution, mainly:
 
+Count: 34 enabled sources in total (35 registered; ip-api.com is disabled because its free endpoint is HTTP-only). IPv4 completeness is scored out of 33 because GreyNoise is excluded from the denominator; the IPv6 subset has 26 sources.
+
 - **Geolocation & ownership**: ipwho.is, ipwhois.app, ipinfo.io, FreeIPAPI, ipapi.is, ip.guide, GeoJS, DB-IP, RIPEstat, iplocate.io, ipquery.io, ipapi.co, 2ip.io, HackerTarget, country.is, RDAP, PTR/FCrDNS reverse lookup
-- **Reputation & fraud**: Scamalytics, proxycheck.io, Shodan InternetDB, GreyNoise, SANS ISC, StopForumSpam, urlscan.io, AlienVault OTX, blocklist.de
+- **Reputation & fraud**: Scamalytics, proxycheck.io, Shodan InternetDB, GreyNoise, SANS ISC, StopForumSpam, urlscan.io, AlienVault OTX, blocklist.de, Blackbox (beta)
 - **Offline geo fallback**: IP Geolocation by DB-IP (https://db-ip.com) — used only to fill in the country code or ASN missing from online results; never overwrites values already provided. Fallback source: RIR delegated statistics (APNIC, RIPE NCC, ARIN, AFRINIC, LACNIC).
-- **Threats & lists**: Spamhaus DROP, Feodo Tracker, Emerging Threats, Tor exit node list, IPsum, X4BNet VPN ranges
+- **Threats & lists**: Spamhaus DROP, Feodo Tracker, Emerging Threats, Tor exit node list, IPsum, X4BNet VPN ranges, X4BNet Datacenter Ranges
 
 Factors and scores are multi-source aggregates, with one deliberate exception: a single high-risk signal (a high Scamalytics fraud score, or a malicious-list hit) can raise the verdict on its own as a safety floor, so one source's false positive can matter — check the per-source evidence in the report.
 

@@ -1,5 +1,5 @@
-//! acheck-rs — A-Check v4.17.1 Rust binary.
-//! Rust only since v4.17.1 (Python build removed).
+//! acheck-rs — A-Check v4.17.2 Rust binary.
+//! Rust only since v4.17.2 (Python build removed).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]
 mod out;
@@ -137,7 +137,7 @@ fn main() -> std::process::ExitCode {
 
 fn geo_conflict_warning(lang: Lang) -> String {
     inline_template(lang, "L0176")
-        .unwrap_or("<missing:L0175>")
+        .unwrap_or("<missing:L0176>")
         .to_string()
 }
 fn run(args: Args, lang: Lang) -> i32 {

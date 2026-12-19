@@ -23,11 +23,9 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo fmt --check
 cargo build --release --locked -p acheck-rs
-# 回放（需 replay feature 构建，正式构建不含回放开关）
+# 回放 fixtures 在 replay/fixtures/（replay feature 构建读取，
+# 正式构建不含回放开关）；旧 run_replay.py 等脚本已随 Python 版删除
 cargo build --release --locked -p acheck-rs --features replay
-python3 replay/run_replay.py
-python3 replay/run_text_golden.py
-python3 replay/run_cli_compare.py
 ```
 CI：`.github/workflows/rust-ci.yml`（ubuntu / MSRV 1.88 / macos /
-windows-x64 / windows-11-arm，`contents: read`，仅 `rust/**` 变更触发）。
+windows-x64 / windows-11-arm，`contents: read`，rust/**、Formula/README/docs 等变更触发）。
