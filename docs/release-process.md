@@ -4,7 +4,7 @@ Decided 2026-12-11 (Neon strategy review, user-approved). This document
 records the standing rules; publishing a release still needs a separate
 user decision each time.
 
-**Update 2026-12-17 (user-approved): Python build deleted in v4.17.0;
+**Update 2026-12-17 (user-approved): Python build deleted in the v4.17 series;
 Rust is the only build. Old Releases (up to the previous release) stay as the Python
 archive. Sections below describing dual-track/Python gates are
 historical record, superseded by this note where they conflict.**

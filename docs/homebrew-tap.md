@@ -2,7 +2,7 @@
 
 Decided 2026-12-11. **Status: live — `alariclin/homebrew-tap`
 created 2026-12-18 (user-approved) with `Formula/a-check.rb`
-v4.17.0.** Install: `brew tap alariclin/tap && brew install a-check`.
+(v4.17 series).** Install: `brew tap alariclin/tap && brew install a-check`.
 
 ## Plan
 
@@ -25,7 +25,7 @@ v4.17.0.** Install: `brew tap alariclin/tap && brew install a-check`.
 ## Notes
 
 - The formula builds the Rust binary (`acheck-rs`) and installs it
-  as `bin/a-check`. There is no Python fallback (removed in v4.17.0).
+  as `bin/a-check`. There is no Python fallback (removed in the v4.17 series).
 - This is a CLI formula, not a cask: it does not install the unsigned
   `A-Check.app`. The .app remains a direct download; see the README
   for the Gatekeeper/quarantine (`xattr`) instructions.
