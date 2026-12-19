@@ -35,7 +35,7 @@ use acheck_leg_scoring::geo::GeoDb;
 use acheck_leg_scoring::ip::parse_any_ip;
 use acheck_leg_scoring::profile::build_unified_profile;
 use acheck_leg_scoring::scoring::{score_all_v4, score_all_v6, ProviderRef};
-use acheck_leg_scoring::value::{json_safe, Score};
+use acheck_leg_scoring::value::Score;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
@@ -439,11 +439,11 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         if args.json {
             println!(
                 "{}",
-                py_dumps(&json_safe(&json!({
+                py_dumps(&json!({
                     "batch": sanitize_batch(&results, false),
                     "partial": !invalid.is_empty(),
                     "invalid_lines": invalid,
-                })))
+                }))
             );
         } else {
             for iv in &invalid {
@@ -498,10 +498,7 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
             );
             // key order: ip, ipv6, profile, sources, scores, completeness, verdict, ts
         }
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json_safe(&out)).unwrap()
-        );
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
         // Baseline self-audit2 P-4: all sources failed
         // (completeness ok=0) is rc=1; JSON already printed.
         let ok = res

@@ -1792,3 +1792,125 @@ fn neon10_provider_ip_mismatch_and_edges() {
     resp.extend_from_slice(&[0xC0, 0x0C, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xC0, 0x0C]);
     assert!(!dns::dns_test_ok(&resp, 0x1234, &q));
 }
+
+#[test]
+fn leg_a_audit_regressions_20261219() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "scamalytics")
+        .unwrap();
+    let scam = |body: &str| {
+        let c = client(MockTransport::new().route("https://scamalytics.com/ip/8.8.8.8", 200, body));
+        let ctx = providers::Ctx {
+            client: &c,
+            lang: acheck_i18n::Lang::En,
+            deadline: None,
+        };
+        providers::check_one(&ctx, def, ip)
+    };
+    // H-1: crafted page (20k '{' + 20k "score") must stay linear;
+    // the quadratic version took 2.66s in release at this size.
+    let mut big = "{".repeat(20_000);
+    big.push_str(&"\"score\":1,".repeat(20_000));
+    let t0 = std::time::Instant::now();
+    assert_eq!(scam(&big)["ok"], false);
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "H-1 {:?}",
+        t0.elapsed()
+    );
+    // H-1 semantics preserved: nested fraud+score accepted, fraud
+    // after the enclosing pair closes does not count.
+    assert_eq!(scam(r#"{"fraud":1,"x":{"score":42}}"#)["fraud_score"], 42);
+    assert_eq!(scam(r#"{"score":42} fraud nearby"#)["ok"], false);
+
+    // M-2: concurrent same-key failure is shared: one upstream
+    // call, every waiter gets the leader's error within budget.
+    struct FailSlow {
+        calls: AtomicUsize,
+    }
+    impl transport::Transport for FailSlow {
+        fn get(&self, _r: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(200));
+            Err("boom".into())
+        }
+    }
+    let c = std::sync::Arc::new(HttpClient::new(FailSlow {
+        calls: AtomicUsize::new(0),
+    }));
+    let t0 = std::time::Instant::now();
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let c = c.clone();
+            std::thread::spawn(move || {
+                let mut r = transport::HttpRequest::get("https://example.invalid/");
+                r.attempts = 1;
+                r.timeout = Duration::from_millis(500);
+                c.get(&r).err()
+            })
+        })
+        .collect();
+    for h in handles {
+        assert_eq!(h.join().unwrap(), Some("boom".to_string()));
+    }
+    assert_eq!(c.inner.calls.load(Ordering::SeqCst), 1, "M-2 calls");
+    assert!(
+        t0.elapsed() < Duration::from_millis(500),
+        "M-2 {:?}",
+        t0.elapsed()
+    );
+
+    // L-2: 101 is not a success and is not cached.
+    let c = client(MockTransport::new().route("https://example.invalid/", 101, "switching"));
+    let mut r = transport::HttpRequest::get("https://example.invalid/");
+    r.attempts = 1;
+    assert!(c.get(&r).is_err());
+    assert!(c.get(&r).is_err());
+    assert_eq!(c.inner.seen_urls().len(), 2, "L-2 must not cache 101");
+
+    // M-4: PBL hit is not clean.
+    struct PblResolver;
+    impl dns::Resolver for PblResolver {
+        fn query(&self, domain: &str, _t: u16) -> Option<Vec<String>> {
+            if domain.ends_with("zen.spamhaus.org") {
+                Some(vec!["127.0.0.10".into()])
+            } else {
+                Some(vec![])
+            }
+        }
+    }
+    let bl = mail::check_dnsbl(&PblResolver, "8.8.4.4".parse().unwrap());
+    assert_eq!((bl.total, bl.marked, bl.clean), (29, 0, 28));
+    assert_eq!(bl.pbl, vec!["zen.spamhaus.org".to_string()]);
+
+    // L-1: reason iff down_mbps is None.
+    let rows = speed::regional_run(4, |_, _, allot| (Some(10.0), allot, 0.0));
+    assert!(rows
+        .iter()
+        .all(|r| r.down_mbps.is_none() && r.down_reason == Some("invalid_secs")));
+    let rows = speed::regional_run(4, |_, _, allot| (None, allot, 1.0));
+    assert!(rows
+        .iter()
+        .all(|r| r.down_mbps.is_some() && r.down_reason.is_none()));
+
+    // L-3: many comments/templates stay linear; challenge markers
+    // inside comments/templates do not count, outside do.
+    let mut page = "<!-- captcha -->".repeat(20_000);
+    page.push_str("hello");
+    let t0 = std::time::Instant::now();
+    assert!(!streaming::body_is_challenge(&page));
+    assert!(
+        t0.elapsed() < Duration::from_secs(1),
+        "L-3 {:?}",
+        t0.elapsed()
+    );
+    assert!(streaming::body_is_challenge(
+        "<!--x-->captcha <template>turnstile</template>"
+    ));
+    assert!(!streaming::body_is_challenge(
+        "<template>captcha</template>hello"
+    ));
+}

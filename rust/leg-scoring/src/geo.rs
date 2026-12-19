@@ -10,7 +10,7 @@
 //! file is this buffer gzipped. Byte-compatible with the Python build.
 
 use crate::profile::GeoLookup;
-use crate::tables::GEO_CC_OK;
+use crate::tables::geo_cc_ok;
 use std::io::Read;
 use std::net::Ipv6Addr;
 
@@ -72,7 +72,7 @@ pub fn norm_cc(cc: &str) -> Option<String> {
         return None;
     }
     let up = cc.to_uppercase();
-    if GEO_CC_OK.contains(&up.as_str()) {
+    if geo_cc_ok(&up) {
         Some(up)
     } else {
         None
@@ -522,6 +522,35 @@ pub fn build_geo_bytes(
     Ok(out)
 }
 
+/// D-5: section validation shared by unpack_section (slice) and
+/// GeoDb::from_reader (streaming) — one copy of the rules.
+fn validate_cc_payload(raw: &[u8]) -> Result<(), GeoError> {
+    if !raw.is_ascii() {
+        return err("non-ascii country payload");
+    }
+    for i in 0..raw.len() / 2 {
+        let code = std::str::from_utf8(&raw[i * 2..i * 2 + 2]).unwrap();
+        if code != "ZZ" && !geo_cc_ok(code) {
+            return err("invalid country payload");
+        }
+    }
+    Ok(())
+}
+fn validate_ranges(starts: &[u128], ends: &[u128]) -> Result<(), GeoError> {
+    for i in 0..starts.len() {
+        if ends[i] < starts[i] {
+            return err(format!("inverted range at {i}"));
+        }
+        if i > 0 && starts[i] <= starts[i - 1] {
+            return err(format!("starts not strictly increasing at {i}"));
+        }
+        if i > 0 && starts[i] <= ends[i - 1] {
+            return err(format!("overlapping ranges at {i}"));
+        }
+    }
+    Ok(())
+}
+
 /// `_unpack_section` (L22372) with all integrity checks: length pre-check
 /// before allocation, ASCII + ISO validation of CC payloads (ZZ sentinel
 /// allowed), starts strictly increasing, no inverted/overlapping ranges.
@@ -569,15 +598,7 @@ pub fn unpack_section(
     let payloads = if cc_payload {
         let raw = buf[off..off + n * 2].to_vec();
         off += n * 2;
-        if !raw.is_ascii() {
-            return err("non-ascii country payload");
-        }
-        for i in 0..n {
-            let code = std::str::from_utf8(&raw[i * 2..i * 2 + 2]).unwrap();
-            if code != "ZZ" && !GEO_CC_OK.contains(&code) {
-                return err("invalid country payload");
-            }
-        }
+        validate_cc_payload(&raw)?;
         Payload::Cc(raw)
     } else {
         let raw = &buf[off..off + n * 4];
@@ -588,17 +609,7 @@ pub fn unpack_section(
                 .collect(),
         )
     };
-    for i in 0..n {
-        if ends[i] < starts[i] {
-            return err(format!("inverted range at {}", i));
-        }
-        if i > 0 && starts[i] <= starts[i - 1] {
-            return err(format!("starts not strictly increasing at {}", i));
-        }
-        if i > 0 && starts[i] <= ends[i - 1] {
-            return err(format!("overlapping ranges at {}", i));
-        }
-    }
+    validate_ranges(&starts, &ends)?;
     Ok((
         Section {
             starts,
@@ -695,15 +706,7 @@ impl GeoDb {
             let ends = addrs(r)?;
             let payloads = if cc {
                 let raw = r.vec(n * 2)?;
-                if !raw.is_ascii() {
-                    return err("non-ascii country payload");
-                }
-                for i in 0..n {
-                    let code = std::str::from_utf8(&raw[i * 2..i * 2 + 2]).unwrap();
-                    if code != "ZZ" && !GEO_CC_OK.contains(&code) {
-                        return err("invalid country payload");
-                    }
-                }
+                validate_cc_payload(&raw)?;
                 Payload::Cc(raw)
             } else {
                 let raw = r.vec(n * 4)?;
@@ -713,17 +716,7 @@ impl GeoDb {
                         .collect(),
                 )
             };
-            for i in 0..n {
-                if ends[i] < starts[i] {
-                    return err(format!("inverted range at {i}"));
-                }
-                if i > 0 && starts[i] <= starts[i - 1] {
-                    return err(format!("starts not strictly increasing at {i}"));
-                }
-                if i > 0 && starts[i] <= ends[i - 1] {
-                    return err(format!("overlapping ranges at {i}"));
-                }
-            }
+            validate_ranges(&starts, &ends)?;
             Ok(Section {
                 starts,
                 ends,

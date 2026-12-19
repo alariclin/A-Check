@@ -842,7 +842,9 @@ pub fn test_plain_one(name: &str, ip: &str, timeout: Duration) -> DnsTestRow {
         .parse::<IpAddr>()
         .ok()
         .and_then(|srv| query_udp(srv, "google.com", QTYPE_A, timeout))
-        .map(|r| r.rcode == 0 && !r.answers.is_empty())
+        // M-1: same F-33口径 as DoH/DoT dns_test_ok — CNAME-only /
+        // malformed-A answers are not a successful resolution.
+        .map(|r| r.rcode == 0 && has_valid_a(&r))
         .unwrap_or(false);
     row(name, ip, "UDP53", ok, t0)
 }

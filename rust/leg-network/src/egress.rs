@@ -57,10 +57,20 @@ fn discover<T: Transport + 'static>(
     let (tx, rx) = std::sync::mpsc::channel::<Option<IpAddr>>();
     let mut spawned = 0usize;
     let mut finished = 0usize;
+    // L-4: hedge launches are staggered from the previous launch;
+    // a fast failure of one source must not pull the next launch
+    // forward while others are still in flight. Only when every
+    // launched source has failed is the next launched immediately.
+    let mut next_spawn_at = Instant::now();
     loop {
-        if spawned < sources.len() && Instant::now() < deadline {
+        let now = Instant::now();
+        if spawned < sources.len()
+            && now < deadline
+            && (spawned == 0 || finished >= spawned || now >= next_spawn_at)
+        {
             let url = sources[spawned].to_string();
             spawned += 1;
+            next_spawn_at = now + Duration::from_millis(1200);
             let client = client.clone();
             let tx = tx.clone();
             std::thread::spawn(move || {
@@ -87,7 +97,9 @@ fn discover<T: Transport + 'static>(
         }
         // Wait for a result, but wake to launch the next hedge.
         let hedge_at = if spawned < sources.len() {
-            Duration::from_millis(1200)
+            next_spawn_at
+                .saturating_duration_since(Instant::now())
+                .min(deadline.saturating_duration_since(Instant::now()))
         } else {
             deadline.saturating_duration_since(Instant::now())
         };

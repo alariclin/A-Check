@@ -162,7 +162,7 @@ pub struct SpeedRow {
     pub down_mbps: Option<f64>,
     pub bytes: u64,
     /// Why down_mbps is None: "budget" / "latency_fail" /
-    /// "min_sample"; None when a value was measured.
+    /// "min_sample" / "invalid_secs"; None when a value was measured.
     pub down_reason: Option<&'static str>,
 }
 /// Sequential regional run with segment budget, dynamically shared:
@@ -200,33 +200,41 @@ where
         // overflow the segment budget or inflate the row.
         let bytes = bytes.min(allot);
         spent = spent.saturating_add(bytes);
+        // Min-sample gate: too few bytes is not a measurement.
+        let down_mbps = if allot == 0 || bytes < SPEED_MIN_SAMPLE_BYTES {
+            None
+        } else {
+            mbps(bytes, secs)
+        };
+        // L-1: reason explains a missing value only — a measured
+        // value never carries a failure reason, and a missing
+        // value always carries one (incl. invalid secs).
+        let down_reason = if down_mbps.is_some() {
+            None
+        } else if allot == 0 {
+            Some("budget")
+        } else if bytes < SPEED_MIN_SAMPLE_BYTES {
+            Some("min_sample")
+        } else if latency.is_none() {
+            Some("latency_fail")
+        } else {
+            Some("invalid_secs")
+        };
         rows.push(SpeedRow {
             region: name,
             host,
             url,
             latency_ms: latency,
-            // Min-sample gate: too few bytes is not a measurement.
-            down_mbps: if allot == 0 || bytes < SPEED_MIN_SAMPLE_BYTES {
-                None
-            } else {
-                mbps(bytes, secs)
-            },
+            down_mbps,
             bytes,
-            down_reason: if allot == 0 {
-                Some("budget")
-            } else if latency.is_none() {
-                Some("latency_fail")
-            } else if bytes < SPEED_MIN_SAMPLE_BYTES {
-                Some("min_sample")
-            } else {
-                None
-            },
+            down_reason,
         });
     }
     rows
 }
 pub fn best_row(rows: &[SpeedRow]) -> Option<&SpeedRow> {
     rows.iter()
-        .filter(|r| r.down_mbps.is_some_and(|v| v.is_finite()))
-        .max_by(|a, b| a.down_mbps.unwrap().total_cmp(&b.down_mbps.unwrap()))
+        .filter_map(|r| r.down_mbps.filter(|v| v.is_finite()).map(|v| (r, v)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(r, _)| r)
 }

@@ -5,7 +5,7 @@
 //! the GeoDB in `geo.rs` implements it. Passing `geo: None` reproduces the
 //! Python `ip=None` path exactly (which is what `score_platform` uses).
 
-use crate::tables::{CC_EN, GEO_CC_OK};
+use crate::tables::{geo_cc_ok, CC_EN};
 use crate::value::{clean_coord, clean_str, field, parse_asn, py_str, source, truthy};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -55,8 +55,16 @@ fn cs(src: Src, key: &str) -> String {
     clean_str(field(src, key))
 }
 
-fn first_nonempty(vals: impl IntoIterator<Item = String>) -> String {
-    vals.into_iter().find(|v| !v.is_empty()).unwrap_or_default()
+/// D-8: lazy — cs() runs only until the first non-empty value,
+/// instead of clean_str-ing every candidate up front.
+fn first_nonempty(pairs: &[(Src, &str)]) -> String {
+    for (src, key) in pairs {
+        let v = cs(*src, key);
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    String::new()
 }
 
 fn cc_en() -> &'static HashMap<&'static str, &'static str> {
@@ -84,33 +92,33 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     let ci = ok_src(s, "countryis");
     let rd = ok_src(s, "rdap");
 
-    let isp = first_nonempty([
-        cs(wi, "isp"),
-        cs(pc, "provider"),
-        cs(ii, "org"),
-        cs(ai, "isp"),
-        cs(il, "isp"),
-        cs(iq, "isp"),
-        cs(ti, "isp"),
-        cs(ox, "isp"),
-        cs(gu, "isp"),
-        cs(gj, "isp"),
-        cs(co, "isp"),
-        cs(wa, "isp"),
+    let isp = first_nonempty(&[
+        (wi, "isp"),
+        (pc, "provider"),
+        (ii, "org"),
+        (ai, "isp"),
+        (il, "isp"),
+        (iq, "isp"),
+        (ti, "isp"),
+        (ox, "isp"),
+        (gu, "isp"),
+        (gj, "isp"),
+        (co, "isp"),
+        (wa, "isp"),
     ]);
-    let org = first_nonempty([
-        cs(wi, "org"),
-        cs(ii, "org"),
-        cs(pc, "provider"),
-        cs(ai, "org"),
-        cs(gu, "org"),
-        cs(gj, "org"),
-        cs(il, "org"),
-        cs(iq, "org"),
-        cs(co, "org"),
-        cs(rd, "org"),
-        cs(rd, "netname"),
-        cs(wa, "org"),
+    let org = first_nonempty(&[
+        (wi, "org"),
+        (ii, "org"),
+        (pc, "provider"),
+        (ai, "org"),
+        (gu, "org"),
+        (gj, "org"),
+        (il, "org"),
+        (iq, "org"),
+        (co, "org"),
+        (rd, "org"),
+        (rd, "netname"),
+        (wa, "org"),
     ]);
 
     // _asn_raw: first truthy of the chain, then int(str.upper().replace("AS",""))
@@ -143,8 +151,12 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         if text.is_empty() {
             continue;
         }
-        // Python int() accepts +/- and underscores between digits
-        if let Some(n) = parse_py_int(text).filter(|n| *n != 0) {
+        // Python int() accepts +/- and underscores between digits.
+        // M-3: only a valid ASN (1..=u32::MAX) wins the chain; a
+        // negative / over-range head value is skipped like garbage
+        // instead of short-circuiting later sources and the offline
+        // Geo fallback (asn_out None yet ok=true).
+        if let Some(n) = parse_py_int(text).filter(|n| (1..=0xFFFF_FFFF).contains(n)) {
             asn = Some(n);
             break;
         }
@@ -285,17 +297,17 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         }
     }
     if country_code.is_empty() && country.is_empty() {
-        country_code = first_nonempty([
-            cs(wi, "country_code"),
-            cs(wa, "country_code"),
-            cs(gj, "country_code"),
-            cs(il, "country_code"),
-            cs(iq, "country_code"),
-            cs(co, "country_code"),
-            cs(ti, "country_code"),
-            cs(ai, "country_code"),
-            cs(ci, "country_code"),
-            cs(rd, "country"),
+        country_code = first_nonempty(&[
+            (wi, "country_code"),
+            (wa, "country_code"),
+            (gj, "country_code"),
+            (il, "country_code"),
+            (iq, "country_code"),
+            (co, "country_code"),
+            (ti, "country_code"),
+            (ai, "country_code"),
+            (ci, "country_code"),
+            (rd, "country"),
         ]);
     }
 
@@ -359,10 +371,15 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         }
         false
     };
-    let first_consistent = |pairs: &[(Src, String)]| -> String {
-        for (src, v) in pairs {
-            if !v.is_empty() && same_country(*src) {
-                return v.clone();
+    // D-8: pairs carry (src, key); cs() runs only for sources
+    // actually examined (same-country, in order).
+    let first_consistent = |pairs: &[(Src, &str)]| -> String {
+        for (src, key) in pairs {
+            if same_country(*src) {
+                let v = cs(*src, key);
+                if !v.is_empty() {
+                    return v;
+                }
             }
         }
         String::new()
@@ -386,20 +403,24 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         }
         k
     };
-    let vote = |pairs: &[(Src, String)]| -> (String, i64, i64) {
+    let vote = |pairs: &[(Src, &str)]| -> (String, i64, i64) {
         // groups: key -> (count, first_idx, value)
         let mut groups: Vec<(String, i64, usize, String)> = Vec::new();
         let mut total = 0i64;
-        for (idx, (src, v)) in pairs.iter().enumerate() {
-            if v.is_empty() || !same_country(*src) {
+        for (idx, (src, key)) in pairs.iter().enumerate() {
+            if !same_country(*src) {
+                continue;
+            }
+            let v = cs(*src, key);
+            if v.is_empty() {
                 continue;
             }
             total += 1;
-            let k = vote_key(v);
+            let k = vote_key(&v);
             if let Some(g) = groups.iter_mut().find(|g| g.0 == k) {
                 g.1 += 1;
             } else {
-                groups.push((k, 1, idx, v.clone()));
+                groups.push((k, 1, idx, v));
             }
         }
         // F-03: on a count tie prefer the ASCII (unlocalized) value --
@@ -418,34 +439,34 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     };
 
     let (region, region_votes, region_total) = vote(&[
-        (wi, cs(wi, "region")),
-        (ii, cs(ii, "region")),
-        (db, cs(db, "state")),
-        (wa, cs(wa, "region")),
-        (ai, cs(ai, "region")),
-        (il, cs(il, "region")),
-        (iq, cs(iq, "region")),
-        (co, cs(co, "region")),
-        (ti, cs(ti, "region")),
-        (ht, cs(ht, "region")),
-        (gj, cs(gj, "region")),
+        (wi, "region"),
+        (ii, "region"),
+        (db, "state"),
+        (wa, "region"),
+        (ai, "region"),
+        (il, "region"),
+        (iq, "region"),
+        (co, "region"),
+        (ti, "region"),
+        (ht, "region"),
+        (gj, "region"),
     ]);
     let (city, city_votes, city_total) = vote(&[
-        (wi, cs(wi, "city")),
-        (ii, cs(ii, "city")),
-        (db, cs(db, "city")),
-        (pc, cs(pc, "city")),
-        (fp, cs(fp, "city")),
-        (wa, cs(wa, "city")),
-        (ai, cs(ai, "city")),
-        (gu, cs(gu, "city")),
-        (gj, cs(gj, "city")),
-        (il, cs(il, "city")),
-        (iq, cs(iq, "city")),
-        (co, cs(co, "city")),
-        (ti, cs(ti, "city")),
-        (ht, cs(ht, "city")),
-        (ox, cs(ox, "city")),
+        (wi, "city"),
+        (ii, "city"),
+        (db, "city"),
+        (pc, "city"),
+        (fp, "city"),
+        (wa, "city"),
+        (ai, "city"),
+        (gu, "city"),
+        (gj, "city"),
+        (il, "city"),
+        (iq, "city"),
+        (co, "city"),
+        (ti, "city"),
+        (ht, "city"),
+        (ox, "city"),
     ]);
     // Coordinate vote (F-03): seed-anchored 1-degree clustering --
     // whole-degree buckets split same-city points straddling a .5
@@ -485,19 +506,21 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         }
     }
     let timezone = first_consistent(&[
-        (wi, cs(wi, "timezone")),
-        (wa, cs(wa, "timezone")),
-        (ai, cs(ai, "timezone")),
-        (gu, cs(gu, "timezone")),
-        (gj, cs(gj, "timezone")),
-        (il, cs(il, "timezone")),
-        (iq, cs(iq, "timezone")),
-        (co, cs(co, "timezone")),
-        (ti, cs(ti, "timezone")),
+        (wi, "timezone"),
+        (wa, "timezone"),
+        (ai, "timezone"),
+        (gu, "timezone"),
+        (gj, "timezone"),
+        (il, "timezone"),
+        (iq, "timezone"),
+        (co, "timezone"),
+        (ti, "timezone"),
     ]);
 
+    // M-3: country_code output is uniformly uppercase ISO.
+    country_code = country_code.trim().to_uppercase();
     // Offline Geo fallback: fill empties only, never overwrite online.
-    if !country_code.is_empty() && !GEO_CC_OK.contains(&country_code.to_uppercase().as_str()) {
+    if !country_code.is_empty() && !geo_cc_ok(&country_code) {
         country_code = String::new();
     }
     let mut geo_source = None;

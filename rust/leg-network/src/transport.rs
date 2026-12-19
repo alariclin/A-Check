@@ -161,37 +161,45 @@ pub trait Transport: Send + Sync {
 /// One in-flight singleflight fetch: waiters block on the condvar
 /// until the leader finishes or their own deadline passes.
 struct Flight {
-    done: Mutex<bool>,
+    // None = leader running; Some(None) = leader succeeded (result
+    // in cache); Some(Some(err)) = leader failed with this error.
+    // M-2: the failure is shared with this round's waiters instead
+    // of each waiter re-running the full attempt chain as the next
+    // leader (serial retry amplification past their own budgets).
+    done: Mutex<Option<Option<String>>>,
     cv: std::sync::Condvar,
 }
 impl Flight {
     fn new() -> Self {
         Self {
-            done: Mutex::new(false),
+            done: Mutex::new(None),
             cv: std::sync::Condvar::new(),
         }
     }
-    fn finish(&self) {
-        *self.done.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    fn finish(&self, err: Option<String>) {
+        let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        if done.is_none() {
+            *done = Some(err);
+        }
+        drop(done);
         self.cv.notify_all();
     }
-    /// True if the leader finished, false on waiter timeout.
-    fn wait_until(&self, deadline: Instant) -> bool {
+    /// Some(err) if the leader finished (err = shared failure),
+    /// None on waiter timeout.
+    fn wait_until(&self, deadline: Instant) -> Option<Option<String>> {
         let mut done = self.done.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if *done {
-                return true;
+            if let Some(err) = &*done {
+                return Some(err.clone());
             }
-            let Some(remain) = deadline.checked_duration_since(Instant::now()) else {
-                return false;
-            };
+            let remain = deadline.checked_duration_since(Instant::now())?;
             let (guard, timeout) = self
                 .cv
                 .wait_timeout(done, remain)
                 .unwrap_or_else(|e| e.into_inner());
             done = guard;
-            if timeout.timed_out() && !*done {
-                return false;
+            if timeout.timed_out() && done.is_none() {
+                return None;
             }
         }
     }
@@ -279,6 +287,10 @@ impl<T: Transport> HttpClient<T> {
                     inflight: &'a Mutex<HashMap<String, std::sync::Arc<Flight>>>,
                     key: String,
                     flight: std::sync::Arc<Flight>,
+                    // Leader's error, shared with waiters on drop.
+                    // None on success — and on panic unwind, where
+                    // waiters fall through to elect a new leader.
+                    err: Option<String>,
                 }
                 impl Drop for LeaderGuard<'_> {
                     fn drop(&mut self) {
@@ -294,23 +306,31 @@ impl<T: Transport> HttpClient<T> {
                                 map.remove(&self.key);
                             }
                         }
-                        self.flight.finish();
+                        self.flight.finish(self.err.clone());
                     }
                 }
-                let guard = LeaderGuard {
+                let mut guard = LeaderGuard {
                     inflight: &self.inflight,
                     key: key.clone(),
                     flight: flight.clone(),
+                    err: None,
                 };
                 let result = self.get_inner(req);
+                if let Err(e) = &result {
+                    guard.err = Some(e.clone());
+                }
                 drop(guard);
                 return result;
             }
-            if !flight.wait_until(wait_deadline) {
-                return Err("singleflight wait timed out".into());
+            match flight.wait_until(wait_deadline) {
+                None => return Err("singleflight wait timed out".into()),
+                // M-2: share the leader's failure; do not re-run
+                // the attempt chain as a new leader.
+                Some(Some(err)) => return Err(err),
+                Some(None) => {}
             }
-            // Leader finished: loop to read the cache, or become the
-            // next leader if it failed without caching.
+            // Leader succeeded: loop to read the cache (or become
+            // the next leader if the entry was already evicted).
             if Instant::now() >= wait_deadline {
                 if let Some(r) = self.cache_get(&key) {
                     return Ok(r);
@@ -377,6 +397,13 @@ impl<T: Transport> HttpClient<T> {
                         // Truncated body is never a success (fail-closed):
                         // retry like a transport error, never cache/return.
                         last = "incomplete response body".into();
+                        continue;
+                    }
+                    if r.status < 200 {
+                        // L-2: 1xx residue (100/101) or a bogus 0
+                        // is not the target resource: retry like a
+                        // transport error, never cache/return.
+                        last = format!("HTTP {}", r.status);
                         continue;
                     }
                     if r.status == 429 || r.status >= 500 {
@@ -722,40 +749,10 @@ impl Transport for MockTransport {
     }
 }
 
-/// `_q_ip`: percent-encode injection chars, keep ':' for IPv6.
-pub fn q_ip(ip: &str) -> String {
-    let mut out = String::new();
-    for b in ip.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
-}
-pub fn parse_asn(v: &serde_json::Value) -> Option<u32> {
-    match v {
-        serde_json::Value::Number(n) => n.as_u64().filter(|x| *x <= 0xFFFF_FFFF).map(|x| x as u32),
-        serde_json::Value::String(s) => {
-            let s = s.trim();
-            let s = s
-                .strip_prefix("AS")
-                .or_else(|| s.strip_prefix("as"))
-                .unwrap_or(s)
-                .trim();
-            if s.is_empty() || s.len() > 10 || !s.bytes().all(|b| b.is_ascii_digit()) {
-                return None;
-            }
-            s.parse::<u64>()
-                .ok()
-                .filter(|x| *x <= 0xFFFF_FFFF)
-                .map(|x| x as u32)
-        }
-        _ => None,
-    }
-}
+/// `_q_ip`: single implementation in leg-scoring (D-4).
+pub use acheck_leg_scoring::ip::q_ip;
+// D-1: transport::parse_asn deleted (no callers; diverged from
+// value::parse_asn on integral floats and As/aS prefixes).
 
 #[cfg(test)]
 mod decode_neon4_tests {

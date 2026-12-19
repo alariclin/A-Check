@@ -996,10 +996,7 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
     }
     if json_mode {
         let out = localize_report_profile(app, &res);
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json_safe(&out)).unwrap()
-        );
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
         report::print_completeness(app.lang, &res, false);
         if let Some((res6, ..)) = &v6_parts {
@@ -1170,10 +1167,7 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
     }
     if json_mode {
         let out = localize_report_profile(app, &res);
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&json_safe(&out)).unwrap()
-        );
+        println!("{}", serde_json::to_string_pretty(&out).unwrap());
     } else {
         report::print_completeness(app.lang, &res, true);
         report::sec_end();
@@ -1198,7 +1192,7 @@ pub(crate) fn run_speed_only(app: &App) -> bool {
     if app.args.json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&json_safe(&json!({"regions": rows}))).unwrap()
+            serde_json::to_string_pretty(&json!({"regions": rows})).unwrap()
         );
     } else {
         report::print_speed(app.lang, &rows);

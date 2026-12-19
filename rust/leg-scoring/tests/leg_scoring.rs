@@ -1008,3 +1008,37 @@ fn neon10_resp_ip_keys_and_countryis_vote() {
     });
     assert_ne!(build_unified_profile(&s2, None, None).country_code, "DE");
 }
+
+#[test]
+fn leg_a_audit_regressions_20261219() {
+    use acheck_leg_scoring::profile::GeoLookup;
+    struct Geo;
+    impl GeoLookup for Geo {
+        fn country(&self, _ip: &str) -> Option<String> {
+            Some("US".into())
+        }
+        fn asn(&self, _ip: &str) -> Option<u32> {
+            Some(15169)
+        }
+    }
+    // M-3: illegal ASN head values are skipped; Geo fallback fires;
+    // country_code is uppercase.
+    for bad in [json!(-5), json!(4294967296u64)] {
+        let s = json!({"ipwhois": {"ok": true, "asn": bad, "country_code": "us"}});
+        let p = build_unified_profile(&s, Some("8.8.8.8"), Some(&Geo));
+        assert_eq!(p.asn, Some(15169), "bad asn {bad}");
+        assert_eq!(p.country_code, "US");
+        assert_eq!(p.geo_source.as_deref(), Some("offline-geo"));
+    }
+    // M-3: a later valid source wins over an illegal head.
+    let s = json!({
+        "ipwhois": {"ok": true, "asn": -5},
+        "ripestat": {"ok": true, "asn": 13335}
+    });
+    assert_eq!(build_unified_profile(&s, None, None).asn, Some(13335));
+    // D-10: binary-search helper agrees with the table.
+    assert!(acheck_leg_scoring::tables::GEO_CC_OK.is_sorted());
+    assert!(acheck_leg_scoring::tables::geo_cc_ok("US"));
+    assert!(!acheck_leg_scoring::tables::geo_cc_ok("XX"));
+    assert!(!acheck_leg_scoring::tables::geo_cc_ok("us"));
+}

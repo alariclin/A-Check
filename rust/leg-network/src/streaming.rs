@@ -249,7 +249,7 @@ fn strip_tags_linear(t: &str) -> String {
     }
     out
 }
-fn unescape_basic(t: &str) -> String {
+pub(crate) fn unescape_basic(t: &str) -> String {
     let mut out = String::with_capacity(t.len());
     let mut rest = t;
     while let Some(amp) = rest.find('&') {
@@ -318,23 +318,34 @@ pub fn headers_is_challenge(headers: &[(String, String)]) -> bool {
                 .any(|t| t.trim().eq_ignore_ascii_case("challenge"))
     })
 }
+/// L-3: single-pass span removal. The old replace_range loop
+/// memmoved the tail per span (20k comments / 160KB = 114ms,
+/// quadratic). Unterminated span truncates, as before.
+fn strip_spans(s: &str, open: &str, close: &str, replacement: &str) -> String {
+    if !s.contains(open) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find(open) {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start + open.len()..];
+        match tail.find(close) {
+            Some(end) => {
+                out.push_str(replacement);
+                rest = &tail[end + close.len()..];
+            }
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
 pub fn body_is_challenge(body: &str) -> bool {
     if body.is_empty() {
         return false;
     }
-    let mut bl = body.to_lowercase();
-    loop {
-        match bl.find("<!--") {
-            None => break,
-            Some(s) => match bl[s..].find("-->") {
-                Some(e) => bl.replace_range(s..s + e + 3, ""),
-                None => {
-                    bl.truncate(s);
-                    break;
-                }
-            },
-        }
-    }
+    let bl = strip_spans(&body.to_lowercase(), "<!--", "-->", "");
     if STRONG.iter().any(|m| bl.contains(m)) {
         return true;
     }
@@ -345,29 +356,33 @@ pub fn body_is_challenge(body: &str) -> bool {
     if weak.len() >= 2 {
         return true;
     }
-    let mut vis = strip_hidden_html(&bl);
+    // Template spans become one space; the close tag runs to '>'.
+    let vis = strip_hidden_html(&bl);
+    let mut out = String::with_capacity(vis.len());
+    let mut rest = vis.as_str();
     loop {
-        match vis.find("<template") {
-            None => break,
-            Some(s) => match vis[s..].find("</template") {
-                Some(e) => {
-                    let after = s + e;
-                    match vis[after..].find('>') {
-                        Some(g) => vis.replace_range(s..after + g + 1, " "),
-                        None => {
-                            vis.truncate(s);
-                            break;
+        match rest.find("<template") {
+            None => {
+                out.push_str(rest);
+                break;
+            }
+            Some(s) => {
+                out.push_str(&rest[..s]);
+                let tail = &rest[s..];
+                match tail.find("</template") {
+                    Some(e) => match tail[e..].find('>') {
+                        Some(g) => {
+                            out.push(' ');
+                            rest = &tail[e + g + 1..];
                         }
-                    }
+                        None => break,
+                    },
+                    None => break,
                 }
-                None => {
-                    vis.truncate(s);
-                    break;
-                }
-            },
+            }
         }
     }
-    vis.contains(weak[0])
+    out.contains(weak[0])
 }
 pub fn is_challenge(status: Option<u16>, body: &str, headers: &[(String, String)]) -> bool {
     if headers_is_challenge(headers) {
@@ -565,7 +580,7 @@ fn netflix_region_from_url(final_url: &str) -> String {
     let valid = |c: &str| {
         c.len() == 2
             && c.bytes().all(|b| b.is_ascii_alphabetic())
-            && acheck_leg_scoring::tables::GEO_CC_OK.contains(&c.to_ascii_uppercase().as_str())
+            && acheck_leg_scoring::tables::geo_cc_ok(&c.to_ascii_uppercase())
     };
     if seg.contains('-') {
         let p: Vec<&str> = seg.split('-').collect();
@@ -654,7 +669,7 @@ fn field_in(text: &str, field: &str) -> Option<String> {
                     && v[..2].bytes().all(|b| b.is_ascii_alphabetic())
                 {
                     let cc = v[..2].to_ascii_uppercase();
-                    if acheck_leg_scoring::tables::GEO_CC_OK.contains(&cc.as_str()) {
+                    if acheck_leg_scoring::tables::geo_cc_ok(&cc) {
                         return Some(cc);
                     }
                 }
@@ -1058,13 +1073,18 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
     if !url.is_empty() && !final_host_allowed(svc, url) {
         return (Unknown, String::new());
     }
+    // D-6: branch host checks below only add the empty-url case
+    // (foreign non-empty hosts already returned above), so compute
+    // once from the single allowlist table instead of re-checking
+    // — and re-listing primevideo/amazon etc. — per branch.
+    let host_ok = final_host_allowed(svc, url);
     match svc.key {
         "tiktok" => {
             if code == Some(200) && !p.complete && !denied_error_page(body) {
                 return (Unknown, String::new());
             }
             if code == Some(200) && !denied_error_page(body) {
-                if !final_host_allowed(svc, url) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (
@@ -1076,7 +1096,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
         "disney" => {
             if (code == Some(200) || matches!(code,Some(c) if (300..=399).contains(&c)))
                 && disney_url_blocked(url)
-                && final_host_allowed(svc, url)
+                && host_ok
             {
                 return (Blocked, String::new());
             }
@@ -1084,13 +1104,13 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && disney_head_blocked(body) {
-                if !final_host_allowed(svc, url) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (Blocked, String::new());
             }
             if code == Some(200) {
-                if !final_host_allowed(svc, url) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (Unlocked, String::new());
@@ -1101,7 +1121,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && !netflix_unavailable(url, body) {
-                if !final_host_allowed(svc, url) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 let c = scoped_json_field(body, &["country"], &[]);
@@ -1114,7 +1134,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             }
             let go_second = matches!(code,Some(c) if (300..=399).contains(&c))
                 && path_contains(url, "nsfw")
-                && final_host_allowed(svc, url);
+                && host_ok;
             if !go_second {
                 if let Some(ft) = fallthrough(code) {
                     return (ft, String::new());
@@ -1181,7 +1201,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 {
                     return (Blocked, String::new());
                 }
-                if !final_host_allowed(svc, url) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 let c = scoped_json_field(body, &["countryCode", "GL"], &["player"]);
@@ -1199,35 +1219,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 {
                     return (Blocked, String::new());
                 }
-                let allowed: &[&str] = if svc.key == "primevideo" {
-                    &[
-                        "primevideo.com",
-                        "amazon.com",
-                        "amazon.co.uk",
-                        "amazon.de",
-                        "amazon.co.jp",
-                        "amazon.ca",
-                        "amazon.com.au",
-                        "amazon.in",
-                        "amazon.fr",
-                        "amazon.it",
-                        "amazon.es",
-                        "amazon.com.br",
-                        "amazon.com.mx",
-                        "amazon.nl",
-                        "amazon.se",
-                        "amazon.pl",
-                        "amazon.sg",
-                        "amazon.ae",
-                        "amazon.sa",
-                        "amazon.eg",
-                        "amazon.tr",
-                        "amazon.co.za",
-                    ]
-                } else {
-                    &["apple.com"]
-                };
-                if !final_host_ok(url, allowed) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 if svc.key == "primevideo" {
@@ -1243,7 +1235,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && !blocked {
-                if !final_host_ok(url, &["reddit.com", "redditmedia.com"]) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (Unlocked, String::new());
@@ -1253,7 +1245,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             if code != Some(200) || !p.complete {
                 return (Unknown, String::new());
             }
-            if !final_host_allowed(svc, url) {
+            if !host_ok {
                 return (Unknown, String::new());
             }
             let Some(loc) = chatgpt_loc(body) else {
@@ -1305,14 +1297,14 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 && !path_contains(url, "faq")
                 && !visible_text(body).contains("isn't currently supported")
             {
-                if !final_host_allowed(svc, url) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (Unlocked, String::new());
             }
             if matches!(code,Some(c) if (300..=399).contains(&c))
                 && path_contains(url, "faq")
-                && final_host_allowed(svc, url)
+                && host_ok
             {
                 return (Blocked, String::new());
             }
@@ -1327,14 +1319,14 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && !path_contains(url, "app-unavailable") && !unavail {
-                if !final_host_allowed(svc, url) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (Unlocked, String::new());
             }
             if matches!(code,Some(c) if (300..=399).contains(&c))
                 && path_contains(url, "app-unavailable")
-                && final_host_allowed(svc, url)
+                && host_ok
             {
                 return (Blocked, String::new());
             }
@@ -1345,7 +1337,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) && !denied {
-                if !final_host_ok(url, &["grok.com", "x.ai"]) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (Unlocked, String::new());
@@ -1356,12 +1348,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) {
-                let allowed: &[&str] = if svc.key == "line" {
-                    &["line.me", "linecorp.com"]
-                } else {
-                    &["deepseek.com"]
-                };
-                if !final_host_ok(url, allowed) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (Reachable, String::new());
@@ -1375,14 +1362,7 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
                 return (Unknown, String::new());
             }
             if code == Some(200) {
-                let allowed: &[&str] = match svc.key {
-                    "instagram" => &["instagram.com"],
-                    "facebook" => &["facebook.com"],
-                    "x" => &["x.com", "twitter.com"],
-                    "whatsapp" => &["whatsapp.com"],
-                    _ => &["github.com"],
-                };
-                if !final_host_ok(url, allowed) {
+                if !host_ok {
                     return (Unknown, String::new());
                 }
                 return (Unlocked, String::new());

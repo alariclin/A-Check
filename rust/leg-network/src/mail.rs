@@ -160,8 +160,12 @@ pub fn check_dnsbl<R: Resolver + Sync>(resolver: &R, ip: IpAddr) -> DnsblResult 
         if f.pbl {
             res.pbl.push(zone.into());
         }
+        // M-4: PBL is a policy hit, not clean; count clean directly
+        // so a zone both listed and PBL is excluded exactly once.
+        if !f.listed && !f.pbl {
+            res.clean += 1;
+        }
     }
-    res.clean = res.total.saturating_sub(res.marked);
     res.listed.sort();
     res.pbl.sort();
     res

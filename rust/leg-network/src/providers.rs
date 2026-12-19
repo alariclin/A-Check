@@ -22,9 +22,14 @@ pub struct ProviderDef {
     pub name: &'static str,
     pub enabled: bool,
     pub kind: Kind,
-    /// URL templates with {ip} / {v} (4|6) placeholders; empty for PTR/disabled.
+    /// URL templates with {ip} / {v} (4|6) placeholders; empty for
+    /// PTR/disabled. Registry metadata + threat-list fetch source
+    /// (D-3): check_one branches own their request shape (extra
+    /// params, language, second hops, per-branch cache choice), so
+    /// this table is NOT a second copy of the fetch logic and the
+    /// old unread `use_cache` field was deleted. A branch URL and
+    /// its registry template must still name the same host.
     pub urls: &'static [&'static str],
-    pub use_cache: bool,
 }
 const fn p(
     key: &'static str,
@@ -38,7 +43,6 @@ const fn p(
         enabled: true,
         kind,
         urls,
-        use_cache: false,
     }
 }
 pub const PROVIDERS: &[ProviderDef] = &[
@@ -94,7 +98,6 @@ pub const PROVIDERS: &[ProviderDef] = &[
         enabled: true,
         kind: Kind::PerIpJson,
         urls: &["https://api.greynoise.io/v3/community/{ip}"],
-        use_cache: true,
     },
     ProviderDef {
         key: "ipapi",
@@ -102,7 +105,6 @@ pub const PROVIDERS: &[ProviderDef] = &[
         enabled: false,
         kind: Kind::Disabled,
         urls: &[],
-        use_cache: false,
     },
     p(
         "proxycheck",
@@ -1202,30 +1204,19 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
         .filter(|i| word_boundary_at(&low, *i, 5))
         .collect();
     // "score"\s*:\s*"?(\d{1,3}) with fraud within same {...} and |Δ|<=120
-    // Self-audit2 (baseline P-2 mirror): brace matching and fraud
-    // lookup are precomputed once, O(n) total. The previous
-    // per-score rfind + forward rescan was O(n^2) on a large page
-    // with many "score" keys inside an unclosed brace.
+    // H-1: O(n) total. Collect score candidates in one pass, then
+    // sweep braces once: the outermost enclosing brace pair of a
+    // score contains every inner pair, so checking it alone decides
+    // "some enclosing pair contains both fraud and score". (The old
+    // per-score scan of all '{' positions was O(scores x opens):
+    // a 220KB crafted page took 2.66s.)
     let bytes = low.as_bytes();
-    let mut open_positions: Vec<usize> = Vec::new();
-    let mut brace_match: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    {
-        let mut stack: Vec<usize> = Vec::new();
-        for (k, &b) in bytes.iter().enumerate() {
-            match b {
-                b'{' => {
-                    open_positions.push(k);
-                    stack.push(k);
-                }
-                b'}' => {
-                    if let Some(o) = stack.pop() {
-                        brace_match.insert(o, k);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
+    let fraud_in = |lo: usize, hi: usize| {
+        let idx = fraud_pos.partition_point(|fp| *fp < lo);
+        fraud_pos.get(idx).map(|fp| *fp <= hi).unwrap_or(false)
+    };
+    // (score_pos, digit_start, digit_end)
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
     let mut i = 0;
     while let Some(pos) = low[i..].find("\"score\"") {
         let sp = i + pos;
@@ -1248,35 +1239,61 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
             let boundary_ok =
                 j >= bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_');
             if j > start && boundary_ok {
-                // F-12: fraud may sit in an enclosing object while
-                // "score" is nested one level deeper
-                // ({"fraud":..,"x":{"score":..}}). Accept if any
-                // enclosing brace pair contains both within 120.
-                let fraud_in = |lo: usize, hi: usize| {
-                    let idx = fraud_pos.partition_point(|fp| *fp < lo);
-                    fraud_pos.get(idx).map(|fp| *fp <= hi).unwrap_or(false)
-                };
-                let mut ok =
-                    fraud_in(sp.saturating_sub(120), sp) && open_positions.iter().all(|o| *o > sp);
-                if !ok {
-                    for o in open_positions.iter().filter(|o| **o < sp) {
-                        let close = brace_match.get(o).copied().unwrap_or(usize::MAX);
-                        if close > sp
-                            && fraud_in((*o).max(sp.saturating_sub(120)), close.min(sp + 120))
-                        {
-                            ok = true;
-                            break;
-                        }
-                    }
-                }
-                if ok {
-                    if let Ok(v) = low[start..j].parse::<i64>() {
-                        return Some(v.clamp(0, 100));
-                    }
-                }
+                candidates.push((sp, start, j));
             }
         }
         i = sp + 7;
+    }
+    // Brace matching precomputed in one pass; then a second sweep
+    // maintains the enclosing stack per candidate. Pairs are
+    // properly nested, hence stack[0] is the outermost enclosing.
+    let mut brace_match: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    {
+        let mut st: Vec<usize> = Vec::new();
+        for (k, &b) in bytes.iter().enumerate() {
+            match b {
+                b'{' => st.push(k),
+                b'}' => {
+                    if let Some(o) = st.pop() {
+                        brace_match.insert(o, k);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut stack: Vec<usize> = Vec::new();
+    let mut any_open_before = false;
+    let mut k = 0usize;
+    for (sp, start, end) in candidates {
+        while k < sp {
+            match bytes[k] {
+                b'{' => {
+                    any_open_before = true;
+                    stack.push(k);
+                }
+                b'}' => {
+                    stack.pop();
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        // F-12: fraud may sit in an enclosing object while "score"
+        // is nested deeper ({"fraud":..,"x":{"score":..}}).
+        let ok = if let Some(&outer) = stack.first() {
+            let close = brace_match.get(&outer).copied().unwrap_or(usize::MAX);
+            fraud_in(outer.max(sp.saturating_sub(120)), close.min(sp + 120))
+        } else if !any_open_before {
+            fraud_in(sp.saturating_sub(120), sp)
+        } else {
+            false
+        };
+        if ok {
+            if let Ok(v) = low[start..end].parse::<i64>() {
+                return Some(v.clamp(0, 100));
+            }
+        }
     }
     // text fallback: fraud score (is)?[:=]? N
     let text = strip_tags(raw).to_lowercase();
@@ -1340,12 +1357,10 @@ fn strip_tags(s: &str) -> String {
             _ => {}
         }
     }
-    out.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
+    // D-11: one unescape pass (shared with streaming) instead of
+    // six whole-string replace copies. Single-decode semantics:
+    // "&amp;lt;" -> "&lt;", not "<".
+    crate::streaming::unescape_basic(&out)
 }
 
 fn ripestat<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
@@ -2168,11 +2183,6 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
         {
             continue;
         }
-        let has_name = cand
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false);
         let has_range = match (
             cand.get("startAddress").and_then(|v| v.as_str()),
             cand.get("endAddress").and_then(|v| v.as_str()),
@@ -2215,7 +2225,6 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
         if !has_range && !cidr_contains {
             continue;
         }
-        let _ = has_name;
         found = Some(cand);
         break;
     }
