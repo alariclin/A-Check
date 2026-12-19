@@ -743,7 +743,10 @@ type RestCell = std::rc::Rc<std::cell::RefCell<Option<Box<dyn Read>>>>;
 
 struct DeflateFallback {
     decoder: Option<Box<dyn Read>>,
-    tee: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+    // S21-03: None once output was produced (fallback can no
+    // longer trigger) or after the retry replay took the bytes;
+    // the compressed copy is freed instead of growing with input.
+    tee: std::rc::Rc<std::cell::RefCell<Option<Vec<u8>>>>,
     rest_cell: Option<RestCell>,
     zlib_first: bool,
     produced: bool,
@@ -751,7 +754,7 @@ struct DeflateFallback {
 }
 impl DeflateFallback {
     fn new(prefix: Vec<u8>, inner: Box<dyn Read>, zlib_first: bool) -> Self {
-        let tee = std::rc::Rc::new(std::cell::RefCell::new(prefix.clone()));
+        let tee = std::rc::Rc::new(std::cell::RefCell::new(Some(prefix.clone())));
         // The decoder reads prefix from a cursor, then the tee'd
         // remainder; `rest` is only reachable via the tee reader,
         // so on retry we replay tee + whatever the tee reader had
@@ -791,8 +794,11 @@ impl Read for DeflateFallback {
             let dec = self.decoder.as_mut().expect("decoder present");
             match dec.read(buf) {
                 Ok(n) => {
-                    if n > 0 {
+                    if n > 0 && !self.produced {
                         self.produced = true;
+                        // S21-03: fallback is now impossible; free
+                        // the tee and stop copying compressed input.
+                        *self.tee.borrow_mut() = None;
                     }
                     return Ok(n);
                 }
@@ -806,7 +812,7 @@ impl Read for DeflateFallback {
                     // decoder.
                     self.retried = true;
                     self.decoder = None;
-                    let replay = self.tee.borrow().clone();
+                    let replay = self.tee.borrow_mut().take().unwrap_or_default();
                     let rest = self.rest_cell.as_ref().and_then(|c| c.borrow_mut().take());
                     let chained: Box<dyn Read> = match rest {
                         Some(r) => Box::new(std::io::Cursor::new(replay).chain(r)),
@@ -825,7 +831,7 @@ impl Read for DeflateFallback {
 
 struct SharedRestReader {
     rest: RestCell,
-    tee: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+    tee: std::rc::Rc<std::cell::RefCell<Option<Vec<u8>>>>,
 }
 impl Read for SharedRestReader {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -834,7 +840,9 @@ impl Read for SharedRestReader {
             Some(r) => {
                 let n = r.read(buf)?;
                 if n > 0 {
-                    self.tee.borrow_mut().extend_from_slice(&buf[..n]);
+                    if let Some(tee) = self.tee.borrow_mut().as_mut() {
+                        tee.extend_from_slice(&buf[..n]);
+                    }
                 }
                 Ok(n)
             }
@@ -963,14 +971,26 @@ fn read_capped<R: Read>(
         // (Count always runs as sample_cap via download_count.)
         // Past the deadline the probe read itself would block
         // beyond it: unverified exact-fit is incomplete.
-        if Instant::now() >= deadline {
-            complete = false;
-        } else {
+        // S21-04: EINTR on the probe is not truncation (the main
+        // loop already retries it); only an extra byte, a real
+        // error, or the deadline makes exact-fit incomplete.
+        loop {
+            if Instant::now() >= deadline {
+                complete = false;
+                break;
+            }
             let mut one = [0u8; 1];
             match reader.read(&mut one) {
-                Ok(0) => {}
-                Ok(_) => complete = false,
-                Err(_) => complete = false,
+                Ok(0) => break,
+                Ok(_) => {
+                    complete = false;
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    complete = false;
+                    break;
+                }
             }
         }
     }
@@ -1048,18 +1068,35 @@ impl ReplayTransport {
             .map(|p| p.to_path_buf())
             .unwrap_or_default();
         let mut routes = Vec::new();
-        for r in doc
+        for (idx, r) in doc
             .get("routes")
             .and_then(|v| v.as_array())
             .cloned()
             .unwrap_or_default()
+            .iter()
+            .enumerate()
         {
+            // S21-05: match must be an explicit string; a missing
+            // or non-string match used to become "" and silently
+            // match every URL (first route wins). An explicit ""
+            // remains the deliberate wildcard.
             let m = r
                 .get("match")
                 .and_then(|v| v.as_str())
-                .unwrap_or("")
+                .ok_or_else(|| format!("replay route {idx}: match must be a string"))?
                 .to_string();
-            let status = r.get("status").and_then(|v| v.as_u64()).unwrap_or(200) as u16;
+            // S21-06: status, when present, must be a valid HTTP
+            // status integer; 65736 used to wrap to 200 and
+            // "500"/-1 silently became 200.
+            let status = match r.get("status") {
+                None => 200,
+                Some(v) => v
+                    .as_u64()
+                    .filter(|n| (100..=599).contains(n))
+                    .ok_or_else(|| {
+                        format!("replay route {idx}: status must be an integer in 100..=599")
+                    })? as u16,
+            };
             let body = if let Some(b) = r.get("body") {
                 match b {
                     serde_json::Value::String(s) => s.clone().into_bytes(),
@@ -1114,16 +1151,41 @@ impl Transport for ReplayTransport {
                 if let Some(e) = error {
                     return Err(e.clone());
                 }
+                // S21-02: apply the same cap/sample semantics as
+                // the real transport instead of returning the
+                // whole fixture body marked complete.
+                let cap = req.cap_bytes;
+                let over = body.len() > cap;
+                let mut out = body.clone();
+                out.truncate(cap);
+                let complete = *complete && (!over || req.sample_cap);
                 return Ok(HttpResponse {
                     status: *status,
                     final_url: final_url.clone().unwrap_or_else(|| req.url.clone()),
                     headers: headers.clone(),
-                    body: body.clone().into(),
-                    complete: *complete,
+                    body: out.into(),
+                    complete,
                 });
             }
         }
         Err(format!("replay: no route for {}", req.url))
+    }
+    fn download_count(&self, req: &HttpRequest) -> (u64, bool) {
+        // S21-02: mirror ReqwestTransport — counting is a sample
+        // cap, so reaching the cap is a usable stream, not
+        // truncation (the trait default would report !complete).
+        if req.cap_bytes == 0 {
+            return (0, false);
+        }
+        let mut r = req.clone();
+        r.sample_cap = true;
+        match self.get(&r) {
+            Ok(resp) => (
+                resp.body.len() as u64,
+                (200..300).contains(&resp.status) && resp.complete && !resp.body.is_empty(),
+            ),
+            Err(_) => (0, false),
+        }
     }
 }
 
@@ -1180,7 +1242,13 @@ pub fn make_transport() -> AnyTransport {
     if let Ok(p) = std::env::var("ACHECK_REPLAY_FILE") {
         match ReplayTransport::from_file(&p) {
             Ok((t, _)) => return AnyTransport::Replay(t),
-            Err(e) => eprintln!("[Error] replay fixture: {e}"),
+            // S21-01: an explicitly configured replay fixture that
+            // fails to load must never fall back to the real
+            // network — offline tests would silently go online.
+            Err(e) => {
+                eprintln!("[Error] replay fixture: {e}");
+                std::process::exit(2);
+            }
         }
     }
     AnyTransport::Real(ReqwestTransport::new())
@@ -1291,8 +1359,36 @@ mod tests {
         // 16KiB read (other streams starved).
         let dl = Instant::now() + Duration::from_secs(5);
         let budget = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(20 * 1024));
-        let mut r = std::io::Cursor::new(vec![b'x'; 64 * 1024]);
+        // S22-01: observe the budget DURING the first read. A
+        // 32KiB over-reservation (capped at the 20KiB available)
+        // would show 0 here and starve concurrent streams, yet
+        // still satisfy the old final counted/budget assertions.
+        struct Probe {
+            inner: std::io::Cursor<Vec<u8>>,
+            budget: std::sync::Arc<std::sync::atomic::AtomicU64>,
+            seen_first: std::rc::Rc<std::cell::Cell<Option<u64>>>,
+        }
+        impl Read for Probe {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.seen_first.get().is_none() {
+                    self.seen_first
+                        .set(Some(self.budget.load(std::sync::atomic::Ordering::SeqCst)));
+                }
+                self.inner.read(buf)
+            }
+        }
+        let seen_first = std::rc::Rc::new(std::cell::Cell::new(None));
+        let mut r = Probe {
+            inner: std::io::Cursor::new(vec![b'x'; 64 * 1024]),
+            budget: budget.clone(),
+            seen_first: seen_first.clone(),
+        };
         let (_, counted, _, _) = read_capped(&mut r, 1 << 20, false, true, Some(&budget), dl);
+        assert_eq!(
+            seen_first.get(),
+            Some(4 * 1024),
+            "first read must reserve only 16KiB, leaving 4KiB for other streams"
+        );
         assert_eq!(counted, 20 * 1024);
         assert_eq!(budget.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
@@ -1439,17 +1535,49 @@ mod tests {
     }
 
     // ---- Neon4 A4/A8 end-to-end loopback fixtures ----
-    fn serve_once(resp: Vec<u8>) -> (u16, std::sync::mpsc::Receiver<String>) {
+    /// S22-03: dropping the guard stops and joins the server
+    /// thread, so unconsumed responses (redirect overflow test)
+    /// cannot leak a blocked accept thread/socket to process exit.
+    struct ServeGuard {
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for ServeGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+    fn serve_once(resp: Vec<u8>) -> (u16, std::sync::mpsc::Receiver<String>, ServeGuard) {
         serve_seq(vec![resp])
     }
-    fn serve_seq(resps: Vec<Vec<u8>>) -> (u16, std::sync::mpsc::Receiver<String>) {
+    fn serve_seq(resps: Vec<Vec<u8>>) -> (u16, std::sync::mpsc::Receiver<String>, ServeGuard) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_thread = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
             for resp in resps {
-                let Ok((mut sock, _)) = listener.accept() else {
-                    return;
+                // Cancellable accept: poll so ServeGuard::drop (or
+                // the safety deadline) reclaims the thread.
+                let mut sock = loop {
+                    if stop_thread.load(std::sync::atomic::Ordering::SeqCst)
+                        || Instant::now() >= deadline
+                    {
+                        return;
+                    }
+                    match listener.accept() {
+                        Ok((sock, _)) => break sock,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => return,
+                    }
                 };
                 use std::io::{Read as _, Write as _};
                 let mut head = Vec::new();
@@ -1462,19 +1590,33 @@ mod tests {
                     }
                 }
                 let _ = tx.send(String::from_utf8_lossy(&head).into_owned());
-                // Split write: first byte alone (deflate sniff fragmentation),
-                // then the rest; harmless for other cases.
-                if !resp.is_empty() {
-                    let _ = sock.write_all(&resp[..1]);
+                // S22-02: split after the FIRST BODY byte (headers
+                // + 1 byte, sleep, rest) so a 2-byte zlib header
+                // really is fragmented across writes; splitting at
+                // resp[..1] only split the HTTP status line.
+                let split = resp
+                    .windows(4)
+                    .position(|w| w == b"\r\n\r\n")
+                    .map(|i| (i + 5).min(resp.len()))
+                    .unwrap_or_else(|| 1.min(resp.len()));
+                if split > 0 {
+                    let _ = sock.write_all(&resp[..split]);
                     let _ = sock.flush();
                     std::thread::sleep(Duration::from_millis(30));
-                    let _ = sock.write_all(&resp[1..]);
+                    let _ = sock.write_all(&resp[split..]);
                 }
                 let _ = sock.flush();
                 let _ = sock.shutdown(std::net::Shutdown::Both);
             }
         });
-        (port, rx)
+        (
+            port,
+            rx,
+            ServeGuard {
+                stop,
+                handle: Some(handle),
+            },
+        )
     }
     fn loopback_transport() -> ReqwestTransport {
         let mut tr = ReqwestTransport::new();
@@ -1501,13 +1643,13 @@ mod tests {
     fn neon4_e2e_truncated_chunked_identity_encoding_reject() {
         use std::io::Write as _;
         // Truncated Content-Length: declared 10, sent 3, close.
-        let (port, _) = serve_once(http_resp("200 OK", &[("Content-Length", "10")], b"abc"));
+        let (port, _, _srv) = serve_once(http_resp("200 OK", &[("Content-Length", "10")], b"abc"));
         let o = loopback_transport()
             .fetch(&loopback_req(port, "/"), Sink::Collect)
             .unwrap();
         assert!(!o.complete, "truncated CL must be incomplete");
         // Chunked complete.
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Transfer-Encoding", "chunked")],
             b"5\r\nhello\r\n0\r\n\r\n",
@@ -1518,7 +1660,7 @@ mod tests {
         assert_eq!(&*o.body, b"hello");
         assert!(o.complete);
         // identity encoding is a no-op.
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Content-Encoding", "identity"), ("Content-Length", "2")],
             b"ok",
@@ -1530,7 +1672,7 @@ mod tests {
         assert!(o.complete);
         // Stacked / unknown Content-Encoding: body cleared, incomplete.
         for ce in ["gzip, gzip", "br", "gzip, identity, deflate"] {
-            let (port, _) = serve_once(http_resp(
+            let (port, _, _srv) = serve_once(http_resp(
                 "200 OK",
                 &[("Content-Encoding", ce), ("Content-Length", "2")],
                 b"ok",
@@ -1549,7 +1691,7 @@ mod tests {
         let mut multi = gz(b"hello ");
         multi.extend(gz(b"world"));
         let cl = multi.len().to_string();
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Content-Encoding", "gzip"), ("Content-Length", &cl)],
             &multi,
@@ -1560,7 +1702,7 @@ mod tests {
         assert_eq!(&*o.body, b"hello world");
         assert!(o.complete);
         // Count sink: non-2xx never counted.
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "404 Not Found",
             &[("Content-Length", "5")],
             b"hello",
@@ -1569,7 +1711,7 @@ mod tests {
             loopback_transport().download_count(&loopback_req(port, "/")),
             (0, false)
         );
-        let (port, _) = serve_once(http_resp("200 OK", &[("Content-Length", "5")], b"hello"));
+        let (port, _, _srv) = serve_once(http_resp("200 OK", &[("Content-Length", "5")], b"hello"));
         assert_eq!(
             loopback_transport().download_count(&loopback_req(port, "/")),
             (5, true)
@@ -1579,14 +1721,14 @@ mod tests {
     fn neon4_e2e_deflate_fragmented_and_hard_cap_wire_shortfall() {
         use std::io::Write as _;
         // zlib deflate delivered with the 2-byte header split across writes
-        // (serve_seq sends 1 byte, sleeps, then rest; header is in body).
+        // (serve_seq sends headers + first body byte, sleeps, then rest).
         let zlib = {
             let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
             e.write_all(b"zlib-body").unwrap();
             e.finish().unwrap()
         };
         let cl = zlib.len().to_string();
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Content-Encoding", "deflate"), ("Content-Length", &cl)],
             &zlib,
@@ -1617,7 +1759,7 @@ mod tests {
         };
         for (sample, want_complete) in [(false, false), (true, true)] {
             let cl = (gz.len() + 100).to_string();
-            let (port, _) = serve_once(http_resp(
+            let (port, _, _srv) = serve_once(http_resp(
                 "200 OK",
                 &[("Content-Encoding", "gzip"), ("Content-Length", &cl)],
                 &gz,
@@ -1632,9 +1774,10 @@ mod tests {
     }
     #[test]
     fn neon4_e2e_cross_origin_redirect_strips_auth_cookie() {
-        let (port_b, rx_b) = serve_once(http_resp("200 OK", &[("Content-Length", "2")], b"ok"));
+        let (port_b, rx_b, _srv_b) =
+            serve_once(http_resp("200 OK", &[("Content-Length", "2")], b"ok"));
         let loc = format!("http://127.0.0.1:{port_b}/landing");
-        let (port_a, _rx_a) = serve_once(http_resp(
+        let (port_a, _rx_a, _srv_a) = serve_once(http_resp(
             "302 Found",
             &[("Location", &loc), ("Content-Length", "0")],
             b"",
@@ -1841,7 +1984,7 @@ mod tests {
         use std::io::Write as _;
         // Chunked missing terminal 0-chunk, and half a chunk.
         for body in [&b"5\r\nhello\r\n"[..], b"5\r\nhel", b"5\r\nhello"] {
-            let (port, _) = serve_once(http_resp(
+            let (port, _, _srv) = serve_once(http_resp(
                 "200 OK",
                 &[("Transfer-Encoding", "chunked")],
                 body,
@@ -1869,7 +2012,7 @@ mod tests {
         // Raw RFC1951 deflate end to end.
         let wire = raw_def(b"raw-body");
         let cl = wire.len().to_string();
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Content-Encoding", "deflate"), ("Content-Length", &cl)],
             &wire,
@@ -1898,7 +2041,7 @@ mod tests {
         ];
         for (ce, wire) in cases {
             let cl = wire.len().to_string();
-            let (port, _) = serve_once(http_resp(
+            let (port, _, _srv) = serve_once(http_resp(
                 "200 OK",
                 &[("Content-Encoding", ce), ("Content-Length", &cl)],
                 &wire,
@@ -1961,7 +2104,7 @@ mod tests {
     #[test]
     fn neon5_a4_redirect_ssrf_same_origin_hops() {
         // Second hop to a private literal: refused before connect.
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "302 Found",
             &[
                 ("Location", "http://10.0.0.1/admin"),
@@ -1975,7 +2118,7 @@ mod tests {
             .expect("must error");
         assert!(e.contains("non-public"), "{e}");
         // Second hop to ftp: refused (cross-scheme gate fires first).
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "302 Found",
             &[("Location", "ftp://127.0.0.1/x"), ("Content-Length", "0")],
             b"",
@@ -1985,7 +2128,7 @@ mod tests {
             .is_err());
         // Cross-scheme (incl. https->http downgrade direction) is
         // refused outright, stronger than strip-auth-and-follow.
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "302 Found",
             &[("Location", "https://127.0.0.1/x"), ("Content-Length", "0")],
             b"",
@@ -1996,7 +2139,7 @@ mod tests {
             .expect("must error");
         assert!(e.contains("cross-scheme"), "{e}");
         // Same-origin redirect retains Authorization/Cookie.
-        let (port, rx) = serve_seq(vec![
+        let (port, rx, _srv) = serve_seq(vec![
             http_resp(
                 "302 Found",
                 &[("Location", "/landing"), ("Content-Length", "0")],
@@ -2029,7 +2172,7 @@ mod tests {
             &[("Location", "/next"), ("Content-Length", "0")],
             b"",
         );
-        let (port, _rx) = serve_seq(vec![redir; 8]);
+        let (port, _rx, _srv) = serve_seq(vec![redir; 8]);
         let e = loopback_transport()
             .fetch(&loopback_req(port, "/start"), Sink::Collect)
             .err()
@@ -2040,7 +2183,7 @@ mod tests {
     fn neon5_a4_download_count_shared_budget() {
         use std::sync::atomic::{AtomicU64, Ordering};
         let budget = std::sync::Arc::new(AtomicU64::new(3));
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Content-Length", "10")],
             b"0123456789",
@@ -2050,7 +2193,7 @@ mod tests {
         assert_eq!(n, 3, "shared budget caps counted bytes");
         assert_eq!(budget.load(Ordering::SeqCst), 0);
         // Exhausted budget: second stream counts nothing more.
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Content-Length", "10")],
             b"0123456789",
@@ -2063,9 +2206,10 @@ mod tests {
 
     #[test]
     fn self_audit_redirect_strips_proxy_authorization() {
-        let (port2, rx2) = serve_once(http_resp("200 OK", &[("Content-Length", "2")], b"ok"));
+        let (port2, rx2, _srv2) =
+            serve_once(http_resp("200 OK", &[("Content-Length", "2")], b"ok"));
         let loc = format!("http://127.0.0.1:{port2}/next");
-        let (port, _rx) = serve_once(http_resp(
+        let (port, _rx, _srv) = serve_once(http_resp(
             "302 Found",
             &[("Location", &loc), ("Content-Length", "0")],
             b"",
@@ -2102,7 +2246,7 @@ mod tests {
         let wire = gz.len() as u64;
         assert!(wire < 10_000, "fixture must compress: {wire}");
         let cl = gz.len().to_string();
-        let (port, rx) = serve_once(http_resp(
+        let (port, rx, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Content-Encoding", "gzip"), ("Content-Length", &cl)],
             &gz,
@@ -2117,7 +2261,7 @@ mod tests {
             .to_ascii_lowercase();
         assert!(head.contains("accept-encoding: identity"), "{head}");
         // M4: unknown Content-Encoding is not ok.
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "200 OK",
             &[("Content-Encoding", "br"), ("Content-Length", "2")],
             b"ok",
@@ -2138,7 +2282,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert!(listener.accept().is_err(), "budget-0 must not connect");
         // H2: 302 without Location is an error, body never returned.
-        let (port, _) = serve_once(http_resp(
+        let (port, _, _srv) = serve_once(http_resp(
             "302 Found",
             &[("Content-Length", "15")],
             br#"{"ip":"8.8.8.8"}"#,
@@ -2149,5 +2293,178 @@ mod tests {
                 .is_err(),
             "302 without Location must error"
         );
+    }
+    #[test]
+    fn astra_s21_hard_cap_probe_eintr() {
+        // S21-04: EINTR at the exact-cap probe must retry, not
+        // report truncation; EINTR then an extra byte still does.
+        struct ProbeFlaky {
+            data: std::io::Cursor<Vec<u8>>,
+            eintr_at_eof: usize,
+        }
+        impl Read for ProbeFlaky {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.data.position() as usize >= self.data.get_ref().len()
+                    && self.eintr_at_eof > 0
+                {
+                    self.eintr_at_eof -= 1;
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                self.data.read(buf)
+            }
+        }
+        let dl = Instant::now() + Duration::from_secs(5);
+        let mut r = ProbeFlaky {
+            data: std::io::Cursor::new(b"12345".to_vec()),
+            eintr_at_eof: 3,
+        };
+        let (b, _, c, _) = read_capped(&mut r, 5, false, false, None, dl);
+        assert_eq!(b, b"12345");
+        assert!(c, "EINTR on probe must not mark truncation");
+        // Extra byte after EINTR: still truncated.
+        struct EintrOnce {
+            data: std::io::Cursor<Vec<u8>>,
+            left: usize,
+        }
+        impl Read for EintrOnce {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                // Fire only on the 1-byte probe read.
+                if buf.len() == 1 && self.left > 0 {
+                    self.left -= 1;
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                self.data.read(buf)
+            }
+        }
+        let mut r = EintrOnce {
+            data: std::io::Cursor::new(b"123456".to_vec()),
+            left: 2,
+        };
+        let (_, _, c, _) = read_capped(&mut r, 5, false, false, None, dl);
+        assert!(!c, "extra byte after EINTR is still truncation");
+    }
+    #[test]
+    fn astra_s21_deflate_tee_freed_after_produced() {
+        use std::io::Write as _;
+        // S21-03: once output is produced the tee copy is freed
+        // and stops growing with the compressed input.
+        let payload = vec![b'a'; 200_000];
+        let zlib = {
+            let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            e.write_all(&payload).unwrap();
+            e.finish().unwrap()
+        };
+        let mut fb = DeflateFallback::new(
+            zlib[..2].to_vec(),
+            Box::new(std::io::Cursor::new(zlib[2..].to_vec())),
+            true,
+        );
+        let mut buf = [0u8; 16];
+        let n = fb.read(&mut buf).unwrap();
+        assert!(n > 0);
+        assert!(
+            fb.tee.borrow().is_none(),
+            "tee must be freed after first produced byte"
+        );
+        let mut rest = Vec::new();
+        fb.read_to_end(&mut rest).unwrap();
+        assert_eq!(n + rest.len(), payload.len());
+        assert!(fb.tee.borrow().is_none());
+    }
+    #[cfg(feature = "replay")]
+    fn replay_fixture(tag: &str, json: &str) -> String {
+        let path =
+            std::env::temp_dir().join(format!("acheck-replay-{}-{tag}.json", std::process::id()));
+        std::fs::write(&path, json).unwrap();
+        path.to_string_lossy().into_owned()
+    }
+    #[cfg(feature = "replay")]
+    #[test]
+    fn astra_s21_replay_route_validation() {
+        // S21-05: missing / non-string match rejected with index.
+        for json in [
+            r#"{"routes":[{"status":200,"body":"A"}]}"#,
+            r#"{"routes":[{"match":42,"body":"A"}]}"#,
+            r#"{"routes":[{"match":"ok","body":"A"},{"body":"B"}]}"#,
+        ] {
+            let f = replay_fixture("match", json);
+            let e = ReplayTransport::from_file(&f).err().expect("must reject");
+            assert!(e.contains("match must be a string"), "{e}");
+            let _ = std::fs::remove_file(&f);
+        }
+        // Explicit "" is the deliberate wildcard.
+        let f = replay_fixture("wild", r#"{"routes":[{"match":"","body":"A"}]}"#);
+        assert!(ReplayTransport::from_file(&f).is_ok());
+        let _ = std::fs::remove_file(&f);
+        // S21-06: invalid status rejected; absent defaults 200.
+        for bad in ["65736", "65536", "-1", "\"500\"", "99", "600", "200.5"] {
+            let json = format!(r#"{{"routes":[{{"match":"x","status":{bad},"body":"A"}}]}}"#);
+            let f = replay_fixture("status", &json);
+            let e = ReplayTransport::from_file(&f).err().expect("must reject");
+            assert!(e.contains("status must be"), "{bad}: {e}");
+            let _ = std::fs::remove_file(&f);
+        }
+        let f = replay_fixture("status-ok", r#"{"routes":[{"match":"x","body":"A"}]}"#);
+        let (t, _) = ReplayTransport::from_file(&f).unwrap();
+        assert_eq!(t.routes[0].1, 200);
+        let _ = std::fs::remove_file(&f);
+    }
+    #[cfg(feature = "replay")]
+    #[test]
+    fn astra_s21_replay_cap_and_sample() {
+        // S21-02: 2048-byte fixture, cap 1024.
+        let body = "x".repeat(2048);
+        let json = format!(
+            r#"{{"routes":[{{"match":"example.com","status":200,"body":"{body}","complete":true}}]}}"#
+        );
+        let f = replay_fixture("cap", &json);
+        let (t, _) = ReplayTransport::from_file(&f).unwrap();
+        let _ = std::fs::remove_file(&f);
+        let mut req = HttpRequest::get("https://example.com/".to_string());
+        req.cap_bytes = 1024;
+        req.sample_cap = false;
+        let r = t.get(&req).unwrap();
+        assert_eq!(r.body.len(), 1024);
+        assert!(!r.complete, "hard cap over fixture body is truncated");
+        req.sample_cap = true;
+        let r = t.get(&req).unwrap();
+        assert_eq!(r.body.len(), 1024);
+        assert!(r.complete, "sample cap reaching cap is complete");
+        // download_count is a sample: capped count, usable stream.
+        req.sample_cap = false;
+        assert_eq!(t.download_count(&req), (1024, true));
+        // Fixture-declared incompleteness is preserved.
+        let f = replay_fixture(
+            "incomplete",
+            r#"{"routes":[{"match":"example.com","body":"abc","complete":false}]}"#,
+        );
+        let (t, _) = ReplayTransport::from_file(&f).unwrap();
+        let _ = std::fs::remove_file(&f);
+        let r = t.get(&req).unwrap();
+        assert!(!r.complete);
+    }
+    #[cfg(feature = "replay")]
+    #[test]
+    fn astra_s21_replay_load_failure_exits_nonzero() {
+        // S21-01: child process with an explicit but missing
+        // fixture must exit nonzero, never fall back to real.
+        if std::env::var_os("ACHECK_TEST_REPLAY_EXIT_CHILD").is_some() {
+            let _ = make_transport();
+            panic!("make_transport returned despite bad fixture");
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "transport::tests::astra_s21_replay_load_failure_exits_nonzero",
+                "--nocapture",
+            ])
+            .env("ACHECK_TEST_REPLAY_EXIT_CHILD", "1")
+            .env(
+                "ACHECK_REPLAY_FILE",
+                "/nonexistent/acheck-replay-fixture.json",
+            )
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
     }
 }

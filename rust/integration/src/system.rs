@@ -38,21 +38,29 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
     });
     let deadline = std::time::Instant::now() + Duration::from_secs(secs);
     let mut buf: Vec<u8> = Vec::new();
-    let collect = |buf: &mut Vec<u8>, until: std::time::Instant| loop {
-        let remain = until.saturating_duration_since(std::time::Instant::now());
-        if remain.is_zero() {
-            return;
-        }
-        match rx.recv_timeout(remain) {
-            Ok(chunk) => {
-                if buf.len() < 1024 * 1024 {
-                    let take = (1024 * 1024 - buf.len()).min(chunk.len());
-                    buf.extend_from_slice(&chunk[..take]);
-                }
+    // S20-04: report Disconnected separately from Timeout. Once
+    // the drain thread exits (child closed stdout but keeps
+    // running) recv_timeout returns instantly, and treating that
+    // as the poll wait busy-spins try_wait until the deadline.
+    let collect = |buf: &mut Vec<u8>, until: std::time::Instant| -> bool {
+        loop {
+            let remain = until.saturating_duration_since(std::time::Instant::now());
+            if remain.is_zero() {
+                return false;
             }
-            Err(_) => return,
+            match rx.recv_timeout(remain) {
+                Ok(chunk) => {
+                    if buf.len() < 1024 * 1024 {
+                        let take = (1024 * 1024 - buf.len()).min(chunk.len());
+                        buf.extend_from_slice(&chunk[..take]);
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => return false,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return true,
+            }
         }
     };
+    let mut stdout_closed = false;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
@@ -64,10 +72,16 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
                 }
                 // Drain what is available without blocking past
                 // the poll interval; channel buffers the rest.
-                collect(
-                    &mut buf,
-                    std::time::Instant::now() + Duration::from_millis(20),
-                );
+                // S20-04: stdout already at EOF -> sleep the poll
+                // interval instead of spinning on try_wait.
+                if stdout_closed {
+                    std::thread::sleep(Duration::from_millis(20));
+                } else {
+                    stdout_closed = collect(
+                        &mut buf,
+                        std::time::Instant::now() + Duration::from_millis(20),
+                    );
+                }
             }
             Err(_) => {
                 let _ = child.kill();
@@ -79,7 +93,7 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
     // Child exited; give the pipe a short grace to reach EOF,
     // but a grandchild holding it open cannot hang us: return
     // what was collected when the grace expires.
-    collect(
+    let _ = collect(
         &mut buf,
         (std::time::Instant::now() + Duration::from_secs(1)).min(deadline + Duration::from_secs(1)),
     );
@@ -277,7 +291,7 @@ pub(crate) fn system_info(lang: Lang) -> Value {
     let cpu = cpu_name(&arch);
     let mem = mem_string();
     let disk = disk_total_gb()
-        .map(|g| format!("{g}GB"))
+        .map(|g| format!("{g}GiB"))
         .unwrap_or_else(|| "?".into());
     let virt = detect_virt(lang);
     json!({"os": os, "arch": arch, "cpu": cpu, "mem": mem, "disk": disk, "virt": virt})
@@ -320,14 +334,14 @@ fn mem_string() -> String {
     #[cfg(windows)]
     {
         return win_mem_gb()
-            .map(|g| format!("{g}GB"))
+            .map(|g| format!("{g}GiB"))
             .unwrap_or_else(|| "?".into());
     }
     #[cfg(target_os = "macos")]
     {
         let v = run_cmd("sysctl", &["-n", "hw.memsize"]);
         if let Ok(b) = v.parse::<u64>() {
-            return format!("{}GB", b / 1024 / 1024 / 1024);
+            return format!("{}GiB", b / 1024 / 1024 / 1024);
         }
         return "?".into();
     }
@@ -346,9 +360,9 @@ fn mem_string() -> String {
             })
             .map(|kb| {
                 if kb >= 1048576 {
-                    format!("{}GB", kb / 1024 / 1024)
+                    format!("{}GiB", kb / 1024 / 1024)
                 } else {
-                    format!("{}MB", kb / 1024)
+                    format!("{}MiB", kb / 1024)
                 }
             })
             .unwrap_or_else(|| "?".into())
@@ -479,6 +493,39 @@ pub(crate) fn detect_virt(lang: Lang) -> String {
     }
 }
 
+/// S20-02: undo /proc/mounts octal escaping (\040 space, \011
+/// tab, \012 newline, \134 backslash) on raw bytes, preserving
+/// non-ASCII / non-UTF-8 mount-point bytes exactly.
+#[cfg(target_os = "linux")]
+fn unescape_mount_path(x: &[u8]) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let mut out: Vec<u8> = Vec::with_capacity(x.len());
+    let mut i = 0;
+    while i < x.len() {
+        if x[i] == b'\\'
+            && i + 3 < x.len()
+            && x[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
+        {
+            let v = x[i + 1..i + 4]
+                .iter()
+                .fold(0u16, |a, c| a * 8 + u16::from(c - b'0'));
+            out.push(v as u8);
+            i += 4;
+        } else {
+            out.push(x[i]);
+            i += 1;
+        }
+    }
+    // Trailing slash is not part of the mount identity (except "/").
+    while out.len() > 1 && out.last() == Some(&b'/') {
+        out.pop();
+    }
+    if out.is_empty() {
+        out.push(b'/');
+    }
+    std::path::PathBuf::from(std::ffi::OsString::from_vec(out))
+}
+
 /// Real-disk temp dir avoiding tmpfs/ramfs (baseline _get_real_disk_tempdir).
 fn real_disk_tempdir() -> Option<std::path::PathBuf> {
     #[cfg(target_os = "linux")]
@@ -486,43 +533,31 @@ fn real_disk_tempdir() -> Option<std::path::PathBuf> {
         // Fail closed: unreadable /proc/mounts, unknown fstype, or an
         // overlay whose upperdir backend cannot be proven real-disk
         // all skip the test instead of measuring RAM.
-        let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
+        // S20-02: parse /proc/mounts as bytes. Mount points may
+        // carry non-ASCII (or non-UTF-8) bytes; the old
+        // byte-as-char unescape turned e.g. é (C3 A9) into Ã©,
+        // so such mounts never matched the candidate path.
+        let mounts = std::fs::read("/proc/mounts").ok()?;
         #[derive(Clone)]
         struct Mount {
-            point: String,
+            point: std::path::PathBuf,
             fstype: String,
-            opts: String,
+            opts: Vec<u8>,
         }
-        let unescape = |x: &str| -> String {
-            let mut out = String::new();
-            let b = x.as_bytes();
-            let mut i = 0;
-            while i < b.len() {
-                if b[i] == b'\\'
-                    && i + 3 < b.len()
-                    && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c))
-                {
-                    let v = u32::from_str_radix(&x[i + 1..i + 4], 8).unwrap_or(0);
-                    out.push(char::from_u32(v).unwrap_or(' '));
-                    i += 4;
-                } else {
-                    out.push(b[i] as char);
-                    i += 1;
-                }
-            }
-            out
-        };
         let entries: Vec<Mount> = mounts
-            .lines()
+            .split(|b| *b == b'\n')
             .filter_map(|line| {
-                let parts: Vec<&str> = line.split_whitespace().collect();
+                let parts: Vec<&[u8]> = line
+                    .split(|b| *b == b' ' || *b == b'\t')
+                    .filter(|p| !p.is_empty())
+                    .collect();
                 if parts.len() < 4 {
                     return None;
                 }
                 Some(Mount {
-                    point: unescape(parts[1]).trim_end_matches('/').to_string(),
-                    fstype: parts[2].to_string(),
-                    opts: parts[3].to_string(),
+                    point: unescape_mount_path(parts[1]),
+                    fstype: String::from_utf8_lossy(parts[2]).into_owned(),
+                    opts: parts[3].to_vec(),
                 })
             })
             .collect();
@@ -531,23 +566,26 @@ fn real_disk_tempdir() -> Option<std::path::PathBuf> {
                 return None;
             }
             let canon = std::fs::canonicalize(path).ok()?;
-            let canon_s = canon.to_string_lossy().to_string();
             let mut best: Option<&Mount> = None;
             for m in entries {
-                let point = if m.point.is_empty() { "/" } else { &m.point };
-                let covers =
-                    point == "/" || canon_s == point || canon_s.starts_with(&format!("{point}/"));
-                if covers && best.map(|b| point.len() >= b.point.len()).unwrap_or(true) {
+                // Path::starts_with is component-wise, so /mnt/ab
+                // does not cover /mnt/abc; "/" covers everything.
+                let covers = canon == m.point || canon.starts_with(&m.point);
+                if covers
+                    && best
+                        .map(|b| m.point.as_os_str().len() >= b.point.as_os_str().len())
+                        .unwrap_or(true)
+                {
                     best = Some(m);
                 }
             }
             let m = best?;
             if m.fstype == "overlay" {
-                let upper = m
-                    .opts
-                    .split(',')
-                    .find_map(|o| o.strip_prefix("upperdir="))?;
-                return fstype_of(entries, std::path::Path::new(upper), depth + 1);
+                let upper = m.opts.split(|b| *b == b',').find_map(|o| {
+                    o.starts_with(b"upperdir=")
+                        .then(|| &o[b"upperdir=".len()..])
+                })?;
+                return fstype_of(entries, &unescape_mount_path(upper), depth + 1);
             }
             Some(m.fstype.clone())
         }
@@ -686,6 +724,18 @@ impl Drop for DiskIoCleanup {
     }
 }
 
+/// S20-01: stamp each 4KiB chunk of the 1MiB block with a
+/// (round, chunk) header so no two 4KiB blocks in the 64MiB
+/// file are identical; the rest stays random (incompressible).
+fn vary_disk_block(block: &mut [u8], round: u8) {
+    for (idx, chunk) in block.chunks_mut(4096).enumerate() {
+        if chunk.len() >= 8 {
+            let stamp = (u64::from(round) << 32) | idx as u64;
+            chunk[..8].copy_from_slice(&stamp.to_le_bytes());
+        }
+    }
+}
+
 /// 64 MiB write+read on a real disk; None (skip) when no real disk, low
 /// space, or any failure. Private 0700 dir, random create_new file, same
 /// fd re-read, inode-checked delete.
@@ -697,6 +747,9 @@ pub(crate) fn disk_io_test() -> Option<Value> {
         _ => return None,
     }
     let mut dir = None;
+    // S20-05: guard exists from the moment the dir is created, so
+    // a metadata/mode failure cannot leak the empty dir.
+    let mut cleanup: Option<DiskIoCleanup> = None;
     for _ in 0..16 {
         let cand = base.join(format!(".acheck-io-{}", random_hex(8)?));
         #[cfg(unix)]
@@ -709,13 +762,13 @@ pub(crate) fn disk_io_test() -> Option<Value> {
             builder.mode(0o700);
         }
         if builder.create(&cand).is_ok() {
+            cleanup = Some(DiskIoCleanup::new(cand.clone()));
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let mode = std::fs::metadata(&cand).ok()?.permissions().mode() & 0o777;
                 if mode != 0o700 {
-                    let _ = std::fs::remove_dir(&cand);
-                    return None;
+                    return None; // guard drop removes the dir
                 }
             }
             dir = Some(cand);
@@ -723,7 +776,7 @@ pub(crate) fn disk_io_test() -> Option<Value> {
         }
     }
     let dir = dir?;
-    let mut cleanup = DiskIoCleanup::new(dir.clone());
+    let mut cleanup = cleanup?;
     let result = (|| -> Option<Value> {
         let (path, mut f) = create_random_temp(&dir, "io-", ".bin")?;
         cleanup.set_file(path.clone(), &f);
@@ -738,29 +791,43 @@ pub(crate) fn disk_io_test() -> Option<Value> {
             // F-19: set F_NOCACHE before writing; setting it only
             // before the re-read leaves the write-populated cache
             // in place and inflates read speed.
-            libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1);
+            // S20-03: a failed cache-control call means the read
+            // speed would measure page cache; fail closed (None).
+            if libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) == -1 {
+                return None;
+            }
         }
         let t0 = std::time::Instant::now();
         for i in 0..64u8 {
-            // Vary each MiB: identical blocks dedup/compress on
-            // btrfs/zfs/APFS and measure cache, not disk.
-            block[0] = i;
-            block[4096] = i.wrapping_mul(31);
+            // S20-01: vary EVERY 4KiB chunk, not 2 bytes per MiB:
+            // block-level dedup (btrfs/zfs/APFS) otherwise sees
+            // 254/256 identical 4KiB blocks per MiB and the write
+            // measures dedup, not disk. 256 header writes per MiB
+            // is negligible inside the timed region.
+            vary_disk_block(&mut block, i);
             f.write_all(&block).ok()?;
         }
         f.sync_all().ok()?;
         let write_mbs = 64.0 / t0.elapsed().as_secs_f64().max(1e-6);
         use std::io::{Read as _, Seek, SeekFrom};
         f.seek(SeekFrom::Start(0)).ok()?;
+        // S20-03: cache eviction must not fail silently; an
+        // explicit error means the re-read may hit page cache, so
+        // report no result instead of a fabricated disk speed.
+        // (fadvise success is only advice, not a guarantee.)
         #[cfg(target_os = "linux")]
         unsafe {
             use std::os::unix::io::AsRawFd;
-            libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED);
+            if libc::posix_fadvise(f.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) != 0 {
+                return None;
+            }
         }
         #[cfg(target_os = "macos")]
         unsafe {
             use std::os::unix::io::AsRawFd;
-            libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1);
+            if libc::fcntl(f.as_raw_fd(), libc::F_NOCACHE, 1) == -1 {
+                return None;
+            }
         }
         let t1 = std::time::Instant::now();
         let mut buf = vec![0u8; 1024 * 1024];
@@ -851,6 +918,64 @@ mod legb_tests {
         );
         let t0 = std::time::Instant::now();
         assert_eq!(run_cmd_timeout("sh", &["-c", "sleep 3"], 1), None);
+        // S20-07: both bounds — killed at ~1s, neither instantly
+        // (false timeout) nor after running the full sleep.
+        assert!(
+            t0.elapsed() >= Duration::from_millis(900),
+            "timeout fired too early: {:?}",
+            t0.elapsed()
+        );
         assert!(t0.elapsed() < Duration::from_millis(2500));
+    }
+    #[test]
+    fn astra_s20_vary_disk_block_no_duplicate_4k() {
+        // S20-01: across all 64 rounds, no two 4KiB chunks repeat.
+        let mut block = vec![0u8; 1024 * 1024];
+        assert!(random_bytes(&mut block));
+        let mut seen = std::collections::HashSet::new();
+        for round in 0..64u8 {
+            vary_disk_block(&mut block, round);
+            for chunk in block.chunks(4096) {
+                assert!(seen.insert(chunk.to_vec()), "duplicate 4KiB chunk");
+            }
+        }
+        assert_eq!(seen.len(), 64 * 256);
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn astra_s20_unescape_mount_path_bytes() {
+        // S20-02: non-ASCII bytes survive, octal escapes decode.
+        assert_eq!(
+            unescape_mount_path("/mnt/café".as_bytes()),
+            std::path::PathBuf::from("/mnt/café")
+        );
+        assert_eq!(
+            unescape_mount_path(br"/mnt/my\040disk"),
+            std::path::PathBuf::from("/mnt/my disk")
+        );
+        assert_eq!(
+            unescape_mount_path(br"/mnt/a\134b"),
+            std::path::PathBuf::from(r"/mnt/a\b")
+        );
+        assert_eq!(unescape_mount_path(b"/"), std::path::PathBuf::from("/"));
+        assert_eq!(
+            unescape_mount_path(b"/mnt/x/"),
+            std::path::PathBuf::from("/mnt/x")
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn astra_s20_run_cmd_stdout_closed_early() {
+        // S20-04: child closes stdout then keeps running; caller
+        // waits for exit (no busy spin, no early return).
+        let t0 = std::time::Instant::now();
+        let out = run_cmd_timeout("sh", &["-c", "echo hi; exec 1>&-; sleep 1"], 5);
+        assert_eq!(out.as_deref().map(str::trim), Some("hi"));
+        assert!(
+            t0.elapsed() >= Duration::from_millis(900),
+            "returned before child exit: {:?}",
+            t0.elapsed()
+        );
+        assert!(t0.elapsed() < Duration::from_millis(3000));
     }
 }

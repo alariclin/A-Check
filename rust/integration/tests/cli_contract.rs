@@ -22,10 +22,23 @@ fn run(args: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn help_all_langs() {
-    for lg in ["--zh", "--zh-tw", "--en", "--ja", "--ru", "--fa"] {
+    // S22-05: per-language anchor, not just the shared version
+    // string — default-language output for every flag must fail.
+    for (lg, anchor) in [
+        ("--zh", "双模式"),
+        ("--zh-tw", "雙模式"),
+        ("--en", "Usage: acheck-rs"),
+        ("--ja", "使い方"),
+        ("--ru", "Использование"),
+        ("--fa", "کاربرد"),
+    ] {
         let (rc, out, _) = run(&["--help", lg]);
         assert_eq!(rc, 0, "{lg}");
         assert!(out.contains("4.17.2"), "{lg}: {out:.80}");
+        assert!(
+            out.contains(anchor),
+            "{lg}: missing anchor {anchor}: {out:.120}"
+        );
     }
 }
 #[test]
@@ -83,23 +96,95 @@ fn shortcut_status_json() {
     assert!(v.get("scope").is_some(), "{v}");
 }
 
-#[test]
-fn shortcut_install_noninteractive_degrades() {
-    // No TTY + no --accept-ac-risk: must refuse rc=2, never install silently.
-    let dir = std::env::temp_dir().join(format!("acheck-rs-sc-{}", std::process::id()));
+fn shortcut_run(dir: &std::path::Path, args: &[&str]) -> (i32, String, String) {
     let out = Command::new(bin())
-        .args(["--shortcut", "install", "--json"])
-        .env("HOME", &dir)
-        .env("ACHECK_SYSROOT", &dir)
+        .args(args)
+        .env("HOME", dir)
+        .env("ACHECK_SYSROOT", dir)
+        // Empty PATH: a system `ac` on PATH (macOS /usr/sbin/ac)
+        // must not pre-empt the confirmation gate via PATH hit.
+        .env("PATH", dir)
+        .env("NO_COLOR", "1")
         .stdin(Stdio::null())
         .output()
         .unwrap();
-    assert_eq!(
-        out.status.code(),
-        Some(2),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+fn dir_is_empty(dir: &std::path::Path) -> bool {
+    // Missing dir counts as no side effects.
+    std::fs::read_dir(dir)
+        .map(|mut it| it.next().is_none())
+        .unwrap_or(true)
+}
+
+#[test]
+fn shortcut_install_noninteractive_degrades() {
+    // S22-04: no --json here (install rejects --json outright, so
+    // the old test never reached the confirmation logic).
+    // No TTY + no --accept-ac-risk: must refuse rc=2 with the
+    // ac-risk reason, and create nothing.
+    let dir = std::env::temp_dir().join(format!(
+        "acheck-rs-sc-{}-{}",
+        std::process::id(),
+        "noninteractive"
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (rc, out, err) = shortcut_run(&dir, &["--shortcut", "install", "--en"]);
+    assert_eq!(rc, 2, "stdout={out} stderr={err}");
+    #[cfg(not(windows))]
+    assert!(
+        err.contains("--accept-ac-risk")
+            || out.contains("--accept-ac-risk")
+            // macOS runners ship /usr/sbin/ac: the system-path
+            // conflict refuses earlier, also rc=2, also specific.
+            || out.contains("Not installed: ac"),
+        "refusal must name its reason: stdout={out} stderr={err}"
     );
+    // No entry/state may be installed. (The state lock file is
+    // created before the confirmation gate; that residual is
+    // documented in legD-report.md, not an installed shortcut.)
+    fn collect_files(dir: &std::path::Path, out: &mut Vec<String>) {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    collect_files(&path, out);
+                } else {
+                    out.push(e.file_name().to_string_lossy().into_owned());
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    collect_files(&dir, &mut files);
+    assert!(
+        files.iter().all(|f| f == "shortcut-state.json.lock"),
+        "refused install created files: {files:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn shortcut_install_json_rejected() {
+    // S22-04: --json is status-only; install --json is its own
+    // contract (rc=2, reason named, nothing created).
+    let dir = std::env::temp_dir().join(format!("acheck-rs-sc-{}-{}", std::process::id(), "json"));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (rc, out, err) = shortcut_run(&dir, &["--shortcut", "install", "--json", "--en"]);
+    assert_eq!(rc, 2, "stdout={out} stderr={err}");
+    assert!(
+        err.contains("does not support --json") || out.contains("does not support --json"),
+        "stdout={out} stderr={err}"
+    );
+    assert!(
+        dir_is_empty(&dir),
+        "rejected install left side effects in {dir:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
