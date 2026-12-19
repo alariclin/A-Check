@@ -103,7 +103,17 @@ pub(crate) fn localize_shortcut_message(
         M::EntryNotInstalled { name } => tpl("L0115", &[&quoted(name)]),
         M::EntryAlreadyInstalled { name } => tpl("L0120", &[&quoted(name)]),
         M::NewNameSame { .. } => inl("L0119"),
-        M::ManagedPathMismatch { .. } => inl("L0124"),
+        // S19-02: keep both paths in the diagnostic; L0124 alone
+        // cannot show which directory diverged.
+        M::ManagedPathMismatch {
+            state_path,
+            current,
+        } => format!(
+            "{}: {} != {}",
+            inl("L0124"),
+            state_path,
+            current
+        ),
         M::CannotReadLegacyLauncher => six(
             ["无法读取旧版启动器", "無法讀取舊版啟動器", "Cannot read legacy launcher",
              "旧ランチャーを読み取れません", "Не удалось прочитать старый лаунчер",
@@ -161,9 +171,15 @@ pub(crate) fn localize_shortcut_message(
         }
         M::OldEntryPreDeleteRecheck { old, path } => tpl("L0131", &[path, old]),
         M::OutsideLauncherDir { name, path } => tpl("L0140", &[name, path]),
+        // S19-01: surface the re-check failure reason like the
+        // other recheck/remove/rollback variants do.
         M::PreDeleteRecheck { name, path, why } => {
-            let _ = why;
-            tpl("L0141", &[name, path])
+            let base = tpl("L0141", &[name, path]);
+            if why.trim().is_empty() {
+                base
+            } else {
+                format!("{base}: {why}")
+            }
         }
         M::ManagedHashMismatch { path } => tpl("L0146", &[path]),
         M::CannotRemoveStateFile { path, err } => tpl("L0147", &[path, err]),
@@ -930,10 +946,20 @@ mod tests {
             let en = localize_shortcut_message(Lang::En, &msg);
             assert!(!en.trim().is_empty(), "{msg:?} en empty");
             assert!(!en.contains("<?>"), "{msg:?} en placeholder leak: {en}");
+            // S19-03: a template missing in one language renders
+            // "<missing:Lxxxx>", which is non-empty and has no <?>.
+            assert!(
+                !en.contains("<missing:"),
+                "{msg:?} en missing template: {en}"
+            );
             for lang in Lang::ALL {
                 let m = localize_shortcut_message(lang, &msg);
                 assert!(!m.trim().is_empty(), "{msg:?} {lang:?} empty");
                 assert!(!m.contains("<?>"), "{msg:?} {lang:?} placeholder leak: {m}");
+                assert!(
+                    !m.contains("<missing:"),
+                    "{msg:?} {lang:?} missing template: {m}"
+                );
                 if lang != Lang::En && !matches!(msg, M::Io { .. }) {
                     assert_ne!(m, en, "{msg:?} {lang:?} leaked English: {m}");
                 }
@@ -959,33 +985,87 @@ mod tests {
     #[test]
     fn neon5_pct_s_args_stay_literal_six_lang() {
         use leg_update_pack::shortcut::ExistingKind as EK;
-        let msgs = [
-            M::TargetExists {
-                kind: EK::Symlink,
-                path: "/p/%s".into(),
-            },
-            M::TargetExists {
-                kind: EK::Directory,
-                path: "/p/%s".into(),
-            },
-            M::InvalidName { name: "%s".into() },
-            M::EntryNotInstalled { name: "%s".into() },
-            M::ManagedHashMismatch {
-                path: "/p/%s/acheck.py".into(),
-            },
+        // S19-04: assert the full literal argument, not just "%s"
+        // (an unsubstituted template placeholder also contains %s).
+        let msgs: [(M, &str); 5] = [
+            (
+                M::TargetExists {
+                    kind: EK::Symlink,
+                    path: "/p/%s".into(),
+                },
+                "/p/%s",
+            ),
+            (
+                M::TargetExists {
+                    kind: EK::Directory,
+                    path: "/p/%s".into(),
+                },
+                "/p/%s",
+            ),
+            (
+                M::InvalidName {
+                    name: "name_%s_test".into(),
+                },
+                "name_%s_test",
+            ),
+            (
+                M::EntryNotInstalled {
+                    name: "name_%s_test".into(),
+                },
+                "name_%s_test",
+            ),
+            (
+                M::ManagedHashMismatch {
+                    path: "/p/%s/acheck.py".into(),
+                },
+                "/p/%s/acheck.py",
+            ),
         ];
-        for msg in &msgs {
+        for (msg, literal) in &msgs {
             for lang in Lang::ALL {
                 let m = localize_shortcut_message(lang, msg);
-                assert!(m.contains("%s"), "{msg:?} {lang:?} lost literal %s: {m}");
+                assert!(
+                    m.contains(literal),
+                    "{msg:?} {lang:?} lost literal {literal}: {m}"
+                );
                 assert!(!m.contains("<?>"), "{msg:?} {lang:?} placeholder leak: {m}");
+                assert!(
+                    !m.contains("<missing:"),
+                    "{msg:?} {lang:?} missing template: {m}"
+                );
             }
         }
         // Symlink vs directory wording actually differs per language.
         for lang in Lang::ALL {
-            let link = localize_shortcut_message(lang, &msgs[0]);
-            let dir = localize_shortcut_message(lang, &msgs[1]);
+            let link = localize_shortcut_message(lang, &msgs[0].0);
+            let dir = localize_shortcut_message(lang, &msgs[1].0);
             assert_ne!(link, dir, "{lang:?} symlink/directory identical: {link}");
+        }
+    }
+
+    #[test]
+    fn astra_s19_diagnostics_keep_reason_and_paths() {
+        for lang in Lang::ALL {
+            let m = localize_shortcut_message(
+                lang,
+                &M::PreDeleteRecheck {
+                    name: "ac".into(),
+                    path: "/p/ac".into(),
+                    why: "inode-changed-xyz".into(),
+                },
+            );
+            assert!(m.contains("inode-changed-xyz"), "{lang:?}: {m}");
+            let m = localize_shortcut_message(
+                lang,
+                &M::ManagedPathMismatch {
+                    state_path: "/state/dir".into(),
+                    current: "/current/dir".into(),
+                },
+            );
+            assert!(
+                m.contains("/state/dir") && m.contains("/current/dir"),
+                "{lang:?}: {m}"
+            );
         }
     }
 
