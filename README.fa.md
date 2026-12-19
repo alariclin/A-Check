@@ -29,7 +29,7 @@
 
 ![منوی اصلی](docs/showcase-menu-fa.png)
 
-گزارش بررسی IP (خروجی نمونه — داده‌ها ساختگی):
+گزارش IP (خروجی نمونه — پرس‌وجوی واقعی یک آدرس DNS عمومی، 8.8.8.8):
 
 ![گزارش](docs/showcase-report-fa.png)
 
@@ -47,7 +47,7 @@
 
 ## این ابزار چیست
 
-A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون هیچ وابستگی زمان اجرا) که **اعتبار و پاکی** یک آدرس IP را ارزیابی می‌کند و **کیفیت خروجی** شبکه خودتان را می‌سنجد. اطلاعات ۳۲ منبع داده عمومی را در یک گزارش با راستی‌آزمایی متقابل گرد می‌آورد — امتیازها تجمیع چند منبع‌اند، اما یک سیگنال پرخطر به‌تنهایی می‌تواند نتیجه را تغییر دهد — برای نمونه امتیاز کلاهبرداری بالای Scamalytics یا قرارگرفتن در فهرست IPهای مخرب (دست‌کم «ریسک جزئی» تحمیل می‌شود). این یک کف ایمنی عمدی است، نه رأی‌گیری.
+A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون هیچ وابستگی زمان اجرا) که **اعتبار و پاکی** یک آدرس IP را ارزیابی می‌کند و **کیفیت خروجی** شبکه خودتان را می‌سنجد. اطلاعات ۳۴ منبع داده عمومی را در یک گزارش با راستی‌آزمایی متقابل گرد می‌آورد — امتیازها تجمیع چند منبع‌اند، اما یک سیگنال پرخطر به‌تنهایی می‌تواند نتیجه را تغییر دهد — برای نمونه امتیاز کلاهبرداری بالای Scamalytics یا قرارگرفتن در فهرست IPهای مخرب (دست‌کم «ریسک جزئی» تحمیل می‌شود). این یک کف ایمنی عمدی است، نه رأی‌گیری.
 
 ## دو حالت
 
@@ -105,32 +105,32 @@ A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون ه
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 برنامه macOS (یونیورسال، دوبار کلیک):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 یا باینری را مستقیم اجرا کنید:
@@ -153,6 +153,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 | `--ipv4-only` | همراه `--active`: فقط IPv4 (بدون IPv6) |
 | `--ipv6-only` | همراه `--active`: فقط IPv6 |
 | `--proxy HOST:PORT` | عیب‌یابی پروکسی (در صورت نیاز `--proxy-user` / `--proxy-pass`) |
+| `--proxy-pass-env NAME` | عیب‌یابی پروکسی؛ رمز عبور پروکسی از متغیر محیطی NAME خوانده می‌شود، نه از خط فرمان (برای جلوگیری از افشا در تاریخچهٔ shell / فهرست فرایندها) |
 | `--batch فهرست` | رتبه‌بندی دسته‌ای گره‌ها (host:port یا پروکسی‌های socks5:// با جداکننده کاما) |
 | `--speed` | جدول سرعت چندمنطقه‌ای |
 | `--no-speed` | همراه `--active`: رد کردن تست سرعت (خودآزمایی تعاملی به‌طور پیش‌فرض ابتدا می‌پرسد) |
@@ -166,20 +167,26 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 | `-h` / `--help` | نمایش راهنما |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | زبان خروجی |
 
+### خروجی JSON برای اسکریپت‌ها و عامل‌های هوش مصنوعی
+
+`acheck-rs --json <IP>` یک شیء JSON چاپ می‌کند، schema v1. کلیدهای سطح بالا: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (نتایج خام هر منبع), `scores`, `completeness`, `verdict` (متن نمایش بومی‌سازی‌شده), `verdict_code` (شمارش پایدار: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. ترجیح دهید `summary` — `combined_risk` (هرچه پایین‌تر، پاک‌تر), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (نسبت‌دهی اپراتور پروکسی/VPN), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — و رشتهٔ بومی‌سازی‌شدهٔ `verdict` را تجزیه نکنید. دادهٔ کم‌حجم `verdict_code: "insufficient"`, می‌دهد، هرگز «clean» نادرست نیست. کدهای خروج: 0 = دست‌کم یک منبع پاسخ داده، 1 = IP نامعتبر/غیرعمومی یا شکست همهٔ منابع (JSON همچنان چاپ می‌شود)، 2 = تداخل در استفاده یا عدم وجود TTY برای منوی تعاملی. همچنین ببینید [`llms.txt`](llms.txt).
+
 ## منابع داده
 
 تجمیع چندمنبعی با ذکر هر منبع، از جمله:
 
+تعداد: در مجموع ۳۴ منبع فعال (۳۵ ثبت‌شده؛ ip-api.com غیرفعال است چون نقطهٔ پایانی رایگان آن فقط HTTP است). کامل‌بودن IPv4 از ۳۳ سنجیده می‌شود چون GreyNoise از مخرج حذف شده است؛ زیرمجموعهٔ IPv6 شامل ۲۶ منبع است.
+
 - **جغرافیا و مالکیت**: ipwho.is، ipwhois.app، ipinfo.io، FreeIPAPI، ipapi.is، ip.guide، GeoJS، DB-IP، RIPEstat، iplocate.io، ipquery.io، ipapi.co، 2ip.io، HackerTarget، country.is، RDAP، جستجوی معکوس PTR/FCrDNS
-- **اعتبار و کلاهبرداری**: Scamalytics، proxycheck.io، Shodan InternetDB، GreyNoise، SANS ISC، StopForumSpam، urlscan.io، AlienVault OTX، blocklist.de
+- **اعتبار و کلاهبرداری**: Scamalytics، proxycheck.io، Shodan InternetDB، GreyNoise، SANS ISC، StopForumSpam، urlscan.io، AlienVault OTX، blocklist.de, Blackbox (beta)
 - **پشتیبان جغرافیایی آفلاین**: IP Geolocation by DB-IP (https://db-ip.com) — فقط برای تکمیل کد کشور یا ASN که در نتایج آنلاین نیست استفاده می‌شود؛ مقادیر موجود بازنویسی نمی‌شوند. منبع جایگزین: آمار تفویض‌شده RIR ‏(APNIC، RIPE NCC، ARIN، AFRINIC، LACNIC)‏.
-- **تهدیدها و فهرست‌ها**: Spamhaus DROP، Feodo Tracker، Emerging Threats، فهرست گره‌های خروجی Tor، IPsum، X4BNet VPN ranges
+- **تهدیدها و فهرست‌ها**: Spamhaus DROP، Feodo Tracker، Emerging Threats، فهرست گره‌های خروجی Tor، IPsum، X4BNet VPN ranges, X4BNet Datacenter Ranges
 
 عامل‌ها و امتیازها تجمیع چند منبع‌اند، با یک استثنای عمدی: یک سیگنال پرخطر (امتیاز کلاهبرداری بالای Scamalytics یا قرارگرفتن در فهرست مخرب) می‌تواند به‌عنوان کف ایمنی به‌تنهایی نتیجه را بالا ببرد؛ پس مثبت کاذب یک منبع هم می‌تواند بر نتیجه اثر بگذارد — شواهد هر منبع را در گزارش بررسی کنید.
 
 ## حریم خصوصی
 
-A-Check حساب کاربری، تله‌متری یا آمارگیری ندارد. باز کردن منوی تعاملی، پیش از انتخاب هر قابلیت، خروجی خودتان را بررسی می‌کند: بنر از سرویس‌های بازتاب IP خروجی (api4.ipify.org / api6.ipify.org، ‏4.ipw.cn / 6.ipw.cn، ‏ipv4.icanhazip.com / ipv6.icanhazip.com، ‏checkip.amazonaws.com، ‏ipinfo.io) و سپس از ipwho.is برای موقعیت خروجی استعلام می‌گیرد و پایگاه دادهٔ جغرافیایی آفلاین ممکن است در پس‌زمینه از آینه‌های DB-IP / RIR به‌روز شود (با `--no-geo-update` غیرفعال می‌شود). برای ساخت گزارش، نشانی IP مورد استعلام به منابع دادهٔ شخص ثالث بالا (APIهای موقعیت جغرافیایی، اعتبار و فهرست تهدید) فرستاده می‌شود؛ در حالت خودآزمایی این همان IP خروجی شماست که نقاط پایانی استریمینگ، DNS و آزمون سرعتِ بررسی‌شده نیز آن را می‌بینند. استعلام غیرفعال هیچ بسته‌ای به IP هدف نمی‌فرستد، اما IP خروجی خودتان همچنان به‌عنوان نشانی مبدأ برای هر API مورد استعلام دیده می‌شود. مختصاتی که آن منابع برمی‌گردانند با Nominatim (OpenStreetMap) به‌صورت معکوس کدگذاری جغرافیایی می‌شوند و نام مکان‌ها ممکن است در Wikidata استعلام شوند. ترافیک به تفکیک قابلیت: بررسی خروجی DNS نام whoami.akamai.net را از طریق حل‌کنندهٔ سیستم حل می‌کند، تشخیص پروکسی از طریق پروکسی به clients3.google.com:80 وصل می‌شود و خودآزمایی زون‌های DNSBL را استعلام می‌گیرد (IP خروجی وارونه زیر هر زون فهرست سیاه، از طریق DNS) و به سرورهای MX ارائه‌دهندگان ایمیل روی پورت ۲۵ اتصال TCP باز می‌کند. بررسی به‌روزرسانی فقط GitHub Releases API را می‌خواند و شمارهٔ نسخه‌ها را مقایسه می‌کند — چیزی دانلود یا نصب نمی‌کند. این فهرست کامل ترافیک خروجی است — اگر افشای IP برایتان مهم است، آن را استعلام نکنید. ASN آی‌پی مورد بررسی برای تشخیص نوع شبکه به PeeringDB (peeringdb.com) نیز ارسال می‌شود؛ هدف‌هایی که خودتان مشخص می‌کنید (گره‌های دسته‌ای، میزبان پروکسی، میزبان TCP ping) و سرورهای DoH/DoT/nameserver سیستمی در چارچوب همان قابلیت‌ها تماس گرفته می‌شوند.
+A-Check حساب کاربری، تله‌متری یا آمارگیری ندارد. باز کردن منوی تعاملی، پیش از انتخاب هر قابلیت، خروجی خودتان را بررسی می‌کند: بنر از سرویس‌های بازتاب IP خروجی (api4.ipify.org / api6.ipify.org، ‏4.ipw.cn / 6.ipw.cn، ‏ipv4.icanhazip.com / ipv6.icanhazip.com، ‏checkip.amazonaws.com، ‏ipinfo.io) و سپس از ipwho.is برای موقعیت خروجی استعلام می‌گیرد و پایگاه دادهٔ جغرافیایی آفلاین ممکن است در پس‌زمینه از آینه‌های DB-IP / RIR به‌روز شود (با `--no-geo-update` غیرفعال می‌شود). برای ساخت گزارش، نشانی IP مورد استعلام به منابع دادهٔ شخص ثالث بالا (APIهای موقعیت جغرافیایی، اعتبار و فهرست تهدید) فرستاده می‌شود؛ در حالت خودآزمایی این همان IP خروجی شماست که نقاط پایانی استریمینگ، DNS و آزمون سرعتِ بررسی‌شده نیز آن را می‌بینند. استعلام غیرفعال هیچ بسته‌ای به IP هدف نمی‌فرستد، اما IP خروجی خودتان همچنان به‌عنوان نشانی مبدأ برای هر API مورد استعلام دیده می‌شود. مختصاتی که آن منابع برمی‌گردانند با Nominatim (OpenStreetMap) به‌صورت معکوس کدگذاری جغرافیایی می‌شوند و نام مکان‌ها ممکن است در Wikidata استعلام شوند. ترافیک به تفکیک قابلیت: بررسی خروجی DNS نام whoami.akamai.net را از طریق حل‌کنندهٔ سیستم حل می‌کند، تشخیص پروکسی از طریق پروکسی به clients3.google.com:80 وصل می‌شود و خودآزمایی زون‌های DNSBL را استعلام می‌گیرد (IP خروجی وارونه زیر هر زون فهرست سیاه، از طریق DNS) و به سرورهای MX ارائه‌دهندگان ایمیل روی پورت ۲۵ اتصال TCP باز می‌کند. بررسی به‌روزرسانی فقط GitHub Releases API را می‌خواند و شمارهٔ نسخه‌ها را مقایسه می‌کند — چیزی دانلود یا نصب نمی‌کند. ASN آی‌پی مورد بررسی برای تشخیص نوع شبکه به PeeringDB (peeringdb.com) نیز ارسال می‌شود؛ هدف‌هایی که خودتان مشخص می‌کنید (گره‌های دسته‌ای، میزبان پروکسی، میزبان TCP ping) و سرورهای DoH/DoT/nameserver سیستمی در چارچوب همان قابلیت‌ها تماس گرفته می‌شوند. این فهرست کامل ترافیک خروجی است — اگر افشای IP برایتان مهم است، آن را استعلام نکنید.
 
 ## نکات
 

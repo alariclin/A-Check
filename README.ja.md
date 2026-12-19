@@ -29,7 +29,7 @@
 
 ![メインメニュー](docs/showcase-menu-ja.png)
 
-IP チェックレポート（サンプル出力、データは架空）：
+IP レポート（出力例 — 公共 DNS アドレス 8.8.8.8 への実際のクエリ）：
 
 ![レポート](docs/showcase-report-ja.png)
 
@@ -47,7 +47,7 @@ IPv6 レポート（プレフィックス単位：地理 / ASN / 種別 / ソー
 
 ## 概要
 
-A-Check は単一ファイルの Rust バイナリ（`acheck-rs`、実行時依存ゼロ）で、IP アドレスの**レピュテーションとクリーン度**を評価し、自機ネットワークの**出口品質**をチェックします。32 の公開データソースへ照会し、相互に検証して 1 つのレポートにまとめます。スコアは複数ソースの集約ですが、単一の高リスク信号で結論が変わることがあります。例えば Scamalytics の詐欺スコアが高い場合や、悪意ある IP リストに一致した場合（少なくとも軽微なリスクと判定）です。多数決ではなく、安全側に倒すための意図的な下限です。
+A-Check は単一ファイルの Rust バイナリ（`acheck-rs`、実行時依存ゼロ）で、IP アドレスの**レピュテーションとクリーン度**を評価し、自機ネットワークの**出口品質**をチェックします。34 の公開データソースへ照会し、相互に検証して 1 つのレポートにまとめます。スコアは複数ソースの集約ですが、単一の高リスク信号で結論が変わることがあります。例えば Scamalytics の詐欺スコアが高い場合や、悪意ある IP リストに一致した場合（少なくとも軽微なリスクと判定）です。多数決ではなく、安全側に倒すための意図的な下限です。
 
 ## デュアルモード
 
@@ -105,32 +105,32 @@ A-Check は単一ファイルの Rust バイナリ（`acheck-rs`、実行時依�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS アプリ（ユニバーサル、ダブルクリック）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 バイナリを直接実行することもできます：
@@ -153,6 +153,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 | `--ipv4-only` | `--active` と併用：IPv4 のみ測定（IPv6 をスキップ） |
 | `--ipv6-only` | `--active` と併用：IPv6 のみ測定 |
 | `--proxy HOST:PORT` | プロキシ診断（`--proxy-user` / `--proxy-pass` と併用可） |
+| `--proxy-pass-env NAME` | プロキシ診断。コマンドラインではなく環境変数 NAME からプロキシのパスワードを読み込む（シェル履歴／プロセス一覧への露出を防ぐ） |
 | `--batch リスト` | ノード一括ランキング（カンマ区切りの host:port または socks5:// プロキシ） |
 | `--speed` | 地域別スピード表 |
 | `--no-speed` | `--active` と併用：速度テストを省略（対話型セルフチェックでは既定で先に確認） |
@@ -166,20 +167,26 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 | `-h` / `--help` | ヘルプを表示 |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | 出力言語を指定 |
 
+### スクリプトおよび AI エージェント向けの JSON 出力
+
+`acheck-rs --json <IP>` は 1 つの JSON オブジェクト（schema v1）を出力します。最上位のキーは： `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` （ソースごとの未加工の結果）, `scores`, `completeness`, `verdict` （ローカライズされた表示テキスト）, `verdict_code` （安定した列挙型： `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. 優先するのは `summary` — `combined_risk` （低いほどクリーン）, `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` （プロキシ/VPN 事業者の帰属）, `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — ローカライズされた `verdict` 文字列は解析しないでください。データが薄い場合は `verdict_code: "insufficient"`, を返し、誤って "clean" とは判定しません。終了コード：0 = 少なくとも 1 つのソースが応答、1 = 無効/非公開 IP または全ソース失敗（JSON は出力される）、2 = 使用法の競合、または対話メニューに TTY がない。参照： [`llms.txt`](llms.txt).
+
 ## データソース
 
 マルチソース集約・ソース明記。主なもの：
 
+件数：有効なソースは合計 34（登録 35。ip-api.com は無料エンドポイントが HTTP のみのため無効）。IPv4 の完全性は分母から GreyNoise を除くため 33 が満点で、IPv6 サブセットは 26 ソースです。
+
 - **位置情報と所有者情報**：ipwho.is、ipwhois.app、ipinfo.io、FreeIPAPI、ipapi.is、ip.guide、GeoJS、DB-IP、RIPEstat、iplocate.io、ipquery.io、ipapi.co、2ip.io、HackerTarget、country.is、RDAP、PTR/FCrDNS 逆引き
-- **レピュテーションと詐欺**：Scamalytics、proxycheck.io、Shodan InternetDB、GreyNoise、SANS ISC、StopForumSpam、urlscan.io、AlienVault OTX、blocklist.de
+- **レピュテーションと詐欺**：Scamalytics、proxycheck.io、Shodan InternetDB、GreyNoise、SANS ISC、StopForumSpam、urlscan.io、AlienVault OTX、blocklist.de, Blackbox (beta)
 - **オフライン位置情報のフォールバック**：IP Geolocation by DB-IP (https://db-ip.com) — オンライン結果に欠けている国コードまたは ASN の補完にのみ使用し、既存の値を上書きしません。代替ソースは RIR の委任統計（APNIC、RIPE NCC、ARIN、AFRINIC、LACNIC）。
-- **脅威とリスト**：Spamhaus DROP、Feodo Tracker、Emerging Threats、Tor 出口ノードリスト、IPsum、X4BNet VPN ranges
+- **脅威とリスト**：Spamhaus DROP、Feodo Tracker、Emerging Threats、Tor 出口ノードリスト、IPsum、X4BNet VPN ranges, X4BNet Datacenter Ranges
 
 因子とスコアは複数ソースの集約ですが、意図的な例外が一つあります。単一の高リスク信号（Scamalytics の高い詐欺スコア、または悪性リストへの該当）は安全側の下限として単独で判定を引き上げることがあるため、単一ソースの誤検知も結論に影響し得ます。レポートのソース別の根拠を確認してください。
 
 ## プライバシー
 
-A-Check にはアカウントもテレメトリも解析もありません。対話メニューを開くと、機能を選ぶ前にバナーが自分の出口を調べます：出口 IP エコーサービス（api4.ipify.org / api6.ipify.org、4.ipw.cn / 6.ipw.cn、ipv4.icanhazip.com / ipv6.icanhazip.com、checkip.amazonaws.com、ipinfo.io）を照会し、次に ipwho.is で出口の所在地を調べ、オフライン位置情報データベースが DB-IP / RIR ミラーからバックグラウンドで更新される場合があります（`--no-geo-update` で無効化）。レポート生成のため、照会対象の IP アドレスを上記の第三者データソース（位置情報・評判・脅威リストの API）へ送信します。セルフチェックでは自分の出口 IP が対象となり、探査するストリーミング・DNS・速度テストの各エンドポイントからも見えます。パッシブ照会は対象 IP へパケットを送りませんが、自分の出口 IP は送信元アドレスとして照会先の各 API から見えます。それらのソースが返す座標は Nominatim（OpenStreetMap）で逆ジオコーディングされ、地名は Wikidata で照会される場合があります。機能別の通信：DNS 出口チェックはシステムリゾルバで whoami.akamai.net を解決し、プロキシ診断はプロキシ経由で clients3.google.com:80 へ接続し、セルフチェックは DNSBL ゾーン（反転した出口 IP を各ブラックリストゾーンの下に置いた DNS 照会）を調べ、メール事業者の MX サーバーの 25 番ポートへ TCP 接続します。更新チェックは GitHub Releases API を読み取りバージョン番号を比較するだけで、何もダウンロードもインストールもしません。外部への送信は以上がすべてです——開示が問題になる IP は照会しないでください。 対象 IP の ASN はネットワーク種別判定のため PeeringDB（peeringdb.com）にも送信されます。自分で指定した対象（バッチノード、プロキシホスト、TCP ping ホスト）と DoH/DoT/システム nameserver へは各機能で接続します。
+A-Check にはアカウントもテレメトリも解析もありません。対話メニューを開くと、機能を選ぶ前にバナーが自分の出口を調べます：出口 IP エコーサービス（api4.ipify.org / api6.ipify.org、4.ipw.cn / 6.ipw.cn、ipv4.icanhazip.com / ipv6.icanhazip.com、checkip.amazonaws.com、ipinfo.io）を照会し、次に ipwho.is で出口の所在地を調べ、オフライン位置情報データベースが DB-IP / RIR ミラーからバックグラウンドで更新される場合があります（`--no-geo-update` で無効化）。レポート生成のため、照会対象の IP アドレスを上記の第三者データソース（位置情報・評判・脅威リストの API）へ送信します。セルフチェックでは自分の出口 IP が対象となり、探査するストリーミング・DNS・速度テストの各エンドポイントからも見えます。パッシブ照会は対象 IP へパケットを送りませんが、自分の出口 IP は送信元アドレスとして照会先の各 API から見えます。それらのソースが返す座標は Nominatim（OpenStreetMap）で逆ジオコーディングされ、地名は Wikidata で照会される場合があります。機能別の通信：DNS 出口チェックはシステムリゾルバで whoami.akamai.net を解決し、プロキシ診断はプロキシ経由で clients3.google.com:80 へ接続し、セルフチェックは DNSBL ゾーン（反転した出口 IP を各ブラックリストゾーンの下に置いた DNS 照会）を調べ、メール事業者の MX サーバーの 25 番ポートへ TCP 接続します。更新チェックは GitHub Releases API を読み取りバージョン番号を比較するだけで、何もダウンロードもインストールもしません。対象 IP の ASN はネットワーク種別判定のため PeeringDB（peeringdb.com）にも送信されます。自分で指定した対象（バッチノード、プロキシホスト、TCP ping ホスト）と DoH/DoT/システム nameserver へは各機能で接続します。外部への送信は以上がすべてです——開示が問題になる IP は照会しないでください。
 
 ## 注意事項
 

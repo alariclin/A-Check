@@ -1,6 +1,6 @@
 # A-Check
 
-> IP reputation & network quality checker: multi-source aggregation (30+ public data sources), dual mode (self-check of your own egress / passive lookup of any public IP), single Rust binary, zero runtime dependencies. Scores are multi-source aggregates; a single high-risk signal can still move the verdict (deliberate safety floor, not a vote).
+> IP reputation & network quality checker: multi-source aggregation (34 enabled public data sources; IPv4 completeness scored out of 33, GreyNoise excluded from the denominator; IPv6 subset 26), dual mode (self-check of your own egress / passive lookup of any public IP), single Rust binary, zero runtime dependencies. Scores are multi-source aggregates; a single high-risk signal can still move the verdict (deliberate safety floor, not a vote).
 
 Key facts for agents:
 
@@ -14,6 +14,10 @@ Key facts for agents:
 
 - [README (English)](https://github.com/alariclin/A-Check/blob/main/README.md): features, report structure, CLI reference, data sources, privacy notes
 - [README (简体中文)](https://github.com/alariclin/A-Check/blob/main/README.zh.md): Chinese edition of the same documentation
+- [README (繁體中文)](https://github.com/alariclin/A-Check/blob/main/README.zh-TW.md): Traditional Chinese edition
+- [README (日本語)](https://github.com/alariclin/A-Check/blob/main/README.ja.md): Japanese edition
+- [README (Русский)](https://github.com/alariclin/A-Check/blob/main/README.ru.md): Russian edition
+- [README (فارسی)](https://github.com/alariclin/A-Check/blob/main/README.fa.md): Persian edition
 - [Releases](https://github.com/alariclin/A-Check/releases): downloadable packages per platform (macOS / Windows / Linux)
 
 ## Optional

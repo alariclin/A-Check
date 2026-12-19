@@ -29,7 +29,7 @@
 
 ![Главное меню](docs/showcase-menu-ru.png)
 
-Отчёт по IP (пример вывода — данные вымышлены):
+Отчёт по IP (пример вывода — реальный запрос публичного DNS-адреса 8.8.8.8):
 
 ![Отчёт](docs/showcase-report-ru.png)
 
@@ -47,7 +47,7 @@
 
 ## Что это
 
-A-Check — однофайловый Rust-бинарник (`acheck-rs`, ноль зависимостей времени выполнения) для оценки **репутации и чистоты** IP-адреса и проверки **качества исходящего соединения** вашей сети. Он объединяет данные 32 публичных источников в один перекрёстно проверенный отчёт: оценки являются агрегатом нескольких источников, но один сигнал высокого риска всё же может изменить вердикт — например, высокая оценка мошеннического риска Scamalytics или попадание в список вредоносных IP (принудительно не ниже «Незначительный риск»). Это намеренный порог безопасности, а не голосование.
+A-Check — однофайловый Rust-бинарник (`acheck-rs`, ноль зависимостей времени выполнения) для оценки **репутации и чистоты** IP-адреса и проверки **качества исходящего соединения** вашей сети. Он объединяет данные 34 публичных источников в один перекрёстно проверенный отчёт: оценки являются агрегатом нескольких источников, но один сигнал высокого риска всё же может изменить вердикт — например, высокая оценка мошеннического риска Scamalytics или попадание в список вредоносных IP (принудительно не ниже «Незначительный риск»). Это намеренный порог безопасности, а не голосование.
 
 ## Два режима
 
@@ -105,32 +105,32 @@ A-Check — однофайловый Rust-бинарник (`acheck-rs`, нол�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 Приложение macOS (универсальное, двойной щелчок):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1/A-Check-v4.17.1-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Или запустите бинарник напрямую:
@@ -153,6 +153,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 | `--ipv4-only` | С `--active`: только IPv4 (без IPv6) |
 | `--ipv6-only` | С `--active`: только IPv6 |
 | `--proxy HOST:PORT` | Диагностика прокси (при необходимости `--proxy-user` / `--proxy-pass`) |
+| `--proxy-pass-env NAME` | Диагностика прокси; пароль прокси читается из переменной среды NAME, а не из командной строки (без раскрытия в истории shell / списке процессов) |
 | `--batch СПИСОК` | Пакетный рейтинг узлов (host:port или socks5:// через запятую) |
 | `--speed` | Таблица скорости по регионам |
 | `--no-speed` | С `--active`: пропустить тест скорости (интерактивная самопроверка по умолчанию сначала спрашивает) |
@@ -166,20 +167,26 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 | `-h` / `--help` | Показать справку |
 | `--zh / --zh-tw / --en / --ja / --ru / --fa` | Язык вывода |
 
+### Вывод JSON для скриптов и ИИ-агентов
+
+`acheck-rs --json <IP>` выводит один объект JSON, schema v1. Ключи верхнего уровня: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (исходные результаты по каждому источнику), `scores`, `completeness`, `verdict` (локализованный текст на экране), `verdict_code` (стабильный перечислитель: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Предпочитайте `summary` — `combined_risk` (чем ниже, тем чище), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (атрибуция оператора прокси/VPN), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — и не разбирайте локализованную строку `verdict` — при тонких данных возвращается `verdict_code: "insufficient"`, , а не ложный "clean". Коды выхода: 0 = ответил хотя бы один источник, 1 = недействительный/непубличный IP или все источники недоступны (JSON всё равно выводится), 2 = конфликт использования или отсутствие TTY для интерактивного меню. См. также [`llms.txt`](llms.txt).
+
 ## Источники данных
 
 Агрегация многих источников с указанием каждого:
 
+Количество: всего 34 включённых источника (35 зарегистрировано; ip-api.com отключён, так как его бесплатный эндпоинт только HTTP). Полнота IPv4 считается из 33, поскольку GreyNoise исключён из знаменателя; подмножество IPv6 — 26 источников.
+
 - **Геолокация и принадлежность**: ipwho.is, ipwhois.app, ipinfo.io, FreeIPAPI, ipapi.is, ip.guide, GeoJS, DB-IP, RIPEstat, iplocate.io, ipquery.io, ipapi.co, 2ip.io, HackerTarget, country.is, RDAP, обратный PTR/FCrDNS
-- **Репутация и мошенничество**: Scamalytics, proxycheck.io, Shodan InternetDB, GreyNoise, SANS ISC, StopForumSpam, urlscan.io, AlienVault OTX, blocklist.de
+- **Репутация и мошенничество**: Scamalytics, proxycheck.io, Shodan InternetDB, GreyNoise, SANS ISC, StopForumSpam, urlscan.io, AlienVault OTX, blocklist.de, Blackbox (beta)
 - **Офлайн-георезерв**: IP Geolocation by DB-IP (https://db-ip.com) — используется только для дополнения отсутствующих в онлайн-результатах кода страны или ASN; уже полученные значения не перезаписываются. Резервный источник: статистика делегированных диапазонов RIR (APNIC, RIPE NCC, ARIN, AFRINIC, LACNIC).
-- **Угрозы и списки**: Spamhaus DROP, Feodo Tracker, Emerging Threats, список выходных узлов Tor, IPsum, X4BNet VPN-диапазоны
+- **Угрозы и списки**: Spamhaus DROP, Feodo Tracker, Emerging Threats, список выходных узлов Tor, IPsum, X4BNet VPN-диапазоны, X4BNet Datacenter Ranges
 
 Факторы и оценки — агрегат нескольких источников, с одним намеренным исключением: один сигнал высокого риска (высокая оценка мошеннического риска Scamalytics или попадание в вредоносный список) может сам по себе повысить вердикт как порог безопасности, поэтому ложное срабатывание одного источника может повлиять на исход — проверяйте доказательства по источникам в отчёте.
 
 ## Конфиденциальность
 
-У A-Check нет аккаунтов, телеметрии и аналитики. Открытие интерактивного меню ещё до выбора функции проверяет ваш собственный выход: баннер запрашивает сервисы эха выходного IP (api4.ipify.org / api6.ipify.org, 4.ipw.cn / 6.ipw.cn, ipv4.icanhazip.com / ipv6.icanhazip.com, checkip.amazonaws.com, ipinfo.io), затем ipwho.is для местоположения выхода, а офлайн-база геоданных может обновляться в фоне с зеркал DB-IP / RIR (отключается `--no-geo-update`). Для построения отчёта запрашиваемый IP-адрес отправляется перечисленным выше сторонним источникам данных (API геолокации, репутации и списков угроз); в режиме самопроверки это ваш собственный выходной IP, который также виден проверяемым стриминговым, DNS- и speed-test-эндпоинтам. Пассивный запрос не отправляет пакетов целевому IP, но ваш собственный выходной IP всё равно виден как адрес источника каждому запрашиваемому API. Координаты из этих источников обратно геокодируются через Nominatim (OpenStreetMap), названия мест могут запрашиваться в Wikidata. Трафик по функциям: проверка DNS-выхода разрешает whoami.akamai.net через системный резолвер, диагностика прокси подключается через прокси к clients3.google.com:80, а самопроверка запрашивает зоны DNSBL (обращённый выходной IP под каждой зоной блоклиста, через DNS) и открывает TCP-соединения к MX-серверам почтовых провайдеров на порт 25. Проверка обновлений только читает GitHub Releases API и сравнивает номера версий — ничего не скачивает и не устанавливает. Это полный список исходящего трафика — если такое раскрытие для IP недопустимо, не запрашивайте его. ASN проверяемого IP также отправляется в PeeringDB (peeringdb.com) для определения типа сети; указанные вами цели (узлы пакета, хост прокси, хост TCP-ping) и серверы DoH/DoT/системные nameserver контактируются в рамках соответствующих функций.
+У A-Check нет аккаунтов, телеметрии и аналитики. Открытие интерактивного меню ещё до выбора функции проверяет ваш собственный выход: баннер запрашивает сервисы эха выходного IP (api4.ipify.org / api6.ipify.org, 4.ipw.cn / 6.ipw.cn, ipv4.icanhazip.com / ipv6.icanhazip.com, checkip.amazonaws.com, ipinfo.io), затем ipwho.is для местоположения выхода, а офлайн-база геоданных может обновляться в фоне с зеркал DB-IP / RIR (отключается `--no-geo-update`). Для построения отчёта запрашиваемый IP-адрес отправляется перечисленным выше сторонним источникам данных (API геолокации, репутации и списков угроз); в режиме самопроверки это ваш собственный выходной IP, который также виден проверяемым стриминговым, DNS- и speed-test-эндпоинтам. Пассивный запрос не отправляет пакетов целевому IP, но ваш собственный выходной IP всё равно виден как адрес источника каждому запрашиваемому API. Координаты из этих источников обратно геокодируются через Nominatim (OpenStreetMap), названия мест могут запрашиваться в Wikidata. Трафик по функциям: проверка DNS-выхода разрешает whoami.akamai.net через системный резолвер, диагностика прокси подключается через прокси к clients3.google.com:80, а самопроверка запрашивает зоны DNSBL (обращённый выходной IP под каждой зоной блоклиста, через DNS) и открывает TCP-соединения к MX-серверам почтовых провайдеров на порт 25. Проверка обновлений только читает GitHub Releases API и сравнивает номера версий — ничего не скачивает и не устанавливает. ASN проверяемого IP также отправляется в PeeringDB (peeringdb.com) для определения типа сети; указанные вами цели (узлы пакета, хост прокси, хост TCP-ping) и серверы DoH/DoT/системные nameserver контактируются в рамках соответствующих функций. Это полный список исходящего трафика — если такое раскрытие для IP недопустимо, не запрашивайте его.
 
 ## Примечания
 

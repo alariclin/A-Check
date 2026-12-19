@@ -11,7 +11,7 @@ name: Rust CI
 # 构建+冒烟、aarch64 cross-build）。
 # rust/** 或打包相关文件（Formula/README/docs/.app/
 # run.*）变更触发；每周 schedule 全跑防工具链/advisory 漂移。
-# Rust only（v4.17.1 起删 Python）。
+# Rust only（v4.17.2 起删 Python）。
 
 on:
   push:

@@ -123,8 +123,8 @@ pub const PROVIDERS: &[ProviderDef] = &[
         "freeipapi",
         Kind::PerIpJson,
         &[
-            "https://free.freeipapi.com/api/json/{ip}",
-            "https://freeipapi.com/api/json/{ip}",
+            "https://free.freeipapi.com/api/v1/json/{ip}",
+            "https://freeipapi.com/api/v1/json/{ip}",
         ],
     ),
     p(
@@ -1788,10 +1788,10 @@ fn freeipapi<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value 
             },
         }
     };
-    let (d, err1) = fetch(format!("https://free.freeipapi.com/api/json/{q}"));
+    let (d, err1) = fetch(format!("https://free.freeipapi.com/api/v1/json/{q}"));
     let (d, err2) = match d {
         Some(d) => (Some(d), None),
-        None => fetch(format!("https://freeipapi.com/api/json/{q}")),
+        None => fetch(format!("https://freeipapi.com/api/v1/json/{q}")),
     };
     let d = match d {
         Some(d) => d,

@@ -26,7 +26,7 @@ accuracy instead of eyeballing single IPs.
     carry a documentation-range IP and an intended `kind` only; they
     are skipped by the evaluator until a real, verified IP replaces
     them. **Current state (2026-12-15): 78/120 rows labelled**, every
-    bucket covered (residential 8 incl. 38.2.235.68, datacenter 15,
+    bucket covered (residential 8, datacenter 15,
     mobile 10, vpn 5, proxy 5, tor 5, malicious 5, clean-other 5,
     education 10, broadcast 10), all type-only with first-hand
     label sources (operator-published ranges/APIs, Tor bulk exit
@@ -53,7 +53,7 @@ accuracy instead of eyeballing single IPs.
    `--min-accuracy` (default 0.80), any of those metrics is NA (zero
    denominator — NA never silently passes), or labelled results are
    missing. Type-only rows report confusion as `type:x -> type:y`.
-   A purely type-only labelled set (like the current 5 rows) can never
+   A purely type-only labelled set (like the current 78 rows) can never
    produce FPR/recall, so for that run shape pass the explicit
    `--type-only` flag: it waives only the NA breaches (accuracy and
    missing results still gate) and is rejected if any labelled row
