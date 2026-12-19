@@ -56,6 +56,27 @@ pub(crate) use proxy::*;
 pub(crate) use shortcut_cmd::*;
 pub(crate) use system::*;
 
+/// S11-02: an explicit --geo-update combined with another mode
+/// must not fail silently; start_geo records the failure here and
+/// run() turns an otherwise-successful exit into rc=1.
+static GEO_EXPLICIT_FAILED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// S11-01/S12-02 shared passive-query family check (CLI + menu).
+pub(crate) fn passive_family_conflict(
+    ipv4_only: bool,
+    ipv6_only: bool,
+    ver: u8,
+) -> Option<&'static str> {
+    if ver == 6 && ipv4_only {
+        Some("--ipv4-only conflicts with an IPv6 address")
+    } else if ver == 4 && ipv6_only {
+        Some("--ipv6-only conflicts with an IPv4 address")
+    } else {
+        None
+    }
+}
+
 pub(crate) struct App {
     pub(crate) lang: Lang,
     pub(crate) client: Arc<HttpClient<AnyTransport>>,
@@ -73,7 +94,11 @@ impl App {
             *started = true;
         }
         if self.args.geo_update {
-            let _ = geo_update_sync(&self.client);
+            if let Err(reason) = geo_update_sync(&self.client) {
+                GEO_EXPLICIT_FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+                let tpl = inline_template(self.lang, "L0180").unwrap_or("<missing:L0180>");
+                eprintln!("{}", pct_format(tpl, &[&reason]));
+            }
             *self.geo_started.lock().unwrap_or_else(|e| e.into_inner()) = false;
         } else if consume && !self.args.no_geo_update && !env_no_geo_update() {
             let client = self.client.clone();
@@ -121,7 +146,13 @@ fn main() -> std::process::ExitCode {
                 eprintln!("usage: acheck-rs [--zh] [--zh-tw] [--en] [--ja] [--ru] [--fa]");
                 eprintln!("acheck-rs: error: argument {flag}: ignored explicit argument '{val}'");
             }
-            if argv.iter().any(|x| x == "--json") {
+            // S11-03: only scan before the `--` terminator; a
+            // positional --json after it is not JSON mode.
+            if argv
+                .iter()
+                .take_while(|x| x.as_str() != "--")
+                .any(|x| x == "--json")
+            {
                 println!("{}", py_dumps(&json!({"error": e})));
             } else {
                 eprintln!("[Error] {e}\n");
@@ -131,7 +162,13 @@ fn main() -> std::process::ExitCode {
         }
     };
     let lang = args.lang.unwrap_or(Lang::Zh);
-    let code = run(args, lang);
+    let mut code = run(args, lang);
+    // S12-04: non-BrokenPipe stdout failure (incl. final flush)
+    // must not exit as success on truncated output.
+    out::flush_stdout();
+    if code == 0 && out::stdout_failed() {
+        code = 1;
+    }
     std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
 }
 
@@ -143,6 +180,11 @@ fn geo_conflict_warning(lang: Lang) -> String {
 fn run(args: Args, lang: Lang) -> i32 {
     let code = run_inner(args, lang);
     geo_join_registered();
+    // S11-02 exit-code policy: explicit geo refresh failure in a
+    // combined mode fails the run even if the main mode succeeded.
+    if code == 0 && GEO_EXPLICIT_FAILED.load(std::sync::atomic::Ordering::SeqCst) {
+        return 1;
+    }
     code
 }
 fn run_inner(args: Args, lang: Lang) -> i32 {
@@ -296,13 +338,16 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     if args.accept_ac_risk {
         irrelevant.push("--accept-ac-risk");
     }
-    if args.proxy.is_none() && args.proxy_user.is_some() {
+    // S11-04: proxy auth is consumed only when proxy is the
+    // effective mode (active/speed outrank it), not merely present.
+    let proxy_effective = !args.active && !args.speed && args.proxy.is_some();
+    if !proxy_effective && args.proxy_user.is_some() {
         irrelevant.push("--proxy-user");
     }
-    if args.proxy.is_none() && args.proxy_pass.is_some() {
+    if !proxy_effective && args.proxy_pass.is_some() {
         irrelevant.push("--proxy-pass");
     }
-    if args.proxy.is_none() && args.proxy_pass_env.is_some() {
+    if !proxy_effective && args.proxy_pass_env.is_some() {
         irrelevant.push("--proxy-pass-env");
     }
     if !irrelevant.is_empty() {
@@ -311,15 +356,13 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     }
     // --ipv4-only/--ipv6-only conflicting with the passive IP family
     // is an error (rc=2), not a silent check of the other family.
-    if let Some(raw) = &args.ip {
-        if args.ipv4_only || args.ipv6_only {
+    // S11-01: only in passive mode; functional modes ignore the
+    // positional IP, so it must not trigger this check there.
+    let passive_mode = !args.active && !args.speed && args.proxy.is_none() && args.batch.is_none();
+    if passive_mode {
+        if let Some(raw) = &args.ip {
             if let Ok((_, ver)) = parse_any_ip(raw.trim()) {
-                if (ver == 6 && args.ipv4_only) || (ver == 4 && args.ipv6_only) {
-                    let msg = if args.ipv4_only {
-                        "--ipv4-only conflicts with an IPv6 address"
-                    } else {
-                        "--ipv6-only conflicts with an IPv4 address"
-                    };
+                if let Some(msg) = passive_family_conflict(args.ipv4_only, args.ipv6_only, ver) {
                     if args.json {
                         println!("{}", py_dumps(&json!({"error": msg})));
                     } else {
@@ -595,4 +638,17 @@ fn profile_json(p: &acheck_leg_scoring::profile::Profile) -> Value {
         o.insert("geo_source_detail".into(), json!(g));
     }
     Value::Object(o)
+}
+
+#[cfg(test)]
+mod legb_main_tests {
+    use super::*;
+    #[test]
+    fn s11_s12_passive_family_conflict_matrix() {
+        assert!(passive_family_conflict(true, false, 6).is_some());
+        assert!(passive_family_conflict(false, true, 4).is_some());
+        assert!(passive_family_conflict(true, false, 4).is_none());
+        assert!(passive_family_conflict(false, true, 6).is_none());
+        assert!(passive_family_conflict(false, false, 6).is_none());
+    }
 }

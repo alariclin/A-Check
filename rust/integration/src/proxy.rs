@@ -160,7 +160,15 @@ pub(crate) fn normalize_proxy_error(raw: &str) -> String {
             }
         }
     }
-    s.trim().trim_end_matches(':').trim().to_string()
+    // S14-06: strip a single separator colon only; a trailing
+    // "::" is part of a valid IPv6 address, never strip it.
+    let s = s.trim();
+    let s = if s.ends_with(':') && !s.ends_with("::") {
+        s[..s.len() - 1].trim_end()
+    } else {
+        s
+    };
+    s.to_string()
 }
 
 pub(crate) fn tls_via_socks(
@@ -499,6 +507,11 @@ impl ChunkCounter {
 /// target CONNECT/TLS/HTTP failures keep the tunnel verdict so other
 /// hubs still get tried. Body counting is chunked-aware and bounded
 /// by a budget shared across streams (reserve before read).
+/// S14-02: one reservation never exceeds one read buffer.
+pub(crate) fn budget_allowance(avail: u64, buf_len: usize) -> u64 {
+    avail.min(buf_len as u64)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn proxy_dl_once(
     host: &str,
@@ -509,6 +522,7 @@ pub(crate) fn proxy_dl_once(
     path: &str,
     stop: std::time::Instant,
     budget: &std::sync::Arc<std::sync::atomic::AtomicU64>,
+    reserved: &std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) -> (u64, bool) {
     use std::sync::atomic::Ordering;
     let remain = stop.saturating_duration_since(std::time::Instant::now());
@@ -565,28 +579,40 @@ pub(crate) fn proxy_dl_once(
         if std::time::Instant::now() >= stop {
             break;
         }
-        // reserve shared budget before reading
+        // Reserve shared budget before reading (S14-02: at most
+        // one buffer per reservation; a zero budget with other
+        // reservations outstanding is temporary, so wait for the
+        // uncounted remainder to come back instead of exiting).
         let mut allowance: u64;
         loop {
             let avail = budget.load(Ordering::SeqCst);
-            allowance = avail.min(32768);
+            allowance = budget_allowance(avail, buf.len());
+            if allowance == 0 {
+                if reserved.load(Ordering::SeqCst) == 0 || std::time::Instant::now() >= stop {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            }
             if budget
                 .compare_exchange(avail, avail - allowance, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
+                reserved.fetch_add(allowance, Ordering::SeqCst);
                 break;
             }
         }
         if allowance == 0 {
             break;
         }
-        let want = (allowance as usize).min(buf.len());
+        let want = allowance as usize;
         let _ = stream.sock.set_read_timeout(Some(nonzero_timeout(
             stop.saturating_duration_since(std::time::Instant::now()),
         )));
         match stream.read(&mut buf[..want]) {
             Ok(0) => {
                 budget.fetch_add(allowance, Ordering::SeqCst);
+                reserved.fetch_sub(allowance, Ordering::SeqCst);
                 break;
             }
             Ok(n) => {
@@ -606,6 +632,7 @@ pub(crate) fn proxy_dl_once(
                             interim += 1;
                             if interim > 8 {
                                 budget.fetch_add(allowance, Ordering::SeqCst);
+                                reserved.fetch_sub(allowance, Ordering::SeqCst);
                                 return (0, true);
                             }
                             head.drain(..pos + 4);
@@ -613,6 +640,7 @@ pub(crate) fn proxy_dl_once(
                         }
                         if !(200..300).contains(&code) {
                             budget.fetch_add(allowance, Ordering::SeqCst);
+                            reserved.fetch_sub(allowance, Ordering::SeqCst);
                             return (0, true);
                         }
                         // Strict head: garbage status/conflicting CL/
@@ -622,6 +650,7 @@ pub(crate) fn proxy_dl_once(
                             Some((false, cl)) => cl_left = cl,
                             None => {
                                 budget.fetch_add(allowance, Ordering::SeqCst);
+                                reserved.fetch_sub(allowance, Ordering::SeqCst);
                                 return (0, true);
                             }
                         }
@@ -633,6 +662,7 @@ pub(crate) fn proxy_dl_once(
                     }
                     if !in_body && head.len() > 65536 {
                         budget.fetch_add(allowance, Ordering::SeqCst);
+                        reserved.fetch_sub(allowance, Ordering::SeqCst);
                         return (0, true);
                     }
                 }
@@ -640,6 +670,7 @@ pub(crate) fn proxy_dl_once(
                 if counted < allowance {
                     budget.fetch_add(allowance - counted, Ordering::SeqCst);
                 }
+                reserved.fetch_sub(allowance, Ordering::SeqCst);
                 if counter.as_ref().map(|c| c.done || c.bad).unwrap_or(false) || cl_left == Some(0)
                 {
                     break;
@@ -647,6 +678,7 @@ pub(crate) fn proxy_dl_once(
             }
             Err(_) => {
                 budget.fetch_add(allowance, Ordering::SeqCst);
+                reserved.fetch_sub(allowance, Ordering::SeqCst);
                 break;
             }
         }
@@ -763,6 +795,7 @@ pub(crate) fn measure_download_proxy(
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     let settled = Arc::new(AtomicU64::new(0));
     let budget = Arc::new(AtomicU64::new(speed::DL_CAP_BYTES));
+    let reserved = Arc::new(AtomicU64::new(0)); // S14-02 outstanding reservations
     let stage_fail = Arc::new(AtomicU64::new(0));
     let tunnel_ok = Arc::new(AtomicBool::new(false));
     let t0 = std::time::Instant::now();
@@ -773,13 +806,19 @@ pub(crate) fn measure_download_proxy(
         let (user, pass) = (user.map(|s| s.to_string()), pass.map(|s| s.to_string()));
         let settled = settled.clone();
         let budget = budget.clone();
+        let reserved = reserved.clone();
         let stage_fail = stage_fail.clone();
         let tunnel_ok = tunnel_ok.clone();
         handles.push(std::thread::spawn(move || {
             let mut fails = 0;
             while std::time::Instant::now() < stop && fails < 3 {
                 if budget.load(Ordering::Relaxed) == 0 {
-                    break;
+                    // S14-02: temporary reservation vs true cap.
+                    if reserved.load(Ordering::Relaxed) == 0 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
                 }
                 let (n, tok) = proxy_dl_once(
                     &host,
@@ -790,6 +829,7 @@ pub(crate) fn measure_download_proxy(
                     &path,
                     stop,
                     &budget,
+                    &reserved,
                 );
                 if !tok {
                     stage_fail.fetch_add(1, Ordering::Relaxed);
@@ -798,7 +838,15 @@ pub(crate) fn measure_download_proxy(
                 tunnel_ok.store(true, Ordering::Relaxed);
                 if n == 0 {
                     fails += 1;
-                    std::thread::sleep(Duration::from_millis(200));
+                    // S14-01: never sleep past the window or after
+                    // the final failure; the sleep inflated the
+                    // elapsed denominator and understated Mbps.
+                    if fails < 3 {
+                        let remain = stop.saturating_duration_since(std::time::Instant::now());
+                        if !remain.is_zero() {
+                            std::thread::sleep(Duration::from_millis(200).min(remain));
+                        }
+                    }
                 } else {
                     fails = 0;
                     settled.fetch_add(n, Ordering::Relaxed);
@@ -882,8 +930,12 @@ pub(crate) fn run_proxy_diag(
         let out = json!({"proxy": format!("{host}:{port}"),
             "socks5": {"ok": false, "error": t(lang, "proxy_auth_one_sided")},
             "egress": Value::Null, "egress_ip": Value::Null,
+            "egress_error": Value::Null,
             "egress_reputation": Value::Null, "dns_leak": Value::Null,
-            "tcp_ping": Value::Null});
+            "tcp_ping": Value::Null,
+            // S14-04: throughput key always present.
+            "throughput": {"regions": [], "best_mbps": Value::Null,
+                           "best_region": Value::Null}});
         if json_mode {
             println!("{}", serde_json::to_string_pretty(&out).unwrap());
         } else {
@@ -948,10 +1000,10 @@ pub(crate) fn run_proxy_diag(
     }
     // egress via proxy
     let mut egress_ip: Option<IpAddr> = None;
+    let mut egress_err: Option<String> = None;
     {
         // Egress is checked even when the probe failed (baseline).
         note(t(lang, "diag_egress_testing").to_string());
-        let mut egress_err: Option<String> = None;
         for target in socks::PROXY_EGRESS_HOSTS {
             let (body, stage_dead, err) = tls_via_socks(host, port, user, pass, target);
             if let Some(body) = body {
@@ -1045,12 +1097,13 @@ pub(crate) fn run_proxy_diag(
             None => note(report::dim(t(lang, "diag_dns_unknown"))),
         },
     }
-    let tcp = tcp_ping::tcp_ping_stats(host, port, 10, Duration::from_secs(2), 0);
-    let tcp_j = tcp_ping_json(&tcp);
+    // S14-05: stage note before the synchronous test.
     note(pct_format(
         t(lang, "diag_tcp_testing"),
         &[host, &port.to_string()],
     ));
+    let tcp = tcp_ping::tcp_ping_stats(host, port, 10, Duration::from_secs(2), 0);
+    let tcp_j = tcp_ping_json(&tcp);
     if tcp.ok {
         note(pct_format(
             t(lang, "diag_tcp_ok"),
@@ -1077,6 +1130,15 @@ pub(crate) fn run_proxy_diag(
         egress_ip
             .map(|ip| json!(ip.to_string()))
             .unwrap_or(Value::Null),
+    );
+    // S14-03: failure reason in JSON too (null on success).
+    out.insert(
+        "egress_error".into(),
+        if egress_ip.is_some() {
+            Value::Null
+        } else {
+            egress_err.map(|e| json!(e)).unwrap_or(Value::Null)
+        },
     );
     out.insert("egress_reputation".into(), reputation);
     out.insert("dns_leak".into(), dns_leak);
@@ -1213,7 +1275,8 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(150));
             }
-            let _ = tx.send(t0);
+            // S15-01: report the loop END time, not start.
+            let _ = tx.send(std::time::Instant::now());
         });
         let sock = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
         sock.set_read_timeout(Some(Duration::from_millis(600))).ok();
@@ -1242,12 +1305,11 @@ mod tests {
         // The worker socket must be closed shortly after the
         // deadline, not drip-fed indefinitely. Server reports when
         // its drip loop ended (peer close or 4s cap).
-        let server_t0 = rx
+        let server_end = rx
             .recv_timeout(Duration::from_secs(5))
             .expect("server thread must report");
-        let _ = server_t0;
         assert!(
-            t0.elapsed() < Duration::from_millis(2500),
+            server_end.duration_since(t0) < Duration::from_millis(2500),
             "abandoned TLS worker kept socket open past deadline: {:?}",
             t0.elapsed()
         );
@@ -1272,6 +1334,11 @@ mod tests {
             normalize_proxy_error("authentication failed"),
             "authentication failed"
         );
+        // S14-06: trailing :: is a valid IPv6 tail, keep it.
+        assert_eq!(normalize_proxy_error("2001:db8::"), "2001:db8::");
+        assert_eq!(normalize_proxy_error("fe80::"), "fe80::");
+        assert_eq!(normalize_proxy_error("::"), "::");
+        assert_eq!(normalize_proxy_error("error:"), "error");
     }
     #[test]
     fn chunk_counter_split_feeds() {
@@ -1338,12 +1405,13 @@ mod tests {
     fn chunked_truncated_and_overflow_rejected() {
         let h = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
         for body in [
-            &b"5\r\nhel"[..],                          // truncated data
-            b"5\r\nhello\r",                           // truncated CRLF
-            b"5\r\nhello\r\n0\r\n",                    // missing final empty line
-            b"5\r\nhello\r\n0\r\nX-T: 1\r\n",          // trailer not terminated
-            b"ffffffffffffffff\r\nhello\r\n0\r\n\r\n", // size overflow
-            b"5\r\nhelloXX0\r\n\r\n",                  // bad data CRLF
+            &b"5\r\nhel"[..],                           // truncated data
+            b"5\r\nhello\r",                            // truncated CRLF
+            b"5\r\nhello\r\n0\r\n",                     // missing final empty line
+            b"5\r\nhello\r\n0\r\nX-T: 1\r\n",           // trailer not terminated
+            b"ffffffffffffffff\r\nhello\r\n0\r\n\r\n",  // size > 65536 cap (u64::MAX parses)
+            b"fffffffffffffffff\r\nhello\r\n0\r\n\r\n", // S15-02: true integer overflow (>u64)
+            b"5\r\nhelloXX0\r\n\r\n",                   // bad data CRLF
         ] {
             let mut raw = h.to_vec();
             raw.extend_from_slice(body);
@@ -1421,5 +1489,11 @@ mod tests {
             parse_dl_head("HTTP/1.1 404 Nope\r\nContent-Length: 5"),
             None
         );
+    }
+    #[test]
+    fn s14_02_budget_allowance_never_exceeds_buffer() {
+        assert_eq!(budget_allowance(32768, 16384), 16384);
+        assert_eq!(budget_allowance(100, 16384), 100);
+        assert_eq!(budget_allowance(0, 16384), 0);
     }
 }
