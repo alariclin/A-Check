@@ -105,32 +105,32 @@ A-Check 是一個單檔案 Rust 二進位（`acheck-rs`，零執行時依賴）�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS 應用程式（通用二進位，雙擊執行）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.2/A-Check-v4.17.2-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 也可以直接執行二進位本體：

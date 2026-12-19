@@ -1,4 +1,4 @@
-//! Streaming unlock probes aligned with baseline acheck.py v4.17.2 test_*:
+//! Streaming unlock probes aligned with baseline acheck.py v4.17.3 test_*:
 //! five states incl. Unknown; challenge/truncated/429/5xx/3xx residue and
 //! foreign final hosts are Unknown; lock phrases count only in visible
 //! text or title/h1 structure, not script/JSON mentions.

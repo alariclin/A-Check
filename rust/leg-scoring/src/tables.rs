@@ -1,4 +1,4 @@
-// GENERATED from baseline acheck.py v4.17.2 tables (extraction script in progress.md); do not hand-edit values.
+// GENERATED from baseline acheck.py v4.17.3 tables (extraction script in progress.md); do not hand-edit values.
 pub const GEO_CC_OK: &[&str] = &[
     "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX", "AZ",
     "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS",
