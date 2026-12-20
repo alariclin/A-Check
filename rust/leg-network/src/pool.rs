@@ -11,6 +11,8 @@ use std::time::Instant;
 pub const POOL_WORKERS: usize = 32;
 type Job = Box<dyn FnOnce() + Send + 'static>;
 
+static POOL_ALIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn sender() -> &'static mpsc::Sender<Job> {
     static TX: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     TX.get_or_init(|| {
@@ -18,7 +20,7 @@ fn sender() -> &'static mpsc::Sender<Job> {
         let rx = Arc::new(Mutex::new(rx));
         for i in 0..POOL_WORKERS {
             let rx = rx.clone();
-            let _ = std::thread::Builder::new()
+            if std::thread::Builder::new()
                 .name(format!("acheck-pool-{i}"))
                 .spawn(move || loop {
                     let job = {
@@ -34,7 +36,11 @@ fn sender() -> &'static mpsc::Sender<Job> {
                         }
                         Err(_) => break,
                     }
-                });
+                })
+                .is_ok()
+            {
+                POOL_ALIVE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
         }
         tx
     })
@@ -52,6 +58,12 @@ where
     F: Fn(T) -> R + Send + Sync + 'static,
 {
     let n = items.len();
+    // H1: if every worker spawn failed, queued jobs would never
+    // run and a deadline-less collect would hang forever.
+    let _ = sender();
+    if POOL_ALIVE.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        return (0..n).map(|_| None).collect();
+    }
     let f = Arc::new(f);
     let (tx, rx) = mpsc::channel::<(usize, R)>();
     for (i, item) in items.into_iter().enumerate() {

@@ -9,6 +9,20 @@ Rust is the only build. Old Releases (up to the previous release) stay as the Py
 archive. Sections below describing dual-track/Python gates are
 historical record, superseded by this note where they conflict.**
 
+**Update 2026-12-19 (full review): current state supersedes stale
+details below.** There is no release-draft workflow and no pinned
+1.100.1 release toolchain — release.yml builds on floating stable
+(MSRV 1.88 is gated separately in rust-ci). The drift leg runs only
+fixture-freeze-gate + version-consistency + png-version-gate (no
+replay57/golden36/cli40/interop CI steps; those suites are historical
+/ manual). The system matrix is 14 containers, pass=14 and fail=0
+for rc=0. Termux/FreeBSD/old-glibc have no Python fallback (deleted).
+Version bump must also cover rust/leg-i18n/assets/i18n.json
+(source.version + explain) and run.sh/run.command header version.
+Formula sha256 can only be filled after the tag exists (tarball
+download), as a follow-up commit — checklist step 1/2 below is
+superseded by the Release assets note at the end.
+
 ## Retain recent releases / 保留近 3–5 版 Release
 
 - Keep the most recent 3–5 GitHub Releases (with their assets) available

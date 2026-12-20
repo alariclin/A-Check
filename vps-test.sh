@@ -22,6 +22,17 @@ else
     curl -fSL --connect-timeout 10 --max-time 120 -o "$WORK/acheck.zip" \
         "https://github.com/alariclin/A-Check/releases/download/${_tag}/A-Check-${_tag}-${_asset}.zip" \
         || { echo "FAIL: 下载失败（网络/发布问题）"; exit 2; }
+    # M3: verify against the same Release's SHA256SUMS.txt
+    # before executing anything from the zip.
+    curl -fsSL --connect-timeout 10 --max-time 30 -o "$WORK/SHA256SUMS.txt" \
+        "https://github.com/alariclin/A-Check/releases/download/${_tag}/SHA256SUMS.txt" \
+        || { echo "FAIL: SHA256SUMS 下载失败"; exit 2; }
+    _want="$(awk -v f="A-Check-${_tag}-${_asset}.zip" '$2==f{print $1}' "$WORK/SHA256SUMS.txt")"
+    [ -n "$_want" ] || { echo "FAIL: SHA256SUMS 无该资产条目"; exit 1; }
+    if command -v sha256sum >/dev/null 2>&1; then _got="$(sha256sum "$WORK/acheck.zip" | awk '{print $1}')";
+    else _got="$(shasum -a 256 "$WORK/acheck.zip" | awk '{print $1}')"; fi
+    [ "$_got" = "$_want" ] || { echo "FAIL: sha256 不匹配"; exit 1; }
+    echo "PASS sha256 校验"
     (cd "$WORK" && unzip -q -o acheck.zip) || { echo "FAIL: 解压失败（需 unzip）"; exit 1; }
     cp "$WORK/acheck-${_asset}/acheck-rs" "$WORK/acheck-rs" || { echo "FAIL: 包内无 acheck-rs"; exit 1; }
 fi
@@ -31,7 +42,7 @@ export NO_COLOR=1 ACHECK_NO_GEO_UPDATE=1
 ./acheck-rs --help >/dev/null </dev/null || { echo "FAIL: --help"; exit 1; }
 ./acheck-rs --en --help >/dev/null </dev/null || { echo "FAIL: --en --help"; exit 1; }
 ./acheck-rs --explain >/dev/null </dev/null || { echo "FAIL: --explain"; exit 1; }
-if ./acheck-rs --json --nonexistent >/dev/null 2>&1; then echo "FAIL: 未知参数应报错"; exit 1; fi
+./acheck-rs --json --nonexistent >/dev/null 2>&1; [ $? -eq 2 ] || { echo "FAIL: 未知参数应 rc=2"; exit 1; }
 echo "PASS 本地冒烟"
 if [ "${VPS_TEST_LOCAL_ONLY:-}" = "1" ]; then exit 0; fi
 timeout 90 ./acheck-rs 8.8.8.8 --json > result.json </dev/null || { echo "FAIL: 被动查询失败"; exit 2; }

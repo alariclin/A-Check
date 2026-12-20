@@ -1103,7 +1103,17 @@ impl ReplayTransport {
                     other => serde_json::to_vec(other).unwrap_or_default(),
                 }
             } else if let Some(f) = r.get("body_file").and_then(|v| v.as_str()) {
-                std::fs::read(base.join(f)).map_err(|e| e.to_string())?
+                // H3: replay fixtures must stay under base; reject
+                // absolute paths and .. components.
+                let rel = std::path::Path::new(f);
+                if rel.is_absolute()
+                    || rel
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir))
+                {
+                    return Err(format!("replay route {idx}: body_file escapes fixture dir"));
+                }
+                std::fs::read(base.join(rel)).map_err(|e| e.to_string())?
             } else {
                 Vec::new()
             };

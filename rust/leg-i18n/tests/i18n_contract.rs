@@ -34,7 +34,7 @@ fn embedded_resource_matches_asset_and_is_compressed() {
         "zst {EMBEDDED_ZST_LEN} vs raw {}",
         asset.len()
     );
-    assert_eq!(resource()["source"]["version"].as_str(), Some("4.17.3"));
+    assert_eq!(resource()["source"]["version"].as_str(), Some("4.17.4"));
     assert_eq!(
         resource()["source"]["sha256"].as_str(),
         Some("b0346f2f5117bcdb25efa55d29b0f38393c6048db0694d0870f6b5e50663784a")
@@ -153,8 +153,8 @@ fn inline_entries_complete() {
 fn help_and_explain_six_languages() {
     for lang in Lang::ALL {
         assert_eq!(fields_of(help_template(lang)), vec!["title", "version"]);
-        let rendered = help(lang, "4.17.3");
-        assert!(rendered.contains("v4.17.3"), "help {} version", lang.code());
+        let rendered = help(lang, "4.17.4");
+        assert!(rendered.contains("v4.17.4"), "help {} version", lang.code());
         assert!(
             rendered.contains(t(lang, "title")),
             "help {} title",
@@ -163,9 +163,9 @@ fn help_and_explain_six_languages() {
         assert!(!rendered.contains("{title}") && !rendered.contains("{version}"));
         assert!(explain(lang).len() > 1000, "explain {}", lang.code());
     }
-    assert!(help(Lang::En, "4.17.3").contains("Usage: acheck-rs"));
+    assert!(help(Lang::En, "4.17.4").contains("Usage: acheck-rs"));
     // baseline SCORING_RULES texts start with a leading newline, kept verbatim
-    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.17.3"));
+    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.17.4"));
 }
 
 #[test]
@@ -278,4 +278,12 @@ fn ru_plural_matches_baseline_rules() {
     assert_eq!(ru_plural(11, "узел", "узла", "узлов"), "узлов");
     assert_eq!(ru_plural(21, "узел", "узла", "узлов"), "узел");
     assert_eq!(ru_plural(-2, "узел", "узла", "узлов"), "узла");
+}
+
+#[test]
+fn h2_format_width_precision_capped() {
+    let out = acheck_i18n::format_fields("{n:999999999}", &[("n", "x")]);
+    assert!(out.chars().count() <= 1000, "{}", out.chars().count());
+    let out = acheck_i18n::format_fields("{n:.999999999f}", &[("n", "1.5")]);
+    assert!(out.chars().count() <= 1002, "{}", out.chars().count());
 }

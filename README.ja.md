@@ -33,7 +33,7 @@ IP レポート（出力例 — 公共 DNS アドレス 8.8.8.8 への実際の�
 
 ![レポート](docs/showcase-report-ja.png)
 
-IPv6 レポート（プレフィックス単位：地理 / ASN / 種別 / ソース別評価信号＋IPv4 と同じ重み・閾値のスコア（プレフィックスレベルの推定））：
+IPv6 レポート（プレフィックス単位：地理 / ASN / 種別 / ソース別評価信号＋IPv4 と同じ重み・閾値のスコア、脅威／評判は IPv6 ソースが少ない分を校正（プレフィックスレベルの推定））：
 
 ![IPv6 レポート](docs/showcase-ipv6-ja.png)
 
@@ -100,37 +100,38 @@ A-Check は単一ファイルの Rust バイナリ（`acheck-rs`、実行時依�
 - **macOS**：`run.command` をダブルクリック（または `bash run.command`）
 - **Windows**：`run.bat` をダブルクリック
 - **Linux / VPS**：`bash run.sh`
+- **macOS（Homebrew）**：`brew tap alariclin/tap && brew install a-check`
 
 **ワンクリック実行**（コピー＆ペーストで現在のリリースをダウンロードして起動）：
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS アプリ（ユニバーサル、ダブルクリック）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 バイナリを直接実行することもできます：
@@ -190,10 +191,10 @@ A-Check にはアカウントもテレメトリも解析もありません。対
 
 ## 注意事項
 
-- パッシブ照会は公開 IPv4 と IPv6 に対応。プライベート / 予約アドレスは理由付きで拒否されます。IPv6 レポートはプレフィックス／事業者単位です（地理/ASN/種別/ブロックリスト、ソース別の評価信号とIPv4 と同じ重み・閾値のスコア（プレフィックスレベルの推定））。セルフチェックはデュアルスタックで、IPv6 出口がある場合は IPv4 と併せて測定し、両出口が異なるネットワークの場合はリーク警告を表示します
+- パッシブ照会は公開 IPv4 と IPv6 に対応。プライベート / 予約アドレスは理由付きで拒否されます。IPv6 レポートはプレフィックス／事業者単位です（地理/ASN/種別/ブロックリスト、ソース別の評価信号とIPv4 と同じ重み・閾値のスコア、脅威／評判は IPv6 ソースが少ない分を校正（プレフィックスレベルの推定））。セルフチェックはデュアルスタックで、IPv6 出口がある場合は IPv4 と併せて測定し、両出口が異なるネットワークの場合はリーク警告を表示します
 - 推定モード（任意 IP のストリーミング可用性）はレピュテーション信号からの推論であり、実測と異なる場合があります。レポート記載の信頼度を目安にしてください
 - スピードテストは複数接続でのピーク速度であり、回線のピーク性能を示すものであり、単一接続の持続速度とは異なります
-- スピードテストは実際のダウンロードトラフィックを発生させます：対話型セルフチェックでは先に確認し、各ノード上限 200 MB、実トラフィックをスタックごとに表示、`--no-speed` で完全省略できます
+- スピードテストは実際のダウンロードトラフィックを発生させます：対話型セルフチェックでは先に確認し、各ノード上限 200 MiB、実トラフィックをスタックごとに表示、`--no-speed` で完全省略できます
 - ターミナル幅は 60 列以上を推奨。プレーンテキスト環境（パイプ / 無色）では自動で無色出力に切り替わります
 - 本ツールは自己チェックと運用上の評価のためのものです。各データソースの利用規約を守ってください
 

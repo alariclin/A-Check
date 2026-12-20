@@ -28,7 +28,8 @@ created 2026-12-18 (user-approved) with `Formula/a-check.rb`
   as `bin/a-check`. There is no Python fallback (removed in the v4.17 series).
 - This is a CLI formula, not a cask: it does not install the unsigned
   `A-Check.app`. The .app remains a direct download; see the README
-  for the Gatekeeper/quarantine (`xattr`) instructions.
+  "If the system blocks the first launch" section for the Gatekeeper
+  allow steps.
 - No code signing is involved on either path; the formula's integrity
   check is the tarball `sha256` recorded in the tap. The
   version-consistency gate positively asserts the formula's

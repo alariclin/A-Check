@@ -100,37 +100,38 @@ A-Check 是一个单文件 Rust 二进制（`acheck-rs`，零运行时依赖）�
 - **macOS**：双击 `run.command`（或终端 `bash run.command`）
 - **Windows**：双击 `run.bat`
 - **Linux / VPS**：`bash run.sh`
+- **macOS（Homebrew）**：`brew tap alariclin/tap && brew install a-check`
 
 **一键运行**（复制粘贴即可，自动下载当前发布包并启动）：
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS 应用（通用二进制，双击运行）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 也可以直接运行二进制本体：
@@ -193,7 +194,7 @@ A-Check 无账号、无遥测、无分析统计。打开交互菜单、在选功
 - 被动查询支持公网 IPv4 与 IPv6；内网 / 保留地址会被拒绝并说明原因。IPv6 为前缀/运营商粒度报告（地理/ASN/类型/名单、逐源信誉信号与同权重同阈值评分，威胁/声誉按 IPv6 数据源较少校准（前缀级估计））。本机自检为双栈：检测到 IPv6 出口时与 IPv4 一并检测，两出口不在同一网络时给出泄漏警告
 - 推测模式（查任意 IP 的流媒体可用性）基于信誉信号推断，与实测可能有出入，请以报告标注的置信度为准
 - 测速为多连接峰值口径，反映链路峰值能力，不等同于单连接持续速度
-- 测速会产生真实下载流量：交互自检会先询问确认，单节点上限 200 MB，每段结束打印实际流量，`--no-speed` 可完全跳过
+- 测速会产生真实下载流量：交互自检会先询问确认，单节点上限 200 MiB，每段结束打印实际流量，`--no-speed` 可完全跳过
 - 终端宽度建议 ≥ 60 列；纯文本环境（管道 / 无颜色）会自动降级为无色输出
 - 本工具仅用于自查与运维评估，请遵守各数据源服务条款
 

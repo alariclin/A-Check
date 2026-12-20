@@ -100,37 +100,38 @@ A-Check — однофайловый Rust-бинарник (`acheck-rs`, нол�
 - **macOS**: двойной щелчок по `run.command` (или `bash run.command`)
 - **Windows**: двойной щелчок по `run.bat`
 - **Linux / VPS**: `bash run.sh`
+- **macOS (Homebrew)**: `brew tap alariclin/tap && brew install a-check`
 
 **Запуск одной командой** (скопируйте и вставьте — скачает текущий релиз и запустит):
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 Приложение macOS (универсальное, двойной щелчок):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Или запустите бинарник напрямую:
@@ -193,7 +194,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.3
 - Пассивный запрос принимает публичные IPv4 и IPv6; частные и зарезервированные адреса отклоняются с объяснением. Отчёт по IPv6 — на уровне префикса/оператора (гео/ASN/тип/блок-листы, сигналы репутации по источникам и балл с весами/порогами IPv4, угроза/репутация калибруются под меньшее число источников IPv6, — оценка уровня префикса). Самопроверка — двойной стек: при наличии выхода IPv6 он тестируется вместе с IPv4, с предупреждением об утечке, если выходы в разных сетях
 - Режим вывода по сигналам (доступность стриминга для чужого IP) выводится из сигналов репутации и может отличаться от измеренных результатов — ориентируйтесь на достоверность, указанную в отчёте
 - Тесты скорости используют пиковую пропускную способность по нескольким соединениям — это пиковая способность канала, а не устойчивая скорость одного соединения
-- Тесты скорости создают реальный трафик загрузки: интерактивная самопроверка сначала запрашивает подтверждение, каждый узел ограничен 200 MB, фактический трафик выводится по стекам, а `--no-speed` полностью пропускает тест
+- Тесты скорости создают реальный трафик загрузки: интерактивная самопроверка сначала запрашивает подтверждение, каждый узел ограничен 200 MiB, фактический трафик выводится по стекам, а `--no-speed` полностью пропускает тест
 - Рекомендуется ширина терминала ≥ 60 колонок; при выводе в канал (pipe) / без цвета вывод автоматически становится бесцветным
 - Инструмент предназначен для самопроверки и эксплуатационной оценки; соблюдайте условия использования источников данных
 

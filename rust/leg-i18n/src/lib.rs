@@ -1,4 +1,4 @@
-//! A-Check v4.17.3 六语言 i18n 资源层 (腿B)。
+//! A-Check v4.17.4 六语言 i18n 资源层 (腿B)。
 //!
 //! 资源 `assets/i18n.json` 由 `tools/extract_i18n.py` 从基线 `acheck.py`
 //! AST 提取 (STR/T() 键表、内联 `_L()`、help、SCORING_RULES/explain),
@@ -197,7 +197,7 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
     }
-    let width: usize = spec[wstart..i].parse().unwrap_or(0);
+    let width: usize = spec[wstart..i].parse::<usize>().unwrap_or(0).min(1000); // H2 cap
     let mut precision: Option<usize> = None;
     if i < bytes.len() && bytes[i] == b'.' {
         i += 1;
@@ -205,7 +205,7 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
-        precision = spec[pstart..i].parse().ok();
+        precision = spec[pstart..i].parse::<usize>().ok().map(|p| p.min(1000)); // H2 cap
     }
     let ty = if i < bytes.len() {
         spec[i..].chars().next().unwrap_or('s')
@@ -386,7 +386,7 @@ fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
     }
-    let width: usize = spec[wstart..i].parse().unwrap_or(0);
+    let width: usize = spec[wstart..i].parse::<usize>().unwrap_or(0).min(1000); // H2 cap
     let mut precision: Option<usize> = None;
     if i < bytes.len() && bytes[i] == b'.' {
         i += 1;
@@ -394,7 +394,7 @@ fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
-        precision = spec[pstart..i].parse().ok();
+        precision = spec[pstart..i].parse::<usize>().ok().map(|p| p.min(1000)); // H2 cap
     }
     let mut out = match conv {
         // Baseline callers pass an already-repr'd string for %r.
