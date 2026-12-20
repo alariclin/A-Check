@@ -100,37 +100,38 @@ Download the package for your system from [Releases](https://github.com/alaricli
 - **macOS**: double-click `run.command` (or `bash run.command`)
 - **Windows**: double-click `run.bat`
 - **Linux / VPS**: `bash run.sh`
+- **macOS (Homebrew)**: `brew tap alariclin/tap && brew install a-check`
 
 **One-click run** (copy & paste — downloads the current release package and starts it):
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS app (universal, double-click):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Or run the binary directly:
@@ -193,7 +194,7 @@ A-Check has no account, telemetry, or analytics. Opening the interactive menu al
 - Passive lookup accepts public IPv4 and IPv6; private / reserved addresses are rejected with an explanation. IPv6 reports are prefix/operator-level (geo / ASN / type / blocklist, per-source reputation signals and scores with IPv4 weights/thresholds, threat/reputation calibrated for fewer IPv6 sources, as prefix-level estimates). Self-check is dual-stack: when an IPv6 egress exists it is tested alongside IPv4, with a leak warning if the two egresses sit on different networks
 - Inferred mode (streaming availability for an arbitrary IP) is derived from reputation signals and may differ from measured results — go by the confidence stated in the report
 - Speed tests use multi-connection peak throughput, which reflects link peak capacity rather than sustained single-connection speed
-- Speed tests generate real download traffic: interactive self-checks ask for confirmation first, every node is capped at 200 MB, actual traffic is printed per stack, and `--no-speed` skips the test entirely
+- Speed tests generate real download traffic: interactive self-checks ask for confirmation first, every node is capped at 200 MiB, actual traffic is printed per stack, and `--no-speed` skips the test entirely
 - A terminal width of ≥ 60 columns is recommended; plain-text environments (pipes / no colour) degrade gracefully to colourless output
 - For self-checks and operations assessment only; please respect each data source's terms of service
 

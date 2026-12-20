@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.17.3) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.17.4) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::geo::*;

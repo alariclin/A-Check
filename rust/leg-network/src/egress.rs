@@ -25,7 +25,7 @@ pub fn parse_egress_body(body: &str, want_v6: bool) -> Option<IpAddr> {
         ["ip", "IP", "ip_address"]
             .iter()
             .find_map(|k| v.get(k).and_then(|x| x.as_str()))
-            .map(|s| s.to_string())?
+            .map(|s| s.trim().to_string())?
     } else {
         raw.lines().next()?.trim().to_string()
     };
@@ -150,4 +150,16 @@ pub fn get_egress_ip6<T: Transport + 'static>(
         true,
         budget.unwrap_or(Duration::from_secs(18)),
     )
+}
+
+#[cfg(test)]
+mod h6_tests {
+    use super::*;
+    #[test]
+    fn json_ip_value_is_trimmed() {
+        assert_eq!(
+            parse_egress_body(r#"{"ip":" 8.8.8.8 "}"#, false),
+            Some("8.8.8.8".parse().unwrap())
+        );
+    }
 }

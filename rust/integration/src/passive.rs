@@ -40,6 +40,13 @@ fn ns_is_global(ip: IpAddr) -> bool {
                 && !v4.is_multicast()
                 && !v4.is_broadcast()
                 && !v4.is_documentation()
+                // H5: align with leg-scoring ip.rs strict global:
+                // 100.64/10 CGNAT, 198.18/15 benchmark, 192.0.0/24,
+                // 240/4 reserved are not global nameservers.
+                && !(v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+                && !(v4.octets()[0] == 198 && (18..20).contains(&v4.octets()[1]))
+                && !(v4.octets()[0] == 192 && v4.octets()[1] == 0 && v4.octets()[2] == 0)
+                && v4.octets()[0] < 240
         }
         IpAddr::V6(v6) => {
             !v6.is_loopback()
@@ -593,6 +600,13 @@ mod self_audit_tests {
         assert!(!ns_usable("255.255.255.255".parse().unwrap()));
         assert!(!ns_usable("0.0.0.0".parse().unwrap()));
         assert!(ns_usable("127.0.0.53".parse().unwrap()));
+    }
+    #[test]
+    fn h5_ns_is_global_excludes_special_ranges() {
+        for ip in ["100.64.0.1", "198.18.0.1", "192.0.0.1", "240.0.0.1"] {
+            assert!(!ns_is_global(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(ns_is_global("8.8.8.8".parse().unwrap()));
     }
     #[test]
     fn s13_06_fmt_coord_python_float() {

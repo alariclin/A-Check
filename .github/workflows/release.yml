@@ -196,6 +196,16 @@ jobs:
           set -e
           cd dist && sha256sum *.zip > SHA256SUMS.txt && cat SHA256SUMS.txt && cd ..
           ls -l dist
-          gh release create "$GITHUB_REF_NAME" dist/* \
-            --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
-            --notes update --verify-tag
+          # M2: exactly 6 zips + SHA256SUMS.txt, else refuse to
+          # publish a partial Release with self-consistent sums.
+          test "$(ls dist | wc -l)" -eq 7
+          test "$(ls dist/*.zip | wc -l)" -eq 6
+          # M2: idempotent rerun — create, or clobber-upload into
+          # the existing Release for this tag.
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+              --notes update --verify-tag
+          fi

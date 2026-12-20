@@ -100,37 +100,38 @@ A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون ه
 - **macOS**: روی `run.command` دوبار کلیک کنید (یا `bash run.command`)
 - **Windows**: روی `run.bat` دوبار کلیک کنید
 - **Linux / VPS**: ‎`bash run.sh`
+- **macOS (Homebrew)**: `brew tap alariclin/tap && brew install a-check`
 
 **اجرای تک‌دستوری** (کپی و جای‌گذاری کنید — نسخهٔ فعلی را دانلود و اجرا می‌کند):
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 برنامه macOS (یونیورسال، دوبار کلیک):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.3/A-Check-v4.17.3-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.4/A-Check-v4.17.4-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 یا باینری را مستقیم اجرا کنید:
@@ -193,7 +194,7 @@ A-Check حساب کاربری، تله‌متری یا آمارگیری ندار
 - استعلام غیرفعال IPv4 و IPv6 عمومی را می‌پذیرد؛ نشانی‌های خصوصی / رزروشده با توضیح رد می‌شوند. گزارش IPv6 در سطح پیشوند/اپراتور است (جغرافیا/ASN/نوع/فهرست مسدودی، سیگنال‌های اعتبار به تفکیک منبع و امتیاز با وزن‌ها/آستانه‌های IPv4 و کالیبراسیون تهدید/اعتبار برای منابع کمتر IPv6 (برآورد سطح پیشوند)). خودآزمایی دوپشته است: اگر خروجی IPv6 وجود داشته باشد در کنار IPv4 آزمایش می‌شود و اگر دو خروجی در شبکه‌های متفاوت باشند هشدار نشت داده می‌شود
 - حالت پیش‌بینی (دسترسی استریم برای یک IP دلخواه) از سیگنال‌های اعتبار استنتاج می‌شود و ممکن است با تست واقعی تفاوت داشته باشد — به اطمینان درج‌شده در گزارش تکیه کنید
 - تست‌های سرعت بر مبنای اوج چنداتصاله‌اند و ظرفیت اوج پیوند را نشان می‌دهند، نه سرعت پایدار تک‌اتصال
-- تست سرعت ترافیک دانلود واقعی ایجاد می‌کند: خودآزمایی تعاملی ابتدا تأیید می‌گیرد، هر گره حداکثر ۲۰۰ مگابایت، ترافیک واقعی برای هر پشته چاپ می‌شود و `--no-speed` تست را کامل رد می‌کند
+- تست سرعت ترافیک دانلود واقعی ایجاد می‌کند: خودآزمایی تعاملی ابتدا تأیید می‌گیرد، هر گره حداکثر ۲۰۰ مبی‌بایت، ترافیک واقعی برای هر پشته چاپ می‌شود و `--no-speed` تست را کامل رد می‌کند
 - پهنای ترمینال ≥ ۶۰ ستون پیشنهاد می‌شود؛ در محیط متنی ساده (لوله / بدون رنگ) خروجی به‌صورت خودکار بدون رنگ می‌شود
 - این ابزار برای خودآزمایی و ارزیابی عملیاتی است؛ شرایط استفاده هر منبع داده را رعایت کنید
 
