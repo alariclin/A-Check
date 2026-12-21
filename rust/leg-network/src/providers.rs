@@ -994,9 +994,16 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             json!({"ok":true,"classification":cls,"confidence":conf,"ts":ts})
         }
         "ipapico" => {
-            let d = match ctx.json(&format!("https://ipapi.co/{q}/json/"), false) {
+            // Tool UA, not browser UA: ipapi.co sits behind Cloudflare
+            // which 403-challenges browser UAs from datacenter egress
+            // (measured 2026-12-21, same pattern as ipinfo above).
+            let raw = match ctx.fetch_ua(&format!("https://ipapi.co/{q}/json/"), &ua_tool()) {
+                Ok(r) => r,
+                Err(e) => return err(e),
+            };
+            let d: Value = match serde_json::from_str(&raw) {
                 Ok(v) => v,
-                Err(e) => return e,
+                Err(e) => return err(py_json_err(&raw, &e)),
             };
             if !d.is_object() || truthy(d.get("error")) || !valid_country(d.get("country_name")) {
                 let reason = if d.is_object() {
