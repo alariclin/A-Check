@@ -34,7 +34,7 @@ fn embedded_resource_matches_asset_and_is_compressed() {
         "zst {EMBEDDED_ZST_LEN} vs raw {}",
         asset.len()
     );
-    assert_eq!(resource()["source"]["version"].as_str(), Some("4.17.6"));
+    assert_eq!(resource()["source"]["version"].as_str(), Some("4.17.7"));
     assert_eq!(
         resource()["source"]["sha256"].as_str(),
         Some("b0346f2f5117bcdb25efa55d29b0f38393c6048db0694d0870f6b5e50663784a")
@@ -153,8 +153,8 @@ fn inline_entries_complete() {
 fn help_and_explain_six_languages() {
     for lang in Lang::ALL {
         assert_eq!(fields_of(help_template(lang)), vec!["title", "version"]);
-        let rendered = help(lang, "4.17.6");
-        assert!(rendered.contains("v4.17.6"), "help {} version", lang.code());
+        let rendered = help(lang, "4.17.7");
+        assert!(rendered.contains("v4.17.7"), "help {} version", lang.code());
         assert!(
             rendered.contains(t(lang, "title")),
             "help {} title",
@@ -163,9 +163,9 @@ fn help_and_explain_six_languages() {
         assert!(!rendered.contains("{title}") && !rendered.contains("{version}"));
         assert!(explain(lang).len() > 1000, "explain {}", lang.code());
     }
-    assert!(help(Lang::En, "4.17.6").contains("Usage: acheck-rs"));
+    assert!(help(Lang::En, "4.17.7").contains("Usage: acheck-rs"));
     // baseline SCORING_RULES texts start with a leading newline, kept verbatim
-    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.17.6"));
+    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.17.7"));
 }
 
 #[test]

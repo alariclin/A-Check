@@ -1945,6 +1945,42 @@ fn freeipapi_v1_endpoint_fields_20261219() {
 }
 
 #[test]
+fn freeipapi_dead_backup_removed_20261224() {
+    // Backup host freeipapi.com/api/v1/ is dead (2026-12-24 probe: 404;
+    // official free path is only free.freeipapi.com). It must not be
+    // called, and its 404 must not mask the primary error.
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let m = MockTransport::new()
+        .route(
+            "https://free.freeipapi.com/api/v1/json/8.8.8.8",
+            429,
+            "rate limited",
+        )
+        .route(
+            "https://freeipapi.com/api/v1/json/8.8.8.8",
+            404,
+            "not found",
+        );
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "freeipapi")
+        .unwrap();
+    assert_eq!(def.urls, ["https://free.freeipapi.com/api/v1/json/{ip}"]);
+    let v = providers::check_one(&ctx, def, ip);
+    assert_eq!(v["ok"], false, "{v}");
+    assert!(
+        v["err"].as_str().unwrap_or("").contains("429"),
+        "primary error masked: {v}"
+    );
+}
+
+#[test]
 fn leg_audit_20261223_dns_and_tcp_sent() {
     // tcp: sent/loss reflect attempts, not scheduled count.
     let s = tcp_ping::stats_from_samples(&[10.0], 20, 3, 100.0, None);

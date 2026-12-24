@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "4.17.6";
+pub const VERSION: &str = "4.17.7";
 pub const UA_BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub fn ua_tool() -> String {
     format!("A-Check/{VERSION} (+https://github.com/alariclin/A-Check)")

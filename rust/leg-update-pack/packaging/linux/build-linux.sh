@@ -2,7 +2,7 @@
 # Assemble the Linux bundle (H1: macOS/Windows had bundle scripts,
 # Linux had none, so packaging/run.sh's expected ./acheck binary was
 # assembled by nobody). Usage:
-#   VERSION=4.17.6 BIN=path/to/acheck-rs ARCH=x86_64 ./build-linux.sh
+#   VERSION=4.17.7 BIN=path/to/acheck-rs ARCH=x86_64 ./build-linux.sh
 # Produces $OUT/acheck-$VERSION-linux-$ARCH.tar.gz (+ .sha256) with
 # a top-level acheck-$VERSION-linux-$ARCH/ containing acheck + run.sh.
 set -euo pipefail
@@ -19,7 +19,7 @@ case "$ARCH" in
 esac
 [ -f "$BIN" ] || { echo "missing binary: $BIN" >&2; exit 1; }
 # Identity gate (same as build-macos.sh, exact-token match so a binary
-# reporting 14.17.60 cannot impersonate 4.17.6 -- L5): the binary must
+# reporting 14.17.70 cannot impersonate 4.17.7 -- L5): the binary must
 # run on this host and report $VERSION. Cross-arch bundles set
 # SKIP_VERSION_CHECK=1 explicitly (CI smokes the native arch instead).
 if [ "${SKIP_VERSION_CHECK:-0}" != "1" ]; then

@@ -1,11 +1,11 @@
 [package]
 name = "acheck-rs"
-version = "4.17.6"
+version = "4.17.7"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "A-Check v4.17.6 Rust binary (Rust only)"
+description = "A-Check v4.17.7 Rust binary (Rust only)"
 
 [[bin]]
 name = "acheck-rs"

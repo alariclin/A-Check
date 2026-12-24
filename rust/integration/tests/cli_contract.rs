@@ -34,7 +34,7 @@ fn help_all_langs() {
     ] {
         let (rc, out, _) = run(&["--help", lg]);
         assert_eq!(rc, 0, "{lg}");
-        assert!(out.contains("4.17.6"), "{lg}: {out:.80}");
+        assert!(out.contains("4.17.7"), "{lg}: {out:.80}");
         assert!(
             out.contains(anchor),
             "{lg}: missing anchor {anchor}: {out:.120}"

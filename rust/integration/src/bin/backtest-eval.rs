@@ -329,9 +329,9 @@ fn evaluate(a: &Args) -> i32 {
     for ((want, got), n) in &confusion {
         println!("confusion: expected {want}, got {got} x{n}");
     }
-    let fpr = (fp + tn > 0).then(|| fp as f64 / (fp + tn) as f64);
-    let recall = (tp + fn_ > 0).then(|| tp as f64 / (tp + fn_) as f64);
-    let accuracy = (total > 0).then(|| total_ok as f64 / total as f64);
+    let fpr = (fp + tn > 0).then_some(fp as f64 / (fp + tn) as f64);
+    let recall = (tp + fn_ > 0).then_some(tp as f64 / (tp + fn_) as f64);
+    let accuracy = (total > 0).then_some(total_ok as f64 / total as f64);
     let fmt = |v: Option<f64>| v.map_or("NA".into(), |x| format!("{x:.3}"));
     println!(
         "flagged-class: TP={tp} FP={fp} FN={fn_} TN={tn} false_positive_rate={} recall={} accuracy={}",

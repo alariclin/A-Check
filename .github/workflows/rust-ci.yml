@@ -228,6 +228,7 @@ jobs:
                   if not (a.startswith("--target=")
                           and "unknown-linux-musl" in a)
                   and a != "-Wl,--fix-cortex-a53-843419"
+                  and a != "-mfix-cortex-a53-843419"
                   # rustc passes self-contained crt*.o; zig cc
                   # supplies its own, duplicates _start.
                   and not a.endswith(("/crt1.o", "/crti.o", "/crtn.o",
