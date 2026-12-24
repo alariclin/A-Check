@@ -874,7 +874,14 @@ pub fn verdict_label(
     if core_ok == 0 || completeness < 50 {
         return Verdict::Insufficient;
     }
-    if combined < 25 && !malicious_listed && strong {
+    // Gold-set measurement 2026-12-24 (95 labelled IPs, previous release):
+    // a strong signal in the low band (combined 25-49) used to be
+    // masked as Low, so verdict_code-only consumers missed 5/13
+    // flagged known-attacker IPs (recall 8/20 vs 13/20 for the
+    // strong_signal flag, false positives 0/30 either way). Strong
+    // therefore takes precedence over Clean/Low below Medium; the
+    // score itself is unchanged.
+    if combined < 50 && strong {
         return Verdict::Strong;
     }
     if combined < 25 && !malicious_listed {
