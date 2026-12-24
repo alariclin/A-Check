@@ -116,6 +116,8 @@ pub const SHELL_WORDS: &[&str] = &[
     "mapfile",
     "readarray",
     "shopt",
+    "times",
+    "fc",
 ];
 pub const AC_RISK_EN: &str = "ac is provided by the acct/psacct accounting package; \
 installing those packages later may shadow this shortcut. In Windows PowerShell, \
@@ -794,6 +796,11 @@ pub fn parse_launcher(text: &str, instance_id: &str) -> Option<ParsedLauncher> {
             return None;
         }
     }
+    // sh_split strips quoting: '$@' / \$@ / bare $@ must not pass
+    // as argument forwarding. Require literal trailing "$@".
+    if !exec_text[..exec_text.len() - 1].ends_with(" \"$@\"") {
+        return None;
+    }
     let parts = sh_split(&exec_text[..exec_text.len() - 1])?;
     // new: exec <managed> "$@"
     if parts.len() == 3 && parts[0] == "exec" && parts[2] == "$@" {
@@ -903,9 +910,16 @@ mod imp {
     }
 
     fn is_executable_file(p: &Path) -> bool {
-        fs::metadata(p)
-            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-            .unwrap_or(false)
+        // Effective-credential executability, not any mode bit:
+        // an EACCES file does not shadow later PATH entries.
+        use std::os::unix::ffi::OsStrExt;
+        if !fs::metadata(p).map(|m| m.is_file()).unwrap_or(false) {
+            return false;
+        }
+        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
+            return false;
+        };
+        unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
     }
 
     /// Single-name full check; writes nothing. Mirrors baseline order:
@@ -1065,6 +1079,55 @@ mod imp {
         pub entries: BTreeMap<String, Value>,
     }
 
+    fn state_schema_ok(v: &Value) -> bool {
+        fn is_sha(x: &Value) -> bool {
+            x.as_str()
+                .map(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .unwrap_or(false)
+        }
+        v.get("format_version").and_then(Value::as_u64) == Some(STATE_VERSION)
+            && v.get("entries").map(Value::is_object).unwrap_or(false)
+            && v.get("instance_id")
+                .and_then(Value::as_str)
+                .map(valid_instance_id)
+                .unwrap_or(false)
+            && ["managed_sha256", "legacy_managed_sha256"]
+                .iter()
+                .all(|f| v.get(f).map(is_sha).unwrap_or(true))
+            && v.get("managed_pyc_sha256")
+                .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
+                .unwrap_or(true)
+            && v.get("legacy_managed_pyc_sha256")
+                .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
+                .unwrap_or(true)
+            && [
+                "scope",
+                "managed_script",
+                "managed_pyc",
+                "interpreter",
+                "bin_dir",
+                "install_status",
+                "installed_version",
+            ]
+            .iter()
+            .all(|f| v.get(f).map(Value::is_string).unwrap_or(true))
+            && v["entries"]
+                .as_object()
+                .map(|e| {
+                    e.iter().all(|(k, val)| {
+                        valid_name(k)
+                            && val.is_object()
+                            && val
+                                .get("path")
+                                .map(|p| p.as_str().map(|s| !s.is_empty()).unwrap_or(false))
+                                .unwrap_or(true)
+                            && val.get("sha256").map(is_sha).unwrap_or(true)
+                            && val.get("marker").map(Value::is_string).unwrap_or(true)
+                    })
+                })
+                .unwrap_or(false)
+    }
+
     /// (state, corrupt). PermissionError is an error, never "corrupt".
     /// O_NOFOLLOW|O_NONBLOCK + regular-file + 256KiB cap, as baseline.
     pub fn load_state(paths: &Paths) -> SResult<(Option<State>, bool)> {
@@ -1108,52 +1171,7 @@ mod imp {
         // and crash or fake-normal later). Hashes must be 64-hex,
         // entry path a non-empty string, string fields strings;
         // managed_pyc_sha256 may be null/"" (pyc compile failure).
-        fn is_sha(x: &Value) -> bool {
-            x.as_str()
-                .map(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                .unwrap_or(false)
-        }
-        let ok = v.get("format_version").and_then(Value::as_u64) == Some(STATE_VERSION)
-            && v.get("entries").map(Value::is_object).unwrap_or(false)
-            && v.get("instance_id")
-                .and_then(Value::as_str)
-                .map(valid_instance_id)
-                .unwrap_or(false)
-            && ["managed_sha256", "legacy_managed_sha256"]
-                .iter()
-                .all(|f| v.get(f).map(is_sha).unwrap_or(true))
-            && v.get("managed_pyc_sha256")
-                .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
-                .unwrap_or(true)
-            && v.get("legacy_managed_pyc_sha256")
-                .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
-                .unwrap_or(true)
-            && [
-                "scope",
-                "managed_script",
-                "managed_pyc",
-                "interpreter",
-                "bin_dir",
-                "install_status",
-                "installed_version",
-            ]
-            .iter()
-            .all(|f| v.get(f).map(Value::is_string).unwrap_or(true))
-            && v["entries"]
-                .as_object()
-                .map(|e| {
-                    e.iter().all(|(k, val)| {
-                        valid_name(k)
-                            && val.is_object()
-                            && val
-                                .get("path")
-                                .map(|p| p.as_str().map(|s| !s.is_empty()).unwrap_or(false))
-                                .unwrap_or(true)
-                            && val.get("sha256").map(is_sha).unwrap_or(true)
-                            && val.get("marker").map(Value::is_string).unwrap_or(true)
-                    })
-                })
-                .unwrap_or(false);
+        let ok = state_schema_ok(&v);
         if !ok {
             return Ok((None, true));
         }
@@ -1210,17 +1228,8 @@ mod imp {
     }
 
     pub fn save_state(paths: &Paths, state: &Value) -> SResult<()> {
-        let shape_ok = state.get("format_version").and_then(Value::as_u64) == Some(STATE_VERSION)
-            && state.get("entries").map(Value::is_object).unwrap_or(false)
-            && state
-                .get("instance_id")
-                .and_then(Value::as_str)
-                .map(valid_instance_id)
-                .unwrap_or(false)
-            && state["entries"]
-                .as_object()
-                .map(|e| e.iter().all(|(k, val)| valid_name(k) && val.is_object()))
-                .unwrap_or(false)
+        // Full load schema: never write a state that reloads corrupt.
+        let shape_ok = state_schema_ok(state)
             // F-32: validate the pretty form actually written
             // (+ newline); compact-only validation let a state
             // save fine and then load as corrupt (>STATE_MAX
@@ -1266,7 +1275,11 @@ mod imp {
     }
     impl StateLock {
         pub fn acquire(paths: &Paths) -> SResult<Self> {
-            let lock_path = PathBuf::from(format!("{}.lock", paths.state_path.display()));
+            let lock_path = {
+                let mut os = paths.state_path.as_os_str().to_os_string();
+                os.push(".lock");
+                PathBuf::from(os)
+            };
             for _ in 0..100 {
                 fs::create_dir_all(&paths.data_dir)
                     .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
@@ -1574,7 +1587,13 @@ mod imp {
                 1,
             ));
         }
-        let r = fs::rename(&tmp, &target).and_then(|_| fs::File::open(bin_dir)?.sync_all());
+        // Rename is the commit point: a later dir-sync failure
+        // must not report the replaced launcher as not installed.
+        let r = fs::rename(&tmp, &target).inspect(|_| {
+            if let Ok(d) = fs::File::open(bin_dir) {
+                let _ = d.sync_all();
+            }
+        });
         if r.is_err() {
             let _ = fs::remove_file(&tmp);
         }
@@ -1610,7 +1629,11 @@ mod imp {
                                 }
                                 std::thread::sleep(std::time::Duration::from_millis(20));
                             }
-                            Err(_) => return false,
+                            Err(_) => {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                return false;
+                            }
                         }
                     }
                 }
@@ -1963,11 +1986,25 @@ mod imp {
                 }
             },
         };
-        let src_bytes = match fs::metadata(&source)
-            .ok()
-            .filter(|m| m.is_file() && m.len() > 0 && m.len() <= 1024 * 1024 * 1024)
-            .and_then(|_| fs::read(&source).ok())
-        {
+        let src_bytes = match (|| -> Option<Vec<u8>> {
+            let mut f = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(&source)
+                .ok()?;
+            let m = f.metadata().ok()?;
+            if !m.is_file() || m.len() == 0 || m.len() > 1024 * 1024 * 1024 {
+                return None;
+            }
+            let mut b = Vec::new();
+            std::io::Read::take(&mut f, 1024 * 1024 * 1024 + 1)
+                .read_to_end(&mut b)
+                .ok()?;
+            if b.len() > 1024 * 1024 * 1024 {
+                return None;
+            }
+            Some(b)
+        })() {
             Some(b) if !b.is_empty() => b,
             _ => {
                 result.errors.push(ShortcutMessage::CannotReadSourceBinary {
@@ -2177,12 +2214,16 @@ mod imp {
             },
             "managed_sha256": if failed_upgrade && prior("managed_sha256").is_string() {
                 prior("managed_sha256")
+            } else if failed_upgrade {
+                // Restored old copy: hash what is actually there,
+                // never the discarded new source.
+                json!(sha256_file_nofollow(&paths.managed).unwrap_or_default())
             } else {
                 json!(sha256_hex(&src_bytes))
             },
             "managed_pyc_sha256": if failed_upgrade { prior("managed_pyc_sha256") } else { json!("") },
-            "managed_pyc": if failed_upgrade { prior("managed_pyc") } else { json!("") },
-            "interpreter": if failed_upgrade { prior("interpreter") } else { json!("") },
+            "managed_pyc": if failed_upgrade && prior("managed_pyc").is_string() { prior("managed_pyc") } else { json!("") },
+            "interpreter": if failed_upgrade && prior("interpreter").is_string() { prior("interpreter") } else { json!("") },
             "bin_dir": paths.bin_dir.to_string_lossy(),
             "entries": entries,
             "install_status": if result.installed.is_empty() { "failed" } else { "ok" },
@@ -2290,8 +2331,23 @@ mod imp {
                     // restore the record and report failure.
                     let removed = fs::remove_file(&legacy).is_ok() || !legacy.exists();
                     if removed {
-                        let _ = fs::remove_file(paths.data_dir.join("__pycache__/acheck.pyc"));
-                        let _ = fs::remove_dir(paths.data_dir.join("__pycache__"));
+                        let cache = paths.data_dir.join("__pycache__");
+                        if fs::symlink_metadata(&cache)
+                            .map(|md| md.file_type().is_dir())
+                            .unwrap_or(false)
+                        {
+                            if let Ok(rd) = fs::read_dir(&cache) {
+                                for ent in rd.flatten() {
+                                    let name = ent.file_name().to_string_lossy().into_owned();
+                                    if name == "acheck.pyc"
+                                        || (name.starts_with("acheck.") && name.ends_with(".pyc"))
+                                    {
+                                        let _ = fs::remove_file(ent.path());
+                                    }
+                                }
+                            }
+                            let _ = fs::remove_dir(&cache);
+                        }
                     } else {
                         if let Some(h) = recorded {
                             new_state["legacy_managed_sha256"] = json!(h);
@@ -2306,6 +2362,20 @@ mod imp {
                         });
                         result.failed.push("legacy".into());
                     }
+                } else if legacy.exists() {
+                    // Hash mismatch / no record: keep tracked + report.
+                    if let Some(h) = recorded {
+                        new_state["legacy_managed_sha256"] = json!(h);
+                        if let Err(e) = save_state(paths, &new_state) {
+                            result.errors.push(ShortcutMessage::CannotSaveState {
+                                err: Box::new(e.message),
+                            });
+                        }
+                    }
+                    result.errors.push(ShortcutMessage::ManagedHashMismatch {
+                        path: legacy.display().to_string(),
+                    });
+                    result.failed.push("legacy".into());
                 }
             }
         }
@@ -2356,8 +2426,11 @@ mod imp {
         } else {
             None
         };
-        let r = fs::rename(&tmp, &paths.managed)
-            .and_then(|_| fs::File::open(&paths.data_dir)?.sync_all());
+        let r = fs::rename(&tmp, &paths.managed).inspect(|_| {
+            if let Ok(d) = fs::File::open(&paths.data_dir) {
+                let _ = d.sync_all();
+            }
+        });
         if r.is_err() {
             let _ = fs::remove_file(&tmp);
             if let Some(bp) = &backup {
@@ -2369,6 +2442,12 @@ mod imp {
     }
 
     fn restore_managed(paths: &Paths, backup: &Option<PathBuf>) {
+        if backup.is_none() {
+            // Fresh install: no prior copy, remove the new one so
+            // a failed install leaves nothing untracked.
+            let _ = fs::remove_file(&paths.managed);
+            return;
+        }
         if let Some(bp) = backup {
             let _ = fs::rename(bp, &paths.managed);
             if let Ok(d) = fs::File::open(&paths.data_dir) {
@@ -2946,7 +3025,11 @@ mod imp {
                 // dirs behind (only recycle dirs this call created;
                 // the lock inode re-check in acquire covers a
                 // concurrent creator racing our unlink).
-                let lock_path = PathBuf::from(format!("{}.lock", paths.state_path.display()));
+                let lock_path = {
+                    let mut os = paths.state_path.as_os_str().to_os_string();
+                    os.push(".lock");
+                    PathBuf::from(os)
+                };
                 let held = _lock.file.metadata().ok();
                 if let Ok(md) = fs::symlink_metadata(&lock_path) {
                     if md.file_type().is_symlink()
@@ -2992,9 +3075,17 @@ mod imp {
         }
         for (nm, entry) in &state.entries {
             let p = paths.bin_dir.join(nm);
-            if fs::symlink_metadata(&p).is_err() {
-                result.removed.push(nm.clone()); // already gone
-                continue;
+            match fs::symlink_metadata(&p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    result.removed.push(nm.clone()); // already gone
+                    continue;
+                }
+                Err(e) => {
+                    result.kept.push(nm.clone());
+                    result.errors.push(ShortcutMessage::io(&e));
+                    continue;
+                }
+                Ok(_) => {}
             }
             if !path_in_bin_dir(&p, &paths.bin_dir) {
                 result.kept.push(nm.clone());
@@ -3228,6 +3319,7 @@ mod imp {
                 }
             }
             if state_remove_failed {
+                persist_empty_entries(&mut result);
                 result.ok = false;
                 result.rc = 1;
                 return result;
@@ -3238,7 +3330,11 @@ mod imp {
             // process create+lock a fresh inode and run concurrent
             // with our tail; acquire's inode re-check covers the
             // remaining race.
-            let lock_path = PathBuf::from(format!("{}.lock", paths.state_path.display()));
+            let lock_path = {
+                let mut os = paths.state_path.as_os_str().to_os_string();
+                os.push(".lock");
+                PathBuf::from(os)
+            };
             let held = _lock.file.metadata().ok();
             if let Ok(md) = fs::symlink_metadata(&lock_path) {
                 if md.file_type().is_symlink()
