@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "A-Check v4.17.5 six-language i18n resources (STR/T, inline _L, help, explain), zstd-embedded"
+description = "A-Check v4.17.6 six-language i18n resources (STR/T, inline _L, help, explain), zstd-embedded"
 
 [dependencies]
 # zstd default-features off: only bulk compress/decompress of the embedded

@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.17.5) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.17.6) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::geo::*;
@@ -346,6 +346,12 @@ fn verdict_thresholds() {
     assert_eq!(verdict_label(75, 4, 100, false, false), Verdict::High);
     assert_eq!(Verdict::Clean.key(), "verdict_clean");
     assert_eq!(verdict_label(16, 4, 90, false, true), Verdict::Strong);
+    // Strong signal is never masked by the low band (gold set
+    // 2026-12-24: combined 29-30 attackers read as Low).
+    assert_eq!(verdict_label(25, 4, 100, false, true), Verdict::Strong);
+    assert_eq!(verdict_label(49, 4, 100, false, true), Verdict::Strong);
+    assert_eq!(verdict_label(24, 4, 100, true, true), Verdict::Strong);
+    assert_eq!(verdict_label(50, 4, 100, false, true), Verdict::Medium);
     assert_eq!(Verdict::Strong.key(), "verdict_strong");
     assert_eq!(Verdict::High.key(), "verdict_high");
 }
