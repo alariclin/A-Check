@@ -122,10 +122,9 @@ pub const PROVIDERS: &[ProviderDef] = &[
         "freeipapi",
         "freeipapi",
         Kind::PerIpJson,
-        &[
-            "https://free.freeipapi.com/api/v1/json/{ip}",
-            "https://freeipapi.com/api/v1/json/{ip}",
-        ],
+        // Only the free host exists; freeipapi.com/api/v1/ 404s
+        // (2026-12-24 probe) and masked the primary error.
+        &["https://free.freeipapi.com/api/v1/json/{ip}"],
     ),
     p(
         "shodan_idb",
@@ -1853,17 +1852,11 @@ fn freeipapi<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value 
         }
     };
     let (d, err1) = fetch(format!("https://free.freeipapi.com/api/v1/json/{q}"));
-    let (d, err2) = match d {
-        Some(d) => (Some(d), None),
-        None => fetch(format!("https://freeipapi.com/api/v1/json/{q}")),
-    };
     let d = match d {
         Some(d) => d,
         None => {
-            for e in [err2, err1].into_iter().flatten() {
-                if e.starts_with("HTTP ") {
-                    return err(trunc(&e, 80));
-                }
+            if let Some(e) = err1.filter(|e| e.starts_with("HTTP ")) {
+                return err(trunc(&e, 80));
             }
             return err("unusable response");
         }

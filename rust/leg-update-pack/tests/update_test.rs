@@ -50,7 +50,7 @@ fn version_parse_baseline_edges() {
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
     assert_eq!(parse_version(""), None);
-    assert_eq!(parse_version("4.17.6-rc1"), None);
+    assert_eq!(parse_version("4.17.7-rc1"), None);
 }
 
 #[test]
