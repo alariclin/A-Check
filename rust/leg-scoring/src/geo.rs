@@ -123,15 +123,8 @@ pub fn ipint(s: &str) -> Result<(u8, u128), GeoError> {
 
 /// `_ym` (L22154): 'YYYY-MM' for base (year, month) minus offset months.
 pub fn ym(offset_months: i32, base_year: i32, base_month: i32) -> String {
-    let (mut y, mut m) = (base_year, base_month - offset_months);
-    while m <= 0 {
-        m += 12;
-        y -= 1;
-    }
-    while m > 12 {
-        m -= 12;
-        y += 1;
-    }
+    let total = base_year as i64 * 12 + (base_month as i64 - 1) - offset_months as i64;
+    let (y, m) = (total.div_euclid(12), total.rem_euclid(12) + 1);
     format!("{:04}-{:02}", y, m)
 }
 
@@ -173,7 +166,7 @@ pub fn gunzip_limited(raw: &[u8], limit: usize) -> Result<Vec<u8>, GeoError> {
     let mut dec = flate2::read::MultiGzDecoder::new(raw);
     let mut buf = Vec::new();
     dec.by_ref()
-        .take(limit as u64 + 1)
+        .take((limit as u64).saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|e| GeoError(format!("gzip: {}", e)))?;
     if buf.len() > limit {
@@ -188,6 +181,10 @@ pub fn gunzip_limited(raw: &[u8], limit: usize) -> Result<Vec<u8>, GeoError> {
 #[allow(unused_assignments)] // macro end_row resets flags read next loop
 pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
     const FIELD_LIMIT: usize = 131072;
+    // Total materialization cap: tiny-field floods must not OOM.
+    const MAX_ROWS: usize = 4_000_000;
+    const MAX_FIELDS: usize = 8_000_000;
+    let mut total_fields = 0usize;
     if text.contains('\0') {
         return err("csv: line contains NUL");
     }
@@ -203,13 +200,23 @@ pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
             if field.len() > FIELD_LIMIT {
                 return err("csv: field larger than field limit");
             }
+            total_fields += 1;
+            if total_fields > MAX_FIELDS {
+                return err("csv: too many fields");
+            }
             row.push(std::mem::take(&mut field));
             field_started = false;
         }};
     }
     macro_rules! end_row {
         () => {{
-            end_field!();
+            // Python csv: blank line = zero-field row.
+            if row_started || field_started || !row.is_empty() {
+                end_field!();
+            }
+            if rows.len() >= MAX_ROWS {
+                return err("csv: too many rows");
+            }
             rows.push(std::mem::take(&mut row));
             row_started = false;
         }};
@@ -680,7 +687,11 @@ impl GeoDb {
             // Reject before allocating: section bytes must fit the cap.
             let need = n
                 .checked_mul(width * 2 + pwidth)
-                .filter(|need| r.seen + need <= GEO_MAX_DECOMPRESSED_BYTES)
+                .filter(|need| {
+                    r.seen
+                        .checked_add(*need)
+                        .is_some_and(|t| t <= GEO_MAX_DECOMPRESSED_BYTES)
+                })
                 .ok_or_else(|| GeoError("section truncated".into()))?;
             let _ = need;
             let addrs = |r: &mut Cap<R>| -> Result<Vec<u128>, GeoError> {
@@ -783,7 +794,7 @@ impl GeoDb {
             return err(format!("unsupported version {}", ver));
         }
         let meta_len = u32::from_be_bytes(buf[10..14].try_into().unwrap()) as usize;
-        if 14 + meta_len > buf.len() {
+        if meta_len > buf.len().saturating_sub(14) {
             return err("geo meta truncated");
         }
         let meta: serde_json::Value = serde_json::from_slice(&buf[14..14 + meta_len])
