@@ -411,11 +411,14 @@ pub fn parse_asn(v: Option<&Value>) -> Option<u32> {
         Some(Value::String(s)) => {
             let t = s.trim();
             let digits = strip_as_prefix(t)?;
-            if digits.is_empty() || digits.len() > 10 || !digits.bytes().all(|b| b.is_ascii_digit())
-            {
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
                 return None;
             }
-            let n: u64 = digits.parse().ok()?;
+            let sig = digits.trim_start_matches('0');
+            if sig.len() > 10 {
+                return None;
+            }
+            let n: u64 = if sig.is_empty() { 0 } else { sig.parse().ok()? };
             u32::try_from(n).ok()
         }
         _ => None,
