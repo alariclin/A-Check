@@ -21,10 +21,14 @@ fn pct_decode_bytes(s: &str) -> Vec<u8> {
         if b[i] == b'%' && i + 2 < b.len() {
             // Byte-slice only: i+1..i+3 may split a multibyte char.
             let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
-            if let Ok(v) = u8::from_str_radix(hex, 16) {
-                out.push(v);
-                i += 3;
-                continue;
+            // from_str_radix accepts '+'; percent-encoding needs
+            // exactly two hex digits (%+a is not %0A).
+            if hex.len() == 2 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
             }
         }
         out.push(b[i]);
@@ -42,7 +46,7 @@ fn host_bad(host: &str) -> bool {
             c.is_whitespace()
                 || (c as u32) < 32
                 || (c as u32) == 127
-                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{feff}')
+                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
         })
 }
 fn split_host_port(rest: &str) -> Option<(String, u16)> {
@@ -166,11 +170,21 @@ pub fn node_line_reason(line: &str) -> &'static str {
     }
 }
 pub fn node_label(nd: &Node) -> String {
-    let raw_host = nd.host.rsplit('@').next().unwrap_or(&nd.host);
-    let raw_host = raw_host.split("://").last().unwrap_or(raw_host);
+    // Credential-like host: mask entirely, never echo the suffix
+    // after '@'/'://' (matches sanitized_node).
+    let raw_host = if nd.host.contains('@') || nd.host.contains("://") {
+        "***"
+    } else {
+        &nd.host
+    };
     let host: String = raw_host
         .chars()
-        .filter(|c| (*c as u32) >= 32 && (*c as u32) != 127)
+        .filter(|c| {
+            (*c as u32) >= 32
+                && (*c as u32) != 127
+                && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                    | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        })
         .collect();
     let (open, close, addr) = if host.contains(':') && !host.starts_with('[') {
         ("[", "]", host.as_str())

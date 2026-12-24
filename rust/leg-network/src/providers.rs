@@ -506,6 +506,21 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 return err("query unsuccessful");
             }
             let ipd = as_dict(d.get("ip"));
+            // Nested record must be for the queried IP when it
+            // carries a value field.
+            if let Some(v) = ipd.get("value") {
+                let vs = py_str(v);
+                let ok = match (
+                    vs.trim().parse::<std::net::IpAddr>(),
+                    ip.to_string().parse::<std::net::IpAddr>(),
+                ) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => vs.trim() == ips,
+                };
+                if !ok {
+                    return err("ip mismatch");
+                }
+            }
             if ipd.as_object().map(|o| o.is_empty()).unwrap_or(true) || ipd.get("appears").is_none()
             {
                 return err("missing ip/appears field");
@@ -764,6 +779,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 }
                 if let Some(e) = d.get("error") {
                     return err(trunc(&py_str(e), 80));
+                }
+                if !resp_ip_ok(&d, &ips) {
+                    return err("ip mismatch");
                 }
                 let keys = ["ports", "vulns", "tags", "hostnames", "cpes"];
                 if !keys
@@ -1254,10 +1272,34 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
     // Brace matching precomputed in one pass; then a second sweep
     // maintains the enclosing stack per candidate. Pairs are
     // properly nested, hence stack[0] is the outermost enclosing.
+    // Braces inside quoted strings are not structural.
+    let mut in_str = vec![false; bytes.len()];
+    {
+        let mut quoted = false;
+        let mut esc = false;
+        for (k, &b) in bytes.iter().enumerate() {
+            if quoted {
+                in_str[k] = true;
+                if esc {
+                    esc = false;
+                } else if b == b'\\' {
+                    esc = true;
+                } else if b == b'"' {
+                    quoted = false;
+                }
+            } else if b == b'"' {
+                quoted = true;
+                in_str[k] = true;
+            }
+        }
+    }
     let mut brace_match: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     {
         let mut st: Vec<usize> = Vec::new();
         for (k, &b) in bytes.iter().enumerate() {
+            if in_str[k] {
+                continue;
+            }
             match b {
                 b'{' => st.push(k),
                 b'}' => {
@@ -1274,6 +1316,10 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
     let mut k = 0usize;
     for (sp, start, end) in candidates {
         while k < sp {
+            if in_str[k] {
+                k += 1;
+                continue;
+            }
             match bytes[k] {
                 b'{' => {
                     any_open_before = true;
@@ -1353,13 +1399,21 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
 fn strip_tags(s: &str) -> String {
     let mut out = String::new();
     let mut in_tag = false;
-    for c in s.chars() {
+    let chars: Vec<char> = s.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
         match c {
-            '<' => {
+            // Only a plausible tag opener starts tag-stripping;
+            // a bare '<' in plain text must not eat the rest.
+            '<' if !in_tag
+                && chars
+                    .get(i + 1)
+                    .is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'))
+                && chars[i..].contains(&'>') =>
+            {
                 in_tag = true;
                 out.push(' ');
             }
-            '>' => in_tag = false,
+            '>' if in_tag => in_tag = false,
             _ if !in_tag => out.push(c),
             _ => {}
         }
@@ -1620,7 +1674,10 @@ fn ripestat_date(s: &str) -> Option<String> {
         if !rest.is_empty() {
             if rest == "Z" || rest == "z" {
                 // ok
-            } else if (rest.starts_with('+') || rest.starts_with('-')) && rest.len() >= 5 {
+            } else if (rest.starts_with('+') || rest.starts_with('-'))
+                && ((rest.len() == 6 && rest.get(3..4) == Some(":"))
+                    || (rest.len() == 5 && rest[1..].bytes().all(|c| c.is_ascii_digit())))
+            {
                 let z = rest[1..].replace(':', "");
                 if z.len() != 4
                     || !z.bytes().all(|c| c.is_ascii_digit())
@@ -1787,7 +1844,7 @@ fn freeipapi<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value 
                 Ok(d)
                     if d.is_object()
                         && !d.as_object().unwrap().is_empty()
-                        && !(truthy(d.get("error")) && d.get("countryName").is_none()) =>
+                        && !truthy(d.get("error")) =>
                 {
                     (Some(d), None)
                 }
@@ -1878,6 +1935,7 @@ fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value {
     if !valid_country(Some(&country)) {
         return err("empty country");
     }
+    let mut asn_org_only = false;
     let asn_raw = match d.get("asn") {
         Some(Value::Object(_)) => {
             let a = as_dict(d.get("asn"));
@@ -1889,12 +1947,14 @@ fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value {
                 )
                 .trim()
                 .to_string(),
-                _ => a
-                    .get("org")
-                    .map(py_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string(),
+                _ => {
+                    asn_org_only = true;
+                    a.get("org")
+                        .map(py_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string()
+                }
             }
         }
         Some(v) if !v.is_null() => py_str(v).trim().to_string(),
@@ -1911,6 +1971,8 @@ fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value {
     };
     let org = if !company.is_empty() {
         company.clone()
+    } else if asn_org_only {
+        asn_raw.clone()
     } else if asn_raw.contains(' ') {
         asn_raw
             .split_once(' ')
@@ -1921,7 +1983,7 @@ fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value {
     } else {
         String::new()
     };
-    let asn = if asn_raw.is_empty() {
+    let asn = if asn_raw.is_empty() || asn_org_only {
         Value::Null
     } else {
         asn_v(Some(&json!(asn_raw
@@ -2151,6 +2213,7 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
     let mut found: Option<Value> = None;
     let mut last_err: Option<String> = None;
     let mut saw_json = false;
+    let mut saw_failure = false;
     let mut tries = 0;
     let mut http404s = 0;
     for base in [
@@ -2163,6 +2226,8 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
             Err(e) => {
                 if is_http_status(&e, 404) {
                     http404s += 1;
+                } else {
+                    saw_failure = true;
                 }
                 last_err = Some(e);
                 continue;
@@ -2171,6 +2236,7 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
         let cand: Value = match serde_json::from_str::<Value>(&raw) {
             Ok(v) if v.is_object() => v,
             _ => {
+                saw_failure = true;
                 last_err = Some("invalid response".into());
                 continue;
             }
@@ -2238,7 +2304,7 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
     let d = match found {
         Some(d) => d,
         None => {
-            if saw_json || (tries > 0 && tries == http404s) {
+            if (saw_json && !saw_failure) || (tries > 0 && tries == http404s) {
                 return err("no rdap record");
             }
             return err(match last_err {
@@ -2289,12 +2355,6 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
                 .map(|r| r.iter().any(|x| x.as_str() == Some("registrant")))
                 .unwrap_or(false)
             {
-                if let Some(h) = e.get("handle").and_then(|v| v.as_str()) {
-                    if !h.is_empty() {
-                        org = h.to_string();
-                        break;
-                    }
-                }
                 if let Some(vc) = e.get("vcardArray").and_then(|v| v.as_array()) {
                     if vc.len() == 2 {
                         if let Some(props) = vc[1].as_array() {
@@ -2310,6 +2370,13 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+                if org.is_empty() {
+                    if let Some(h) = e.get("handle").and_then(|v| v.as_str()) {
+                        if !h.is_empty() {
+                            org = h.to_string();
                         }
                     }
                 }

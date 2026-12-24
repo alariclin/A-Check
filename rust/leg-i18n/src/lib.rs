@@ -170,13 +170,11 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
     // [[fill]align][sign][0][width][.precision][type]
     let mut fill = ' ';
     let mut align: Option<char> = None;
-    if bytes.len() >= 2 && matches!(bytes[1], b'<' | b'>' | b'^' | b'=') {
-        fill = spec[..spec.char_indices().nth(1).map(|(n, _)| n).unwrap_or(1)]
-            .chars()
-            .next()
-            .unwrap_or(' ');
-        align = Some(bytes[1] as char);
-        i = spec.char_indices().nth(1).map(|(n, _)| n).unwrap_or(1) + 1;
+    let second = spec.char_indices().nth(1);
+    if let Some((off, ac)) = second.filter(|(_, c)| matches!(c, '<' | '>' | '^' | '=')) {
+        fill = spec.chars().next().unwrap_or(' ');
+        align = Some(ac);
+        i = off + 1;
     } else if !bytes.is_empty() && matches!(bytes[0], b'<' | b'>' | b'^' | b'=') {
         align = Some(bytes[0] as char);
         i = 1;
@@ -205,16 +203,18 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
-        precision = spec[pstart..i].parse::<usize>().ok().map(|p| p.min(1000)); // H2 cap
+        precision = Some(spec[pstart..i].parse::<usize>().unwrap_or(0).min(1000));
+        // H2 cap; bare '.' = 0
     }
-    let ty = if i < bytes.len() {
+    let explicit_ty = i < bytes.len();
+    let ty = if explicit_ty {
         spec[i..].chars().next().unwrap_or('s')
     } else {
         's'
     };
     let mut out = value.to_string();
     let numeric = matches!(ty, 'd' | 'f' | 'e' | 'g' | '%' | 'x' | 'X' | 'o' | 'b')
-        || (ty == 's' && value.parse::<f64>().is_ok() && (precision.is_some() || zero_pad));
+        || (!explicit_ty && value.parse::<f64>().is_ok() && (precision.is_some() || zero_pad));
     if let Ok(n) = value.parse::<f64>() {
         if ty == 'f' || ty == '%' {
             let p = precision.unwrap_or(6);
@@ -223,7 +223,7 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
                 out.push('%');
             }
         } else if matches!(ty, 'd' | 'x' | 'X' | 'o' | 'b') {
-            let v = n as i64;
+            let v = value.trim().parse::<i64>().unwrap_or(n as i64);
             out = match ty {
                 'x' => format!("{v:x}"),
                 'X' => format!("{v:X}"),
@@ -247,6 +247,10 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
             out = format!("{:.*e}", precision.unwrap_or(6), n);
         } else if ty == 'g' {
             out = format!("{}", n);
+        } else if ty == 's' {
+            if let Some(p) = precision {
+                out = out.chars().take(p).collect();
+            }
         }
     } else if ty == 's' {
         if let Some(p) = precision {
@@ -274,6 +278,18 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
         return format!("{head}{}{tail}", "0".repeat(padn));
     }
     match align.unwrap_or(if numeric { '>' } else { '<' }) {
+        '=' => {
+            let (head, tail) = if let Some(r) = out.strip_prefix('-') {
+                ("-", r)
+            } else if let Some(r) = out.strip_prefix('+') {
+                ("+", r)
+            } else if let Some(r) = out.strip_prefix(' ') {
+                (" ", r)
+            } else {
+                ("", out.as_str())
+            };
+            format!("{head}{}{tail}", fill.to_string().repeat(padn))
+        }
         '>' => format!("{}{}", fill.to_string().repeat(padn), out),
         '^' => {
             let left = padn / 2;
@@ -394,14 +410,15 @@ fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
         while i < bytes.len() && bytes[i].is_ascii_digit() {
             i += 1;
         }
-        precision = spec[pstart..i].parse::<usize>().ok().map(|p| p.min(1000)); // H2 cap
+        precision = Some(spec[pstart..i].parse::<usize>().unwrap_or(0).min(1000));
+        // H2 cap; bare '.' = 0
     }
     let mut out = match conv {
         // Baseline callers pass an already-repr'd string for %r.
         'r' => value.to_string(),
         'd' | 'i' | 'u' | 'x' | 'X' | 'o' => match value.parse::<f64>() {
             Ok(n) => {
-                let v = n as i64;
+                let v = value.trim().parse::<i64>().unwrap_or(n as i64);
                 let mut s = match conv {
                     'x' => format!("{v:x}"),
                     'X' => format!("{v:X}"),

@@ -184,16 +184,24 @@ fn strip_hidden_html(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut pos = 0usize;
     loop {
-        let mut best: Option<(usize, &str)> = None;
-        for tok in ["<!--", "<script", "<style"] {
-            if let Some(i) = lower[pos..].find(tok) {
-                let at = pos + i;
-                if best.map(|(b, _)| at < b).unwrap_or(true) {
-                    best = Some((at, tok));
+        // Single scan for '<' (was: 3 suffix finds per span,
+        // quadratic on comment-heavy bodies).
+        let mut found: Option<(usize, &str)> = None;
+        let mut scan = pos;
+        while let Some(rel) = lower[scan..].find('<') {
+            let at = scan + rel;
+            for tok in ["<!--", "<script", "<style"] {
+                if lower[at..].starts_with(tok) {
+                    found = Some((at, tok));
+                    break;
                 }
             }
+            if found.is_some() {
+                break;
+            }
+            scan = at + 1;
         }
-        let Some((at, tok)) = best else {
+        let Some((at, tok)) = found else {
             out.push_str(&body[pos..]);
             break;
         };
@@ -209,9 +217,14 @@ fn strip_hidden_html(body: &str) -> String {
             } else {
                 "</style"
             };
-            match lower[at..].find(close) {
+            // Skip the opening tag quote-aware first: a close
+            // sequence inside an attribute is not the element end.
+            let Some(open_end) = find_tag_end(&lower, at + tok.len()) else {
+                break;
+            };
+            match lower[open_end..].find(close) {
                 Some(c) => {
-                    let after = at + c + close.len();
+                    let after = open_end + c + close.len();
                     match lower[after..].find('>') {
                         Some(g) => pos = after + g + 1,
                         None => break,
@@ -237,12 +250,15 @@ fn strip_tags_linear(t: &str) -> String {
             }
             Some(lt) => {
                 out.push_str(&rest[..lt]);
-                match rest[lt..].find('>') {
+                match find_tag_end(rest, lt + 1) {
                     Some(gt) => {
                         out.push(' ');
-                        rest = &rest[lt + gt + 1..];
+                        rest = &rest[gt + 1..];
                     }
-                    None => break,
+                    None => {
+                        out.push_str(&rest[lt..]);
+                        break;
+                    }
                 }
             }
         }
@@ -488,7 +504,7 @@ fn title_texts(body: &str, tag: &str) -> Vec<String> {
     let clean = strip_hidden_html(body);
     let bl = clean.to_lowercase();
     let open_tag = format!("<{tag}");
-    let close_tag = format!("</{tag}>");
+    let close_tag = format!("</{tag}");
     let mut out = vec![];
     let mut pos = 0usize;
     while let Some(rel) = bl[pos..].find(&open_tag) {
@@ -506,13 +522,25 @@ fn title_texts(body: &str, tag: &str) -> Vec<String> {
         let Some(gt) = find_tag_end(&bl, after) else {
             break;
         };
-        let Some(crel) = bl[gt + 1..].find(&close_tag) else {
+        // Close tag may carry whitespace: </h1 >
+        let mut close = None;
+        let mut scan = gt + 1;
+        while let Some(crel) = bl[scan..].find(&close_tag) {
+            let c = scan + crel;
+            let after = &bl[c + close_tag.len()..];
+            let ws = after.len() - after.trim_start().len();
+            if after[ws..].starts_with('>') {
+                close = Some((c, c + close_tag.len() + ws + 1));
+                break;
+            }
+            scan = c + close_tag.len();
+        }
+        let Some((close, close_end)) = close else {
             break;
         };
-        let close = gt + 1 + crel;
-        let text = strip_title_tags(&bl[gt + 1..close]);
+        let text = unescape_basic(&strip_title_tags(&bl[gt + 1..close])).replace('\u{a0}', " ");
         out.push(text.split_whitespace().collect::<Vec<_>>().join(" "));
-        pos = close + close_tag.len();
+        pos = close_end;
     }
     out
 }
@@ -782,7 +810,8 @@ const DISNEY_PHRASES: &[&str] = &[
 ];
 fn disney_head_blocked(body: &str) -> bool {
     let b = strip_hidden_html(body);
-    let hay: String = b.chars().take(8192).collect::<String>().to_lowercase();
+    let head: String = b.chars().take(8192).collect();
+    let hay = visible_text(&head);
     if DISNEY_PHRASES.iter().any(|p| hay.contains(p)) {
         return true;
     }
@@ -856,9 +885,19 @@ fn falsy_spans(low: &str, key: &str) -> Vec<(usize, usize)> {
     out
 }
 fn yes_outside(spans: &[(usize, usize)], matches: &[(usize, usize)]) -> bool {
-    matches
-        .iter()
-        .any(|&(s, e)| !spans.iter().any(|&(a, b)| s < b && a < e))
+    // Both lists are sorted by start: two-pointer merge instead
+    // of O(matches x spans) on attacker-controlled bodies.
+    let mut i = 0usize;
+    for &(s, e) in matches {
+        while i < spans.len() && spans[i].1 <= s {
+            i += 1;
+        }
+        let inside = i < spans.len() && spans[i].0 < e && s < spans[i].1;
+        if !inside {
+            return true;
+        }
+    }
+    false
 }
 fn chatgpt_api_blocked_evidence(body: &str) -> bool {
     // error.code exact set / error.message word evidence (JSON first)
@@ -912,7 +951,7 @@ fn chatgpt_api_blocked_evidence(body: &str) -> bool {
     }
     // word_present required boundary after base; suffix form has '_' there,
     // so also scan raw occurrences for the suffix form.
-    if unsup_matches.is_empty() {
+    {
         let mut search = 0usize;
         while let Some(rel) = low[search..].find("unsupported_country_") {
             let s = search + rel;
@@ -924,6 +963,8 @@ fn chatgpt_api_blocked_evidence(body: &str) -> bool {
             search = s + 1;
         }
     }
+    unsup_matches.sort_unstable();
+    unsup_matches.dedup();
     let unsup_yes = yes_outside(&falsy_spans(&low, "unsupported_country"), &unsup_matches);
     blocked_yes || unsup_yes
 }

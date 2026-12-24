@@ -258,20 +258,35 @@ pub fn check_mx_with<R: Resolver>(
     let mxs = resolver.query(domain, QTYPE_MX)?;
     // Null MX (RFC 7505): "." / "" / "0 ." target = no mail accepted;
     // never connect to it.
-    let is_null = |m: &str| {
+    // MX text may carry a preference prefix ("10 mx.example.");
+    // strip it for both null detection and connection.
+    let exchange = |m: &str| -> String {
         let t = m.trim();
-        let t = t.strip_prefix("0 ").map(|x| x.trim()).unwrap_or(t);
+        match t.split_once(char::is_whitespace) {
+            Some((pref, host)) if pref.bytes().all(|b| b.is_ascii_digit()) && !pref.is_empty() => {
+                host.trim().to_string()
+            }
+            _ => t.to_string(),
+        }
+    };
+    let is_null = |m: &str| {
+        let t = exchange(m);
         t.is_empty() || t == "."
     };
     if !mxs.is_empty() && mxs.iter().all(|m| is_null(m)) {
         return Some(false);
     }
-    let mut mxs: Vec<String> = mxs.into_iter().filter(|m| !is_null(m)).collect();
+    let mut mxs: Vec<String> = mxs
+        .iter()
+        .filter(|m| !is_null(m))
+        .map(|m| exchange(m))
+        .collect();
     if mxs.is_empty() {
         mxs = vec![domain.to_string()]; // implicit MX
     }
     // Fan-out cap: MX count is resolver-controlled (up to 256).
     // At most 16 hosts attempted, at most 8 concurrently.
+    let discarded = mxs.len() > 16;
     mxs.truncate(16);
     let total = mxs.len();
     let queue = std::sync::Arc::new(std::sync::Mutex::new(
@@ -328,7 +343,11 @@ pub fn check_mx_with<R: Resolver>(
                 if done >= total {
                     // All attempted hosts refused; definitive only
                     // if every attempt had its full timeout.
-                    return if any_truncated { None } else { Some(false) };
+                    return if any_truncated || discarded {
+                        None
+                    } else {
+                        Some(false)
+                    };
                 }
             }
             Err(_) => {

@@ -393,6 +393,11 @@ impl<T: Transport> HttpClient<T> {
                             r.complete = false;
                         }
                     }
+                    if (400..500).contains(&r.status) && r.status != 429 {
+                        // Terminal status wins over truncation:
+                        // retrying a truncated 404 loses HTTP 404.
+                        return Err(format!("HTTP {}", r.status));
+                    }
                     if !r.complete {
                         // Truncated body is never a success (fail-closed):
                         // retry like a transport error, never cache/return.
@@ -410,10 +415,10 @@ impl<T: Transport> HttpClient<T> {
                         // L-09: upstream body never enters the error
                         // string (JSON err / terminal noise).
                         last = format!("HTTP {}", r.status);
-                        if let Some(secs) = r
-                            .header("retry-after")
-                            .and_then(|v| v.trim().parse::<u64>().ok())
-                        {
+                        if let Some(secs) = r.header("retry-after").and_then(|v| {
+                            let v = v.trim();
+                            v.parse::<u64>().ok().or_else(|| retry_after_date_secs(v))
+                        }) {
                             if secs > 10 {
                                 // Respect a long Retry-After by not
                                 // retrying inside this call at all.
@@ -477,6 +482,52 @@ impl<T: Transport> HttpClient<T> {
         c.0.len()
     }
 }
+/// Retry-After HTTP-date (IMF-fixdate) -> seconds from now.
+fn retry_after_date_secs(v: &str) -> Option<u64> {
+    // "Wed, 25 Dec 2026 00:00:00 GMT"
+    let mut it = v.split_whitespace();
+    let _dow = it.next()?;
+    let day: i64 = it.next()?.parse().ok()?;
+    let mon = match it.next()? {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    };
+    let year: i64 = it.next()?.parse().ok()?;
+    let mut hms = it.next()?.split(':');
+    let (h, mi, sec): (i64, i64, i64) = (
+        hms.next()?.parse().ok()?,
+        hms.next()?.parse().ok()?,
+        hms.next()?.parse().ok()?,
+    );
+    if it.next()? != "GMT" || !(1..=31).contains(&day) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    // days-from-civil (Howard Hinnant algorithm)
+    let y = if mon <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = (mon + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    let target = days * 86400 + h * 3600 + mi * 60 + sec;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs() as i64;
+    Some((target - now).max(0) as u64)
+}
 /// _decode_body: charset parameter must start at a parameter
 /// boundary (x-charset must not match); quoted values allowed.
 /// encoding_rs (WHATWG) covers the common labels; iso-8859-1 and
@@ -485,7 +536,25 @@ impl<T: Transport> HttpClient<T> {
 pub fn decode_body(raw: &[u8], content_type: &str) -> String {
     let lower = content_type.to_ascii_lowercase();
     let mut charset: Option<String> = None;
-    for (i, part) in lower.split(';').enumerate() {
+    // Quote-aware ';' split: a quoted note="x;charset=..." must
+    // not be misread as a charset parameter.
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut in_q = false;
+    for c in lower.chars() {
+        match c {
+            '"' => {
+                in_q = !in_q;
+                cur.push(c);
+            }
+            ';' if !in_q => {
+                parts.push(std::mem::take(&mut cur));
+            }
+            _ => cur.push(c),
+        }
+    }
+    parts.push(cur);
+    for (i, part) in parts.iter().enumerate() {
         let part = part.trim();
         if i == 0 && !part.starts_with("charset") {
             continue;
@@ -531,6 +600,22 @@ pub fn decode_body(raw: &[u8], content_type: &str) -> String {
         "utf16" | "u16" => decode_utf16(raw, None),
         "utf16le" => decode_utf16(raw, Some(true)),
         "utf16be" => decode_utf16(raw, Some(false)),
+        "windows1252" | "cp1252" | "xcp1252" => {
+            // Python cp1252: undefined bytes -> U+FFFD (WHATWG
+            // maps them to C1 controls instead).
+            let enc = encoding_rs::WINDOWS_1252;
+            raw.iter()
+                .map(|b| match b {
+                    0x81 | 0x8d | 0x8f | 0x90 | 0x9d => '\u{fffd}',
+                    _ => enc
+                        .decode_without_bom_handling(&[*b])
+                        .0
+                        .chars()
+                        .next()
+                        .unwrap_or('\u{fffd}'),
+                })
+                .collect()
+        }
         _ => match charset
             .as_deref()
             .and_then(|cs| encoding_rs::Encoding::for_label(cs.as_bytes()))

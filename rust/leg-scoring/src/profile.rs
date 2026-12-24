@@ -175,13 +175,15 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         wi, db, fp, ii, pc, wa, ai, gu, gj, il, iq, co, ti, ht, ox, ci,
     ];
     let src_code = |src: Src| -> String {
+        // Invalid codes (ZZ etc.) must not vote/filter: final
+        // output clears them, derived fields must not survive.
         let cc = cs(src, "country_code").trim().to_uppercase();
-        if cc.len() == 2 && cc.is_ascii() && cc.chars().all(|c| c.is_alphabetic()) {
+        if cc.len() == 2 && crate::tables::geo_cc_ok(&cc) {
             return cc;
         }
         let name = cs(src, "country");
         let n = name.trim();
-        if n.len() == 2 && n.is_ascii() && n.chars().all(|c| c.is_alphabetic()) {
+        if n.len() == 2 && crate::tables::geo_cc_ok(&n.to_uppercase()) {
             return n.to_uppercase();
         }
         cc_en()
@@ -487,10 +489,10 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 if !same_country(src) {
                     continue;
                 }
-                if let Some(g) = cells
-                    .iter_mut()
-                    .find(|g| (la - g.0).abs() <= 1.0 && (lo - g.1).abs() <= 1.0)
-                {
+                if let Some(g) = cells.iter_mut().find(|g| {
+                    (la - g.0).abs() <= 1.0
+                        && ((lo - g.1 + 540.0).rem_euclid(360.0) - 180.0).abs() <= 1.0
+                }) {
                     g.2 += 1;
                 } else {
                     cells.push((la, lo, 1, idx));
@@ -546,7 +548,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 }
             }
             if asn.is_none() {
-                if let Some(oasn) = geo.asn(ip) {
+                if let Some(oasn) = geo.asn(ip).filter(|n| *n != 0) {
                     asn = Some(oasn as i64);
                     geo_source = Some("offline-geo".to_string());
                 }

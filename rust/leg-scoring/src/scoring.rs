@@ -188,10 +188,10 @@ pub fn score_fraud(s: &Value) -> (Score, Vec<String>) {
     if let Some(r_score) = r_score {
         if r_score.as_f64() > 0.0 {
             // Python: pc.get("tor") or str(pc.get("type") or "").upper()=="TOR"
-            let is_tor = strict_bool(field(pc, "tor")) == Some(true)
+            let is_tor = truthy(field(pc, "tor"))
                 || field(pc, "type")
                     .and_then(|v| v.as_str())
-                    .map(|x| x.eq_ignore_ascii_case("TOR"))
+                    .map(|x| x.trim().eq_ignore_ascii_case("TOR"))
                     .unwrap_or(false);
             let eff = if is_tor {
                 ev.push(format!("proxycheck risk {}/100 (Tor)", r_score.py_format()));
@@ -803,8 +803,8 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
     let mut pc_tor = None;
     if src_ok(pc) {
         let tor_bool = strict_bool(field(pc, "tor"));
-        let type_is_tor =
-            truthy(field(pc, "type")) && py_str(field(pc, "type").unwrap()).to_uppercase() == "TOR";
+        let type_is_tor = truthy(field(pc, "type"))
+            && py_str(field(pc, "type").unwrap()).trim().to_uppercase() == "TOR";
         if tor_bool == Some(true) || type_is_tor {
             pc_tor = Some(true);
         } else if tor_bool == Some(false) {
