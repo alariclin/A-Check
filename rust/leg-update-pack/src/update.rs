@@ -379,8 +379,8 @@ mod signed {
                 .filter(|s| {
                     !s.is_empty()
                         && s.len() <= 128
-                        && !s.contains('/')
-                        && !s.contains('\\')
+                        && s.is_ascii()
+                        && !s.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
                         && !s.contains("..")
                         && *s != "."
                         && !s.ends_with('.')
@@ -491,6 +491,9 @@ mod signed {
             .ok_or(Reject::UnknownKey)?;
         if revoked_fps.contains(&pubkey_fingerprint(&key.pubkey)) {
             return Err(Reject::RevokedKey);
+        }
+        if sig_b64.trim().len() != 88 {
+            return Err(Reject::BadSignature);
         }
         let sig = b64_decode(sig_b64).ok_or(Reject::BadSignature)?;
         if sig.len() != 64 {
@@ -618,7 +621,10 @@ mod signed {
         {
             return Err(Reject::StateCorrupt);
         }
-        let dir = path.parent().ok_or(Reject::StateCorrupt)?;
+        let dir = match path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => Path::new("."),
+        };
         fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
         // Random O_EXCL temp (never follow a pre-planted symlink).
         let mut tmp = PathBuf::new();
@@ -806,7 +812,10 @@ mod signed {
     }
     impl SeqStateLock {
         pub fn acquire(state_path: &Path) -> Result<Self, Reject> {
-            let dir = state_path.parent().ok_or(Reject::StateCorrupt)?;
+            let dir = match state_path.parent() {
+                Some(d) if !d.as_os_str().is_empty() => d,
+                _ => Path::new("."),
+            };
             fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
             let lock_path = PathBuf::from(format!("{}.lock", state_path.display()));
             #[cfg(unix)]
