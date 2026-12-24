@@ -39,10 +39,10 @@ fi
 chmod +x "$WORK/acheck-rs"
 cd "$WORK" || exit 1
 export NO_COLOR=1 ACHECK_NO_GEO_UPDATE=1
-./acheck-rs --help >/dev/null </dev/null || { echo "FAIL: --help"; exit 1; }
-./acheck-rs --en --help >/dev/null </dev/null || { echo "FAIL: --en --help"; exit 1; }
-./acheck-rs --explain >/dev/null </dev/null || { echo "FAIL: --explain"; exit 1; }
-./acheck-rs --json --nonexistent >/dev/null 2>&1; [ $? -eq 2 ] || { echo "FAIL: 未知参数应 rc=2"; exit 1; }
+timeout 30 ./acheck-rs --help >/dev/null </dev/null || { echo "FAIL: --help"; exit 1; }
+timeout 30 ./acheck-rs --en --help >/dev/null </dev/null || { echo "FAIL: --en --help"; exit 1; }
+timeout 30 ./acheck-rs --explain >/dev/null </dev/null || { echo "FAIL: --explain"; exit 1; }
+timeout 30 ./acheck-rs --json --nonexistent >/dev/null 2>&1; [ $? -eq 2 ] || { echo "FAIL: 未知参数应 rc=2"; exit 1; }
 echo "PASS 本地冒烟"
 if [ "${VPS_TEST_LOCAL_ONLY:-}" = "1" ]; then exit 0; fi
 timeout 90 ./acheck-rs 8.8.8.8 --json > result.json </dev/null || { echo "FAIL: 被动查询失败"; exit 2; }
