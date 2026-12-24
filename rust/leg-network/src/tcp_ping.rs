@@ -38,7 +38,10 @@ pub fn stats_from_samples(
         .collect();
     let samples = &samples[..];
     let ok_n = samples.len();
-    let count = count.max(ok_n);
+    // sent = actually attempted; count is the scheduled cap.
+    // Loss/sent must reflect attempts, not unattempted probes.
+    let sent = sent.max(ok_n);
+    let count = if sent > 0 { sent } else { count.max(ok_n) };
     let total_ms = if total_ms.is_finite() { total_ms } else { 0.0 };
     let loss = if count > 0 {
         round1((count - ok_n) as f64 / count as f64 * 100.0)
@@ -68,7 +71,7 @@ pub fn stats_from_samples(
     };
     TcpPing {
         ok: true,
-        sent: count,
+        sent,
         ok_count: ok_n,
         error_kind: None,
         loss_pct: Some(loss),
@@ -114,6 +117,7 @@ pub fn tcp_ping_stats(
     }
     let mut samples = Vec::new();
     let mut err_kind = None;
+    let mut attempted = 0usize;
     for i in 0..count {
         let addr = addrs[i % addrs.len()];
         let remain = deadline.saturating_duration_since(Instant::now());
@@ -123,6 +127,7 @@ pub fn tcp_ping_stats(
         }
         // Each attempt keeps its own slice of the total budget.
         let slice = timeout.min(remain / (count - i) as u32);
+        attempted += 1;
         let t0 = Instant::now();
         match TcpStream::connect_timeout(&addr, slice.max(Duration::from_millis(1))) {
             Ok(_) => samples.push(t0.elapsed().as_secs_f64() * 1000.0),
@@ -135,7 +140,7 @@ pub fn tcp_ping_stats(
             }
         }
     }
-    let sent = if count > 0 { count } else { 0 };
+    let sent = attempted;
     stats_from_samples(
         &samples,
         count,

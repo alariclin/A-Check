@@ -534,6 +534,7 @@ fn probe_http_complete(raw: &[u8]) -> bool {
     // 8s deadline cannot change the verdict. Interim 1xx heads
     // are not final: keep reading for the real status.
     let mut rest = raw;
+    let mut interim = 0usize;
     loop {
         let Some(pos) = rest.windows(4).position(|w| w == b"\r\n\r\n") else {
             return false;
@@ -544,9 +545,15 @@ fn probe_http_complete(raw: &[u8]) -> bool {
             .position(|w| w == b"\r\n")
             .unwrap_or(head.len());
         let status = std::str::from_utf8(&head[..line_end]).unwrap_or("");
-        let code: Option<u16> = status.split(' ').nth(1).and_then(|c| c.parse().ok());
+        let mut parts = status.split(' ');
+        let version_ok = parts.next().is_some_and(|v| v.starts_with("HTTP/"));
+        let code: Option<u16> = parts.next().and_then(|c| c.parse().ok());
         match code {
-            Some(c) if (100..200).contains(&c) && c != 101 => {
+            Some(c) if version_ok && (100..200).contains(&c) && c != 101 => {
+                interim += 1;
+                if interim > 8 {
+                    return true; // excess interim: decided, stop reading
+                }
                 rest = &rest[pos + 4..];
             }
             _ => return true,

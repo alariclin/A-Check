@@ -373,14 +373,17 @@ pub fn decode_name(pkt: &[u8], mut off: usize) -> Option<(String, usize)> {
         let raw = pkt.get(start..end)?;
         // DNS labels in answers we surface must be printable ASCII-ish;
         // reject NUL/control bytes rather than lossy-decoding bombs.
-        if raw.iter().any(|b| *b < 0x21 || *b == 0x7f) {
+        // Embedded '.' would conflate one wire label with several
+        // when labels are joined; invalid UTF-8 must not collapse
+        // distinct labels to U+FFFD and compare equal.
+        if raw.iter().any(|b| *b < 0x21 || *b == 0x7f || *b == b'.') {
             return None;
         }
         total_len = total_len.checked_add(len + 1)?;
         if total_len > 255 || labels.len() >= 127 {
             return None;
         }
-        labels.push(String::from_utf8_lossy(raw).into_owned());
+        labels.push(std::str::from_utf8(raw).ok()?.to_owned());
         off = end;
     }
     Some((labels.join("."), next))
@@ -470,10 +473,10 @@ pub fn parse_response(pkt: &[u8]) -> Option<DnsResponse> {
             // compression pointer may jump out, labels may not spill
             // into the next record.
             QTYPE_PTR | QTYPE_CNAME => decode_name(pkt, off)
-                .filter(|(_, next)| *next <= off + rdlen)
+                .filter(|(_, next)| *next == off + rdlen)
                 .map(|(s, _)| s),
             QTYPE_MX if rdlen > 2 => decode_name(pkt, off + 2)
-                .filter(|(_, next)| *next <= off + rdlen)
+                .filter(|(_, next)| *next == off + rdlen)
                 .map(|(s, _)| {
                     // Null MX root target decodes as "." (RFC 7505),
                     // not the empty string.
@@ -532,9 +535,15 @@ pub fn has_valid_a(r: &DnsResponse) -> bool {
 /// Cryptographically random transaction ID in 1..=65534 (baseline
 /// secrets.randbelow(65534)+1). Fail-closed: no weak fallback.
 fn rand_id() -> Option<u16> {
-    let mut b = [0u8; 2];
-    getrandom::getrandom(&mut b).ok()?;
-    Some((u16::from_be_bytes(b) % 65534) + 1)
+    // Rejection sampling: modulo would bias IDs 1 and 2 to 2x.
+    loop {
+        let mut b = [0u8; 2];
+        getrandom::getrandom(&mut b).ok()?;
+        let v = u16::from_be_bytes(b);
+        if v < 65534 {
+            return Some(v + 1);
+        }
+    }
 }
 
 /// Response must echo the question (name case-insensitive, qtype, qclass),
@@ -591,11 +600,23 @@ pub fn validate_response(resp: &[u8], tid: u16, query: &[u8]) -> Option<DnsRespo
             break;
         }
     }
+    let qtype = u16::from_be_bytes([query[qn_end], query[qn_end + 1]]);
     for a in &r.answers {
         if a.class != qclass {
             return None;
         }
         if !allowed.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) {
+            return None;
+        }
+        // A CNAME owner must not also carry other data (RFC 1034
+        // 3.6.2): accepting e.g. A at the CNAME owner lets a
+        // filtering resolver pass dns_test_ok without the target.
+        if qtype != QTYPE_CNAME
+            && a.qtype != QTYPE_CNAME
+            && r.answers
+                .iter()
+                .any(|c| c.qtype == QTYPE_CNAME && c.name.eq_ignore_ascii_case(&a.name))
+        {
             return None;
         }
     }

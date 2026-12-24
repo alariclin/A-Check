@@ -1595,7 +1595,9 @@ fn self_audit2_mx_fanout_and_budget() {
     });
     let t0 = std::time::Instant::now();
     let v = mail::check_mx_with(&ManyMx, "example.com", Duration::from_secs(1), 4, connect);
-    assert_eq!(v, Some(false));
+    // 200 MX truncated to 16 attempted: discarded hosts might
+    // accept, so verdict is unknown, not definitive false.
+    assert_eq!(v, None);
     assert!(
         peak.load(Ordering::SeqCst) <= 8,
         "peak {}",
@@ -1940,4 +1942,113 @@ fn freeipapi_v1_endpoint_fields_20261219() {
     assert_eq!(v["city"], "Mountain View");
     assert_eq!(v["proxy"], false);
     assert_eq!(v["asn"], 15169, "{v}");
+}
+
+#[test]
+fn leg_audit_20261223_dns_and_tcp_sent() {
+    // tcp: sent/loss reflect attempts, not scheduled count.
+    let s = tcp_ping::stats_from_samples(&[10.0], 20, 3, 100.0, None);
+    assert_eq!(s.sent, 3);
+    assert_eq!(s.loss_pct, Some(66.7));
+    // DNS: build response google.com CNAME target + A at CNAME owner.
+    let q = dns::build_query(7, "google.com", dns::QTYPE_A).unwrap();
+    let mut resp = q.clone();
+    resp[2] = 0x81;
+    resp[3] = 0x80;
+    resp[6] = 0;
+    resp[7] = 2; // ancount 2
+                 // answer1: ptr to qname, CNAME, IN, ttl 60, rdata target.example
+    resp.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60]);
+    let tgt = b"\x06target\x07example\x00";
+    resp.extend_from_slice(&(tgt.len() as u16).to_be_bytes());
+    resp.extend_from_slice(tgt);
+    // answer2: A at qname (CNAME owner) -> must be rejected
+    resp.extend_from_slice(&[0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 203, 0, 113, 1]);
+    assert!(dns::validate_response(&resp, 7, &q).is_none());
+    // embedded dot / invalid utf8 labels rejected by decode_name via parse:
+    // single label "google.com" as question echo must not match.
+    let mut resp2 = q.clone();
+    resp2[2] = 0x81;
+    resp2[3] = 0x80;
+    resp2[6] = 0;
+    resp2[7] = 0;
+    // overwrite question name with one 10-byte label google.com + root
+    let qend = 12 + 8 + 4; // 7+1 google, 3+1 com, root =13? compute below
+    let _ = qend;
+    let mut pkt = resp2[..12].to_vec();
+    pkt.push(10);
+    pkt.extend_from_slice(b"google.com");
+    pkt.push(0);
+    pkt.extend_from_slice(&[0, 1, 0, 1]);
+    assert!(dns::validate_response(&pkt, 7, &q).is_none());
+    // CNAME rdata with trailing junk: malformed, not accepted text.
+    let mut resp3 = q.clone();
+    resp3[2] = 0x81;
+    resp3[3] = 0x80;
+    resp3[6] = 0;
+    resp3[7] = 1;
+    resp3.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60, 0, 5]);
+    resp3.extend_from_slice(&[0xc0, 0x0c, 9, 9, 9]);
+    let r = dns::validate_response(&resp3, 7, &q).expect("framing ok");
+    assert!(r.answers[0].malformed && r.answers[0].text.is_none());
+}
+
+#[test]
+fn leg_audit_20261223_transport_batch() {
+    use transport::decode_body;
+    // quoted note must not override charset
+    assert_eq!(
+        decode_body(
+            "é".as_bytes(),
+            "text/html; charset=utf-8; note=\"x;charset=iso-8859-1\""
+        ),
+        "é"
+    );
+    // python cp1252 undefined byte
+    assert_eq!(
+        decode_body(&[0x81], "text/html; charset=windows-1252"),
+        "\u{fffd}"
+    );
+    // %+a is not percent-encoding
+    let n = batch::parse_node_line("socks5://user%+a:pass@host.example:1080").unwrap();
+    assert_eq!(n.user.as_deref(), Some("user%+a"));
+    // credential-like host masked in label; bidi isolate rejected
+    let nd = batch::Node {
+        host: "user@secret".into(),
+        port: 1080,
+        proto: "tcp",
+        user: None,
+        pass: None,
+    };
+    assert!(!batch::node_label(&nd).contains("secret"));
+    assert!(batch::parse_node_line("ho\u{2066}st.example:1080").is_none());
+}
+
+#[test]
+fn leg_audit_20261223_streaming() {
+    // quote-aware tag strip: attribute phrase must not leak
+    let v = streaming::visible_text("<div data-x=\"a > not available in your country\">ok</div>");
+    assert!(!v.contains("not available"), "{v}");
+    // script close inside attribute
+    let v = streaming::visible_text("<script data-x=\"</script>\">secret phrase</script>hello");
+    assert!(!v.contains("secret"), "{v}");
+    assert!(v.contains("hello"));
+    // title entity + close-tag whitespace
+    assert!(streaming::title_or_h1_contains(
+        "<title>Access&nbsp;Denied</title>",
+        "access denied"
+    ));
+    assert!(streaming::title_or_h1_contains(
+        "<h1>Access denied</h1 >",
+        "access denied"
+    ));
+    // comment-heavy body stays fast (linear scan)
+    let body = "<!--x-->".repeat(50_000) + "hello";
+    let t0 = std::time::Instant::now();
+    assert!(streaming::visible_text(&body).contains("hello"));
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(2),
+        "{:?}",
+        t0.elapsed()
+    );
 }
