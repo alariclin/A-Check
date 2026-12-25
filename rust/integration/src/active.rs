@@ -49,9 +49,16 @@ pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
             let deadline =
                 *unlock_deadline.get_or_init(|| std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE);
             let v = get_unlock_type_deadline_ns(host, family, deadline, &unlock_ns) == Some(true);
-            memo.lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(key, (std::time::Instant::now(), v));
+            // M16: never memoise a negative verdict produced by an
+            // exhausted table deadline — it poisoned the second
+            // (dual-stack / menu-repeat) table for 60s with a
+            // timeout dressed as "not native". Positive verdicts
+            // and negatives reached inside the budget still cache.
+            if v || std::time::Instant::now() < deadline {
+                let mut m = memo.lock().unwrap_or_else(|e| e.into_inner());
+                m.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
+                m.insert(key, (std::time::Instant::now(), v));
+            }
             if v {
                 Some("native".to_string())
             } else {
@@ -260,70 +267,89 @@ type DnsJob = (
     &'static str,
     Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
 );
+/// OPT (Neon v4.17.10): one shared 20-worker pool for all DNS
+/// test segments. Plain+DoH+DoT run concurrently and each used
+/// to spawn up to 32 workers of its own (~56 threads total);
+/// segments now submit to the shared pool (20 threads, reused
+/// across the dual-stack second table too).
+fn dns_job_pool() -> &'static mpsc::Sender<Box<dyn FnOnce() + Send>> {
+    static POOL: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..20 {
+            let rx = rx.clone();
+            std::thread::spawn(move || loop {
+                let job = {
+                    let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.recv()
+                };
+                match job {
+                    Ok(job) => job(),
+                    Err(_) => break,
+                }
+            });
+        }
+        tx
+    })
+}
 fn collect_dns_rows(jobs: Vec<DnsJob>, budget: Duration) -> Vec<dns::DnsTestRow> {
-    // N-04: bounded workers instead of one thread per job
-    // (plain+DoH+DoT = 53 threads bypassing the shared pool).
-    // 32 workers keep the section budgets (plain 2x3s serial IPs
-    // per provider) while capping fan-out.
     let deadline = std::time::Instant::now() + budget;
     let (tx, rx) = mpsc::channel::<(usize, dns::DnsTestRow)>();
     let mut meta: Vec<(String, String, &'static str)> = Vec::new();
-    let mut queue: std::collections::VecDeque<(usize, DnsJob)> = std::collections::VecDeque::new();
-    for (i, job) in jobs.into_iter().enumerate() {
-        meta.push((job.0.clone(), job.1.clone(), job.2));
-        queue.push_back((i, job));
-    }
-    let queue = Arc::new(Mutex::new(queue));
-    let workers = 32usize.min(meta.len().max(1));
-    // Neon-C: detached workers, never thread::scope — scope joins
-    // every worker at exit, so one hung job defeats the hard
-    // deadline the recv_timeout below is meant to enforce. Late
-    // workers send into a dropped channel and exit on their own;
-    // queued jobs past the deadline never start.
-    {
-        for _ in 0..workers {
-            let (queue, tx) = (queue.clone(), tx.clone());
-            std::thread::spawn(move || loop {
-                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                let Some((i, (_, _, _, job))) = item else {
-                    break;
-                };
-                if std::time::Instant::now() >= deadline {
-                    break; // expired queued job: never runs late
-                }
-                let _ = tx.send((i, job()));
-            });
-        }
-        drop(tx);
-        let mut out: Vec<Option<dns::DnsTestRow>> = (0..meta.len()).map(|_| None).collect();
-        loop {
-            if out.iter().all(|o| o.is_some()) {
-                break;
+    for (i, (name, ep, proto, job)) in jobs.into_iter().enumerate() {
+        meta.push((name.clone(), ep.clone(), proto));
+        let tx = tx.clone();
+        let submitted = dns_job_pool().send(Box::new(move || {
+            // Expired queued job: never runs late (Neon-C).
+            if std::time::Instant::now() >= deadline {
+                return;
             }
-            let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
-                break;
-            };
-            match rx.recv_timeout(remain) {
-                Ok((i, row)) => out[i] = Some(row),
-                Err(_) => break,
-            }
-        }
-        let mut rows: Vec<dns::DnsTestRow> = out
-            .into_iter()
-            .zip(meta)
-            .map(|(o, (name, ep, proto))| {
-                o.unwrap_or(dns::DnsTestRow {
+            // A panicking job must not kill a shared pool worker.
+            let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).unwrap_or(
+                dns::DnsTestRow {
                     name,
                     endpoint: ep,
                     proto,
                     ok: false,
                     rtt_ms: None,
-                })
-            })
-            .collect();
-        dns::sort_rows(&mut rows);
-        rows
+                },
+            );
+            let _ = tx.send((i, row));
+        }));
+        if submitted.is_err() {
+            break; // pool gone: remaining rows come back failed
+        }
     }
+    drop(tx);
+    let mut out: Vec<Option<dns::DnsTestRow>> = (0..meta.len()).map(|_| None).collect();
+    loop {
+        if out.iter().all(|o| o.is_some()) {
+            break;
+        }
+        let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(remain) {
+            Ok((i, row)) => out[i] = Some(row),
+            Err(_) => break,
+        }
+    }
+    let mut rows: Vec<dns::DnsTestRow> = out
+        .into_iter()
+        .zip(meta)
+        .map(|(o, (name, ep, proto))| {
+            o.unwrap_or(dns::DnsTestRow {
+                name,
+                endpoint: ep,
+                proto,
+                ok: false,
+                rtt_ms: None,
+            })
+        })
+        .collect();
+    dns::sort_rows(&mut rows);
+    rows
 }
 
 pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
@@ -557,6 +583,10 @@ pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) 
 }
 pub(crate) fn mail_json(ip: IpAddr, family: u8) -> Value {
     let servers = system_nameservers();
+    // M8: one section deadline for DNSBL (MX/port25 self-bound
+    // ~4s); 10s still allows two 16-wide waves at 2.5s resolver
+    // timeout with headroom, zones past it count unknown.
+    let dnsbl_deadline = std::time::Instant::now() + Duration::from_secs(10);
     // DNSBL, port25 and the three MX checks all run concurrently.
     std::thread::scope(|sc| {
         let h_bl = sc.spawn(|| {
@@ -564,7 +594,7 @@ pub(crate) fn mail_json(ip: IpAddr, family: u8) -> Value {
                 servers: servers.clone(),
                 timeout: Duration::from_millis(2500),
             };
-            mail::check_dnsbl(&resolver, ip)
+            mail::check_dnsbl_deadline(&resolver, ip, dnsbl_deadline)
         });
         let h_p25 = sc.spawn(|| mail::check_mail_port25(family));
         let mx_handles: Vec<_> = [
@@ -606,9 +636,15 @@ pub(crate) fn mail_json(ip: IpAddr, family: u8) -> Value {
                           "hit_lists": bl.listed, "policy_lists": bl.pbl}})
     })
 }
+pub(crate) const SPEED_ACTIVE: usize = 0;
+pub(crate) const SPEED_PROXY: usize = 1;
 pub(crate) fn speed_allowed(app: &App, json_mode: bool) -> bool {
-    // Asked at most once per run (baseline _SPEED_DECISION cache).
-    if let Some(v) = *app.speed_decision.lock().unwrap_or_else(|e| e.into_inner()) {
+    speed_allowed_scenario(app, json_mode, SPEED_ACTIVE)
+}
+pub(crate) fn speed_allowed_scenario(app: &App, json_mode: bool, scenario: usize) -> bool {
+    // Asked at most once per scenario per run (M10 isolation;
+    // baseline _SPEED_DECISION was a single session-wide cache).
+    if let Some(v) = app.speed_decision.lock().unwrap_or_else(|e| e.into_inner())[scenario] {
         return v;
     }
     let v = if app.args.no_speed {
@@ -634,7 +670,7 @@ pub(crate) fn speed_allowed(app: &App, json_mode: bool) -> bool {
             None => false,
         }
     };
-    *app.speed_decision.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    app.speed_decision.lock().unwrap_or_else(|e| e.into_inner())[scenario] = Some(v);
     v
 }
 
@@ -950,6 +986,10 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
                     report::green(&t(app.lang, "v6_same_exit").replace("{a}", &a4))
                 );
             }
+            // M16: fresh wd_fetch — the v4 closure's shared 6s
+            // deadline is long expired by the IPv6 section, so
+            // v6 localisation silently got no online data.
+            let fetch6 = wd_fetch(app);
             report::print_passive_opts(
                 app.lang,
                 &res6,
@@ -959,7 +999,7 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
                     tail_completeness: false,
                     dns_rec: false,
                     embedded: true,
-                    fetch: Some(&fetch),
+                    fetch: Some(&fetch6),
                     ..Default::default()
                 },
             );

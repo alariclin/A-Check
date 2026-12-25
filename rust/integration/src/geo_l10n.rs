@@ -109,9 +109,12 @@ fn cc_local() -> &'static HashMap<String, String> {
     })
 }
 fn clean(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control() || *c == '\t')
-        .collect::<String>()
+    // H6: the old filter kept ANSI escapes (ESC is control, but
+    // "[31m" residue stayed), bidi overrides and Cf format chars
+    // in provider geo text that reaches the terminal and cache
+    // keys. strip_cc removes whole escape sequences + bidi/Cf;
+    // tab becomes space (word separation, single-line field).
+    acheck_leg_scoring::value::strip_cc(&s.replace('\t', " "))
         .trim()
         .to_string()
 }
@@ -313,15 +316,19 @@ pub fn loc_tz(lang: Lang, tz: &str) -> String {
 }
 /// _loc_hub_name: "SG Singapore" -> code kept, city via CITY_L10N.
 pub fn loc_hub_name(lang: Lang, name: &str) -> String {
+    // H6: hub names come from provider/region strings; clean on
+    // entry (every language, incl. the En passthrough) so ANSI /
+    // bidi / Cf payloads cannot reach the report line.
+    let name = clean(name);
     if lang == Lang::En || name.is_empty() {
-        return name.to_string();
+        return name;
     }
     match name.split_once(' ') {
         Some((code, city)) => match table_get(CITY_L10N, lang, city) {
             Some(loc) => format!("{code} {loc}"),
-            None => name.to_string(),
+            None => name,
         },
-        None => name.to_string(),
+        None => name,
     }
 }
 /// _localize_profile_copy (static part): country/region/city localized in place copy.
@@ -1468,5 +1475,22 @@ mod neon_c_tests {
         let seen = seen.lock().unwrap();
         assert!(seen.iter().all(|n| *n <= 50), "{seen:?}");
         assert_eq!(seen.iter().sum::<usize>(), 120);
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn h6_clean_strips_ansi_bidi_cf() {
+        assert_eq!(clean("\u{1b}[31mParis\u{1b}[0m"), "Paris");
+        assert_eq!(clean("Par\u{202e}is"), "Paris");
+        assert_eq!(clean("Par\u{200b}is\u{feff}"), "Paris");
+        assert_eq!(clean("  New\tYork  "), "New York");
+        // loc_hub_name cleans even the En passthrough.
+        assert_eq!(
+            loc_hub_name(Lang::En, "\u{1b}[31mSG Singapore\u{202e}"),
+            "SG Singapore"
+        );
     }
 }

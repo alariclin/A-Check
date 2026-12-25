@@ -23,9 +23,10 @@
 //! - Windows: unsupported, exactly as baseline (rc 2, creates nothing).
 //! - Interactive prompts are callbacks; integration wires stdin/i18n.
 
-use serde_json::json;
+// M12: json! is only used by the unix implementation; the
+// unconditional import failed Windows clippy -D warnings.
 #[cfg(unix)]
-use serde_json::Value;
+use serde_json::{json, Value};
 #[cfg(unix)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

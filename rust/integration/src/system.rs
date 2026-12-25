@@ -930,7 +930,16 @@ pub(crate) fn disk_io_test() -> Option<Value> {
             vary_disk_block(&mut block, i);
             f.write_all(&block).ok()?;
         }
-        f.sync_all().ok()?;
+        // M18: EINTR is not an IO failure (write_all already
+        // retries it internally; sync_all/read did not, so one
+        // signal discarded the whole measurement).
+        loop {
+            match f.sync_all() {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
         let write_mbs = 64.0 / t0.elapsed().as_secs_f64().max(1e-6);
         use std::io::{Read as _, Seek, SeekFrom};
         f.seek(SeekFrom::Start(0)).ok()?;
@@ -952,6 +961,10 @@ pub(crate) fn disk_io_test() -> Option<Value> {
                 return None;
             }
         }
+        // M18: allocate the read buffer before starting the read
+        // clock (alloc/page-fault time is not disk time).
+        #[cfg(not(windows))]
+        let mut buf = vec![0u8; 1024 * 1024];
         let t1 = std::time::Instant::now();
         let mut total = 0usize;
         #[cfg(windows)]
@@ -972,7 +985,11 @@ pub(crate) fn disk_io_test() -> Option<Value> {
             let mut raw = vec![0u8; 1024 * 1024 + 4096];
             let off = (4096 - (raw.as_ptr() as usize % 4096)) % 4096;
             loop {
-                let n = rf.read(&mut raw[off..off + 1024 * 1024]).ok()?;
+                let n = match rf.read(&mut raw[off..off + 1024 * 1024]) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return None,
+                };
                 if n == 0 {
                     break;
                 }
@@ -984,9 +1001,12 @@ pub(crate) fn disk_io_test() -> Option<Value> {
         }
         #[cfg(not(windows))]
         {
-            let mut buf = vec![0u8; 1024 * 1024];
             loop {
-                let n = f.read(&mut buf).ok()?;
+                let n = match f.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return None,
+                };
                 if n == 0 {
                     break;
                 }

@@ -130,6 +130,16 @@ pub struct DnsblResult {
     pub pbl: Vec<String>,
 }
 pub fn check_dnsbl<R: Resolver + Sync>(resolver: &R, ip: IpAddr) -> DnsblResult {
+    check_dnsbl_deadline(resolver, ip, Instant::now() + Duration::from_secs(20))
+}
+/// M8: caller-supplied deadline. The hardcoded 20s was never
+/// wired to the mail section's budget, so DNSBL alone could
+/// overrun it by >50% while MX/port25 finished in ~4s.
+pub fn check_dnsbl_deadline<R: Resolver + Sync>(
+    resolver: &R,
+    ip: IpAddr,
+    deadline: Instant,
+) -> DnsblResult {
     let zones: Vec<&str> = if ip.is_ipv6() {
         DNSBL_LISTS
             .iter()
@@ -147,7 +157,6 @@ pub fn check_dnsbl<R: Resolver + Sync>(resolver: &R, ip: IpAddr) -> DnsblResult 
     // table order for deterministic output.
     // Total budget: two waves of 16 at the resolver's own bound,
     // hard-capped; zones not started by then are unknown, not clean.
-    let deadline = Instant::now() + Duration::from_secs(20);
     let answers: Vec<Option<Vec<String>>> = crate::pool::map_scoped_deadline(
         zones.iter().map(|z| z.to_string()).collect(),
         16,
@@ -453,5 +462,33 @@ fn check_mx_core<R: Resolver>(
                 return None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    struct Slow;
+    impl Resolver for Slow {
+        fn query(&self, _d: &str, _q: u16) -> Option<Vec<String>> {
+            std::thread::sleep(Duration::from_millis(300));
+            Some(vec![])
+        }
+    }
+    #[test]
+    fn m8_deadline_bounds_dnsbl() {
+        let t0 = Instant::now();
+        let r = check_dnsbl_deadline(
+            &Slow,
+            "8.8.4.4".parse().unwrap(),
+            Instant::now() + Duration::from_millis(150),
+        );
+        // Two waves would take ~600ms; deadline stops wave two starting.
+        assert!(
+            t0.elapsed() < Duration::from_millis(550),
+            "{:?}",
+            t0.elapsed()
+        );
+        assert!(r.total < 29, "unstarted zones unknown: {r:?}");
     }
 }

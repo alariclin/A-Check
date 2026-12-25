@@ -95,7 +95,31 @@ pub fn strip_cc(s: &str) -> String {
             }
             continue;
         }
-        if !c.is_control() && !is_bidi_ctrl(c) {
+        // M15: U+2028/U+2029 are line separators — the colour
+        // path maps them to space, but NO_COLOR (strip_cc) kept
+        // them, forging extra report lines in plain output.
+        if matches!(c, '\u{2028}' | '\u{2029}') {
+            out.push(' ');
+            continue;
+        }
+        // H6: Cf format chars (soft hyphen, ZWSP, word joiner,
+        // BOM, Arabic letter mark...) survive is_control; drop
+        // them like bidi controls. ZWNJ/ZWJ (U+200C/U+200D) are
+        // kept: Persian/Arabic orthography needs them.
+        let is_cf = matches!(
+            c,
+            '\u{00ad}'
+                | '\u{061c}'
+                | '\u{180e}'
+                | '\u{200b}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
+        );
+        if !c.is_control() && !is_bidi_ctrl(c) && !is_cf {
             out.push(c);
         }
     }
@@ -462,4 +486,18 @@ fn strip_as_prefix(t: &str) -> Option<&str> {
 /// Python `round()` — banker's rounding (ties to even) on f64.
 pub fn py_round(x: f64) -> i64 {
     x.round_ties_even() as i64
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn m15_h6_strip_cc_separators_and_cf() {
+        assert_eq!(strip_cc("a\u{2028}b\u{2029}c"), "a b c");
+        assert_eq!(strip_cc("a\u{200b}b\u{feff}c\u{00ad}d"), "abcd");
+        // ZWNJ kept (Persian orthography).
+        assert_eq!(strip_cc("می\u{200c}خواهم"), "می\u{200c}خواهم");
+        assert_eq!(strip_cc("\u{1b}[31mred\u{1b}[0m"), "red");
+        assert_eq!(strip_cc("a\u{202e}b"), "ab");
+    }
 }
