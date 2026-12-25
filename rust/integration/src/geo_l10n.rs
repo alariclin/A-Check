@@ -459,7 +459,10 @@ fn wd_claim_ids(ent: &serde_json::Value, prop: &str) -> Vec<String> {
         if st.get("rank").and_then(|v| v.as_str()) == Some("deprecated") {
             continue;
         }
-        if prop == "P31" && st.get("qualifiers").and_then(|q| q.get("P582")).is_some() {
+        // Neon-C: P582 (end time) ended claims are stale for every
+        // property (P31/P279/P131/P17), not just P31: an ended
+        // located-in/country claim must not validate context.
+        if st.get("qualifiers").and_then(|q| q.get("P582")).is_some() {
             continue;
         }
         if let Some(id) = st
@@ -624,25 +627,32 @@ impl Wd<'_> {
         props: &str,
         langs: Option<&[&str]>,
     ) -> StdHashMap<String, serde_json::Value> {
-        let mut url = format!(
-            "https://www.wikidata.org/w/api.php?action=wbgetentities&ids={}&props={}",
-            ids.join("|"),
-            props
-        );
-        if let Some(l) = langs {
-            url += &format!("&languages={}", l.join("|"));
+        // Neon-C: wbgetentities caps ids at 50 per request; chunk
+        // here so every caller (incl. the P131 frontier walk,
+        // which can exceed 50) stays within the API limit instead
+        // of silently getting an error/empty result.
+        let mut out = StdHashMap::new();
+        for chunk in ids.chunks(50) {
+            let mut url = format!(
+                "https://www.wikidata.org/w/api.php?action=wbgetentities&ids={}&props={}",
+                chunk.join("|"),
+                props
+            );
+            if let Some(l) = langs {
+                url += &format!("&languages={}", l.join("|"));
+            }
+            url += "&format=json";
+            let Some(raw) = self.get(&url) else {
+                continue;
+            };
+            let Ok(data) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            if let Some(o) = data.get("entities").and_then(|v| v.as_object()) {
+                out.extend(o.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
         }
-        url += "&format=json";
-        let Some(raw) = self.get(&url) else {
-            return StdHashMap::new();
-        };
-        let Ok(data) = serde_json::from_str::<serde_json::Value>(&raw) else {
-            return StdHashMap::new();
-        };
-        match data.get("entities").and_then(|v| v.as_object()) {
-            Some(o) => o.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-            None => StdHashMap::new(),
-        }
+        out
     }
 }
 fn wd_label_deadline(
@@ -1331,5 +1341,53 @@ mod tests {
             false,
             false
         ));
+    }
+}
+
+#[cfg(test)]
+mod neon_c_tests {
+    use super::*;
+    #[test]
+    fn neon_c_p582_ended_claims_filtered_all_props() {
+        let ent = serde_json::json!({"claims": {
+            "P131": [
+                {"mainsnak": {"datavalue": {"value": {"id": "Q1"}}},
+                 "qualifiers": {"P582": [{"datavalue": {"value": {"time": "+2000-01-01T00:00:00Z"}}}]}},
+                {"mainsnak": {"datavalue": {"value": {"id": "Q2"}}}}
+            ],
+            "P279": [
+                {"mainsnak": {"datavalue": {"value": {"id": "Q3"}}},
+                 "qualifiers": {"P582": [{"datavalue": {"value": {"time": "+2000-01-01T00:00:00Z"}}}]}}
+            ]
+        }});
+        assert_eq!(wd_claim_ids(&ent, "P131"), vec!["Q2".to_string()]);
+        assert!(wd_claim_ids(&ent, "P279").is_empty());
+    }
+    #[test]
+    fn neon_c_entities_chunks_of_50() {
+        // wbgetentities accepts at most 50 ids per request.
+        let seen = std::sync::Mutex::new(Vec::new());
+        let fetch = |url: &str| -> Option<String> {
+            let ids = url
+                .split("ids=")
+                .nth(1)?
+                .split('&')
+                .next()?
+                .split('|')
+                .count();
+            seen.lock().unwrap().push(ids);
+            Some("{\"entities\":{}}".to_string())
+        };
+        let mut wd = Wd {
+            fetch: &fetch,
+            calls: 0,
+            damaged: Vec::new(),
+            deadline: None,
+        };
+        let ids: Vec<String> = (0..120).map(|i| format!("Q{i}")).collect();
+        let _ = wd.entities(&ids, "claims", None);
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().all(|n| *n <= 50), "{seen:?}");
+        assert_eq!(seen.iter().sum::<usize>(), 120);
     }
 }

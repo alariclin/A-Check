@@ -1537,7 +1537,25 @@ mod imp {
         if !entry_intact(path, entry, instance_id, paths) {
             return Err("recheck".into());
         }
-        fs::remove_file(path).map_err(|e| e.to_string())
+        // Neon-C TOCTOU: verify-then-unlink by path lets a swap
+        // between check and remove_file delete a foreign file.
+        // Rename to a random sibling first (atomic, same dir),
+        // re-verify the renamed object, and only then unlink it;
+        // a swapped-in foreign file fails re-verify and is
+        // renamed back untouched. entry_intact reads through
+        // O_NOFOLLOW, so a symlink swap also fails closed.
+        let dir = path.parent().ok_or("no parent")?;
+        let suffix = random_suffix().ok_or("no strong randomness")?;
+        let aside = dir.join(format!(".acheck-unlink-{suffix}.tmp"));
+        fs::rename(path, &aside).map_err(|e| e.to_string())?;
+        if entry_intact(&aside, entry, instance_id, paths) {
+            return fs::remove_file(&aside).map_err(|e| e.to_string());
+        }
+        // Not ours: put it back if the slot is still free.
+        if fs::symlink_metadata(path).is_err() {
+            let _ = fs::rename(&aside, path);
+        }
+        Err("recheck".into())
     }
 
     fn publish_launcher(bin_dir: &Path, name: &str, content: &[u8]) -> SResult<PathBuf> {
@@ -1583,6 +1601,9 @@ mod imp {
                     .write(true)
                     .create_new(true)
                     .mode(0o755)
+                    // Neon-C: O_NOFOLLOW like every other create
+                    // in this module (defense in depth with O_EXCL).
+                    .custom_flags(libc::O_NOFOLLOW)
                     .open(&target)
                 {
                     Ok(mut f) => match f.write_all(content).and_then(|()| f.sync_all()) {
@@ -2226,6 +2247,19 @@ mod imp {
                         });
                     }
                 }
+            } else if fs::symlink_metadata(&target).is_ok() {
+                // Neon-C: dropped name now holds a foreign/tampered
+                // file. Never touch it, but do not silently keep
+                // the state entry either: report like a failed
+                // removal so the residue is visible and retryable.
+                result.failed.push(nm.clone());
+                result.errors.push(ShortcutMessage::CannotRemoveDropped {
+                    path: target.display().to_string(),
+                    why: "recheck".into(),
+                });
+            } else {
+                // Already gone: the dropped entry is retired.
+                entries.remove(nm);
             }
         }
         let failed_upgrade = result.installed.is_empty() && state.is_some();

@@ -1089,8 +1089,23 @@ pub(crate) fn run_batch_nodes(app: &App) {
     batch_best_throughput(app, &results);
 }
 
+/// Neon-C: menu probes honor --ipv4-only/--ipv6-only like the
+/// banner/streaming paths (S12-01); 0 = either family.
+pub(crate) fn menu_family(ipv4_only: bool, ipv6_only: bool) -> u8 {
+    if ipv6_only {
+        6
+    } else if ipv4_only {
+        4
+    } else {
+        0
+    }
+}
 pub(crate) fn run_dnsleak_only(app: &App) {
-    let egress_ip = egress::get_egress_ip(&app.client, None);
+    // --ipv6-only must not silently probe the IPv4 egress.
+    let egress_ip = match menu_family(app.args.ipv4_only, app.args.ipv6_only) {
+        6 => egress::get_egress_ip6(&app.client, None),
+        _ => egress::get_egress_ip(&app.client, None),
+    };
     let leak = dns_leak_check(app, egress_ip);
     match leak.get("verdict").and_then(|v| v.as_str()) {
         Some("public_dns") => println!("  {}", report::dim(t(app.lang, "diag_dns_public"))),
@@ -1134,7 +1149,13 @@ pub(crate) fn run_tcpping_only(app: &App) {
             Some((host, port)) => {
                 // audit3 E-9: baseline tcp_ping_stats defaults
                 // count=10, timeout=3.
-                let tcp = tcp_ping::tcp_ping_stats(&host, port, 10, Duration::from_secs(3), 0);
+                let tcp = tcp_ping::tcp_ping_stats(
+                    &host,
+                    port,
+                    10,
+                    Duration::from_secs(3),
+                    menu_family(app.args.ipv4_only, app.args.ipv6_only),
+                );
                 if tcp.ok {
                     println!(
                         "  {}",
@@ -1371,5 +1392,16 @@ mod neon10_tests {
         assert_eq!(asn_display(Some(&json!(64500))), "64500");
         assert_eq!(asn_display(Some(&Value::Null)), "?");
         assert_eq!(asn_display(None), "?");
+    }
+}
+
+#[cfg(test)]
+mod neon_c_tests {
+    use super::*;
+    #[test]
+    fn neon_c_menu_family_honours_flags() {
+        assert_eq!(menu_family(false, true), 6);
+        assert_eq!(menu_family(true, false), 4);
+        assert_eq!(menu_family(false, false), 0);
     }
 }

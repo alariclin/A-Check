@@ -30,6 +30,13 @@ fn pick_proxy_pass(
         (None, None) => Ok(None),
     }
 }
+/// Neon-C: --json never prompts. The prompt goes to stdout and
+/// would corrupt the JSON document (and block a scripted caller
+/// that happens to have a tty); one-sided auth in JSON mode is
+/// the plain error the caller already formats as JSON.
+pub(crate) fn auth_prompt_allowed(json_mode: bool, interactive: bool) -> bool {
+    interactive && !json_mode
+}
 pub(crate) fn resolve_proxy_auth(app: &App) -> Result<(Option<String>, Option<String>), ()> {
     // F-22: an explicitly named env var that is unset/empty is
     // an error, never a silent downgrade to no-auth (or to an
@@ -49,14 +56,14 @@ pub(crate) fn resolve_proxy_auth(app: &App) -> Result<(Option<String>, Option<St
     match (user, pass) {
         (Some(u), Some(p)) => Ok((Some(u.to_string()), Some(p.to_string()))),
         (None, None) => Ok((None, None)),
-        (Some(u), None) if interactive_available() => {
+        (Some(u), None) if auth_prompt_allowed(app.args.json, interactive_available()) => {
             let line = read_password_prompt(t(app.lang, "prompt_proxy_pass")).ok_or(())?;
             if line.is_empty() {
                 return Err(());
             }
             Ok((Some(u.to_string()), Some(line)))
         }
-        (None, Some(p)) if interactive_available() => {
+        (None, Some(p)) if auth_prompt_allowed(app.args.json, interactive_available()) => {
             let line = read_line_prompt(t(app.lang, "prompt_proxy_user")).ok_or(())?;
             let line = line.trim();
             if line.is_empty() {
@@ -588,8 +595,20 @@ pub(crate) fn proxy_dl_once(
             let avail = budget.load(Ordering::SeqCst);
             allowance = budget_allowance(avail, buf.len());
             if allowance == 0 {
-                if reserved.load(Ordering::SeqCst) == 0 || std::time::Instant::now() >= stop {
+                if std::time::Instant::now() >= stop {
                     break;
+                }
+                if reserved.load(Ordering::SeqCst) == 0 {
+                    // Neon-C TOCTOU: avail was sampled before the
+                    // last reservation settled; if that settle
+                    // refunded budget, avail is stale-zero while
+                    // reserved is now 0. Re-sample budget before
+                    // giving up, or this stream exits with budget
+                    // still available.
+                    if budget.load(Ordering::SeqCst) == 0 {
+                        break;
+                    }
+                    continue;
                 }
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
@@ -1495,5 +1514,17 @@ mod tests {
         assert_eq!(budget_allowance(32768, 16384), 16384);
         assert_eq!(budget_allowance(100, 16384), 100);
         assert_eq!(budget_allowance(0, 16384), 0);
+    }
+}
+
+#[cfg(test)]
+mod neon_c_tests {
+    use super::*;
+    #[test]
+    fn neon_c_json_never_prompts_for_password() {
+        assert!(!auth_prompt_allowed(true, true));
+        assert!(!auth_prompt_allowed(true, false));
+        assert!(auth_prompt_allowed(false, true));
+        assert!(!auth_prompt_allowed(false, false));
     }
 }

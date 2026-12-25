@@ -1152,3 +1152,56 @@ fn neon_b_legacy_change_pyc_bootstrap_not_executed() {
     assert!(!pwned.exists(), "pyc-bootstrap launcher was executed");
     assert!(!bin.join("acheck2").exists());
 }
+
+#[test]
+fn neon_c_dropped_tampered_launcher_reported_not_deleted() {
+    // Own foo1+bar1 installed; foo1 then tampered (foreign bytes)
+    // and a PATH hit blocks foo1 on reinstall. Degraded choice
+    // drops foo1: the tampered file must stay untouched AND the
+    // failure must be reported (not silently kept in state).
+    let home = tmpdir("neoncdropped");
+    let src = fake_source(&home);
+    let res = scripted_install(&home, &src, &["foo1", "bar1"], true, vec![]);
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    let foo = home.join(".local/bin/foo1");
+    std::fs::write(&foo, "tampered\n").unwrap();
+    let other = home.join("otherbin");
+    std::fs::create_dir_all(&other).unwrap();
+    let hit = other.join("foo1");
+    std::fs::write(&hit, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&hit, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let queue = std::cell::RefCell::new(std::collections::VecDeque::from(vec![
+        ConflictReply::Choice(2),
+    ]));
+    let resolve = |prompt: ConflictPrompt| -> ConflictReply {
+        match prompt {
+            ConflictPrompt::Present { .. } | ConflictPrompt::Notice(_) => ConflictReply::Ack,
+            _ => queue.borrow_mut().pop_front().unwrap_or(ConflictReply::Eof),
+        }
+    };
+    let res = install(&InstallOpts {
+        names: Some(vec!["foo1".into(), "bar1".into()]),
+        scope: Scope::User,
+        accept_ac_risk: true,
+        home: Some(&home),
+        sysroot: None,
+        source_path: Some(&src),
+        running_version: "4.17.7",
+        path_dirs: Some(vec![other]),
+        system_dirs: Some(vec![]),
+        conflict: Some(&resolve),
+    });
+    assert_eq!(
+        std::fs::read_to_string(&foo).unwrap(),
+        "tampered\n",
+        "foreign file must not be deleted"
+    );
+    assert!(
+        res.errors
+            .iter()
+            .any(|e| matches!(e, ShortcutMessage::CannotRemoveDropped { .. })),
+        "dropped tampered launcher silently swallowed: {:?}",
+        res.errors
+    );
+    assert!(res.failed.contains(&"foo1".to_string()), "{:?}", res.failed);
+}
