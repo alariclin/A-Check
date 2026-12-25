@@ -332,6 +332,17 @@ pub struct ProbeResult {
     pub latency_ms: Option<f64>,
     pub handshake_ms: Option<f64>,
     pub total_ms: f64,
+    /// TCP connect to the proxy itself failed (refused/timeout/
+    /// DNS): the endpoint is dead at transport level, so callers
+    /// may shorten follow-up TCP pinging (OPT-14). Protocol/auth
+    /// failures after a successful connect leave this false.
+    pub tcp_dead: bool,
+}
+/// Connect-stage failure texts from attempt()/socks5_connect.
+fn is_tcp_dead_msg(msg: &str) -> bool {
+    msg.starts_with("proxy connect failed:")
+        || msg.starts_with("proxy connect deadline exceeded:")
+        || msg.starts_with("DNS resolution failed:")
 }
 /// Handshake smoke test: CONNECT clients3.google.com:80 (socks5h), plain
 /// HTTP GET /generate_204 inside tunnel, 200/204 = usable. Only plaintext
@@ -357,6 +368,7 @@ pub fn socks5_probe(
     ) {
         Ok(c) => c,
         Err(e) => {
+            let tcp_dead = is_tcp_dead_msg(&e.msg);
             return ProbeResult {
                 ok: false,
                 error: Some(e.msg),
@@ -364,7 +376,8 @@ pub fn socks5_probe(
                 latency_ms: None,
                 handshake_ms: None,
                 total_ms: total(t0),
-            }
+                tcp_dead,
+            };
         }
     };
     let hs = (conn.handshake_ms * 10.0).round() / 10.0;
@@ -385,6 +398,7 @@ pub fn socks5_probe(
             latency_ms: Some(hs),
             handshake_ms: Some(hs),
             total_ms: total(t0),
+            tcp_dead: false,
         };
     }
     let mut buf = Vec::new();
@@ -421,9 +435,9 @@ pub fn socks5_probe(
         latency_ms: Some(hs),
         handshake_ms: Some(hs),
         total_ms: total(t0),
+        tcp_dead: false,
     }
 }
-
 /// Final HTTP status after skipping 1xx responses. Strict framing
 /// (baseline generate_204 probe): status line HTTP/d.d NNN, <=32 header
 /// lines, field lines only, 1xx <=8 and never 101; 204 needs a complete
@@ -566,4 +580,21 @@ pub const PROXY_EGRESS_HOSTS: &[&str] = &["api.ipify.org", "api64.ipify.org"];
 pub fn parse_proxy_egress(body: &str) -> Option<IpAddr> {
     crate::egress::parse_egress_body(body, false)
         .or_else(|| crate::egress::parse_egress_body(body, true))
+}
+#[cfg(test)]
+mod tcp_dead_tests {
+    use super::*;
+    #[test]
+    fn opt14_tcp_dead_classification() {
+        assert!(is_tcp_dead_msg(
+            "proxy connect failed: h: Connection refused"
+        ));
+        assert!(is_tcp_dead_msg("proxy connect deadline exceeded: h"));
+        assert!(is_tcp_dead_msg("DNS resolution failed: h"));
+        assert!(!is_tcp_dead_msg("authentication failed"));
+        assert!(!is_tcp_dead_msg(
+            "CONNECT failed: connection refused (0x05)"
+        ));
+        assert!(!is_tcp_dead_msg("invalid SOCKS version"));
+    }
 }

@@ -277,9 +277,12 @@ impl<T: Transport> HttpClient<T> {
                         hash ^= b as u64;
                         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
                     }
-                    (k.clone(), format!("fnv1a:{hash:016x}"))
+                    // Header names are case-insensitive (SUPP-11):
+                    // the lowercased name is the key material, or
+                    // "Cookie" vs "cookie" split the cache.
+                    (lk, format!("fnv1a:{hash:016x}"))
                 } else {
-                    (k.clone(), v.clone())
+                    (lk, v.clone())
                 }
             })
             .collect();
@@ -1134,6 +1137,40 @@ mod audit3_singleflight_tests {
             t0.elapsed() < Duration::from_millis(300),
             "recovery waited out the waiter budget: {:?}",
             t0.elapsed()
+        );
+    }
+}
+
+#[cfg(test)]
+mod cache_key_tests {
+    use super::*;
+    struct Dummy;
+    impl Transport for Dummy {
+        fn get(&self, _req: &HttpRequest) -> Result<HttpResponse, String> {
+            Err("unused".into())
+        }
+    }
+    #[test]
+    fn supp11_cache_key_header_name_case_insensitive() {
+        let mut a = HttpRequest::get("https://example.com/");
+        a.headers = vec![
+            ("Cookie".into(), "sid=1".into()),
+            ("X-Keep".into(), "yes".into()),
+        ];
+        let mut b = HttpRequest::get("https://example.com/");
+        b.headers = vec![
+            ("cookie".into(), "sid=1".into()),
+            ("x-keep".into(), "yes".into()),
+        ];
+        assert_eq!(
+            HttpClient::<Dummy>::cache_key(&a),
+            HttpClient::<Dummy>::cache_key(&b)
+        );
+        // Different credential value still isolates.
+        b.headers[0].1 = "sid=2".into();
+        assert_ne!(
+            HttpClient::<Dummy>::cache_key(&a),
+            HttpClient::<Dummy>::cache_key(&b)
         );
     }
 }

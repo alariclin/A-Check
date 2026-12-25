@@ -409,6 +409,31 @@ fn geo_norm(txt: &str, country: bool) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
+/// NEW-03: source country_code normalised to ISO alpha-2
+/// (UK -> GB); anything else is no code.
+fn normalize_cc(raw: &str) -> String {
+    let cc = raw.trim().to_uppercase();
+    if cc == "UK" {
+        return "GB".into();
+    }
+    if cc.len() == 2 && cc.chars().all(|c| c.is_ascii_alphabetic()) {
+        cc
+    } else {
+        String::new()
+    }
+}
+/// NEW-03: grouping key for a location's country. The source's own
+/// country_code wins: a localised full name (ipwho.is ja
+/// "アメリカ合衆国" + US) does not reverse-map through
+/// COUNTRY_NAMES (ja holds only "アメリカ"), which used to drop
+/// the [US] badge and split the group. Name lookup is fallback.
+fn loc_country_key(co: &str, cc: &str) -> String {
+    if cc.is_empty() {
+        geo_norm(co, true)
+    } else {
+        cc.to_lowercase()
+    }
+}
 /// S17-05: single purity grade colour shared by bar and label
 /// (>=70 green, >=30 yellow, else red).
 fn purity_color(v: f64) -> &'static str {
@@ -721,8 +746,8 @@ fn print_basic_block(
             );
         }
     }
-    // multi-source locations: (name, loc, country, city)
-    let mut locs: Vec<(String, String, String, String)> = Vec::new();
+    // multi-source locations: (name, loc, country, city, country_code)
+    let mut locs: Vec<(String, String, String, String, String)> = Vec::new();
     let mut add_loc = |name: &str, d: &Value, fields: &[&str]| {
         if !ok(d) {
             return;
@@ -742,6 +767,7 @@ fn print_basic_block(
             loc,
             vals[0].clone(),
             vals[vals.len() - 1].clone(),
+            normalize_cc(&gs(d, "country_code")),
         ));
     };
     add_loc("ipwho.is", wi, &["country", "region", "city"]);
@@ -798,7 +824,7 @@ fn print_basic_block(
                 geo_job_context(&[&region, &country]),
             ));
         }
-        for (_, loc, co, ci) in &locs {
+        for (_, loc, co, ci, _) in &locs {
             let mut mid = loc.clone();
             if !co.is_empty() && mid.starts_with(co.as_str()) {
                 mid = mid[co.len()..].trim().to_string();
@@ -826,10 +852,11 @@ fn print_basic_block(
         co: String,
         mid: String,
         ci: String,
+        cc: String,
         key: (String, String, String),
     }
     let mut groups: Vec<Group> = Vec::new();
-    for (name, loc, co, ci) in &locs {
+    for (name, loc, co, ci, cc) in &locs {
         let mut mid = loc.clone();
         if !co.is_empty() && mid.starts_with(co.as_str()) {
             mid = mid[co.len()..].trim().to_string();
@@ -838,7 +865,7 @@ fn print_basic_block(
             mid = mid[..mid.len() - ci.len()].trim().to_string();
         }
         let key = (
-            geo_norm(co, true),
+            loc_country_key(co, cc),
             geo_norm(&mid, false),
             geo_norm(ci, false),
         );
@@ -850,6 +877,7 @@ fn print_basic_block(
                 co: co.clone(),
                 mid,
                 ci: ci.clone(),
+                cc: cc.clone(),
                 key,
             });
         }
@@ -966,7 +994,13 @@ fn print_basic_block(
         if !locs.is_empty() {
             let lbl = t(lang, "sec_loc");
             for g in &groups {
-                let gf = fl(if g.key.0.len() == 2 { &g.key.0 } else { "" });
+                let gf = fl(if !g.cc.is_empty() {
+                    &g.cc
+                } else if g.key.0.len() == 2 {
+                    &g.key.0
+                } else {
+                    ""
+                });
                 let disp = [
                     geo_l10n::loc_country_name(lang, &g.co),
                     geo_l10n::loc_region(lang, &g.mid, Some(&g.co)),
@@ -3314,6 +3348,17 @@ mod astra_c_tests {
             "Springfield, Illinois, US"
         );
         assert_eq!(geo_job_context(&["Paris", "", ""]), "Paris");
+    }
+    #[test]
+    fn new03_country_code_wins_over_localised_full_name() {
+        // ipwho.is ja full name does not reverse-map by name alone
+        // before the cc_local alias; the source code must carry it.
+        assert_eq!(normalize_cc("us"), "US");
+        assert_eq!(normalize_cc(" UK "), "GB");
+        assert_eq!(normalize_cc("USA"), "");
+        assert_eq!(normalize_cc(""), "");
+        assert_eq!(loc_country_key("アメリカ合衆国", "US"), "us");
+        assert_eq!(loc_country_key("United States", ""), "us");
     }
     #[test]
     fn s16_02_geo_norm_whole_token_suffix_only() {
