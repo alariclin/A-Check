@@ -57,7 +57,7 @@ pub(crate) fn ip_asn_org(
         return (None, None, None);
     }
     let mut req = HttpRequest::get(format!(
-        "https://ipwho.is/{}?fields=connection,country",
+        "https://ipwho.is/{}?fields=ip,connection,country",
         ip.chars()
             .map(|c| match c {
                 '%' => "%25".to_string(),
@@ -77,13 +77,14 @@ pub(crate) fn ip_asn_org(
         Ok(r) if r.status == 200 => r,
         _ => return (None, None, None),
     };
-    parse_ip_asn_org(resp.complete, &resp.body)
+    parse_ip_asn_org(resp.complete, &resp.body, ip)
 }
 /// A truncated (incomplete) body is never trusted, even if the
 /// partial bytes happen to parse as JSON.
 fn parse_ip_asn_org(
     complete: bool,
     body: &[u8],
+    expect_ip: &str,
 ) -> (Option<Value>, Option<String>, Option<String>) {
     if !complete {
         return (None, None, None);
@@ -93,6 +94,15 @@ fn parse_ip_asn_org(
         Err(_) => return (None, None, None),
     };
     if d.get("success").and_then(|v| v.as_bool()) == Some(false) {
+        return (None, None, None);
+    }
+    // SUPP-02: bind the answer to the queried IP. fields= now
+    // requests ip, so a missing/null/mismatched echo is unknown,
+    // never another address's ASN (resp_ip_ok alone passes on
+    // absence, hence the explicit presence check).
+    if d.get("ip").map(|v| v.is_null()).unwrap_or(true)
+        || !acheck_leg_scoring::value::resp_ip_ok(&d, expect_ip)
+    {
         return (None, None, None);
     }
     let conn = d.get("connection").cloned().unwrap_or(json!({}));
@@ -168,6 +178,17 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>) -> Value {
             "detail": {"error": "query failed", "egress": egress, "resolvers": resolvers}});
     }
     let (e_asn, e_org, e_cc) = ip_asn_org(app, &egress, left(deadline));
+    // SUPP-02: without an egress ASN no resolver row can be judged
+    // (mismatch needs both sides); the verdict was already
+    // "unknown". Skip the N serial resolver lookups.
+    if e_asn.is_none() {
+        return json!({"asn_mismatch": null, "verdict": "unknown",
+            "detail": {"egress": egress,
+                "egress_asn": Value::Null,
+                "egress_org": e_org.map(|v| json!(v)).unwrap_or(Value::Null),
+                "egress_country": e_cc.map(|v| json!(v)).unwrap_or(Value::Null),
+                "resolvers": []}});
+    }
     let mut rows = Vec::new();
     let mut mismatch = false;
     let mut public_dns = false;
@@ -532,12 +553,25 @@ mod neon5_tests {
     }
     #[test]
     fn ip_asn_org_rejects_incomplete_body() {
-        let body = br#"{"success":true,"country":"US","connection":{"asn":64500,"org":"Example"}}"#;
-        let (asn, org, cc) = parse_ip_asn_org(true, body);
+        let body = br#"{"success":true,"ip":"203.0.113.7","country":"US","connection":{"asn":64500,"org":"Example"}}"#;
+        let (asn, org, cc) = parse_ip_asn_org(true, body, "203.0.113.7");
         assert_eq!(asn, Some(json!(64500)));
         assert_eq!(org.as_deref(), Some("Example"));
         assert_eq!(cc.as_deref(), Some("US"));
-        assert_eq!(parse_ip_asn_org(false, body), (None, None, None));
+        assert_eq!(
+            parse_ip_asn_org(false, body, "203.0.113.7"),
+            (None, None, None)
+        );
+        // SUPP-02: mismatched or missing ip echo is unknown.
+        assert_eq!(
+            parse_ip_asn_org(true, body, "203.0.113.8"),
+            (None, None, None)
+        );
+        let no_ip = br#"{"success":true,"country":"US","connection":{"asn":64500}}"#;
+        assert_eq!(
+            parse_ip_asn_org(true, no_ip, "203.0.113.7"),
+            (None, None, None)
+        );
     }
 
     #[test]
@@ -563,10 +597,13 @@ mod neon5_tests {
         }
         // End-to-end parse: string ASN becomes numeric, bool -> None.
         let body =
-            br#"{"success":true,"country":"US","connection":{"asn":"64500","org":"Example"}}"#;
-        assert_eq!(parse_ip_asn_org(true, body).0, Some(json!(64500)));
-        let body = br#"{"success":true,"country":"US","connection":{"asn":true,"org":"Example"}}"#;
-        assert_eq!(parse_ip_asn_org(true, body).0, None);
+            br#"{"success":true,"ip":"203.0.113.7","country":"US","connection":{"asn":"64500","org":"Example"}}"#;
+        assert_eq!(
+            parse_ip_asn_org(true, body, "203.0.113.7").0,
+            Some(json!(64500))
+        );
+        let body = br#"{"success":true,"ip":"203.0.113.7","country":"US","connection":{"asn":true,"org":"Example"}}"#;
+        assert_eq!(parse_ip_asn_org(true, body, "203.0.113.7").0, None);
     }
 }
 

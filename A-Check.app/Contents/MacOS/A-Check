@@ -2,7 +2,9 @@
 # A-Check macOS 启动器
 # 双击运行：在终端中启动交互式 IP 检测（Rust 二进制，无需 Python）
 
-APP_DIR="$(cd "$(dirname "$0")/../Resources" && pwd)" || exit 1
+_DIR="$(dirname "$0"; printf 'x')"; _DIR="${_DIR%x}"; _DIR="${_DIR%$'\n'}"
+APP_DIR="$(cd "$_DIR/../Resources" && { pwd; printf 'x'; })" || exit 1
+APP_DIR="${APP_DIR%x}"; APP_DIR="${APP_DIR%$'\n'}"
 
 # LANG 未设/C/POSIX 时兜底 UTF-8 locale（Finder 启动环境常无 LANG）；
 # 用户已有 locale 不动。_LANG_FALLBACK 标记兜底是否触发，终端侧
@@ -13,7 +15,7 @@ case "${LANG:-}" in
 esac
 
 BIN="$APP_DIR/acheck-rs"
-if [ ! -x "$BIN" ]; then
+if [ ! -f "$BIN" ] || [ ! -x "$BIN" ]; then
     osascript -e 'display alert "缺少 acheck-rs / acheck-rs missing" message "应用包内未找到 Rust 二进制，请从 Releases 重新下载 mac-app 包 / The Rust binary is missing from the app bundle; please re-download the mac-app package from Releases: https://github.com/alariclin/A-Check/releases"'
     exit 1
 fi

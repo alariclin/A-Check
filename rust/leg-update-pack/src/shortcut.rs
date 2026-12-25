@@ -193,6 +193,10 @@ pub enum ConflictPrompt {
 pub enum ConflictNotice {
     /// L0080: custom name already in this install list.
     DuplicateName { name: String },
+    /// Custom rename landed on `ac`: the future-risk explanation
+    /// (L0073) was only shown in the initial Present, so a rename
+    /// into `ac` reached the [4] accept prompt unexplained.
+    AcRisk { name: String },
     /// Custom name itself blocked: findings for the new name.
     CustomBlocked {
         name: String,
@@ -970,7 +974,7 @@ pub fn blocked(findings: &[Finding]) -> bool {
 #[cfg(unix)]
 mod imp {
     use super::*;
-    use crate::update::sha256_hex;
+    use crate::update::{hex_encode, sha256_hex};
     use std::collections::HashSet;
     use std::fs;
     use std::io::{Read, Write};
@@ -1164,10 +1168,27 @@ mod imp {
     }
 
     fn state_schema_ok(v: &Value) -> bool {
+        // Lowercase only: every writer (Rust + legacy Python
+        // hashlib hexdigest) emits lowercase, and every comparison
+        // is against a lowercase computed hash -- an uppercase
+        // recorded hash could never match, yet used to load as
+        // valid and then report CHANGED/mismatch forever.
         fn is_sha(x: &Value) -> bool {
             x.as_str()
-                .map(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(|s| {
+                    s.len() == 64
+                        && s.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                })
                 .unwrap_or(false)
+        }
+        fn opt_sha(x: Option<&Value>) -> bool {
+            // Optional hash fields: absent, null or "" (pyc compile
+            // failure) are fine; a present value must be a hash.
+            match x {
+                None => true,
+                Some(v) => v.is_null() || v.as_str() == Some("") || is_sha(v),
+            }
         }
         v.get("format_version").and_then(Value::as_u64) == Some(STATE_VERSION)
             && v.get("entries").map(Value::is_object).unwrap_or(false)
@@ -1175,17 +1196,18 @@ mod imp {
                 .and_then(Value::as_str)
                 .map(valid_instance_id)
                 .unwrap_or(false)
-            && ["managed_sha256", "legacy_managed_sha256"]
-                .iter()
-                .all(|f| v.get(f).map(is_sha).unwrap_or(true))
-            && v.get("managed_pyc_sha256")
-                .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
-                .unwrap_or(true)
-            && v.get("legacy_managed_pyc_sha256")
-                .map(|x| x.is_null() || x.as_str() == Some("") || is_sha(x))
-                .unwrap_or(true)
+            // Required fields (SUPP-03): both the Rust writer and
+            // the legacy Python writer always emit scope +
+            // managed_sha256; treating them as optional let a
+            // truncated/edited state load as valid and then fail
+            // later (failed-upgrade path wrote "" and save_state
+            // refused it as corrupt-overwrite).
+            && matches!(v.get("scope").and_then(Value::as_str), Some("user" | "system"))
+            && v.get("managed_sha256").map(is_sha).unwrap_or(false)
+            && v.get("legacy_managed_sha256").map(is_sha).unwrap_or(true)
+            && opt_sha(v.get("managed_pyc_sha256"))
+            && opt_sha(v.get("legacy_managed_pyc_sha256"))
             && [
-                "scope",
                 "managed_script",
                 "managed_pyc",
                 "interpreter",
@@ -1201,12 +1223,21 @@ mod imp {
                     e.iter().all(|(k, val)| {
                         valid_name(k)
                             && val.is_object()
+                            // Entry fields are required too: an entry
+                            // without path/sha256/marker can never
+                            // verify intact, so it is corrupt, not
+                            // a permanently-CHANGED entry.
                             && val
                                 .get("path")
-                                .map(|p| p.as_str().map(|s| !s.is_empty()).unwrap_or(false))
-                                .unwrap_or(true)
-                            && val.get("sha256").map(is_sha).unwrap_or(true)
-                            && val.get("marker").map(Value::is_string).unwrap_or(true)
+                                .and_then(Value::as_str)
+                                .map(|s| !s.is_empty())
+                                .unwrap_or(false)
+                            && val.get("sha256").map(is_sha).unwrap_or(false)
+                            && val
+                                .get("marker")
+                                .and_then(Value::as_str)
+                                .map(valid_instance_id)
+                                .unwrap_or(false)
                     })
                 })
                 .unwrap_or(false)
@@ -1279,7 +1310,7 @@ mod imp {
     fn random_suffix() -> Option<String> {
         let mut buf = [0u8; 12];
         getrandom::getrandom(&mut buf).ok()?;
-        Some(buf.iter().map(|b| format!("{b:02x}")).collect())
+        Some(hex_encode(&buf))
     }
     /// Create a fresh random-named temp file (O_EXCL, never follows a
     /// pre-planted symlink) in dir; retries on collision.
@@ -1312,16 +1343,17 @@ mod imp {
     }
 
     pub fn save_state(paths: &Paths, state: &Value) -> SResult<()> {
+        // Serialize once (OPT-16): the same pretty body is size-
+        // checked and written; previously to_string_pretty ran
+        // twice per save.
+        // F-32: validate the pretty form actually written
+        // (+ newline); compact-only validation let a state
+        // save fine and then load as corrupt (>STATE_MAX
+        // pretty), locking shortcut management.
+        let body = serde_json::to_string_pretty(state).map(|b| b + "\n").ok();
         // Full load schema: never write a state that reloads corrupt.
         let shape_ok = state_schema_ok(state)
-            // F-32: validate the pretty form actually written
-            // (+ newline); compact-only validation let a state
-            // save fine and then load as corrupt (>STATE_MAX
-            // pretty), locking shortcut management.
-            && serde_json::to_string_pretty(state)
-                .map(|b| b.len() + 1)
-                .unwrap_or(usize::MAX)
-                <= STATE_MAX;
+            && body.as_ref().map(|b| b.len()).unwrap_or(usize::MAX) <= STATE_MAX;
         if !shape_ok {
             return Err(ShortcutError::new(
                 ShortcutMessage::StateCorruptOverwrite {
@@ -1330,9 +1362,9 @@ mod imp {
                 1,
             ));
         }
+        let body = body.expect("shape_ok implies serialized");
         fs::create_dir_all(&paths.data_dir)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
-        let body = serde_json::to_string_pretty(state).unwrap() + "\n";
         let (tmp, tmp_file) = create_random_temp(&paths.data_dir, ".shortcut-state-", 0o600)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let mut tmp_file = Some(tmp_file);
@@ -2043,6 +2075,18 @@ mod imp {
                                     ));
                                     continue;
                                 }
+                                // SUPP-08: renaming INTO `ac` must
+                                // show the future-risk explanation
+                                // before the [4] accept prompt; the
+                                // initial Present only covered the
+                                // original names.
+                                if !risk_accepted
+                                    && findings.iter().any(|f| f.kind == FindingKind::AcRisk)
+                                {
+                                    resolve(ConflictPrompt::Notice(ConflictNotice::AcRisk {
+                                        name: new.clone(),
+                                    }));
+                                }
                                 if !dropped.contains(&first) {
                                     dropped.push(first.clone());
                                 }
@@ -2091,36 +2135,11 @@ mod imp {
                 }
             },
         };
-        let src_bytes = match (|| -> Option<Vec<u8>> {
-            let mut f = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-                .open(&source)
-                .ok()?;
-            let m = f.metadata().ok()?;
-            if !m.is_file() || m.len() == 0 || m.len() > 1024 * 1024 * 1024 {
-                return None;
-            }
-            let mut b = Vec::new();
-            std::io::Read::take(&mut f, 1024 * 1024 * 1024 + 1)
-                .read_to_end(&mut b)
-                .ok()?;
-            if b.len() > 1024 * 1024 * 1024 {
-                return None;
-            }
-            Some(b)
-        })() {
-            Some(b) if !b.is_empty() => b,
-            _ => {
-                result.errors.push(ShortcutMessage::CannotReadSourceBinary {
-                    path: source.display().to_string(),
-                });
-                result.rc = 1;
-                return;
-            }
-        };
-        let managed_backup = match write_managed(paths, &src_bytes) {
-            Ok(b) => b,
+        // Streamed copy+hash (OPT-16): the source binary is never
+        // buffered whole (was up to 1 GiB Vec); write_managed
+        // hashes exactly the bytes it writes to the temp file.
+        let (managed_backup, managed_sha) = match write_managed(paths, &source) {
+            Ok(v) => v,
             Err(e) => {
                 result.errors.push(e.message);
                 result.rc = 1;
@@ -2321,6 +2340,29 @@ mod imp {
                 None => None,
             }
         });
+        // SUPP-03: a failed upgrade keeps describing the restored
+        // old copy. Prior state now guarantees a valid lowercase
+        // managed_sha256; if it somehow lacks one, hash the
+        // restored file -- and if that is impossible, fail without
+        // saving instead of writing "" for save_state to refuse
+        // as corrupt-overwrite.
+        let managed_sha_value = if failed_upgrade && prior("managed_sha256").is_string() {
+            prior("managed_sha256")
+        } else if failed_upgrade {
+            match sha256_file_nofollow(&paths.managed) {
+                Some(h) => json!(h),
+                None => {
+                    result.errors.push(ShortcutMessage::io(&std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "cannot hash restored managed copy",
+                    )));
+                    result.rc = 1;
+                    return;
+                }
+            }
+        } else {
+            json!(managed_sha)
+        };
         let mut new_state = json!({
             "format_version": STATE_VERSION,
             "instance_id": instance_id,
@@ -2330,15 +2372,7 @@ mod imp {
             } else {
                 json!(paths.managed.to_string_lossy())
             },
-            "managed_sha256": if failed_upgrade && prior("managed_sha256").is_string() {
-                prior("managed_sha256")
-            } else if failed_upgrade {
-                // Restored old copy: hash what is actually there,
-                // never the discarded new source.
-                json!(sha256_file_nofollow(&paths.managed).unwrap_or_default())
-            } else {
-                json!(sha256_hex(&src_bytes))
-            },
+            "managed_sha256": managed_sha_value,
             "managed_pyc_sha256": if failed_upgrade { prior("managed_pyc_sha256") } else { json!("") },
             "managed_pyc": if failed_upgrade && prior("managed_pyc").is_string() { prior("managed_pyc") } else { json!("") },
             "interpreter": if failed_upgrade && prior("interpreter").is_string() { prior("interpreter") } else { json!("") },
@@ -2446,8 +2480,15 @@ mod imp {
                 {
                     // A failed retire must not orphan the legacy
                     // script under a state that no longer hashes it:
-                    // restore the record and report failure.
-                    let removed = fs::remove_file(&legacy).is_ok() || !legacy.exists();
+                    // restore the record and report the real IO
+                    // error (SUPP-03: the hash matched, so reporting
+                    // ManagedHashMismatch was a misdiagnosis).
+                    // symlink_metadata, not exists(): a dangling
+                    // symlink must not read as "already gone".
+                    let remove_r = fs::remove_file(&legacy);
+                    let removed = remove_r.is_ok()
+                        || matches!(&remove_r, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+                        || fs::symlink_metadata(&legacy).is_err();
                     if removed {
                         let cache = paths.data_dir.join("__pycache__");
                         if fs::symlink_metadata(&cache)
@@ -2475,13 +2516,15 @@ mod imp {
                                 });
                             }
                         }
-                        result.errors.push(ShortcutMessage::ManagedHashMismatch {
-                            path: legacy.display().to_string(),
-                        });
+                        if let Err(e) = &remove_r {
+                            result.errors.push(ShortcutMessage::io(e));
+                        }
                         result.failed.push("legacy".into());
                     }
-                } else if legacy.exists() {
-                    // Hash mismatch / no record: keep tracked + report.
+                } else if fs::symlink_metadata(&legacy).is_ok() {
+                    // Hash mismatch / no record / dangling symlink
+                    // (exists() followed the link and silently
+                    // dropped the record): keep tracked + report.
                     if let Some(h) = recorded {
                         new_state["legacy_managed_sha256"] = json!(h);
                         if let Err(e) = save_state(paths, &new_state) {
@@ -2501,24 +2544,155 @@ mod imp {
         result.rc = if result.ok { 0 } else { 1 };
     }
 
-    /// Write managed copy via temp + smoke test (--help) before the
-    /// atomic rename, so a broken binary never replaces a good one.
-    /// Returns a hard-link backup of the previous managed copy (if
-    /// any) for rollback until install state is saved.
-    fn write_managed(paths: &Paths, bytes: &[u8]) -> SResult<Option<PathBuf>> {
+    /// Hard-link `src` to `dst` (dst must not exist), falling back
+    /// to a streamed copy when the filesystem refuses hard links
+    /// (EPERM/ENOTSUP/EXDEV: some FUSE/overlay/exFAT homes).
+    /// AlreadyExists propagates so the caller retries a fresh
+    /// random name instead of overwriting.
+    fn link_or_copy_backup(src: &Path, dst: &Path) -> std::io::Result<()> {
+        link_or_copy_backup_with(src, dst, &|a, b| fs::hard_link(a, b))
+    }
+    fn link_or_copy_backup_with(
+        src: &Path,
+        dst: &Path,
+        link: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        match link(src, dst) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(e),
+            Err(_) => {
+                let mut input = fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(src)?;
+                let src_md = input.metadata()?;
+                if !src_md.is_file() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "managed copy is not a regular file",
+                    ));
+                }
+                let mut output = fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o755)
+                    .custom_flags(libc::O_NOFOLLOW)
+                    .open(dst)?;
+                // Preserve the source mode (create mode is
+                // umask-filtered); a restored backup must stay
+                // executable exactly like the hard-linked original.
+                let r = std::io::copy(&mut input, &mut output)
+                    .and_then(|_| output.set_permissions(src_md.permissions()))
+                    .and_then(|_| output.sync_all());
+                if r.is_err() {
+                    drop(output);
+                    let _ = fs::remove_file(dst);
+                }
+                r.map(|_| ())
+            }
+        }
+    }
+
+    /// Backup of the previous managed copy at a fresh random path:
+    /// hard-link directly to the random name (SUPP-04: the old
+    /// create-temp-then-delete-then-link dance had a TOCTOU window
+    /// and no fallback when hard links are unsupported).
+    fn backup_managed(paths: &Paths) -> SResult<Option<PathBuf>> {
+        if fs::symlink_metadata(&paths.managed).is_err() {
+            return Ok(None);
+        }
+        for _ in 0..64 {
+            let suffix = random_suffix().ok_or_else(|| {
+                ShortcutError::new(
+                    ShortcutMessage::CannotBackUpManaged {
+                        err: "no strong randomness".into(),
+                    },
+                    1,
+                )
+            })?;
+            let bp = paths
+                .data_dir
+                .join(format!(".acheck-bin-backup-{suffix}.tmp"));
+            match link_or_copy_backup(&paths.managed, &bp) {
+                Ok(()) => return Ok(Some(bp)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => {
+                    return Err(ShortcutError::new(
+                        ShortcutMessage::CannotBackUpManaged { err: e.to_string() },
+                        1,
+                    ))
+                }
+            }
+        }
+        Err(ShortcutError::new(
+            ShortcutMessage::CannotBackUpManaged {
+                err: "backup name collisions".into(),
+            },
+            1,
+        ))
+    }
+
+    /// Stream the source binary to a temp file while hashing it
+    /// (OPT-16: no whole-file heap buffer), smoke-test it
+    /// (--help) before the atomic rename, so a broken binary never
+    /// replaces a good one. Returns (backup of previous managed
+    /// copy for rollback, sha256 of the bytes written).
+    fn write_managed(paths: &Paths, source: &Path) -> SResult<(Option<PathBuf>, String)> {
+        let cannot_read = || {
+            ShortcutError::new(
+                ShortcutMessage::CannotReadSourceBinary {
+                    path: source.display().to_string(),
+                },
+                1,
+            )
+        };
+        let mut input = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(source)
+            .map_err(|_| cannot_read())?;
+        match input.metadata() {
+            Ok(m) if m.is_file() && m.len() > 0 && m.len() <= 1024 * 1024 * 1024 => {}
+            _ => return Err(cannot_read()),
+        }
         fs::create_dir_all(&paths.data_dir)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let (tmp, mut tmp_file) = create_random_temp(&paths.data_dir, ".acheck-bin-", 0o755)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
-        let write_r = (|| -> std::io::Result<()> {
-            tmp_file.write_all(bytes)?;
-            tmp_file.sync_all()
+        let stream_r = (|| -> Result<String, ShortcutError> {
+            let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut chunk = [0u8; 65536];
+            let mut total: u64 = 0;
+            loop {
+                let n = input.read(&mut chunk).map_err(|_| cannot_read())?;
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+                if total > 1024 * 1024 * 1024 {
+                    return Err(cannot_read());
+                }
+                ctx.update(&chunk[..n]);
+                tmp_file
+                    .write_all(&chunk[..n])
+                    .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
+            }
+            if total == 0 {
+                return Err(cannot_read());
+            }
+            tmp_file
+                .sync_all()
+                .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
+            Ok(hex_encode(ctx.finish().as_ref()))
         })();
         drop(tmp_file);
-        if let Err(e) = write_r {
-            let _ = fs::remove_file(&tmp);
-            return Err(ShortcutError::new(ShortcutMessage::io(&e), 1));
-        }
+        let sha = match stream_r {
+            Ok(s) => s,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
+            }
+        };
         if !verify_launcher(&tmp) {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
@@ -2526,23 +2700,12 @@ mod imp {
                 1,
             ));
         }
-        let backup = if fs::symlink_metadata(&paths.managed).is_ok() {
-            let (bp, bf) = create_random_temp(&paths.data_dir, ".acheck-bin-backup-", 0o755)
-                .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
-            drop(bf);
-            let _ = fs::remove_file(&bp);
-            match fs::hard_link(&paths.managed, &bp) {
-                Ok(()) => Some(bp),
-                Err(e) => {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(ShortcutError::new(
-                        ShortcutMessage::CannotBackUpManaged { err: e.to_string() },
-                        1,
-                    ));
-                }
+        let backup = match backup_managed(paths) {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(e);
             }
-        } else {
-            None
         };
         let r = fs::rename(&tmp, &paths.managed).inspect(|_| {
             if let Ok(d) = fs::File::open(&paths.data_dir) {
@@ -2555,7 +2718,7 @@ mod imp {
                 let _ = fs::remove_file(bp);
             }
         }
-        r.map(|_| backup)
+        r.map(|_| (backup, sha))
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))
     }
 
@@ -2578,7 +2741,7 @@ mod imp {
         // would let another user forge launcher ownership markers).
         let mut buf = [0u8; 16];
         getrandom::getrandom(&mut buf).ok()?;
-        Some(buf.iter().map(|b| format!("{b:02x}")).collect())
+        Some(hex_encode(&buf))
     }
 
     fn unix_now() -> i64 {
@@ -2824,13 +2987,7 @@ mod imp {
                 Err(_) => return None,
             }
         }
-        Some(
-            ctx.finish()
-                .as_ref()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect(),
-        )
+        Some(hex_encode(ctx.finish().as_ref()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2963,7 +3120,7 @@ mod imp {
         // Legacy install: rename preserves the exact old launcher bytes
         // (interpreter + script target) instead of pointing at a
         // managed binary that does not exist yet.
-        let content = if is_legacy && !paths.managed.exists() {
+        let content = if is_legacy && fs::symlink_metadata(&paths.managed).is_err() {
             // Never copy+execute a tampered legacy launcher: the old
             // entry must verify intact (hash+marker+legacy target)
             // before its bytes are trusted as the new launcher.
@@ -3500,6 +3657,105 @@ mod imp {
         result.ok = result.kept.is_empty();
         result.rc = if result.ok { 0 } else { 1 };
         result
+    }
+    #[cfg(test)]
+    mod supp_tests {
+        use super::*;
+
+        fn valid_state() -> Value {
+            json!({
+                "format_version": STATE_VERSION,
+                "instance_id": "0123456789abcdef",
+                "scope": "user",
+                "managed_script": "/home/u/.local/share/acheck/acheck-bin",
+                "managed_sha256": "a".repeat(64),
+                "bin_dir": "/home/u/.local/bin",
+                "entries": {"acheck": {
+                    "path": "/home/u/.local/bin/acheck",
+                    "sha256": "b".repeat(64),
+                    "marker": "0123456789abcdef"
+                }},
+                "install_status": "ok",
+                "installed_version": "4.17.9"
+            })
+        }
+
+        #[test]
+        fn supp03_state_schema_required_fields_lowercase_hex() {
+            assert!(state_schema_ok(&valid_state()));
+            // Legacy Python shape: no pyc/interpreter/source fields.
+            let mut legacy = valid_state();
+            legacy["managed_script"] = json!("/home/u/.local/share/acheck/acheck.py");
+            assert!(state_schema_ok(&legacy));
+            for field in ["managed_sha256", "scope"] {
+                let mut v = valid_state();
+                v.as_object_mut().unwrap().remove(field);
+                assert!(!state_schema_ok(&v), "missing {field} must be corrupt");
+            }
+            let mut v = valid_state();
+            v["scope"] = json!("bogus");
+            assert!(!state_schema_ok(&v));
+            // Uppercase hex can never match a computed lowercase hash.
+            let mut v = valid_state();
+            v["managed_sha256"] = json!("A".repeat(64));
+            assert!(!state_schema_ok(&v));
+            let mut v = valid_state();
+            v["legacy_managed_sha256"] = json!("C".repeat(64));
+            assert!(!state_schema_ok(&v));
+            let mut v = valid_state();
+            v["managed_pyc_sha256"] = json!("");
+            assert!(state_schema_ok(&v), "empty pyc hash stays allowed");
+            // Entry fields required.
+            for field in ["path", "sha256", "marker"] {
+                let mut v = valid_state();
+                v["entries"]["acheck"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove(field);
+                assert!(!state_schema_ok(&v), "entry missing {field}");
+            }
+            let mut v = valid_state();
+            v["entries"]["acheck"]["sha256"] = json!("B".repeat(64));
+            assert!(!state_schema_ok(&v));
+        }
+
+        #[test]
+        fn supp04_backup_falls_back_to_copy_without_hard_links() {
+            let dir = std::env::temp_dir().join(format!("supp04-backup-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let src = dir.join("acheck-bin");
+            fs::write(&src, b"managed-bytes").unwrap();
+            fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+            // EPERM linker (FUSE/overlay/exFAT home): copy fallback.
+            let dst = dir.join("backup.tmp");
+            let eperm = |_: &Path, _: &Path| Err(std::io::Error::from_raw_os_error(libc::EPERM));
+            link_or_copy_backup_with(&src, &dst, &eperm).unwrap();
+            assert_eq!(fs::read(&dst).unwrap(), b"managed-bytes");
+            assert_eq!(
+                fs::metadata(&dst).unwrap().permissions().mode() & 0o777,
+                0o755
+            );
+            // AlreadyExists propagates (caller retries a fresh name)
+            // and never overwrites the existing object.
+            let exists = |_: &Path, _: &Path| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "exists",
+                ))
+            };
+            let err = link_or_copy_backup_with(&src, &dst, &exists).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&dst).unwrap(), b"managed-bytes");
+            // Real hard link path still links.
+            let dst2 = dir.join("backup2.tmp");
+            link_or_copy_backup(&src, &dst2).unwrap();
+            assert_eq!(
+                fs::metadata(&src).unwrap().ino(),
+                fs::metadata(&dst2).unwrap().ino()
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
 

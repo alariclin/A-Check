@@ -1,6 +1,11 @@
 //! Split from main.rs (Neon review: 9 modules).
 use super::*;
 
+/// OPT-11: progress redraws only on a real terminal; piped/
+/// redirected stderr got \r spam (and a 40-space clear line).
+fn progress_visible(json_mode: bool, stderr_is_terminal: bool) -> bool {
+    !json_mode && stderr_is_terminal
+}
 pub(crate) fn system_nameservers() -> Vec<IpAddr> {
     system_nameservers_for(false)
 }
@@ -346,7 +351,14 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     // count as skipped; started-but-late = err "timeout", not skipped.
     let started: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let queue = Arc::new(Mutex::new(defs.to_vec()));
+    // OPT-16: VecDeque pop_front is O(1); Vec::remove(0) memmoved
+    // the remaining provider defs on every dispatch (same fix as
+    // diag.rs S07-03). Order is unchanged (FIFO).
+    let queue = Arc::new(Mutex::new(
+        defs.iter()
+            .copied()
+            .collect::<std::collections::VecDeque<_>>(),
+    ));
     // Collect deadline shared with every provider fetch: second
     // hops after it never fire (Ctx clamps per-attempt timeout).
     let collect_deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -365,11 +377,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             }
             let def = {
                 let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-                if q.is_empty() {
-                    None
-                } else {
-                    Some(q.remove(0))
-                }
+                q.pop_front()
             };
             let def = match def {
                 Some(d) => d,
@@ -415,7 +423,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             Ok((k, v, _done_at)) => {
                 sources_map.insert(k, v);
                 done += 1;
-                if !json_mode {
+                if progress_visible(json_mode, std::io::stderr().is_terminal()) {
                     eprint!("\r{} {}/{}", t(app.lang, "checking"), done, total);
                     let _ = std::io::stderr().flush();
                 }
@@ -432,7 +440,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         }
     }
     let _ = done;
-    if !json_mode {
+    if progress_visible(json_mode, std::io::stderr().is_terminal()) {
         eprint!("\r{}\r", " ".repeat(40));
     }
     // Drain: stop unstarted work and reap workers in a reaper thread
@@ -617,6 +625,13 @@ mod self_audit_tests {
         assert_eq!(fmt_coord(51.5074), "51.5074");
         assert_eq!(fmt_coord(180.0), "180.0");
         assert_eq!(fmt_coord(0.0), "0.0");
+    }
+    #[test]
+    fn opt11_progress_only_on_terminal() {
+        assert!(progress_visible(false, true));
+        assert!(!progress_visible(false, false));
+        assert!(!progress_visible(true, true));
+        assert!(!progress_visible(true, false));
     }
     #[test]
     fn s13_02_ptr_past_deadline_starts_no_query() {

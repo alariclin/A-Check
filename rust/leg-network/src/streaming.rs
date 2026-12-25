@@ -158,6 +158,11 @@ pub struct Probe {
     pub body: String,
     pub complete: bool,
     pub headers: Vec<(String, String)>,
+    /// SUPP-07: transport refused the redirect chain itself
+    /// (missing Location, cross-scheme, >5 hops, SSRF-refused
+    /// target). That is a policy verdict on an answering server,
+    /// not a network failure: classify Unknown, never Failed.
+    pub redirect_rejected: bool,
 }
 impl Probe {
     pub fn failed() -> Self {
@@ -167,8 +172,21 @@ impl Probe {
             body: String::new(),
             complete: false,
             headers: vec![],
+            redirect_rejected: false,
         }
     }
+}
+/// Redirect-policy refusal texts from the transports (integration
+/// reqwest leg + leg-network residue). Network failures (timeout,
+/// connect, DNS, TLS) deliberately do not match: they stay Failed.
+pub fn is_redirect_policy_error(err: &str) -> bool {
+    err.contains("redirect without Location")
+        || err.contains("too many redirects")
+        || err.contains("bad redirect location")
+        || err.contains("cross-scheme redirect")
+        || err.contains("redirect not followed")
+        || err.starts_with("refusing non-public address")
+        || err.starts_with("refusing scheme")
 }
 #[derive(Debug, Clone)]
 pub struct StreamResult {
@@ -1097,6 +1115,9 @@ fn final_host_allowed(svc: &Service, url: &str) -> bool {
 pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) -> (Unlock, String) {
     use Unlock::*;
     let code = p.status;
+    if p.redirect_rejected {
+        return (Unknown, String::new());
+    }
     // ChatGPT checks challenge before None (baseline order).
     if svc.key == "chatgpt" && is_challenge(code, &p.body, &p.headers) {
         return (Unknown, String::new());
@@ -1450,9 +1471,14 @@ pub fn probe_url<T: Transport>(
                 body,
                 complete: r.complete,
                 headers: r.headers,
+                redirect_rejected: false,
             }
         }
-        Err(_) => Probe::failed(),
+        Err(e) => {
+            let mut p = Probe::failed();
+            p.redirect_rejected = is_redirect_policy_error(&e);
+            p
+        }
     }
 }
 
@@ -1539,6 +1565,32 @@ pub fn run_table<T: Transport + 'static>(
 #[cfg(test)]
 mod neon5_tests {
     use super::word_present;
+    #[test]
+    fn supp07_redirect_policy_errors_are_unknown_not_failed() {
+        for e in [
+            "HTTP 302: redirect without Location",
+            "too many redirects",
+            "bad redirect location",
+            "refusing cross-scheme redirect https -> http",
+            "HTTP 302: redirect not followed",
+            "refusing non-public address 127.0.0.1",
+        ] {
+            assert!(super::is_redirect_policy_error(e), "{e}");
+        }
+        for e in [
+            "request deadline exceeded",
+            "HTTP 503",
+            "dns resolution timed out",
+        ] {
+            assert!(!super::is_redirect_policy_error(e), "{e}");
+        }
+        let svc = &super::SERVICES[0];
+        let mut p = super::Probe::failed();
+        p.redirect_rejected = true;
+        assert_eq!(super::classify(svc, &p, None, "").0, super::Unlock::Unknown);
+        let p = super::Probe::failed();
+        assert_eq!(super::classify(svc, &p, None, "").0, super::Unlock::Failed);
+    }
     #[test]
     fn word_present_utf8_advance_no_panic() {
         // Multibyte needle: advancing search by 1 byte lands inside

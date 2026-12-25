@@ -10,28 +10,42 @@ check() { if eval "$2"; then echo "ok: $1"; else echo "FAIL: $1"; fail=1; fi; }
 for s in packaging/macos/build-macos.sh packaging/macos/A-Check-launcher.sh \
          packaging/linux/build-linux.sh \
          packaging/run.command packaging/run.sh \
-         scripts/sign-manifest.sh scripts/validate-packaging.sh; do
-    check "bash -n $s" "bash -n $s"
+         scripts/sign-manifest.sh scripts/validate-packaging.sh \
+         ../../run.sh ../../run.command \
+         "../../A-Check.app/Contents/MacOS/A-Check" \
+         ../../acheck-all-systems-test.sh ../../vps-test.sh; do
+    check "bash -n $s" "bash -n \"$s\""
 done
 
 check "Info.plist identity + 10.15" "python3 - <<'PY'
-import plistlib
+import plistlib, sys
+def req(cond, msg):
+    if not cond:
+        print('FAIL:', msg); sys.exit(1)
 p = plistlib.load(open('packaging/macos/Info.plist','rb'))
-assert p['CFBundleIdentifier'] == 'com.alariclin.ipcheck', p
-assert p['LSMinimumSystemVersion'] == '10.15'
-assert p['CFBundleExecutable'] == 'A-Check'
-assert p['CFBundleName'] == 'A-Check'
+req(p['CFBundleIdentifier'] == 'com.alariclin.ipcheck', p)
+req(p['LSMinimumSystemVersion'] == '10.15', p)
+req(p['CFBundleExecutable'] == 'A-Check', p)
+req(p['CFBundleName'] == 'A-Check', p)
 # M1: __VERSION__ placeholders must exist -- if deleted, build-macos.sh
 # sed silently no-ops and ships a stale-version bundle.
-assert p['CFBundleShortVersionString'] == '__VERSION__', p
-assert p['CFBundleVersion'] == '__VERSION__', p
+req(p['CFBundleShortVersionString'] == '__VERSION__', p)
+req(p['CFBundleVersion'] == '__VERSION__', p)
 e = plistlib.load(open('packaging/macos/entitlements.plist','rb'))
-assert e == {'com.apple.security.automation.apple-events': True,
-             'com.apple.security.network.client': True}, e
+req(e == {'com.apple.security.automation.apple-events': True,
+             'com.apple.security.network.client': True}, e)
 PY"
 
-# run.bat in repo may be LF; the shipped copy is CRLF-normalized by
-# build-windows.ps1. Gate: script contains the normalization + chcp.
+# Both run.bat copies check out CRLF (.gitattributes eol=crlf,
+# verified below); the shipped
+# copy is also CRLF-normalized by build-windows.ps1.
+check "run.bat CRLF line endings (root + packaging)" "python3 - <<'PY'
+import pathlib, sys
+for f in ('../../run.bat', 'packaging/windows/run.bat'):
+    data = pathlib.Path(f).read_bytes()
+    if not data or data.count(b'\n') != data.count(b'\r\n'):
+        print('FAIL: bare LF in', f); sys.exit(1)
+PY"
 check "run.bat chcp/pause/exit-code" \
   "grep -q 'chcp 65001' packaging/windows/run.bat && grep -q 'pause' packaging/windows/run.bat && grep -q 'exit /b %EXIT_CODE%' packaging/windows/run.bat"
 check "build-windows static CRT + CRLF + dumpbin gate" \
@@ -46,20 +60,23 @@ check "build-macos universal + sign fail-closed + notarize" \
 # M1: PyYAML absence must FAIL, not degrade to a two-string grep that
 # still prints VALIDATE_OK (rust-ci packaging leg installs pyyaml).
 check "CI draft yaml parses + H1 structure" "python3 - <<'PY'
-import yaml
+import sys, yaml
+def req(cond, msg):
+    if not cond:
+        print('FAIL:', msg); sys.exit(1)
 d = yaml.safe_load(open('packaging/ci/release-draft.yml'))
-assert set(d['jobs']) == {'macos-universal', 'windows-msvc',
-                          'windows-arm64', 'linux-musl'}, d['jobs'].keys()
-assert d['permissions'] == {'contents': 'read'}
+req(set(d['jobs']) == {'macos-universal', 'windows-msvc',
+                          'windows-arm64', 'linux-musl'}, d['jobs'].keys())
+req(d['permissions'] == {'contents': 'read'}, d['permissions'])
 # H1: every job time-boxed; tag trigger present; signing step passes
 # ICON (SIGN=1 without ICON always died in build-macos.sh).
 for name, job in d['jobs'].items():
-    assert job.get('timeout-minutes'), name
+    req(job.get('timeout-minutes'), name)
 on = d.get(True) or d.get('on')  # YAML 1.1: bare on parses as True
-assert on and 'v*.*.*' in str(on.get('push', {}).get('tags')), on
+req(on and 'v*.*.*' in str(on.get('push', {}).get('tags')), on)
 t = open('packaging/ci/release-draft.yml').read()
-assert 'ICON=' in t and 'A-Check.icns' in t
-assert 'build-linux.sh' in t
+req('ICON=' in t and 'A-Check.icns' in t, 'ICON gate')
+req('build-linux.sh' in t, 'build-linux gate')
 PY"
 check "sign-manifest refuses overwrite + key env" \
   "grep -q 'refusing to overwrite' scripts/sign-manifest.sh && grep -q 'SIGNING_KEY_FILE:?' scripts/sign-manifest.sh"
@@ -85,19 +102,29 @@ check "release-draft x64 --help rc checked (M1)" \
 
 # M1/M5: root launchers, .app plist version and Formula are part of
 # packaging too -- previously unchecked here.
-check "root launchers + app plist + Formula sha/version" "python3 - <<'PY'
-import pathlib, plistlib, re
+check "root launchers + app plist + Formula sha/version/url" "python3 - <<'PY'
+import pathlib, plistlib, re, sys
+def req(cond, msg):
+    if not cond:
+        print('FAIL:', msg); sys.exit(1)
 root = pathlib.Path('../..')
 for f in ('run.sh', 'run.command', 'run.bat'):
-    assert (root / f).is_file(), f
+    req((root / f).is_file(), f)
 ver = re.search(r'^version\s*=\s*\"([0-9.]+)\"',
                 (root / 'rust/integration/Cargo.toml').read_text(), re.M).group(1)
 plist = plistlib.load(open(root / 'A-Check.app/Contents/Info.plist', 'rb'))
-assert plist['CFBundleShortVersionString'] == ver, plist
+req(plist['CFBundleShortVersionString'] == ver, plist)
 formula = (root / 'Formula/a-check.rb').read_text()
-assert 'version \"%s\"' % ver in formula
+req('version \"%s\"' % ver in formula, 'Formula version')
+# url tag must name the same version: a stale url silently builds
+# the previous release under the new version/sha.
+url = re.search(r'url \"([^\"]+)\"', formula)
+req(url and url.group(1).endswith('/v%s.tar.gz' % ver),
+    'Formula url tag != version %s: %s' % (ver, url.group(1) if url else None))
+# -p alone builds all three autobins (fat-LTO x3); pin --bin.
+req('--bin\", \"acheck-rs\"' in formula, 'Formula missing --bin acheck-rs')
 m = re.search(r'sha256 \"([0-9a-f]{64})\"', formula)
-assert m and set(m.group(1)) != {'0'}, 'Formula sha256 placeholder'
+req(m and set(m.group(1)) != {'0'}, 'Formula sha256 placeholder')
 PY"
 
 [ "$fail" = 0 ] && echo "VALIDATE_OK" || { echo "VALIDATE_FAILED"; exit 1; }

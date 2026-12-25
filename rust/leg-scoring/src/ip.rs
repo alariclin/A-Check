@@ -169,7 +169,12 @@ pub fn q_ip(ip: &str) -> String {
         if b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-' | b'~' | b':') {
             out.push(b as char);
         } else {
-            out.push_str(&format!("%{:02X}", b));
+            // OPT-16: hex lookup table instead of a format!
+            // allocation per escaped byte (pure equivalent).
+            const HEX: &[u8; 16] = b"0123456789ABCDEF";
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
         }
     }
     out

@@ -90,6 +90,18 @@ fn cc_local() -> &'static HashMap<String, String> {
             ("ایالات متحده آمریکا", "US"),
             ("格魯吉亞", "GE"),
             ("グルジア", "GE"),
+            // NEW-03: provider localised full names (ipwho.is ja
+            // returns アメリカ合衆国; COUNTRY_NAMES ja is アメリカ).
+            ("アメリカ合衆国", "US"),
+            ("グレートブリテン及び北アイルランド連合王国", "GB"),
+            ("中華人民共和国", "CN"),
+            ("大韓民国", "KR"),
+            ("ロシア連邦", "RU"),
+            ("美利坚合众国", "US"),
+            ("大不列颠及北爱尔兰联合王国", "GB"),
+            ("中华人民共和国", "CN"),
+            ("大韩民国", "KR"),
+            ("俄罗斯联邦", "RU"),
         ] {
             m.entry(alias.into()).or_insert_with(|| code.into());
         }
@@ -315,21 +327,12 @@ pub fn loc_hub_name(lang: Lang, name: &str) -> String {
 /// _localize_profile_copy (static part): country/region/city localized in place copy.
 pub fn localize_profile(lang: Lang, prof: &serde_json::Value) -> serde_json::Value {
     let mut out = prof.clone();
-    let country = prof
-        .get("country")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let region = prof
-        .get("region")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let city = prof
-        .get("city")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
+    // SUPP-11: clean() at entry so geo_extra cache keys here match
+    // the keys localize_profile_online resolved under (control
+    // chars / padding in provider text split the cache).
+    let country = clean(prof.get("country").and_then(|v| v.as_str()).unwrap_or(""));
+    let region = clean(prof.get("region").and_then(|v| v.as_str()).unwrap_or(""));
+    let city = clean(prof.get("city").and_then(|v| v.as_str()).unwrap_or(""));
     // S09-01/05: cache lookup uses the same full context the
     // online job was keyed by ("city, region-en, country" /
     // "region, country"), so same-country other-region entries
@@ -1053,12 +1056,8 @@ pub fn localize_profile_online(
     prof: &serde_json::Value,
     fetch: WdFetch,
 ) -> serde_json::Value {
-    let get = |k: &str| {
-        prof.get(k)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
+    // SUPP-11: clean() at entry (see localize_profile).
+    let get = |k: &str| clean(prof.get(k).and_then(|v| v.as_str()).unwrap_or(""));
     let (city, region, country) = (get("city"), get("region"), get("country"));
     if !city.is_empty() || !region.is_empty() {
         let region_en = region_any2en()
@@ -1090,6 +1089,12 @@ pub fn localize_profile_online(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new03_localised_full_country_names_resolve() {
+        assert_eq!(country_code_of("アメリカ合衆国").as_deref(), Some("US"));
+        assert_eq!(country_code_of("中华人民共和国").as_deref(), Some("CN"));
+        assert_eq!(loc_country_name(Lang::Zh, "アメリカ合衆国"), "美国");
+    }
     #[test]
     fn georgia_region_country_context() {
         // US state context: region translation (佐治亚州)

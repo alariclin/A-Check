@@ -443,13 +443,19 @@ impl<T: Transport> Ctx<'_, T> {
         self.clamp(&mut r)?;
         self.client.get(&r).map(|resp| resp.text())
     }
-    fn fetch_threat(&self, url: &str) -> Result<String, String> {
+    /// Returns (body text, cache_gen). OPT-15: the generation keys
+    /// the parsed threat/ipsum index caches in O(1); hashing the
+    /// 2-3 MiB list body on every check just to find the already
+    /// parsed index cost milliseconds per list per repeat check.
+    fn fetch_threat(&self, url: &str) -> Result<(String, u64), String> {
         let mut r = HttpRequest::get(url.to_string());
         r.timeout = Duration::from_secs(12);
         r.use_cache = true;
         r.cap_bytes = 16 * 1024 * 1024;
         self.clamp(&mut r)?;
-        self.client.get(&r).map(|resp| resp.text())
+        self.client
+            .get(&r)
+            .map(|resp| (resp.text(), resp.cache_gen))
     }
     fn json(&self, url: &str, use_cache: bool) -> Result<Value, Value> {
         match self.fetch(url, use_cache) {
@@ -2076,27 +2082,27 @@ fn threat<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr, ts: &str) -
         def.urls[0]
     };
     let url = build_url(tpl, ip);
-    let text = match ctx.fetch_threat(&url) {
+    let (text, cache_gen) = match ctx.fetch_threat(&url) {
         Ok(t) => t,
         Err(_) => return err("list download failed"),
     };
     // Baseline: empty parsed set -> None -> "list download failed".
     match def.key {
-        "ipsum" => match ipsum_level(&text, ip) {
+        "ipsum" => match ipsum_level(&text, ip, cache_gen) {
             Some(level) => json!({"ok":true,"listed":level>0,"level":level,"ts":ts}),
             None => {
                 ctx.client.evict(&url);
                 err("list download failed")
             }
         },
-        "tor_exit" => match threat_listed(def.key, &text, ip) {
+        "tor_exit" => match threat_listed(def.key, &text, ip, cache_gen) {
             Some(listed) => json!({"ok":true,"is_tor_exit":listed,"ts":ts}),
             None => {
                 ctx.client.evict(&url);
                 err("list download failed")
             }
         },
-        _ => match threat_listed(def.key, &text, ip) {
+        _ => match threat_listed(def.key, &text, ip, cache_gen) {
             Some(listed) => json!({"ok":true,"listed":listed,"ts":ts}),
             None => {
                 ctx.client.evict(&url);
@@ -2106,23 +2112,22 @@ fn threat<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr, ts: &str) -
     }
 }
 
-/// IPsum parsed-index cache: parse the multi-MB list once per content
-/// hash instead of linear-scanning it on every check. Last duplicate
-/// line wins (baseline dict semantics); empty parse is a failure.
-fn ipsum_level(text: &str, ip: IpAddr) -> Option<i64> {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
+/// IPsum parsed-index cache: parse the multi-MB list once per
+/// content generation (OPT-15; content hash only as the gen==0
+/// fallback for uncached bodies) instead of linear-scanning it on
+/// every check. Last duplicate line wins (baseline dict
+/// semantics); empty parse is a failure. The bool tag keeps the
+/// gen and hash key spaces disjoint.
+fn ipsum_level(text: &str, ip: IpAddr, cache_gen: u64) -> Option<i64> {
     use std::sync::{Mutex, OnceLock};
     type Cache = Mutex<
         std::collections::HashMap<
-            (u64, usize),
+            (bool, u64, usize),
             std::sync::Arc<std::collections::HashMap<IpAddr, i64>>,
         >,
     >;
     static CACHE: OnceLock<Cache> = OnceLock::new();
-    let mut h = DefaultHasher::new();
-    text.hash(&mut h);
-    let key = (h.finish(), text.len());
+    let key = content_key(cache_gen, text);
     let cache = CACHE.get_or_init(|| Mutex::new(Default::default()));
     if let Some(m) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return Some(m.get(&ip).copied().unwrap_or(0));
@@ -2161,20 +2166,41 @@ fn ipsum_level(text: &str, ip: IpAddr) -> Option<i64> {
     c.insert(key, arc.clone());
     Some(arc.get(&ip).copied().unwrap_or(0))
 }
-/// Threat-list index cache: parse once per (key, content hash), keep
-/// sorted (start,end) ranges per family; lookup is binary search
-/// instead of re-parsing + linear scan on every check.
-fn threat_index(key: &str, text: &str) -> Option<std::sync::Arc<Vec<(u128, u128, bool)>>> {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
+/// OPT-15 parsed-index cache key: (is_gen, gen_or_hash, len).
+/// A nonzero cache_gen identifies the exact cached body in O(1);
+/// gen 0 (uncached body) falls back to hashing the content, as
+/// before. Length rides along in both spaces as a cheap guard.
+fn content_key(cache_gen: u64, text: &str) -> (bool, u64, usize) {
+    if cache_gen != 0 {
+        (true, cache_gen, text.len())
+    } else {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        text.hash(&mut h);
+        (false, h.finish(), text.len())
+    }
+}
+
+/// Threat-list index cache: parse once per (key, content
+/// generation), keep sorted (start,end) ranges per family; lookup
+/// is binary search instead of re-parsing + linear scan on every
+/// check.
+fn threat_index(
+    key: &str,
+    text: &str,
+    cache_gen: u64,
+) -> Option<std::sync::Arc<Vec<(u128, u128, bool)>>> {
     use std::sync::{Mutex, OnceLock};
     type ThreatCache = Mutex<
-        std::collections::HashMap<(String, u64, usize), std::sync::Arc<Vec<(u128, u128, bool)>>>,
+        std::collections::HashMap<
+            (String, bool, u64, usize),
+            std::sync::Arc<Vec<(u128, u128, bool)>>,
+        >,
     >;
     static CACHE: OnceLock<ThreatCache> = OnceLock::new();
-    let mut h = DefaultHasher::new();
-    text.hash(&mut h);
-    let cache_key = (key.to_string(), h.finish(), text.len());
+    let (is_gen, gen_or_hash, len) = content_key(cache_gen, text);
+    let cache_key = (key.to_string(), is_gen, gen_or_hash, len);
     let cache = CACHE.get_or_init(|| Mutex::new(Default::default()));
     if let Some(v) = cache
         .lock()
@@ -2227,8 +2253,8 @@ fn threat_index(key: &str, text: &str) -> Option<std::sync::Arc<Vec<(u128, u128,
     map.insert(cache_key, arc.clone());
     Some(arc)
 }
-fn threat_listed(key: &str, text: &str, ip: IpAddr) -> Option<bool> {
-    let idx = threat_index(key, text)?;
+fn threat_listed(key: &str, text: &str, ip: IpAddr, cache_gen: u64) -> Option<bool> {
+    let idx = threat_index(key, text, cache_gen)?;
     let (v, v6) = match ip {
         IpAddr::V4(a) => (u32::from(a) as u128, false),
         IpAddr::V6(a) => (u128::from(a), true),
@@ -2722,29 +2748,51 @@ mod self_audit_tests {
         // Mixed v4+v6 list: index sort key must match binary-search key.
         let text = "2001:db8::/32\n10.0.0.0/8\n192.168.0.0/16\n::1/128\n203.0.113.0/24\n198.51.100.0/24\n192.0.2.0/24\n198.18.0.0/15\n100.64.0.0/10\n169.254.0.0/16\n240.0.0.0/4\n2001:dc0::/32\n";
         assert_eq!(
-            threat_listed("et_compromised", text, "10.1.2.3".parse().unwrap()),
+            threat_listed("et_compromised", text, "10.1.2.3".parse().unwrap(), 0),
             Some(true)
         );
         assert_eq!(
-            threat_listed("et_compromised", text, "192.168.1.1".parse().unwrap()),
+            threat_listed("et_compromised", text, "192.168.1.1".parse().unwrap(), 0),
             Some(true)
         );
         assert_eq!(
-            threat_listed("et_compromised", text, "2001:db8::1".parse().unwrap()),
+            threat_listed("et_compromised", text, "2001:db8::1".parse().unwrap(), 0),
             Some(true)
         );
         assert_eq!(
-            threat_listed("et_compromised", text, "::1".parse().unwrap()),
+            threat_listed("et_compromised", text, "::1".parse().unwrap(), 0),
             Some(true)
         );
         assert_eq!(
-            threat_listed("et_compromised", text, "8.8.8.8".parse().unwrap()),
+            threat_listed("et_compromised", text, "8.8.8.8".parse().unwrap(), 0),
             Some(false)
         );
         assert_eq!(
-            threat_listed("et_compromised", text, "2001:db9::1".parse().unwrap()),
+            threat_listed("et_compromised", text, "2001:db9::1".parse().unwrap(), 0),
             Some(false)
         );
+    }
+    #[test]
+    fn opt15_cache_gen_keys_parsed_index() {
+        // Gen and hash key spaces are disjoint even for equal
+        // numeric values; gen keying never reads the body.
+        assert_ne!(content_key(7, "abc"), content_key(0, "abc"));
+        assert_eq!(content_key(7, "abc"), (true, 7, 3));
+        assert_eq!(content_key(7, "xyz"), (true, 7, 3));
+        // Same (key, gen) serves the parsed index without
+        // re-reading the body; a new gen re-parses new content.
+        // (In production a gen is issued once per stored body, so
+        // same gen => same body; the differing text here proves
+        // the lookup does not hash/scan it.)
+        let ip: IpAddr = "192.0.2.7".parse().unwrap();
+        let a = "192.0.2.0/24\n";
+        let b = "198.51.1.0/24"; // same length as `a`
+        assert_eq!(threat_listed("opt15_probe", a, ip, 9101), Some(true));
+        assert_eq!(threat_listed("opt15_probe", b, ip, 9101), Some(true));
+        assert_eq!(threat_listed("opt15_probe", b, ip, 9102), Some(false));
+        // gen 0 keeps the content-hash behaviour.
+        assert_eq!(threat_listed("opt15_probe", a, ip, 0), Some(true));
+        assert_eq!(threat_listed("opt15_probe", b, ip, 0), Some(false));
     }
     #[test]
     fn neon10_scamalytics_nested_and_threat_floors() {
@@ -2765,13 +2813,14 @@ mod self_audit_tests {
             threat_listed(
                 "feodo",
                 r#"[{"ip_address":"203.0.113.9"}]"#,
-                "203.0.113.9".parse().unwrap()
+                "203.0.113.9".parse().unwrap(),
+                0
             ),
             Some(true)
         );
         let spam = "192.0.2.0/24\n198.51.100.0/24\n203.0.113.0/24\n198.18.0.0/15\n240.0.0.0/4\n";
         assert_eq!(
-            threat_listed("spamhaus", spam, "192.0.2.7".parse().unwrap()),
+            threat_listed("spamhaus", spam, "192.0.2.7".parse().unwrap(), 0),
             Some(true)
         );
     }

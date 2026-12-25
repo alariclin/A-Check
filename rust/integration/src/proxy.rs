@@ -1121,7 +1121,17 @@ pub(crate) fn run_proxy_diag(
         t(lang, "diag_tcp_testing"),
         &[host, &port.to_string()],
     ));
-    let tcp = tcp_ping::tcp_ping_stats(host, port, 10, Duration::from_secs(2), 0);
+    // OPT-14: proxy already dead at TCP level (socks5_probe could
+    // not even connect): 10x2s of pinging a blackhole only repeats
+    // that verdict. Shorten to 3x1s — same ok/fail judgement, a
+    // transiently-recovering endpoint still gets 3 chances, and
+    // the worst case drops 20s -> 3s.
+    let (ping_count, ping_timeout) = if probe.tcp_dead {
+        (3, Duration::from_secs(1))
+    } else {
+        (10, Duration::from_secs(2))
+    };
+    let tcp = tcp_ping::tcp_ping_stats(host, port, ping_count, ping_timeout, 0);
     let tcp_j = tcp_ping_json(&tcp);
     if tcp.ok {
         note(pct_format(

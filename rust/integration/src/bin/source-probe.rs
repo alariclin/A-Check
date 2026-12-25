@@ -194,10 +194,102 @@ fn state_entry(v: Option<&Value>) -> (u64, Option<u64>) {
     }
 }
 
+/// Fail-closed state load (SUPP-06): a missing file starts fresh,
+/// but a present-but-corrupt state (unreadable, bad JSON, non-object,
+/// garbage counter) is an error -- the old .ok() chain silently
+/// zeroed every streak and overwrote the evidence.
+fn load_state(path: &str) -> Result<Map<String, Value>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("cannot read state {path}: {e}")),
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("corrupt state {path}: {e}"))?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| format!("corrupt state {path}: not a JSON object"))?;
+    for (k, entry) in obj {
+        let ok = match entry {
+            Value::Number(n) => n.as_u64().is_some(),
+            Value::Object(o) => {
+                o.get("count").and_then(Value::as_u64).is_some()
+                    && match o.get("last_counted_day") {
+                        None | Some(Value::Null) => true,
+                        Some(v) => v.as_u64().is_some(),
+                    }
+            }
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("corrupt state {path}: bad counter for {k:?}"));
+        }
+    }
+    Ok(obj.clone())
+}
+
+fn random_suffix() -> Option<String> {
+    let mut buf = [0u8; 12];
+    getrandom::getrandom(&mut buf).ok()?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(24);
+    for b in buf {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    Some(s)
+}
+
+/// Atomic state replace: random O_EXCL temp in the same directory,
+/// fsync, rename over the state file, fsync the directory. A crash
+/// mid-write previously left a truncated state that the next run
+/// silently zeroed.
+fn save_state_atomic(path: &str, state: &Map<String, Value>) -> Result<(), String> {
+    use std::io::Write;
+    let body =
+        serde_json::to_string_pretty(&Value::Object(state.clone())).map_err(|e| e.to_string())?;
+    let dir = std::path::Path::new(path)
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    for _ in 0..64 {
+        let suffix = random_suffix().ok_or("no strong randomness")?;
+        let tmp = dir.join(format!(".source-probe-state-{suffix}.tmp"));
+        let mut f = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot write state: {e}")),
+        };
+        let r = f
+            .write_all(body.as_bytes())
+            .and_then(|_| f.sync_all())
+            .map_err(|e| format!("cannot write state: {e}"));
+        drop(f);
+        if let Err(e) = r {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        if let Err(e) = std::fs::rename(&tmp, path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("cannot write state: {e}"));
+        }
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        return Ok(());
+    }
+    Err("cannot write state: temp name collisions".into())
+}
+
 struct ProbeArgs {
     state_path: String,
     weekday: u32,
     inputs: Vec<String>,
+    help: bool,
+    self_test: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<ProbeArgs, String> {
@@ -206,32 +298,52 @@ fn parse_args(argv: &[String]) -> Result<ProbeArgs, String> {
     // old fixed Tuesday silently never counted low-quota sources.
     let mut weekday: u32 = weekday_of(today_epoch_day());
     let mut inputs: Vec<String> = Vec::new();
+    let mut help = false;
+    let mut self_test_flag = false;
     let mut i = 0;
     while i < argv.len() {
         match argv[i].as_str() {
+            "-h" | "--help" => help = true,
+            "--self-test" => self_test_flag = true,
             "--state" => {
                 i += 1;
+                // SUPP-06: a value starting with '-' is the next
+                // option, not a path (--state --weekday used to
+                // create a state file literally named --weekday;
+                // --state --self-test hijacked into self-test).
                 state_path = argv
                     .get(i)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && !s.starts_with('-'))
                     .cloned()
                     .ok_or("--state requires a PATH value")?;
             }
             "--weekday" => {
                 i += 1;
-                let raw = argv.get(i).ok_or("--weekday requires a value 0..=6")?;
+                let raw = argv
+                    .get(i)
+                    .filter(|s| !s.starts_with('-'))
+                    .ok_or("--weekday requires a value 0..=6")?;
                 weekday = raw
                     .parse::<u32>()
                     .ok()
                     .filter(|n| *n <= 6)
                     .ok_or_else(|| format!("--weekday must be 0..=6, got {raw:?}"))?;
             }
-            other if other.starts_with("--") => {
+            other if other.starts_with('-') && other != "-" => {
                 return Err(format!("unknown option {other:?}"));
             }
             other => inputs.push(other.to_string()),
         }
         i += 1;
+    }
+    if help || self_test_flag {
+        return Ok(ProbeArgs {
+            state_path,
+            weekday,
+            inputs,
+            help,
+            self_test: self_test_flag,
+        });
     }
     if inputs.is_empty() {
         return Err("no probe input file".to_string());
@@ -248,26 +360,37 @@ fn parse_args(argv: &[String]) -> Result<ProbeArgs, String> {
         state_path,
         weekday,
         inputs,
+        help,
+        self_test: self_test_flag,
     })
 }
 
+const USAGE: &str = "usage: source-probe [--state PATH] [--weekday N] probe.json [recheck.json]";
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
-    if argv.iter().any(|a| a == "--self-test") {
-        return ExitCode::from(self_test() as u8);
-    }
     let ProbeArgs {
         state_path,
         weekday,
         inputs,
+        help,
+        self_test: self_test_flag,
     } = match parse_args(&argv) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("probe error: {e}");
-            eprintln!("usage: source-probe [--state PATH] [--weekday N] probe.json [recheck.json]");
+            eprintln!("{USAGE}");
             return ExitCode::from(1);
         }
     };
+    if help {
+        println!("{USAGE}");
+        println!("options: --state PATH --weekday N(0=Mon..6=Sun) --self-test -h/--help");
+        return ExitCode::from(0);
+    }
+    if self_test_flag {
+        return ExitCode::from(self_test() as u8);
+    }
     let mut merged = match sources_of(&inputs[0]) {
         Ok(m) => m,
         Err(e) => {
@@ -290,11 +413,13 @@ fn main() -> ExitCode {
             Err(e) => eprintln!("warning: recheck unreadable: {e}"),
         }
     }
-    let mut state: Map<String, Value> = std::fs::read_to_string(&state_path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .and_then(|v: Value| v.as_object().cloned())
-        .unwrap_or_default();
+    let mut state: Map<String, Value> = match load_state(&state_path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("probe error: {e}");
+            return ExitCode::from(1);
+        }
+    };
     let low_quota_day = matches!(weekday, 0 | 3);
     let mut alerts: Vec<String> = Vec::new();
     for (key, class) in &merged {
@@ -313,11 +438,8 @@ fn main() -> ExitCode {
             alerts.push(key.clone());
         }
     }
-    if let Err(e) = std::fs::write(
-        &state_path,
-        serde_json::to_string_pretty(&Value::Object(state)).unwrap(),
-    ) {
-        eprintln!("probe error: cannot write state: {e}");
+    if let Err(e) = save_state_atomic(&state_path, &state) {
+        eprintln!("probe error: {e}");
         return ExitCode::from(1);
     }
     if alerts.is_empty() {
@@ -439,6 +561,69 @@ fn self_test() -> i32 {
         println!("self-test FAIL: 3 inputs accepted");
         return 1;
     }
-    println!("self-test OK: 4-state classification + saturation + strict args + day-count/merge");
+    // SUPP-06: option values may not swallow the next option;
+    // -h/--help and --self-test parse as flags, never filenames.
+    for bad in [
+        vec!["--state".into(), "--weekday".into(), "p.json".into()],
+        vec!["--state".into(), "--self-test".into(), "p.json".into()],
+        vec!["--weekday".into(), "--state".into(), "p.json".into()],
+        vec!["-x".into(), "p.json".into()],
+    ] {
+        if parse_args(&bad).is_ok() {
+            println!("self-test FAIL: parse_args accepted {bad:?}");
+            return 1;
+        }
+    }
+    if !parse_args(&["-h".into()]).map(|a| a.help).unwrap_or(false)
+        || !parse_args(&["--help".into()])
+            .map(|a| a.help)
+            .unwrap_or(false)
+        || !parse_args(&["--self-test".into()])
+            .map(|a| a.self_test)
+            .unwrap_or(false)
+    {
+        println!("self-test FAIL: help/self-test flags");
+        return 1;
+    }
+    // SUPP-06: corrupt state fails closed, never silently zeroes;
+    // missing state starts fresh; atomic save round-trips.
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "source-probe-selftest-{}",
+            random_suffix().unwrap_or_default()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let sp = dir.join("state.json");
+        let sp_s = sp.to_string_lossy().into_owned();
+        let mut ok = load_state(&sp_s).map(|m| m.is_empty()).unwrap_or(false);
+        for corrupt in [
+            "CORRUPT{",
+            "[1,2]",
+            "{\"x\": \"garbage\"}",
+            "{\"x\": {\"count\": -1}}",
+            "{\"x\": {\"count\": 1, \"last_counted_day\": \"soon\"}}",
+        ] {
+            std::fs::write(&sp, corrupt).unwrap();
+            ok = ok && load_state(&sp_s).is_err();
+        }
+        let mut m = Map::new();
+        m.insert("x".into(), json!({"count": 2, "last_counted_day": 100}));
+        ok = ok && save_state_atomic(&sp_s, &m).is_ok();
+        ok = ok
+            && load_state(&sp_s)
+                .map(|back| state_entry(back.get("x")) == (2, Some(100)))
+                .unwrap_or(false);
+        // No temp residue beside the state file.
+        ok = ok
+            && std::fs::read_dir(&dir)
+                .map(|rd| rd.count() == 1)
+                .unwrap_or(false);
+        let _ = std::fs::remove_dir_all(&dir);
+        if !ok {
+            println!("self-test FAIL: load_state/save_state_atomic");
+            return 1;
+        }
+    }
+    println!("self-test OK: 4-state classification + saturation + strict args + day-count/merge + corrupt-state/atomic-save");
     0
 }

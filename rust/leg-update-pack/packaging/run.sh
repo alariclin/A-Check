@@ -8,16 +8,22 @@ esac
 SOURCE="$0"
 for _ in $(seq 1 40); do
     [ -L "$SOURCE" ] || break
-    TARGET="$(readlink "$SOURCE")" || { echo "readlink failed: $SOURCE" >&2; exit 1; }
+    TARGET="$(readlink "$SOURCE"; printf 'x')" || { echo "readlink failed: $SOURCE" >&2; exit 1; }
+    TARGET="${TARGET%x}"; TARGET="${TARGET%$'\n'}"
+    [ -n "$TARGET" ] || { echo "readlink failed: $SOURCE" >&2; exit 1; }
     case "$TARGET" in
         /*) SOURCE="$TARGET" ;;
-        *) SOURCE="$(dirname "$SOURCE")/$TARGET" ;;
+        *) _D="$(dirname "$SOURCE"; printf 'x')"; _D="${_D%x}"; _D="${_D%$'\n'}"
+           SOURCE="$_D/$TARGET" ;;
     esac
 done
-DIR="$(cd "$(dirname "$SOURCE")" && pwd)"
+[ ! -L "$SOURCE" ] || { echo "run.sh: symlink hops exceed 40: $0" >&2; exit 1; }
+_D="$(dirname "$SOURCE"; printf 'x')"; _D="${_D%x}"; _D="${_D%$'\n'}"
+DIR="$(cd "$_D" && { pwd; printf 'x'; })" || exit 1
+DIR="${DIR%x}"; DIR="${DIR%$'\n'}"
 # Rust only: bundled binary, no Python fallback.
 for _bin in acheck-rs acheck; do
-    if [ -x "$DIR/$_bin" ]; then exec "$DIR/$_bin" "$@"; fi
+    if [ -f "$DIR/$_bin" ] && [ -x "$DIR/$_bin" ]; then exec "$DIR/$_bin" "$@"; fi
 done
 echo "未找到 acheck-rs/acheck 二进制 / no Rust binary found" >&2
 exit 1

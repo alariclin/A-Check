@@ -45,7 +45,7 @@ fn cmd<'a>(action: &'a str, home: &'a std::path::Path, src: &'a std::path::Path)
         accept_ac_risk: true,
         old_name: None,
         new_name: None,
-        running_version: "4.17.8",
+        running_version: "4.17.9",
         home,
         src,
         path_dirs: Some(vec![]),
@@ -166,7 +166,7 @@ fn install_status_change_remove_cycle() {
     let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(doc["scope"], "user");
     assert_eq!(doc["installed"], true);
-    assert_eq!(doc["installed_version"], "4.17.8");
+    assert_eq!(doc["installed_version"], "4.17.9");
     assert_eq!(doc["version_mismatch"], false);
     assert_eq!(doc["managed_script"]["status"], "OK");
     assert_eq!(doc["entries"].as_array().unwrap().len(), 2);
@@ -301,7 +301,7 @@ fn legacy_python_launcher_status_and_remove() {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.8\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.9\"\n").unwrap();
     let id = "0123456789abcdef";
     let launcher = format!(
         "#!/bin/sh\n# acheck-managed: {id}\nexec '/usr/bin/python3' '{}' \"$@\"\n",
@@ -312,12 +312,12 @@ fn legacy_python_launcher_status_and_remove() {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.8\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.9\"\n"),
         "bin_dir": bin.to_string_lossy(),
         "entries": {"acheck": {"path": bin.join("acheck").to_string_lossy(),
             "sha256": leg_update_pack::update::sha256_hex(launcher.as_bytes()),
             "marker": id}},
-        "install_status": "ok", "installed_version": "4.17.8"
+        "install_status": "ok", "installed_version": "4.17.9"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
 
@@ -570,7 +570,7 @@ fn legacy_two_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.8\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.9\"\n").unwrap();
     let id = "0123456789abcdef";
     let mut entries = serde_json::Map::new();
     for nm in ["acheck", "ac"] {
@@ -591,9 +591,9 @@ fn legacy_two_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.8\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.9\"\n"),
         "bin_dir": bin.to_string_lossy(), "entries": entries,
-        "install_status": "ok", "installed_version": "4.17.8"
+        "install_status": "ok", "installed_version": "4.17.9"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
     (home, src)
@@ -670,7 +670,7 @@ fn legacy_three_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.8\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.9\"\n").unwrap();
     let id = "0123456789abcdef";
     let mut entries = serde_json::Map::new();
     for nm in ["acheck", "ac", "xyz"] {
@@ -691,10 +691,10 @@ fn legacy_three_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.8\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.9\"\n"),
         "managed_pyc_sha256": "a".repeat(64),
         "bin_dir": bin.to_string_lossy(), "entries": entries,
-        "install_status": "ok", "installed_version": "4.17.8"
+        "install_status": "ok", "installed_version": "4.17.9"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
     (home, src)
@@ -828,7 +828,7 @@ fn scripted_install(
         home: Some(home),
         sysroot: None,
         source_path: Some(src),
-        running_version: "4.17.8",
+        running_version: "4.17.9",
         path_dirs: Some(vec![]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
@@ -1050,7 +1050,7 @@ fn audit3_conflict_degraded_drops_own_old_launcher() {
         home: Some(&home),
         sysroot: None,
         source_path: Some(&src),
-        running_version: "4.17.8",
+        running_version: "4.17.9",
         path_dirs: Some(vec![other]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
@@ -1186,7 +1186,7 @@ fn neon_c_dropped_tampered_launcher_reported_not_deleted() {
         home: Some(&home),
         sysroot: None,
         source_path: Some(&src),
-        running_version: "4.17.8",
+        running_version: "4.17.9",
         path_dirs: Some(vec![other]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
@@ -1204,4 +1204,129 @@ fn neon_c_dropped_tampered_launcher_reported_not_deleted() {
         res.errors
     );
     assert!(res.failed.contains(&"foo1".to_string()), "{:?}", res.failed);
+}
+
+#[test]
+fn supp08_rename_into_ac_shows_risk_notice() {
+    // Blocked foo1 -> custom rename to `ac`: the AcRisk explanation
+    // must be presented before the [4] accept prompt (previously
+    // only the initial Present covered original names).
+    let home = tmpdir("supp08-ac");
+    let src = fake_source(&home);
+    foreign_bin(&home, "foo1");
+    let prompts = std::cell::RefCell::new(Vec::<String>::new());
+    let replies = std::cell::RefCell::new(std::collections::VecDeque::from(vec![
+        ConflictReply::Choice(1),
+        ConflictReply::Name(Some("ac".into())),
+        ConflictReply::Choice(4),
+    ]));
+    let resolve = |prompt: ConflictPrompt| -> ConflictReply {
+        match &prompt {
+            ConflictPrompt::Present { .. } => {
+                prompts.borrow_mut().push("present".into());
+                ConflictReply::Ack
+            }
+            ConflictPrompt::Notice(ConflictNotice::AcRisk { name }) => {
+                prompts.borrow_mut().push(format!("ac-risk:{name}"));
+                ConflictReply::Ack
+            }
+            ConflictPrompt::Notice(_) => {
+                prompts.borrow_mut().push("notice".into());
+                ConflictReply::Ack
+            }
+            ConflictPrompt::Choose { risk_unconfirmed } => {
+                prompts
+                    .borrow_mut()
+                    .push(format!("choose:risk={risk_unconfirmed}"));
+                replies
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(ConflictReply::Eof)
+            }
+            ConflictPrompt::CustomName { .. } => {
+                prompts.borrow_mut().push("custom".into());
+                replies
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(ConflictReply::Eof)
+            }
+        }
+    };
+    let res = install(&InstallOpts {
+        names: Some(vec!["foo1".into()]),
+        scope: Scope::User,
+        accept_ac_risk: false,
+        home: Some(&home),
+        sysroot: None,
+        source_path: Some(&src),
+        running_version: "4.17.9",
+        path_dirs: Some(vec![]),
+        system_dirs: Some(vec![]),
+        conflict: Some(&resolve),
+    });
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    assert_eq!(res.installed, vec!["ac".to_string()]);
+    let prompts = prompts.borrow();
+    let risk_at = prompts.iter().position(|p| p == "ac-risk:ac");
+    assert!(risk_at.is_some(), "no AcRisk notice: {prompts:?}");
+    // Notice precedes the final risk-unconfirmed Choose ([4] prompt).
+    let last_choose = prompts
+        .iter()
+        .rposition(|p| p == "choose:risk=true")
+        .unwrap();
+    assert!(risk_at.unwrap() < last_choose, "{prompts:?}");
+}
+
+#[test]
+fn supp03_dangling_legacy_symlink_not_silently_dropped() {
+    // acheck.py replaced by a dangling symlink before migration:
+    // exists() followed the link (false) and the legacy record was
+    // silently dropped; now it stays tracked and reported.
+    let (home, src) = legacy_two_entry_home("supp03-dangling");
+    let data = home.join(".local/share/acheck");
+    std::fs::remove_file(data.join("acheck.py")).unwrap();
+    std::os::unix::fs::symlink("/nonexistent/acheck.py", data.join("acheck.py")).unwrap();
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["acheck".into(), "ac".into()]);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 1, "{out}");
+    assert!(
+        std::fs::symlink_metadata(data.join("acheck.py")).is_ok(),
+        "dangling symlink must stay"
+    );
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("shortcut-state.json")).unwrap())
+            .unwrap();
+    assert!(
+        state.get("legacy_managed_sha256").is_some(),
+        "legacy record must stay tracked: {state}"
+    );
+}
+
+#[test]
+fn supp03_state_missing_managed_sha256_is_corrupt() {
+    let home = tmpdir("supp03-missing-sha");
+    let src = fake_source(&home);
+    let (out, _, rc) = cmd_shortcut(&cmd("install", &home, &src));
+    assert_eq!(rc, 0, "{out}");
+    let state_path = home.join(".local/share/acheck/shortcut-state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    state.as_object_mut().unwrap().remove("managed_sha256");
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let mut a = cmd("status", &home, &src);
+    a.json = true;
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 1, "{out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["corrupt"], true, "{doc}");
+    // Uppercase recorded hash is corrupt too (never matches).
+    let mut state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    state["managed_sha256"] = serde_json::json!("A".repeat(64));
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 1, "{out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["corrupt"], true, "{doc}");
 }

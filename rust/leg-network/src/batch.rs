@@ -43,11 +43,19 @@ fn host_bad(host: &str) -> bool {
         || host.contains('?')
         || host.contains('#')
         || host.chars().any(|c| {
+            // is_control covers C0, DEL and the 8-bit C1 range
+            // U+0080..=U+009F (SUPP-01: CSI/OSC introducers).
             c.is_whitespace()
-                || (c as u32) < 32
-                || (c as u32) == 127
+                || c.is_control()
                 || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
         })
+}
+/// Chars never echoed in a node label / sanitised host: Cc
+/// controls (incl. C1 U+0080..=U+009F) and bidi/zero-width marks.
+fn host_char_bad(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 fn split_host_port(rest: &str) -> Option<(String, u16)> {
     let (host, port_s) = if let Some(stripped) = rest.strip_prefix('[') {
@@ -177,15 +185,7 @@ pub fn node_label(nd: &Node) -> String {
     } else {
         &nd.host
     };
-    let host: String = raw_host
-        .chars()
-        .filter(|c| {
-            (*c as u32) >= 32
-                && (*c as u32) != 127
-                && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                    | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-        })
-        .collect();
+    let host: String = raw_host.chars().filter(|c| !host_char_bad(*c)).collect();
     let (open, close, addr) = if host.contains(':') && !host.starts_with('[') {
         ("[", "]", host.as_str())
     } else {
@@ -207,10 +207,10 @@ pub fn node_label(nd: &Node) -> String {
     format!("{pre}{open}{truncated}{close}{suf}")
 }
 pub fn sanitized_node(nd: &Node) -> serde_json::Value {
-    let host = if nd.host.contains('@') || nd.host.contains("://") {
-        "***"
+    let host: String = if nd.host.contains('@') || nd.host.contains("://") {
+        "***".into()
     } else {
-        &nd.host
+        nd.host.chars().filter(|c| !host_char_bad(*c)).collect()
     };
     serde_json::json!({"host": host, "port": nd.port, "proto": nd.proto, "label": node_label(nd)})
 }
@@ -242,6 +242,7 @@ pub fn test_one_node(nd: &Node, ping_count: usize) -> BatchResult {
             latency_ms: None,
             handshake_ms: None,
             total_ms: 0.0,
+            tcp_dead: true,
         })
     } else {
         Some(socks5_probe(
@@ -277,4 +278,26 @@ pub fn parse_batch(spec: &str) -> (Vec<Node>, Vec<(usize, &'static str)>) {
         }
     }
     (nodes, invalid)
+}
+
+#[cfg(test)]
+mod c1_tests {
+    use super::*;
+    #[test]
+    fn supp01_c1_controls_rejected_and_stripped() {
+        for c in ['\u{80}', '\u{9b}', '\u{9d}', '\u{9f}'] {
+            assert!(host_bad(&format!("a{c}b.example")), "{c:?}");
+            assert!(parse_node_line(&format!("a{c}b.example:1080")).is_none());
+            let nd = Node {
+                host: format!("a{c}b.example"),
+                port: 1080,
+                proto: "tcp",
+                user: None,
+                pass: None,
+            };
+            assert!(!node_label(&nd).contains(c), "{}", node_label(&nd));
+            assert!(!sanitized_node(&nd)["host"].as_str().unwrap().contains(c));
+        }
+        assert!(!host_bad("example.com"));
+    }
 }

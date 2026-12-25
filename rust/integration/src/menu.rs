@@ -185,7 +185,12 @@ pub(crate) fn install_signal_handlers() {
     unsafe {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = on_signal as *const () as usize;
+        // NEW-04: block both signals while either handler runs, so
+        // SIGTERM cannot re-enter on_signal mid-SIGINT (or vv.) and
+        // race the ECHO_SAVED UnsafeCell read.
         libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaddset(&mut sa.sa_mask, libc::SIGINT);
+        libc::sigaddset(&mut sa.sa_mask, libc::SIGTERM);
         sa.sa_flags = 0; // no SA_RESTART: blocking reads return EINTR
         libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
         libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
@@ -202,8 +207,40 @@ pub(crate) fn install_signal_handlers() {
         SetConsoleCtrlHandler(Some(on_console_ctrl), 1);
     }
 }
+/// NEW-04: block SIGINT+SIGTERM for a critical section, restoring
+/// the previous mask on drop. A signal arriving inside stays
+/// pending and is delivered after unblock, when ECHO_SAVED /
+/// ECHO_FD are consistent again. Nesting is safe: the inner guard
+/// saves and restores the already-blocked mask.
+#[cfg(unix)]
+struct SigBlock(libc::sigset_t);
+#[cfg(unix)]
+impl SigBlock {
+    fn new() -> Self {
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            let mut old: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGINT);
+            libc::sigaddset(&mut set, libc::SIGTERM);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+            Self(old)
+        }
+    }
+}
+#[cfg(unix)]
+impl Drop for SigBlock {
+    fn drop(&mut self) {
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &self.0, std::ptr::null_mut());
+        }
+    }
+}
 #[cfg(unix)]
 fn echo_register(fd: i32, saved: &libc::termios) {
+    // Cell write + fd publish are one critical section: the
+    // handler must never see fd>=0 with a half-written cell.
+    let _block = SigBlock::new();
     unsafe {
         *ECHO_SAVED.0.get() = Some(*saved);
     }
@@ -211,6 +248,7 @@ fn echo_register(fd: i32, saved: &libc::termios) {
 }
 #[cfg(unix)]
 fn echo_unregister() {
+    let _block = SigBlock::new();
     ECHO_FD.store(-1, std::sync::atomic::Ordering::SeqCst);
 }
 #[cfg(windows)]
@@ -350,6 +388,9 @@ impl Drop for EchoGuard {
         // state and exited leaving echo disabled.
         #[cfg(unix)]
         if let Some((fd, saved)) = self.saved {
+            // Restore + unregister + close atomically w.r.t. the
+            // handler: it must not tcsetattr a closed/reused fd.
+            let _block = SigBlock::new();
             unsafe {
                 libc::tcsetattr(fd, libc::TCSANOW, &saved);
             }
@@ -1273,6 +1314,19 @@ fn shortcut_menu_scope_unix(app: &App) -> Option<bool> {
 }
 pub(crate) fn shortcut_menu(app: &App) {
     let lang = app.lang;
+    // SUPP-09: Windows gate at entry. Previously [13]->[1] asked
+    // the install scope first and only then reported unsupported.
+    #[cfg(not(unix))]
+    {
+        println!(
+            "{}",
+            inline_template(lang, "L0034").unwrap_or(
+                "Command shortcut management only supports Linux and macOS, not Windows."
+            )
+        );
+        return;
+    }
+    #[cfg(unix)]
     loop {
         println!();
         println!("  {}", report::cyan(&inl(lang, "L0151")));
@@ -1398,6 +1452,31 @@ mod neon10_tests {
 #[cfg(test)]
 mod neon_c_tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn new04_sigblock_masks_and_restores() {
+        unsafe {
+            let query = || {
+                let mut cur: libc::sigset_t = std::mem::zeroed();
+                libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut cur);
+                (
+                    libc::sigismember(&cur, libc::SIGINT),
+                    libc::sigismember(&cur, libc::SIGTERM),
+                )
+            };
+            let before = query();
+            {
+                let _b = SigBlock::new();
+                assert_eq!(query(), (1, 1));
+                // Nested guard restores the blocked mask, not open.
+                {
+                    let _b2 = SigBlock::new();
+                }
+                assert_eq!(query(), (1, 1));
+            }
+            assert_eq!(query(), before);
+        }
+    }
     #[test]
     fn neon_c_menu_family_honours_flags() {
         assert_eq!(menu_family(false, true), 6);

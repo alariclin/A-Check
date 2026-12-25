@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.17.8) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.17.9) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::geo::*;
@@ -44,6 +44,36 @@ fn strict_bool_and_score_cleaning() {
     assert_eq!(coerce_score(Some(&json!(85))), Some(Score::Int(85)));
     assert_eq!(Score::Float(43.0).py_format(), "43.0");
     assert_eq!(Score::Float(85.5).py_format(), "85.5");
+}
+
+#[test]
+fn supp11_py_format_float_scientific_matches_python() {
+    // Expected strings are CPython str(float) output verbatim
+    // (checked 2026-12-24): scientific below 1e-4 / at 1e16+,
+    // signed at-least-two-digit exponent. A near-zero age_years
+    // reaches this via scoring evidence ("BGP 1e-05yr").
+    for (f, want) in [
+        (1e-5, "1e-05"),
+        (1.5e-5, "1.5e-05"),
+        (9.9e-5, "9.9e-05"),
+        (-1e-5, "-1e-05"),
+        (2.5e-7, "2.5e-07"),
+        (5e-324, "5e-324"),
+        (0.0001, "0.0001"),
+        (0.000123, "0.000123"),
+        (1e15, "1000000000000000.0"),
+        (1e16, "1e+16"),
+        (1.23e16, "1.23e+16"),
+        (12345678901234568.0, "1.2345678901234568e+16"),
+        (-0.0, "-0.0"),
+        (0.0, "0.0"),
+    ] {
+        assert_eq!(py_format_float(f), want, "{f}");
+        assert_eq!(Score::Float(f).py_format(), want, "{f}");
+    }
+    assert_eq!(py_format_float(f64::NAN), "nan");
+    assert_eq!(py_format_float(f64::INFINITY), "inf");
+    assert_eq!(py_format_float(f64::NEG_INFINITY), "-inf");
 }
 
 #[test]

@@ -63,6 +63,86 @@ fn flagged(v: &str) -> Option<bool> {
     }
 }
 
+/// Result verdict: prefer the stable `verdict_code` enum from
+/// --json (SUPP-06); localized `verdict` text is only a fallback
+/// for old result files. A present-but-unknown code stays unknown
+/// (unscored gate failure), never masked by the display text.
+fn result_verdict(r: &Value) -> String {
+    if let Some(code) = r
+        .get("verdict_code")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return code.to_ascii_lowercase();
+    }
+    verdict_map(r.get("verdict").and_then(Value::as_str).unwrap_or("None")).to_string()
+}
+
+/// Days since 1970-01-01 for a civil date (Hinnant's algorithm).
+fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 } as i64;
+    let doy = (153 * mp + 2) / 5 + d as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146097 + doe - 719468
+}
+
+/// Strict YYYY-MM-DD -> epoch day; rejects impossible dates.
+fn parse_labelled_on(s: &str) -> Option<i64> {
+    let mut it = s.split('-');
+    let y: i64 = it.next()?.parse().ok()?;
+    let m: u32 = it.next()?.parse().ok()?;
+    let d: u32 = it.next()?.parse().ok()?;
+    if it.next().is_some() || !(1970..=9999).contains(&y) || !(1..=12).contains(&m) {
+        return None;
+    }
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let dim = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][(m - 1) as usize];
+    if d == 0 || d > dim {
+        return None;
+    }
+    Some(days_from_civil(y, m, d))
+}
+
+fn today_epoch_day() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| (d.as_secs() / 86400) as i64)
+        .unwrap_or(0)
+}
+
+/// Epoch day -> YYYY-MM-DD (for self-test fixtures that must stay
+/// inside the 90-day label window whenever they run).
+fn format_epoch_day(z: i64) -> String {
+    let z = z + 719468;
+    let era = if z >= 0 { z } else { z - 146096 } / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 fn norm_type(t: Option<&Value>) -> Option<String> {
     let s = t?.as_str()?.trim().to_lowercase();
     if s.is_empty() {
@@ -99,7 +179,8 @@ fn load_jsonl(path: &str) -> Result<Vec<Value>, String> {
 
 fn id_key(v: Option<&Value>) -> Option<String> {
     match v? {
-        Value::String(s) => Some(format!("s:{s}")),
+        // Empty/whitespace ids silently alias distinct rows.
+        Value::String(s) if !s.trim().is_empty() => Some(format!("s:{s}")),
         Value::Number(n) if n.is_i64() || n.is_u64() => Some(format!("n:{n}")),
         _ => None,
     }
@@ -113,6 +194,7 @@ struct Args {
     min_accuracy: f64,
     type_only: bool,
     self_test: bool,
+    help: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -128,6 +210,7 @@ fn parse_args_from(argv_in: &[String]) -> Result<Args, String> {
         min_accuracy: 0.80,
         type_only: false,
         self_test: false,
+        help: false,
     };
     let argv: Vec<String> = argv_in.to_vec();
     let mut i = 0;
@@ -141,7 +224,11 @@ fn parse_args_from(argv_in: &[String]) -> Result<Args, String> {
                 return Ok(v.clone());
             }
             *i += 1;
+            // SUPP-06: --samples --results used to swallow the
+            // next option as the samples path. Inline --flag=-x
+            // stays available for genuinely dash-leading values.
             argv.get(*i)
+                .filter(|s| !s.starts_with('-'))
                 .cloned()
                 .ok_or_else(|| format!("{flag} needs a value"))
         };
@@ -159,7 +246,8 @@ fn parse_args_from(argv_in: &[String]) -> Result<Args, String> {
             // --type-only=false must not silently enable it.
             "--type-only" if inline.is_none() => a.type_only = true,
             "--self-test" if inline.is_none() => a.self_test = true,
-            "--type-only" | "--self-test" => {
+            "--help" | "-h" if inline.is_none() => a.help = true,
+            "--type-only" | "--self-test" | "--help" | "-h" => {
                 return Err(format!("{flag} takes no value"));
             }
             other => return Err(format!("unknown argument {other}")),
@@ -236,14 +324,52 @@ fn evaluate(a: &Args) -> i32 {
             }
         }
     }
-    // Duplicate labelled IPs (different ids) double-count one
-    // address in every metric.
+    // Labelled rows must carry a valid, unique IP and a fresh
+    // labelled_on date (SUPP-12): duplicate addresses double-count
+    // in every metric (canonical form, so 0:0::1 == ::1), and
+    // labels older than 90 days are stale -- IPs change hands, so
+    // the row must be re-verified before it gates anything.
     {
-        let mut ips: HashSet<String> = HashSet::new();
+        let mut ips: HashSet<std::net::IpAddr> = HashSet::new();
+        let today = today_epoch_day();
         for s in &labelled {
-            if let Some(ip) = s.get("ip").and_then(Value::as_str) {
-                if !ips.insert(ip.trim().to_ascii_lowercase()) {
+            let ip = s
+                .get("ip")
+                .and_then(Value::as_str)
+                .and_then(|raw| raw.trim().parse::<std::net::IpAddr>().ok());
+            match ip {
+                Some(ip) if ips.insert(ip) => {}
+                Some(ip) => {
                     println!("GATE FAIL: duplicate labelled sample ip {ip}");
+                    return 3;
+                }
+                None => {
+                    println!(
+                        "GATE FAIL: labelled rows need a valid ip, got {:?}",
+                        s.get("ip")
+                    );
+                    return 3;
+                }
+            }
+            let labelled_day = s
+                .get("labelled_on")
+                .and_then(Value::as_str)
+                .and_then(parse_labelled_on);
+            match labelled_day {
+                Some(day) if (0..=90).contains(&(today - day)) => {}
+                Some(day) => {
+                    println!(
+                        "GATE FAIL: labelled_on {} is {} days old (90-day limit); re-verify the label",
+                        s.get("labelled_on").and_then(Value::as_str).unwrap_or("?"),
+                        today - day
+                    );
+                    return 3;
+                }
+                None => {
+                    println!(
+                        "GATE FAIL: labelled rows need labelled_on YYYY-MM-DD, got {:?}",
+                        s.get("labelled_on")
+                    );
                     return 3;
                 }
             }
@@ -313,10 +439,7 @@ fn evaluate(a: &Args) -> i32 {
                     norm_type(r.get("type")).unwrap_or_else(|| "None".into())
                 ),
             ),
-            Some(v) => (
-                v.to_string(),
-                verdict_map(r.get("verdict").and_then(Value::as_str).unwrap_or("None")).to_string(),
-            ),
+            Some(v) => (v.to_string(), result_verdict(r)),
         };
         let ok = want == got;
         let e = per_kind.entry(s["kind"].as_str().unwrap()).or_default();
@@ -326,10 +449,7 @@ fn evaluate(a: &Args) -> i32 {
             *confusion.entry((want, got)).or_default() += 1;
         }
         if let Some(v) = expected {
-            match (
-                flagged(v),
-                flagged(r.get("verdict").and_then(Value::as_str).unwrap_or("")),
-            ) {
+            match (flagged(v), flagged(&result_verdict(r))) {
                 (Some(true), Some(true)) => tp += 1,
                 (Some(false), Some(true)) => fp += 1,
                 (Some(true), Some(false)) => fn_ += 1,
@@ -441,11 +561,55 @@ fn evaluate(a: &Args) -> i32 {
 
 fn self_test() -> i32 {
     // In-process fixtures mirroring the former evaluate.py --self-test.
-    let dir = std::env::temp_dir().join(format!("backtest-eval-selftest-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
+    // Random temp dir (SUPP-06): the old predictable
+    // /tmp/backtest-eval-selftest-<pid> could be pre-planted as a
+    // symlink by another local user.
+    let dir = {
+        let mut found = None;
+        for _ in 0..64 {
+            let mut buf = [0u8; 12];
+            if getrandom::getrandom(&mut buf).is_err() {
+                break;
+            }
+            let suffix: String = buf.iter().map(|b| format!("{b:02x}")).collect();
+            let cand = std::env::temp_dir().join(format!("backtest-eval-selftest-{suffix}"));
+            if std::fs::create_dir(&cand).is_ok() {
+                found = Some(cand);
+                break;
+            }
+        }
+        match found {
+            Some(d) => d,
+            None => {
+                println!("self-test FAIL: cannot create random temp dir");
+                return 1;
+            }
+        }
+    };
     let run = |samples: &str, results: Option<&str>, type_only: bool| -> i32 {
+        // Fixture shorthand: labelled rows without ip/labelled_on
+        // get a unique IP and today's date injected (explicit
+        // ip/labelled_on in a fixture is left untouched so the
+        // validation cases below can exercise the gate).
+        let mut injected = String::new();
+        for (n, line) in samples.lines().enumerate() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let mut row: Value = serde_json::from_str(line).unwrap();
+            if row.get("status").and_then(Value::as_str) == Some("labelled") {
+                if row.get("ip").is_none() {
+                    row["ip"] = Value::String(format!("10.0.0.{}", n + 1));
+                }
+                if row.get("labelled_on").is_none() {
+                    row["labelled_on"] = Value::String(format_epoch_day(today_epoch_day()));
+                }
+            }
+            injected.push_str(&row.to_string());
+            injected.push('\n');
+        }
         let sp = dir.join("samples.jsonl");
-        std::fs::write(&sp, samples).unwrap();
+        std::fs::write(&sp, injected).unwrap();
         let mut a = Args {
             samples: sp.to_string_lossy().into(),
             results: None,
@@ -454,6 +618,7 @@ fn self_test() -> i32 {
             min_accuracy: 0.80,
             type_only,
             self_test: false,
+            help: false,
         };
         if let Some(r) = results {
             let rp = dir.join("results.jsonl");
@@ -576,6 +741,71 @@ fn self_test() -> i32 {
             3,
             "insufficient not TN",
         ),
+        // SUPP-06: verdict_code wins over changed localized text.
+        (
+            run(
+                verdict_rows,
+                Some(concat!(
+                    r#"{"id":"v1","verdict_code":"high","verdict":"localized-changed","type":"datacenter"}"#,
+                    "\n",
+                    r#"{"id":"v2","verdict_code":"clean","verdict":"localized-changed","type":"residential"}"#
+                )),
+                false,
+            ),
+            0,
+            "verdict_code priority",
+        ),
+        // SUPP-06: empty/whitespace ids gate-fail.
+        (
+            run(
+                r#"{"id":"  ","kind":"malicious","expected_verdict":"high","status":"labelled"}"#,
+                Some(r#"{"id":"  ","verdict_code":"high"}"#),
+                false,
+            ),
+            3,
+            "whitespace id",
+        ),
+        // SUPP-12: stale labelled_on (>90 days) gate-fails.
+        (
+            run(
+                &format!(
+                    r#"{{"id":"s1","kind":"datacenter","expected_verdict":null,"expected_type":"datacenter","status":"labelled","ip":"10.9.9.9","labelled_on":"{}"}}"#,
+                    format_epoch_day(today_epoch_day() - 91)
+                ),
+                Some(r#"{"id":"s1","verdict_code":"clean","type":"datacenter"}"#),
+                true,
+            ),
+            3,
+            "stale labelled_on",
+        ),
+        // SUPP-12: canonical duplicate IPs gate-fail (::1 forms).
+        (
+            run(
+                concat!(
+                    r#"{"id":"d1","kind":"datacenter","expected_verdict":null,"expected_type":"datacenter","status":"labelled","ip":"::1"}"#,
+                    "\n",
+                    r#"{"id":"d2","kind":"datacenter","expected_verdict":null,"expected_type":"datacenter","status":"labelled","ip":"0:0:0:0:0:0:0:1"}"#
+                ),
+                Some(concat!(
+                    r#"{"id":"d1","verdict_code":"clean","type":"datacenter"}"#,
+                    "\n",
+                    r#"{"id":"d2","verdict_code":"clean","type":"datacenter"}"#
+                )),
+                true,
+            ),
+            3,
+            "canonical duplicate ip",
+        ),
+        // SUPP-12: labelled row without a valid ip gate-fails.
+        (
+            run(
+                r#"{"id":"n1","kind":"datacenter","expected_verdict":null,"expected_type":"datacenter","status":"labelled","ip":null}"#,
+                Some(r#"{"id":"n1","verdict_code":"clean","type":"datacenter"}"#),
+                true,
+            ),
+            3,
+            "missing ip",
+        ),
     ];
     let _ = std::fs::remove_dir_all(&dir);
     for (got, want, name) in &cases {
@@ -588,12 +818,20 @@ fn self_test() -> i32 {
     0
 }
 
+const USAGE: &str = "usage: backtest-eval [--samples PATH] [--results PATH] \
+[--max-fpr F] [--min-recall F] [--min-accuracy F] [--type-only] [--self-test]";
+
 fn main() -> ExitCode {
     match parse_args() {
+        Ok(a) if a.help => {
+            println!("{USAGE}");
+            ExitCode::from(0)
+        }
         Ok(a) if a.self_test => ExitCode::from(self_test() as u8),
         Ok(a) => ExitCode::from(evaluate(&a) as u8),
         Err(e) => {
             eprintln!("{e}");
+            eprintln!("{USAGE}");
             ExitCode::from(2)
         }
     }
@@ -626,6 +864,49 @@ mod astra_tests {
         assert_eq!(flagged("insufficient"), None);
         assert_eq!(flagged(""), None);
         assert_eq!(flagged("garbage"), None);
+    }
+    #[test]
+    fn supp06_args_help_and_dash_values() {
+        assert!(parse_args_from(&["--help".into()]).unwrap().help);
+        assert!(parse_args_from(&["-h".into()]).unwrap().help);
+        // --samples must not swallow --results as its path.
+        assert!(
+            parse_args_from(&["--samples".into(), "--results".into(), "r.jsonl".into()]).is_err()
+        );
+        assert!(parse_args_from(&["--results".into(), "--type-only".into()]).is_err());
+        // Inline dash-leading value stays explicit and allowed.
+        assert_eq!(
+            parse_args_from(&["--samples=-odd.jsonl".into()])
+                .unwrap()
+                .samples,
+            "-odd.jsonl"
+        );
+    }
+    #[test]
+    fn supp06_id_key_and_verdict_code() {
+        assert_eq!(id_key(Some(&Value::String(String::new()))), None);
+        assert_eq!(id_key(Some(&Value::String("  ".into()))), None);
+        assert!(id_key(Some(&Value::String("v1".into()))).is_some());
+        let r = serde_json::json!({"verdict_code": "HIGH", "verdict": "localized"});
+        assert_eq!(result_verdict(&r), "high");
+        let r = serde_json::json!({"verdict": "● 高风险"});
+        assert_eq!(result_verdict(&r), "high");
+        let r = serde_json::json!({"verdict_code": "bogus", "verdict": "● 高风险"});
+        assert_eq!(result_verdict(&r), "bogus");
+    }
+    #[test]
+    fn supp12_labelled_on_date_math() {
+        assert_eq!(parse_labelled_on("1970-01-01"), Some(0));
+        assert_eq!(parse_labelled_on("2026-12-24"), Some(20811));
+        assert_eq!(parse_labelled_on("2024-02-29"), Some(19782));
+        assert_eq!(parse_labelled_on("2023-02-29"), None);
+        assert_eq!(parse_labelled_on("2026-13-01"), None);
+        assert_eq!(parse_labelled_on("2026-12-24x"), None);
+        assert_eq!(parse_labelled_on(""), None);
+        for day in [0, 11017, 19782, 20811] {
+            assert_eq!(parse_labelled_on(&format_epoch_day(day)), Some(day));
+        }
+        assert_eq!(format_epoch_day(20811), "2026-12-24");
     }
     #[test]
     fn s06_03_boolean_switch_rejects_value() {

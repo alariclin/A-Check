@@ -1,4 +1,4 @@
-//! acheck-rs — A-Check v4.17.8 Rust binary.
+//! acheck-rs — A-Check v4.17.9 Rust binary.
 //! Rust only (Python build removed in the v4.17 series).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]
@@ -187,6 +187,48 @@ fn run(args: Args, lang: Lang) -> i32 {
     }
     code
 }
+/// Functional-mode flags a meta mode (--help/--explain/--shortcut)
+/// does not consume; listed as ignored via warn_meta. NEW-05:
+/// --ipv4-only/--ipv6-only/--no-speed/--with-speed/--no-geo-update
+/// were missing, so e.g. --help --ipv4-only --no-speed swallowed
+/// them silently.
+fn func_flag_names(args: &Args) -> Vec<String> {
+    let mut f: Vec<String> = Vec::new();
+    if args.active {
+        f.push("--active".into());
+    }
+    if args.speed {
+        f.push("--speed".into());
+    }
+    if args.proxy.is_some() {
+        f.push("--proxy".into());
+    }
+    if args.batch.is_some() {
+        f.push("--batch".into());
+    }
+    if args.geo_update {
+        f.push("--geo-update".into());
+    }
+    if args.no_geo_update {
+        f.push("--no-geo-update".into());
+    }
+    if args.ipv4_only {
+        f.push("--ipv4-only".into());
+    }
+    if args.ipv6_only {
+        f.push("--ipv6-only".into());
+    }
+    if args.no_speed {
+        f.push("--no-speed".into());
+    }
+    if args.with_speed {
+        f.push("--with-speed".into());
+    }
+    if args.ip.is_some() {
+        f.push("IP".into());
+    }
+    f
+}
 fn run_inner(args: Args, lang: Lang) -> i32 {
     if args.ipv4_only && args.ipv6_only {
         if args.json {
@@ -216,25 +258,7 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         return 2;
     }
     // meta precedence help > explain > shortcut
-    let mut func_flags: Vec<String> = Vec::new();
-    if args.active {
-        func_flags.push("--active".into());
-    }
-    if args.speed {
-        func_flags.push("--speed".into());
-    }
-    if args.proxy.is_some() {
-        func_flags.push("--proxy".into());
-    }
-    if args.batch.is_some() {
-        func_flags.push("--batch".into());
-    }
-    if args.geo_update {
-        func_flags.push("--geo-update".into());
-    }
-    if args.ip.is_some() {
-        func_flags.push("IP".into());
-    }
+    let func_flags = func_flag_names(&args);
     let (meta, ignored): (Option<&str>, Vec<String>) = if args.help {
         let mut ig = Vec::new();
         if args.explain {
@@ -256,7 +280,22 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         ig.extend(func_flags.clone());
         (Some("--explain"), ig)
     } else if args.shortcut.is_some() {
-        (Some("--shortcut"), func_flags.clone())
+        // NEW-05: proxy-auth flags are not shortcut flags; under
+        // --shortcut they were silently swallowed (e.g.
+        // --shortcut status --proxy-pass x). List them as ignored
+        // via warn_meta, same contract as func_flags; shortcut's
+        // own misplaced flags stay L0182/rc2 in cmd_shortcut (P-1).
+        let mut ig = func_flags.clone();
+        if args.proxy_user.is_some() {
+            ig.push("--proxy-user".into());
+        }
+        if args.proxy_pass.is_some() {
+            ig.push("--proxy-pass".into());
+        }
+        if args.proxy_pass_env.is_some() {
+            ig.push("--proxy-pass-env".into());
+        }
+        (Some("--shortcut"), ig)
     } else {
         (None, Vec::new())
     };
@@ -650,5 +689,25 @@ mod legb_main_tests {
         assert!(passive_family_conflict(true, false, 4).is_none());
         assert!(passive_family_conflict(false, true, 6).is_none());
         assert!(passive_family_conflict(false, false, 6).is_none());
+    }
+    #[test]
+    fn new05_func_flags_cover_family_speed_geo() {
+        let a = Args {
+            ipv4_only: true,
+            no_speed: true,
+            no_geo_update: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            func_flag_names(&a),
+            vec!["--no-geo-update", "--ipv4-only", "--no-speed"]
+        );
+        let b = Args {
+            ipv6_only: true,
+            with_speed: true,
+            ..Default::default()
+        };
+        assert_eq!(func_flag_names(&b), vec!["--ipv6-only", "--with-speed"]);
+        assert!(func_flag_names(&Args::default()).is_empty());
     }
 }

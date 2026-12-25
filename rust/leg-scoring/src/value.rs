@@ -160,16 +160,31 @@ impl Score {
 
 /// Python `str(float)`: shortest round-trip, always with `.0` for integral
 /// values, `inf`/`-inf`/`nan` spelled lowercase. Rust `{}` gives shortest
-/// round-trip but prints `43` for 43.0; patch that case. Exponent form:
-/// Python switches at 1e16 / 1e-5 with `e+16`/`e-05` style; scores are
-/// clamped to [0,100] and ages to [0,100] before formatting in this leg, so
-/// only the plain form is reachable here.
+/// round-trip but prints `43` for 43.0; patch that case. Exponent form
+/// (SUPP-11): Python switches to scientific notation for nonzero
+/// `abs < 1e-4` or `abs >= 1e16`, with a signed at-least-two-digit
+/// exponent (`1e-05`, `1.5e-05`, `1e+16`). Reachable here via a
+/// near-zero `age_years` in scoring evidence (`BGP 1e-05yr`) and via
+/// `py_str` on arbitrary JSON numbers, so align exactly instead of
+/// printing the plain decimal Rust `{}` would give (`0.00001`).
 pub fn py_format_float(f: f64) -> String {
     if f.is_nan() {
         return "nan".to_string();
     }
     if f.is_infinite() {
         return if f > 0.0 { "inf".into() } else { "-inf".into() };
+    }
+    if f != 0.0 && (f.abs() < 1e-4 || f.abs() >= 1e16) {
+        // Rust `{:e}` gives the same shortest mantissa digits as
+        // Python repr (`1e-5`, `1.5e-5`, `1.23e16`); only the
+        // exponent needs Python's sign + two-digit padding.
+        let s = format!("{:e}", f);
+        if let Some((mant, exp)) = s.split_once('e') {
+            if let Ok(e) = exp.parse::<i32>() {
+                return format!("{mant}e{e:+03}");
+            }
+        }
+        return s;
     }
     let s = format!("{}", f);
     if s.contains('.') || s.contains('e') {

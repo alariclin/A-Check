@@ -502,41 +502,40 @@ pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
 pub(crate) fn test_dot_one(name: &str, host: &str, ip: &str, timeout: Duration) -> dns::DnsTestRow {
     let t0 = std::time::Instant::now();
     let deadline = t0 + timeout;
-    let (host, ip) = (host.to_string(), ip.to_string());
-    let endpoint = ip.clone();
-    let (tx, rx) = mpsc::channel::<bool>();
-    std::thread::spawn(move || {
-        let ok = (|| -> Option<bool> {
-            let addr: std::net::SocketAddr = format!(
-                "{}:853",
-                if ip.contains(':') {
-                    format!("[{ip}]")
-                } else {
-                    ip.clone()
-                }
-            )
-            .parse()
-            .ok()?;
-            let remain = deadline.checked_duration_since(std::time::Instant::now())?;
-            let sock = std::net::TcpStream::connect_timeout(&addr, remain).ok()?;
-            // DeadlineStream shrinks every socket op to the
-            // remaining total: a slow-drip handshake cannot reset
-            // a fixed per-read timeout and outlive the caller.
-            let server_name = rustls::pki_types::ServerName::try_from(host).ok()?;
-            let conn =
-                rustls::ClientConnection::new(transport::shared_client_config(), server_name)
-                    .ok()?;
-            let mut stream = rustls::StreamOwned::new(
-                conn,
-                acheck_leg_network::transport::DeadlineStream::new(sock, deadline),
-            );
-            let resp = dns::dot_exchange(&mut stream, "google.com", dns::QTYPE_A)?;
-            Some(resp.rcode == 0 && dns::has_valid_a(&resp))
-        })()
-        .unwrap_or(false);
-        let _ = tx.send(ok);
-    });
-    let ok = rx.recv_timeout(timeout).unwrap_or(false);
+    let endpoint = ip.to_string();
+    // OPT-14: run inline on the collect_dns_rows worker instead of
+    // spawning a second thread per DoT row (12 rows: 24 -> 12
+    // threads). Every blocking op is already deadline-bounded:
+    // connect_timeout(remain) + DeadlineStream shrinking each
+    // handshake/exchange read to the same total deadline, which
+    // is exactly what the old recv_timeout(timeout) enforced.
+    let ok = (|| -> Option<bool> {
+        let addr: std::net::SocketAddr = format!(
+            "{}:853",
+            if ip.contains(':') {
+                format!("[{ip}]")
+            } else {
+                ip.to_string()
+            }
+        )
+        .parse()
+        .ok()?;
+        let remain = deadline.checked_duration_since(std::time::Instant::now())?;
+        if remain.is_zero() {
+            return None;
+        }
+        let sock = std::net::TcpStream::connect_timeout(&addr, remain).ok()?;
+        let server_name = rustls::pki_types::ServerName::try_from(host.to_string()).ok()?;
+        let conn =
+            rustls::ClientConnection::new(transport::shared_client_config(), server_name).ok()?;
+        let mut stream = rustls::StreamOwned::new(
+            conn,
+            acheck_leg_network::transport::DeadlineStream::new(sock, deadline),
+        );
+        let resp = dns::dot_exchange(&mut stream, "google.com", dns::QTYPE_A)?;
+        Some(resp.rcode == 0 && dns::has_valid_a(&resp))
+    })()
+    .unwrap_or(false);
     dns::DnsTestRow {
         name: name.into(),
         endpoint,
@@ -1045,24 +1044,53 @@ pub(crate) fn wd_fetch(app: &App) -> impl Fn(&str) -> Option<String> + Sync + '_
         }
     }
 }
+/// Geo triple that drives profile localisation.
+fn profile_geo_key(p: &Value) -> (String, String, String) {
+    let g = |k: &str| {
+        p.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    (g("city"), g("region"), g("country"))
+}
+/// Copy localised geo fields from an already-localised profile
+/// into another profile with the same geo triple (OPT-13).
+fn transplant_localized_geo(dst: &Value, localized: &Value) -> Value {
+    let mut out = dst.clone();
+    if let Some(o) = out.as_object_mut() {
+        for k in ["city", "region", "country"] {
+            if let Some(v) = localized.get(k) {
+                o.insert(k.into(), v.clone());
+            }
+        }
+    }
+    out
+}
 pub(crate) fn localize_report_profile(app: &App, res: &Value) -> Value {
     let lang = app.lang;
     let mut out = res.clone();
     if let Some(o) = out.as_object_mut() {
         let prof = res.get("profile").cloned().unwrap_or(json!({}));
-        o.insert(
-            "profile".into(),
-            geo_l10n::localize_profile_online(lang, &prof, &wd_fetch(app)),
-        );
+        // OPT-13: one online localisation, reused for the IPv6
+        // profile when its geo triple matches (the common case:
+        // same egress location). Previously a second
+        // localize_profile_online + fresh wd_fetch deadline ran
+        // the same Wikidata jobs again.
+        let localized = geo_l10n::localize_profile_online(lang, &prof, &wd_fetch(app));
+        o.insert("profile".into(), localized.clone());
         if let Some(active) = o.get_mut("active").and_then(|v| v.as_object_mut()) {
             if let Some(rep6) = active.get("ipv6_report").cloned() {
                 let p6 = rep6.get("profile").cloned().unwrap_or(json!({}));
                 let mut rep6 = rep6;
                 if let Some(ro) = rep6.as_object_mut() {
-                    ro.insert(
-                        "profile".into(),
-                        geo_l10n::localize_profile_online(lang, &p6, &wd_fetch(app)),
-                    );
+                    let loc6 = if profile_geo_key(&p6) == profile_geo_key(&prof) {
+                        transplant_localized_geo(&p6, &localized)
+                    } else {
+                        geo_l10n::localize_profile_online(lang, &p6, &wd_fetch(app))
+                    };
+                    ro.insert("profile".into(), loc6);
                 }
                 active.insert("ipv6_report".into(), rep6);
             }
@@ -1234,6 +1262,22 @@ mod tests {
         assert!(v6[..2].iter().all(|ip| ip.is_ipv6()), "{v6:?}");
         let v4 = unlock_ns_order(ns, false);
         assert!(v4[..2].iter().all(|ip| ip.is_ipv4()), "{v4:?}");
+    }
+    #[test]
+    fn opt13_localized_geo_reuse_equivalence() {
+        let prof =
+            json!({"city":"Shenzhen","region":"Guangdong","country":"China","ip":"203.0.113.7"});
+        let localized = json!({"city":"深圳","region":"广东","country":"中国","ip":"203.0.113.7"});
+        let p6 =
+            json!({"city":"Shenzhen","region":"Guangdong","country":"China","ip":"2001:db8::1"});
+        assert_eq!(profile_geo_key(&p6), profile_geo_key(&prof));
+        let out = transplant_localized_geo(&p6, &localized);
+        assert_eq!(out["city"], "深圳");
+        assert_eq!(out["country"], "中国");
+        // Non-geo fields stay the IPv6 profile's own.
+        assert_eq!(out["ip"], "2001:db8::1");
+        let other = json!({"city":"Osaka","region":"Osaka","country":"Japan"});
+        assert_ne!(profile_geo_key(&other), profile_geo_key(&prof));
     }
     #[test]
     fn unlock_check_honours_expired_deadline() {

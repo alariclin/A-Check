@@ -170,6 +170,7 @@ fn probe(status: u16, url: &str, body: &str) -> streaming::Probe {
         body: body.into(),
         complete: true,
         headers: vec![],
+        redirect_rejected: false,
     }
 }
 fn svc_of(key: &str) -> &'static streaming::Service {
@@ -696,6 +697,7 @@ fn http_cache_and_retry() {
             headers: vec![],
             body: b"{}".to_vec().into(),
             complete: true,
+            cache_gen: 0,
         }),
     );
     let m = MockTransport {
@@ -898,6 +900,7 @@ fn neon2_regressions() {
         body: body.into(),
         complete: true,
         headers: vec![],
+        redirect_rejected: false,
     };
     assert_eq!(
         streaming::classify(
@@ -1081,6 +1084,7 @@ fn neon4_charset_and_singleflight() {
                 headers: vec![],
                 body: b"ok".to_vec().into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }
@@ -1352,6 +1356,7 @@ fn self_audit_shared_budget_reservation() {
                 headers: vec![],
                 body: vec![b'x'; req.cap_bytes].into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }
@@ -1402,6 +1407,7 @@ fn self_audit2_streaming_foreign_final_host_unknown() {
             body: "<html><title>Welcome</title>hello</html>".into(),
             complete: true,
             headers: vec![],
+            redirect_rejected: false,
         };
         let (st, _) = streaming::classify(svc, &p, None, "Orig?");
         assert_eq!(st, streaming::Unlock::Unknown, "{key} foreign host");
@@ -1417,6 +1423,7 @@ fn self_audit2_streaming_foreign_final_host_unknown() {
         body: "<html><title>TikTok</title></html>".into(),
         complete: true,
         headers: vec![],
+        redirect_rejected: false,
     };
     assert_eq!(
         streaming::classify(svc, &p, None, "Orig?").0,
@@ -1543,6 +1550,7 @@ fn self_audit2_singleflight_waiter_timeout() {
                 headers: vec![],
                 body: b"ok".to_vec().into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }
@@ -2145,6 +2153,7 @@ fn neon_b_retry_after_huge_date_no_overflow_no_retry() {
                 )],
                 body: Vec::new().into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }
@@ -2266,6 +2275,7 @@ fn neon_d_streaming_chatgpt_loc_tag_boundary() {
             body: format!("fl=1\nloc={loc}\n"),
             complete: true,
             headers: vec![],
+            redirect_rejected: false,
         };
         assert!(!streaming::needs_second(svc, &p), "loc={loc}");
         let (st, tag) = streaming::classify(svc, &p, None, "Orig");
@@ -2279,6 +2289,7 @@ fn neon_d_streaming_chatgpt_loc_tag_boundary() {
         body: "loc=US\n".into(),
         complete: true,
         headers: vec![],
+        redirect_rejected: false,
     };
     assert!(streaming::needs_second(svc, &p));
 }

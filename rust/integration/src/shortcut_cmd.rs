@@ -371,6 +371,9 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             }
             ConflictPrompt::Notice(notice) => {
                 match notice {
+                    ConflictNotice::AcRisk { name } => {
+                        println!("{}", pct_format(&inl("L0073"), &[&name, &inl("L0047")]));
+                    }
                     ConflictNotice::DuplicateName { name } => {
                         println!("{}", pct_format(&inl("L0080"), &[&name]));
                     }
