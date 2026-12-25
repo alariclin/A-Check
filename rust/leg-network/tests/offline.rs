@@ -2088,3 +2088,111 @@ fn leg_audit_20261223_streaming() {
         t0.elapsed()
     );
 }
+
+#[test]
+fn neon_b_mailspike_z_code_table() {
+    // Official mailspike usage: z.mailspike.net always answers
+    // 127.0.0.2 when listed; rep codes (.10-.20) belong to
+    // rep.mailspike.net and must not count as a z listing.
+    assert_eq!(
+        mail::classify_dnsbl("z.mailspike.net", Some(&["127.0.0.2".into()])),
+        mail::DnsblVerdict::Listed
+    );
+    for code in ["127.0.0.10", "127.0.0.15", "127.0.0.20"] {
+        assert_eq!(
+            mail::classify_dnsbl("z.mailspike.net", Some(&[code.into()])),
+            mail::DnsblVerdict::Unknown,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn neon_b_connect_host_refuses_non_public() {
+    // MX hostnames are resolver-controlled: a loopback/private
+    // answer must never be connected to (SSRF / false port-25).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let e = mail::connect_host("127.0.0.1", port, Duration::from_secs(2), 4)
+        .expect_err("loopback connect must be refused");
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+    for host in ["10.0.0.1", "169.254.169.254", "::1"] {
+        let e = mail::connect_host(host, 25, Duration::from_millis(200), 0)
+            .expect_err("non-public connect must be refused");
+        assert_eq!(
+            e.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{host}: {e}"
+        );
+    }
+}
+
+#[test]
+fn neon_b_retry_after_huge_date_no_overflow_no_retry() {
+    struct Ra(std::sync::atomic::AtomicUsize);
+    impl transport::Transport for Ra {
+        fn get(&self, _req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(transport::HttpResponse {
+                status: 429,
+                final_url: "https://example.invalid/".into(),
+                headers: vec![(
+                    "retry-after".into(),
+                    "Wed, 01 Jan 99999999999999999 00:00:00 GMT".into(),
+                )],
+                body: Vec::new().into(),
+                complete: true,
+            })
+        }
+    }
+    let mut hc = HttpClient::new(Ra(std::sync::atomic::AtomicUsize::new(0)));
+    hc.retry_sleep = Duration::ZERO;
+    let mut req = transport::HttpRequest::get("https://example.invalid/");
+    req.use_cache = false;
+    req.attempts = 3;
+    let r = hc.get(&req);
+    assert_eq!(r.unwrap_err(), "HTTP 429");
+    assert_eq!(hc.inner.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn neon_b_timeout_retry_stays_in_budget() {
+    struct SlowErr(std::sync::atomic::AtomicUsize);
+    impl transport::Transport for SlowErr {
+        fn get(&self, req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(req.timeout);
+            Err("timed out".into())
+        }
+    }
+    let mut hc = HttpClient::new(SlowErr(std::sync::atomic::AtomicUsize::new(0)));
+    hc.retry_sleep = Duration::from_millis(10);
+    let mut req = transport::HttpRequest::get("https://example.invalid/");
+    req.use_cache = false;
+    req.timeout = Duration::from_millis(60);
+    req.attempts = 2;
+    let t0 = std::time::Instant::now();
+    assert!(hc.get(&req).is_err());
+    // attempts*timeout + one sleep = 130ms budget; generous slack.
+    assert!(
+        t0.elapsed() < Duration::from_millis(300),
+        "{:?}",
+        t0.elapsed()
+    );
+    assert_eq!(hc.inner.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn neon_b_mx_private_answer_is_unknown_not_blocked() {
+    // Literal private MX host: deterministic policy refusal.
+    struct MxLiteral;
+    impl dns::Resolver for MxLiteral {
+        fn query(&self, _d: &str, _t: u16) -> Option<Vec<String>> {
+            Some(vec!["10 127.0.0.1".into()])
+        }
+    }
+    assert_eq!(
+        mail::check_mx_port25(&MxLiteral, "gmail.com", Duration::from_secs(1), 4),
+        None
+    );
+}

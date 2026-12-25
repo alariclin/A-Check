@@ -1,5 +1,5 @@
 @echo off
-setlocal EnableDelayedExpansion
+setlocal
 chcp 65001 >nul 2>&1
 title A-Check
 cd /d "%~dp0" || exit /b 1
@@ -10,8 +10,10 @@ echo.
 pause
 exit /b 1
 :run
-"%~dp0acheck-rs.exe" %*
+rem No arg forwarding: cmd.exe re-parses expanded batch arguments,
+rem so a quote in an argument breaks out and runs as a command.
+rem For CLI flags run acheck-rs.exe directly.
+"%~dp0acheck-rs.exe"
 set "EXIT_CODE=%errorlevel%"
-set "ARG1=%~1"
-if "!ARG1!"=="" pause
+pause
 exit /b %EXIT_CODE%

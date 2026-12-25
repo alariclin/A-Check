@@ -29,44 +29,91 @@ pub fn strip_cc(s: &str) -> String {
     acheck_leg_scoring::value::strip_cc(s)
 }
 pub fn c(code: &str, s: &str) -> String {
-    if !color_enabled() {
+    c_with_color(code, s, color_enabled())
+}
+/// Color path must strip exactly what strip_cc strips (C1 CSI/OSC,
+/// DEL, bidi, foreign SGR incl. conceal): the old hand-rolled
+/// filter only dropped C0 and non-SGR ESC[, so upstream text could
+/// inject C1 sequences / bidi overrides / SGR 8 in color mode
+/// while being clean in NO_COLOR mode. Only SGR codes our own
+/// helpers emit survive (nested c() output).
+fn c_with_color(code: &str, s: &str, color_on: bool) -> String {
+    if !color_on {
         return strip_cc(s);
     }
+    const OWN_SGR: &[&str] = &["", "0", "1", "2", "31", "32", "33", "38;5;39", "97"];
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\x1b' && chars.peek() == Some(&'[') {
-            let mut seq = String::from("\x1b[");
-            chars.next();
+        // String sequences (OSC/DCS/APC/PM/SOS), ESC or C1 form:
+        // consume through BEL or ST, like strip_cc.
+        let string_seq = (ch == '\u{1b}'
+            && matches!(chars.peek(), Some(']' | 'P' | 'X' | '^' | '_')))
+            || matches!(ch, '\u{9d}' | '\u{90}' | '\u{98}' | '\u{9e}' | '\u{9f}');
+        if string_seq {
+            if ch == '\u{1b}' {
+                chars.next();
+            }
+            while let Some(d) = chars.next() {
+                if d == '\u{7}' || d == '\u{9c}' {
+                    break;
+                }
+                if d == '\u{1b}' && chars.peek() == Some(&'\\') {
+                    chars.next();
+                    break;
+                }
+            }
+            continue;
+        }
+        // CSI, ESC[ or C1 U+009B: keep only own SGR.
+        let csi_esc = ch == '\u{1b}' && chars.peek() == Some(&'[');
+        let csi = csi_esc || ch == '\u{9b}';
+        if csi {
+            if csi_esc {
+                chars.next();
+            }
             let mut params = String::new();
-            let mut fin = None;
-            for c2 in chars.by_ref() {
-                if ('@'..='~').contains(&c2) {
-                    fin = Some(c2);
-                    break;
-                }
-                params.push(c2);
-                if params.len() > 32 {
-                    break;
-                }
+            while matches!(chars.peek(), Some(d) if ('\u{30}'..='\u{3f}').contains(d)) {
+                params.push(chars.next().unwrap());
             }
-            // Only SGR with numeric/; params (our own color helpers)
-            // survives; any other escape sequence is dropped.
-            if fin == Some('m')
-                && params
-                    .chars()
-                    .all(|c2| c2.is_ascii_digit() || c2 == ';' || c2 == ':')
+            let mut intermediates = String::new();
+            while matches!(chars.peek(), Some(d) if ('\u{20}'..='\u{2f}').contains(d)) {
+                intermediates.push(chars.next().unwrap());
+            }
+            let fin = match chars.peek() {
+                Some(d) if ('\u{40}'..='\u{7e}').contains(d) => chars.next(),
+                _ => None,
+            };
+            // C1 form never survives: our helpers emit ESC[ only,
+            // so a C1 CSI is upstream even with an own-looking code.
+            if csi_esc
+                && fin == Some('m')
+                && intermediates.is_empty()
+                && OWN_SGR.contains(&params.as_str())
             {
-                seq.push_str(&params);
-                seq.push('m');
-                out.push_str(&seq);
+                out.push_str("\x1b[");
+                out.push_str(&params);
+                out.push('m');
             }
             continue;
         }
-        if (ch as u32) < 0x20 && ch != '\n' && ch != '\t' {
+        // Other ESC sequences: drop ESC + intermediates + final.
+        if ch == '\u{1b}' {
+            while matches!(chars.peek(), Some(d) if ('\u{20}'..='\u{2f}').contains(d)) {
+                chars.next();
+            }
+            if matches!(chars.peek(), Some(d) if ('\u{30}'..='\u{7e}').contains(d)) {
+                chars.next();
+            }
             continue;
         }
-        out.push(ch);
+        if ch == '\n' || ch == '\t' {
+            out.push(ch);
+            continue;
+        }
+        if !ch.is_control() && !acheck_leg_scoring::value::is_bidi_ctrl(ch) {
+            out.push(ch);
+        }
     }
     format!("\x1b[{code}m{out}\x1b[0m")
 }
@@ -3320,5 +3367,23 @@ mod astra_c_tests {
         assert!(disp_width(label) > 38);
         assert!(disp_width(&truncate_disp(label, 38)) <= 38);
         assert_eq!(disp_width(&pad(&truncate_disp(label, 38), 38)), 38);
+    }
+
+    #[test]
+    fn neon_b_color_path_strips_c1_bidi_and_foreign_sgr() {
+        let out = c_with_color(
+            "32",
+            "a\u{9b}31mb\u{202e}c\u{7f}d\x1b[8me\x1b]8;;http://evil\x07f\x1b[0mg",
+            true,
+        );
+        assert_eq!(out, "\x1b[32mabcdef\x1b[0mg\x1b[0m", "{out:?}");
+        // Our own nested SGR survives; foreign SGR does not.
+        let inner = c_with_color("32", "x", true);
+        assert_eq!(
+            c_with_color("1", &inner, true),
+            "\x1b[1m\x1b[32mx\x1b[0m\x1b[0m"
+        );
+        // NO_COLOR path unchanged (strip_cc).
+        assert_eq!(c_with_color("32", "a\u{202e}b", false), "ab");
     }
 }
