@@ -1,4 +1,4 @@
-//! acheck-rs — A-Check v4.17.10 Rust binary.
+//! acheck-rs — A-Check v4.17.11 Rust binary.
 //! Rust only (Python build removed in the v4.17 series).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]
@@ -20,7 +20,9 @@ mod shortcut_cmd;
 mod system;
 mod transport;
 
-use acheck_i18n::{explain, help, inline_conditional, inline_template, pct_format, t, Lang};
+#[cfg(unix)]
+use acheck_i18n::inline_conditional;
+use acheck_i18n::{explain, help, inline_template, pct_format, t, Lang};
 use acheck_leg_network::batch;
 use acheck_leg_network::dns;
 use acheck_leg_network::egress;
@@ -44,7 +46,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 use transport::{make_transport, replay_doc, AnyTransport};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION"); // single source: Cargo.toml (release-draft extracts it)
+const VERSION: &str = env!("CARGO_PKG_VERSION"); // single source: Cargo.toml
 
 pub(crate) use active::*;
 pub(crate) use args::*;
@@ -82,7 +84,11 @@ pub(crate) struct App {
     pub(crate) client: Arc<HttpClient<AnyTransport>>,
     pub(crate) args: Args,
     pub(crate) geo_started: Mutex<bool>,
-    pub(crate) speed_decision: Arc<Mutex<Option<bool>>>,
+    /// M10: per-scenario speed consent [active, proxy/batch]:
+    /// approving the small proxy-hub test must not silently
+    /// authorise the 1-2GiB active speed run later in the same
+    /// menu session (and vice versa).
+    pub(crate) speed_decision: Arc<Mutex<[Option<bool>; 2]>>,
 }
 impl App {
     fn start_geo(&self, consume: bool) {
@@ -230,33 +236,6 @@ fn func_flag_names(args: &Args) -> Vec<String> {
     f
 }
 fn run_inner(args: Args, lang: Lang) -> i32 {
-    if args.ipv4_only && args.ipv6_only {
-        if args.json {
-            println!(
-                "{}",
-                py_dumps(&json!({"error": "--ipv4-only and --ipv6-only conflict"}))
-            );
-        } else {
-            eprintln!("[Error] {}", t(lang, "ipv4_ipv6_conflict"));
-        }
-        return 2;
-    }
-    if args.geo_update && args.no_geo_update {
-        // Baseline: warn (stderr, six languages) and run only the
-        // forced refresh; not an error, JSON stdout stays clean.
-        eprintln!("{}", geo_conflict_warning(lang));
-    }
-    if args.no_speed && args.with_speed {
-        if args.json {
-            println!(
-                "{}",
-                py_dumps(&json!({"error": "--no-speed and --with-speed conflict"}))
-            );
-        } else {
-            eprintln!("[Error] {}", t(lang, "no_speed_with_speed_conflict"));
-        }
-        return 2;
-    }
     // meta precedence help > explain > shortcut
     let func_flags = func_flag_names(&args);
     let (meta, ignored): (Option<&str>, Vec<String>) = if args.help {
@@ -353,10 +332,41 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         client: Arc::new(HttpClient::new(make_transport())),
         args: args.clone(),
         geo_started: Mutex::new(false),
-        speed_decision: Arc::new(Mutex::new(None)),
+        speed_decision: Arc::new(Mutex::new([None, None])),
     };
     if let Some(action) = &args.shortcut {
         return cmd_shortcut(&app, action);
+    }
+    // Contradiction checks run only for functional modes:
+    // --help/--explain/--shortcut list these flags as ignored
+    // (warn_meta) instead of erroring/warning on a mode that
+    // never consumes them.
+    if args.ipv4_only && args.ipv6_only {
+        if args.json {
+            println!(
+                "{}",
+                py_dumps(&json!({"error": "--ipv4-only and --ipv6-only conflict"}))
+            );
+        } else {
+            eprintln!("[Error] {}", t(lang, "ipv4_ipv6_conflict"));
+        }
+        return 2;
+    }
+    if args.geo_update && args.no_geo_update {
+        // Baseline: warn (stderr, six languages) and run only the
+        // forced refresh; not an error, JSON stdout stays clean.
+        eprintln!("{}", geo_conflict_warning(lang));
+    }
+    if args.no_speed && args.with_speed {
+        if args.json {
+            println!(
+                "{}",
+                py_dumps(&json!({"error": "--no-speed and --with-speed conflict"}))
+            );
+        } else {
+            eprintln!("[Error] {}", t(lang, "no_speed_with_speed_conflict"));
+        }
+        return 2;
     }
     // Baseline self-audit2 P-5: flags this mode does not consume
     // must not be silently ignored (shortcut-only flags without

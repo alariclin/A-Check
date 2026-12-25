@@ -5,16 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "A-Check v4.17.10 six-language i18n resources (STR/T, inline _L, help, explain), zstd-embedded"
+description = "A-Check v4.17.11 six-language i18n resources (STR/T, inline _L, help, explain), gzip-embedded"
 
 [dependencies]
-# zstd default-features off: only bulk compress/decompress of the embedded
-# resource is used; legacy/dict-builder C code is dead weight.
+# flate2 rust_backend (miniz_oxide, already in the workspace
+# tree): replaces zstd/zstd-sys, the workspace's only C dep.
 # preserve_order: JSON object key order matches extraction order
 serde_json = { version = "1", features = ["preserve_order"] }
-zstd = { version = "0.13", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [build-dependencies]
 serde_json = { version = "1", features = ["preserve_order"] }
-zstd = { version = "0.13", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 

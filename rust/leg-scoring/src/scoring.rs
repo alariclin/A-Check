@@ -365,7 +365,9 @@ pub fn term_in(term: &str, text: &str) -> bool {
 /// is_residential_isp re-ran the heuristic then rescanned the
 /// residential table (assessment path: three full scans).
 fn isp_class(isp: &str, org: &str) -> (bool, &'static str, bool) {
-    let text = format!("{} {}", isp, org).to_lowercase();
+    // strip_cc first: control chars inside a keyword
+    // ("Data\u{0}center") must not evade the heuristic.
+    let text = crate::value::strip_cc(&format!("{} {}", isp, org)).to_lowercase();
     for pat in STRONG_DC_KEYWORDS {
         if term_in(pat, &text) {
             return (true, pat, false);
@@ -641,23 +643,36 @@ pub fn residential_assessment_parts(
     if let Some(c) = certainty {
         ev.push(format!("certainty={c}%"));
     }
+    // M24: validate the ORIGINAL chars before uppercasing
+    // ("ß".to_uppercase() == "SS", a real ISO code, must not
+    // become South Sudan), and fall back whenever the RDAP
+    // value is not a usable country -- EU/AP placeholders are
+    // 2 chars, so the old len!=2 gate never reached ip.guide.
+    fn norm_reg(v: &str) -> String {
+        let t = v.trim();
+        if t.len() == 2 && t.is_ascii() && t.chars().all(|c| c.is_ascii_alphabetic()) {
+            t.to_ascii_uppercase()
+        } else {
+            String::new()
+        }
+    }
     let reg = if src_ok(rd) {
-        clean_str(field(rd, "country")).to_uppercase()
+        norm_reg(&clean_str(field(rd, "country")))
     } else {
         String::new()
     };
     // 原生判定回退：ARIN RDAP 常无 country，用 ip.guide AS 注册国。
-    let reg = if reg.len() != 2 {
+    let reg = if !geo_cc_ok(&reg) {
         let gu = get(s, "ipguide");
         if src_ok(gu) {
-            clean_str(field(gu, "reg_country")).to_uppercase()
+            norm_reg(&clean_str(field(gu, "reg_country")))
         } else {
             String::new()
         }
     } else {
         reg
     };
-    let loc = country_code.trim().to_uppercase();
+    let loc = norm_reg(country_code);
     // F-10: EU/AP/A1/A2/ZZ are RIR/geo placeholders, not countries --
     // registry=EU vs geo=DE is unknown, not broadcast.
     let native = if geo_cc_ok(&reg) && geo_cc_ok(&loc) {
@@ -677,7 +692,13 @@ pub fn residential_assessment_parts(
     let anon_signal = bb_anon
         || (src_ok(pc)
             && (strict_bool(field(pc, "proxy")) == Some(true)
-                || strict_bool(field(pc, "vpn")) == Some(true)));
+                || strict_bool(field(pc, "vpn")) == Some(true)
+                // Tor is anonymity too: residential + Tor exit
+                // is the same conflict as residential + VPN.
+                || strict_bool(field(pc, "tor")) == Some(true)
+                || clean_str(field(pc, "type")).eq_ignore_ascii_case("tor")))
+        || (src_ok(get(s, "tor_exit"))
+            && strict_bool(field(get(s, "tor_exit"), "is_tor_exit")) == Some(true));
     let conflict = label == "residential" && (!operator.is_empty() || anon_signal);
     if conflict && operator.is_empty() {
         operator = "proxy/vpn".into();
@@ -691,6 +712,54 @@ pub fn residential_assessment_parts(
         certainty,
         uncertain,
     }
+}
+
+/// Proxy/VPN consensus shared by score_platform and the report
+/// inference signals (one source set, one口径; the report copy
+/// had drifted on the X4B miss vote). Returns (proxy, vpn) as
+/// Option: None = no votes at all. X4B hit votes VPN, miss
+/// abstains (M25).
+pub fn proxy_vpn_consensus(s: &Value) -> (Option<bool>, Option<bool>) {
+    let opt = |vals: &[Option<bool>]| -> Option<bool> {
+        let tt = vals.iter().filter(|v| **v == Some(true)).count();
+        let ff = vals.iter().filter(|v| **v == Some(false)).count();
+        if tt == 0 && ff == 0 {
+            None
+        } else {
+            Some(tt > ff)
+        }
+    };
+    let (pc, wi, fp, il, iq, ai, xv) = (
+        get(s, "proxycheck"),
+        get(s, "ipwhois"),
+        get(s, "freeipapi"),
+        get(s, "iplocate"),
+        get(s, "ipquery"),
+        get(s, "ipapiis"),
+        get(s, "x4bvpn"),
+    );
+    (
+        opt(&[
+            vote(pc, "proxy"),
+            vote(wi, "proxy"),
+            vote(fp, "proxy"),
+            vote(il, "proxy"),
+            vote(iq, "proxy"),
+            vote(ai, "proxy"),
+        ]),
+        opt(&[
+            vote(pc, "vpn"),
+            vote(wi, "vpn"),
+            vote(il, "vpn"),
+            vote(iq, "vpn"),
+            if src_ok(xv) && strict_bool(field(xv, "listed")) == Some(true) {
+                Some(true)
+            } else {
+                None
+            },
+            vote(ai, "vpn"),
+        ]),
+    )
 }
 
 fn consensus(vals: &[Option<bool>]) -> bool {
@@ -713,11 +782,9 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
     let prof = build_unified_profile(s, None, None);
     let wi = get(s, "ipwhois");
     let pc = get(s, "proxycheck");
-    let fp = get(s, "freeipapi");
     let il = get(s, "iplocate");
     let iq = get(s, "ipquery");
     let ti = get(s, "twoip");
-    let xv = get(s, "x4bvpn");
     let xd = get(s, "x4bdc");
     let te = get(s, "tor_exit");
     let ai = get(s, "ipapiis");
@@ -793,24 +860,8 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
         }
     }
 
-    // fp/il/iq proxy+vpn votes: explicit None field also abstains (same
-    // result as strict_bool(None)=None, kept for parity of intent).
-    let is_prx = consensus(&[
-        vote(pc, "proxy"),
-        vote(wi, "proxy"),
-        vote(fp, "proxy"),
-        vote(il, "proxy"),
-        vote(iq, "proxy"),
-        vote(ai, "proxy"),
-    ]);
-    let is_vpn = consensus(&[
-        vote(pc, "vpn"),
-        vote(wi, "vpn"),
-        vote(il, "vpn"),
-        vote(iq, "vpn"),
-        vote(xv, "listed"),
-        vote(ai, "vpn"),
-    ]);
+    let (is_prx, is_vpn) = proxy_vpn_consensus(s);
+    let (is_prx, is_vpn) = (is_prx == Some(true), is_vpn == Some(true));
     if is_prx {
         pts += 40;
         ev.push("Proxy detected +40".to_string());

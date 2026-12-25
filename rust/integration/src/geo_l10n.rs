@@ -109,9 +109,12 @@ fn cc_local() -> &'static HashMap<String, String> {
     })
 }
 fn clean(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control() || *c == '\t')
-        .collect::<String>()
+    // H6: the old filter kept ANSI escapes (ESC is control, but
+    // "[31m" residue stayed), bidi overrides and Cf format chars
+    // in provider geo text that reaches the terminal and cache
+    // keys. strip_cc removes whole escape sequences + bidi/Cf;
+    // tab becomes space (word separation, single-line field).
+    acheck_leg_scoring::value::strip_cc(&s.replace('\t', " "))
         .trim()
         .to_string()
 }
@@ -313,15 +316,19 @@ pub fn loc_tz(lang: Lang, tz: &str) -> String {
 }
 /// _loc_hub_name: "SG Singapore" -> code kept, city via CITY_L10N.
 pub fn loc_hub_name(lang: Lang, name: &str) -> String {
+    // H6: hub names come from provider/region strings; clean on
+    // entry (every language, incl. the En passthrough) so ANSI /
+    // bidi / Cf payloads cannot reach the report line.
+    let name = clean(name);
     if lang == Lang::En || name.is_empty() {
-        return name.to_string();
+        return name;
     }
     match name.split_once(' ') {
         Some((code, city)) => match table_get(CITY_L10N, lang, city) {
             Some(loc) => format!("{code} {loc}"),
-            None => name.to_string(),
+            None => name,
         },
-        None => name.to_string(),
+        None => name,
     }
 }
 /// _localize_profile_copy (static part): country/region/city localized in place copy.
@@ -796,10 +803,48 @@ fn wd_context_ok(
     if countries.is_empty() && placed_set.is_empty() {
         return false;
     }
-    let toks: Vec<&str> = context
+    // Country names containing a comma ("Korea, Republic of")
+    // must stay one token; naive comma splitting produced
+    // unresolved fragments and failed context verification.
+    const COMMA_COUNTRIES: &[&str] = &[
+        "korea, republic of",
+        "korea, north",
+        "iran, islamic republic of",
+        "moldova, republic of",
+        "tanzania, united republic of",
+        "venezuela, bolivarian republic of",
+        "bolivia, plurinational state of",
+        "micronesia, federated states of",
+        "palestine, state of",
+        "congo, democratic republic of the",
+        "virgin islands, u.s.",
+        "virgin islands, british",
+        "saint helena, ascension and tristan da cunha",
+        "bonaire, sint eustatius and saba",
+    ];
+    let raw_toks: Vec<&str> = context
         .split(',')
         .map(|t| t.trim())
-        .filter(|t| !t.is_empty() && t.to_lowercase() != name.to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut merged: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < raw_toks.len() {
+        if i + 1 < raw_toks.len() {
+            let joined = format!("{}, {}", raw_toks[i], raw_toks[i + 1]);
+            if COMMA_COUNTRIES.contains(&joined.to_lowercase().as_str()) {
+                merged.push(joined);
+                i += 2;
+                continue;
+            }
+        }
+        merged.push(raw_toks[i].to_string());
+        i += 1;
+    }
+    let toks: Vec<&str> = merged
+        .iter()
+        .map(|t| t.as_str())
+        .filter(|t| t.to_lowercase() != name.to_lowercase())
         .collect();
     // S09-02: keep QIDs per context token. Merging region+country
     // into one set let a country hit mask a conflicting region
@@ -1051,8 +1096,12 @@ fn geo_extra_lookup(
         if ctx.eq_ignore_ascii_case(name) {
             tiers[2].insert(v);
         } else if want.is_some_and(|c| {
-            ctx.to_lowercase()
-                .ends_with(&format!(", {}", c.to_lowercase()))
+            // Suffix collision guard: the cached context must
+            // actually start with this name ("name, ..., country"),
+            // not merely end with the country.
+            let ctx_l = ctx.to_lowercase();
+            ctx_l.starts_with(&format!("{}, ", name.to_lowercase()))
+                && ctx_l.ends_with(&format!(", {}", c.to_lowercase()))
         }) {
             tiers[1].insert(v);
         }
@@ -1468,5 +1517,22 @@ mod neon_c_tests {
         let seen = seen.lock().unwrap();
         assert!(seen.iter().all(|n| *n <= 50), "{seen:?}");
         assert_eq!(seen.iter().sum::<usize>(), 120);
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn h6_clean_strips_ansi_bidi_cf() {
+        assert_eq!(clean("\u{1b}[31mParis\u{1b}[0m"), "Paris");
+        assert_eq!(clean("Par\u{202e}is"), "Paris");
+        assert_eq!(clean("Par\u{200b}is\u{feff}"), "Paris");
+        assert_eq!(clean("  New\tYork  "), "New York");
+        // loc_hub_name cleans even the En passthrough.
+        assert_eq!(
+            loc_hub_name(Lang::En, "\u{1b}[31mSG Singapore\u{202e}"),
+            "SG Singapore"
+        );
     }
 }

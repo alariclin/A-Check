@@ -209,14 +209,17 @@ where
         // L-1: reason explains a missing value only — a measured
         // value never carries a failure reason, and a missing
         // value always carries one (incl. invalid secs).
+        // M2: latency_fail before min_sample — a dead-latency node
+        // also downloads ~0 bytes, so min_sample first made
+        // latency_fail unreachable and mislabelled the cause.
         let down_reason = if down_mbps.is_some() {
             None
         } else if allot == 0 {
             Some("budget")
-        } else if bytes < SPEED_MIN_SAMPLE_BYTES {
-            Some("min_sample")
         } else if latency.is_none() {
             Some("latency_fail")
+        } else if bytes < SPEED_MIN_SAMPLE_BYTES {
+            Some("min_sample")
         } else {
             Some("invalid_secs")
         };
@@ -237,4 +240,22 @@ pub fn best_row(rows: &[SpeedRow]) -> Option<&SpeedRow> {
         .filter_map(|r| r.down_mbps.filter(|v| v.is_finite()).map(|v| (r, v)))
         .max_by(|a, b| a.1.total_cmp(&b.1))
         .map(|(r, _)| r)
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn m2_latency_fail_reachable() {
+        let rows = regional_run(4, |_, _, _| (None, 0, 1.0));
+        assert!(
+            rows.iter().all(|r| r.down_reason == Some("latency_fail")),
+            "{rows:?}"
+        );
+        let rows = regional_run(4, |_, _, _| (Some(10.0), 0, 1.0));
+        assert!(
+            rows.iter().all(|r| r.down_reason == Some("min_sample")),
+            "{rows:?}"
+        );
+    }
 }

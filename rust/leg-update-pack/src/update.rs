@@ -125,7 +125,7 @@ pub enum UpdateStatus {
 
 /// Classify a fetched GitHub `releases/latest` body exactly as baseline:
 /// non-object JSON / missing, empty or unparseable tag -> response;
-/// strip exactly one leading `v` (`vv4.17.10` stays invalid).
+/// strip exactly one leading `v` (`vv4.17.11` stays invalid).
 pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
     let parsed: Result<Value, _> = serde_json::from_slice(body);
     let tag = match parsed {
@@ -312,6 +312,73 @@ mod signed {
         out
     }
 
+    /// M27: asset URL gate. Authority is the segment up to the
+    /// first '/', '?' or '#': the old split('/')-only check let
+    /// "https:///path" (empty host) through and rejected a legal
+    /// "https://host?x=@y" (query '@' read as userinfo). Empty
+    /// host (incl. ":443" port-only) and userinfo are refused;
+    /// fragment/whitespace/control stay refused.
+    fn valid_asset_url(s: &str) -> bool {
+        let Some(rest) = s.strip_prefix("https://") else {
+            return false;
+        };
+        if s.len() > 2048
+            || s.contains('#')
+            || s.chars().any(|c| c.is_whitespace() || (c as u32) < 0x20)
+        {
+            return false;
+        }
+        let authority = rest.split(['/', '?']).next().unwrap_or("");
+        if authority.is_empty() || authority.contains('@') {
+            return false;
+        }
+        // Host part: bracketed IPv6 literal or reg-name, optional
+        // :port (digits only). Host must be non-empty.
+        let (host, port) = if let Some(end) = authority
+            .strip_prefix('[')
+            .and_then(|r| r.find(']').map(|i| (i, &r[i + 1..])))
+        {
+            let (i, tail) = end;
+            let host = &authority[..i + 2];
+            if tail.is_empty() {
+                (host, None)
+            } else if let Some(p) = tail.strip_prefix(':') {
+                (host, Some(p))
+            } else {
+                return false;
+            }
+        } else {
+            match authority.rsplit_once(':') {
+                Some((h, p)) => (h, Some(p)),
+                None => (authority, None),
+            }
+        };
+        // Neon-final: a bracketed host must be an IPv6 literal
+        // ([::1] yes; [1.2.3.4] / [junk] no), and a reg-name host
+        // carries no brackets or colons at all.
+        let host_ok = if host.starts_with('[') {
+            host.strip_prefix('[')
+                .and_then(|r| r.strip_suffix(']'))
+                .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+        } else {
+            !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        };
+        if !host_ok {
+            return false;
+        }
+        match port {
+            None => true,
+            Some(p) => {
+                !p.is_empty()
+                    && p.bytes().all(|b| b.is_ascii_digit())
+                    && p.parse::<u32>().map(|v| v <= 65535).unwrap_or(false)
+            }
+        }
+    }
+
     fn parse_manifest(bytes: &[u8]) -> Result<Manifest, Reject> {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(Reject::TooLarge);
@@ -445,16 +512,7 @@ mod signed {
             let url = a
                 .get("url")
                 .and_then(Value::as_str)
-                .filter(|s| {
-                    // No userinfo / fragment / whitespace in an
-                    // asset URL (credential smuggling, ambiguous
-                    // fetch target).
-                    s.starts_with("https://")
-                        && s.len() <= 2048
-                        && !s[8..].split('/').next().unwrap_or("").contains('@')
-                        && !s.contains('#')
-                        && !s.chars().any(|c| c.is_whitespace() || (c as u32) < 0x20)
-                })
+                .filter(|s| valid_asset_url(s))
                 .ok_or(Reject::BadField("assets[].url"))?
                 .to_string();
             // Duplicate asset names (case-insensitive: Windows/
@@ -498,7 +556,11 @@ mod signed {
             .iter()
             .find(|k| k.key_id == m.key_id)
             .ok_or(Reject::UnknownKey)?;
-        if revoked_fps.contains(&pubkey_fingerprint(&key.pubkey)) {
+        // H10: fingerprints are hex; a revocation list written in
+        // uppercase must still revoke (case-sensitive contains
+        // silently un-revoked the key).
+        let fp = pubkey_fingerprint(&key.pubkey);
+        if revoked_fps.iter().any(|r| r.eq_ignore_ascii_case(&fp)) {
             return Err(Reject::RevokedKey);
         }
         if sig_b64.trim().len() != 88 {
@@ -675,8 +737,15 @@ mod signed {
             f.sync_all()?;
             drop(f);
             fs::rename(&tmp, path)?;
+            // M27: rename is the commit point (same rule as
+            // shortcut save_state). A dir-sync failure after it
+            // must not report the already-persisted seq as
+            // unsaved -- the caller would treat the manifest as
+            // unaccepted while anti-rollback state has moved.
             #[cfg(unix)]
-            fs::File::open(dir)?.sync_all()?;
+            if let Ok(d) = fs::File::open(dir) {
+                let _ = d.sync_all();
+            }
             Ok(())
         })();
         if write.is_err() {
@@ -836,7 +905,14 @@ mod signed {
                 _ => Path::new("."),
             };
             fs::create_dir_all(dir).map_err(|e| Reject::StateIo(e.to_string()))?;
-            let lock_path = PathBuf::from(format!("{}.lock", state_path.display()));
+            // M27: append ".lock" to the OsStr, never via display()
+            // (lossy: a non-UTF8 state path locked a different,
+            // replacement-char path than the state it guards).
+            let lock_path = {
+                let mut os = state_path.as_os_str().to_os_string();
+                os.push(".lock");
+                PathBuf::from(os)
+            };
             #[cfg(unix)]
             {
                 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -954,7 +1030,7 @@ mod signed {
 #[cfg(any(feature = "signed-update", test))]
 pub use signed::*;
 
-#[cfg(all(test, feature = "signed-update"))]
+#[cfg(test)]
 mod seq_lock_tests {
     use super::*;
 

@@ -1,4 +1,8 @@
-# Snippet for rust/.cargo/config.toml.
+# Single source for cargo config (repo root): cargo discovers
+# .cargo/config.toml from the working directory upward, so builds
+# run from the repo root (release.yml, Formula) and from rust/
+# (rust-ci) both pick this file up. Do not duplicate it under
+# rust/ -- the copies drift and root builds never read rust/'s.
 # Windows MSVC static CRT (x64 + arm64): no VCRUNTIME dependency.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]

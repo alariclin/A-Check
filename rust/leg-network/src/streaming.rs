@@ -185,8 +185,13 @@ pub fn is_redirect_policy_error(err: &str) -> bool {
         || err.contains("bad redirect location")
         || err.contains("cross-scheme redirect")
         || err.contains("redirect not followed")
-        || err.starts_with("refusing non-public address")
-        || err.starts_with("refusing scheme")
+        // H5: reqwest wraps resolver refusals inside its error
+        // chain ("error sending request ...: refusing non-public
+        // address ..."), so starts_with never matched in
+        // production and policy refusals classified Failed.
+        || err.contains("refusing non-public address")
+        || err.contains("refusing scheme")
+        || err.contains("refusing cross-origin redirect via proxy")
 }
 #[derive(Debug, Clone)]
 pub struct StreamResult {
@@ -337,9 +342,19 @@ pub(crate) fn unescape_basic(t: &str) -> String {
             _ => {
                 let num = if let Some(h) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X"))
                 {
-                    u32::from_str_radix(h, 16).ok()
+                    // from_str_radix/parse accept a leading '+':
+                    // "&#x+41;" is not an entity.
+                    if !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit()) {
+                        u32::from_str_radix(h, 16).ok()
+                    } else {
+                        None
+                    }
                 } else if let Some(d) = ent.strip_prefix('#') {
-                    d.parse::<u32>().ok()
+                    if !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()) {
+                        d.parse::<u32>().ok()
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -403,6 +418,71 @@ fn strip_spans(s: &str, open: &str, close: &str, replacement: &str) -> String {
     out.push_str(rest);
     out
 }
+/// Tag-name boundary after `<name` / `</name`: whitespace, '>' or
+/// '/' (custom elements like <title-foo>/<templatex> excluded).
+fn tag_boundary(bl: &str, after: usize) -> bool {
+    bl[after..]
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+        .unwrap_or(true)
+}
+/// Remove real <template>...</template> spans (one space each),
+/// skipping ordinary tags quote-aware so attribute text is never
+/// mistaken for a template element. Unterminated span truncates.
+fn strip_template_spans(vis: &str) -> String {
+    let mut out = String::with_capacity(vis.len());
+    let mut pos = 0usize;
+    while pos < vis.len() {
+        let Some(rel) = vis[pos..].find('<') else {
+            out.push_str(&vis[pos..]);
+            break;
+        };
+        let at = pos + rel;
+        if vis[at..].starts_with("<template") && tag_boundary(vis, at + 9) {
+            out.push_str(&vis[pos..at]);
+            out.push(' ');
+            // find bounded close tag
+            let mut search = at + 9;
+            let mut closed = None;
+            while let Some(c) = vis[search..].find("</template") {
+                let cpos = search + c;
+                if tag_boundary(vis, cpos + 10) {
+                    closed = Some(cpos);
+                    break;
+                }
+                search = cpos + 10;
+            }
+            match closed.and_then(|cpos| vis[cpos..].find('>').map(|g| cpos + g + 1)) {
+                Some(end) => pos = end,
+                None => return out,
+            }
+            continue;
+        }
+        // Ordinary tag: copy through its quote-aware end.
+        let next_ok = vis[at + 1..]
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+            .unwrap_or(false);
+        if next_ok {
+            match find_tag_end(vis, at + 1) {
+                Some(gt) => {
+                    out.push_str(&vis[pos..=gt]);
+                    pos = gt + 1;
+                    continue;
+                }
+                None => {
+                    out.push_str(&vis[pos..]);
+                    break;
+                }
+            }
+        }
+        out.push_str(&vis[pos..=at]);
+        pos = at + 1;
+    }
+    out
+}
 pub fn body_is_challenge(body: &str) -> bool {
     if body.is_empty() {
         return false;
@@ -419,31 +499,12 @@ pub fn body_is_challenge(body: &str) -> bool {
         return true;
     }
     // Template spans become one space; the close tag runs to '>'.
+    // M5: <templatex> is a custom element, not a template, and a
+    // "<template>" inside another tag's quoted attribute is not an
+    // element either — scan tag by tag (quote-aware), like
+    // strip_hidden_html, instead of bare substring search.
     let vis = strip_hidden_html(&bl);
-    let mut out = String::with_capacity(vis.len());
-    let mut rest = vis.as_str();
-    loop {
-        match rest.find("<template") {
-            None => {
-                out.push_str(rest);
-                break;
-            }
-            Some(s) => {
-                out.push_str(&rest[..s]);
-                let tail = &rest[s..];
-                match tail.find("</template") {
-                    Some(e) => match tail[e..].find('>') {
-                        Some(g) => {
-                            out.push(' ');
-                            rest = &tail[e + g + 1..];
-                        }
-                        None => break,
-                    },
-                    None => break,
-                }
-            }
-        }
-    }
+    let out = strip_template_spans(&vis);
     out.contains(weak[0])
 }
 pub fn is_challenge(status: Option<u16>, body: &str, headers: &[(String, String)]) -> bool {
@@ -546,26 +607,72 @@ fn strip_title_tags(raw: &str) -> String {
     }
     out
 }
+/// OPT (Neon v4.17.11): one strip_hidden_html + one lowercase +
+/// title/h1 extraction per page, shared by every phrase check.
+/// Disney previously re-stripped the whole body per phrase
+/// (15 phrases x title+h1 = 31 strips); now 1.
+struct VisiblePage {
+    title: Vec<String>,
+    h1: Vec<String>,
+}
+impl VisiblePage {
+    fn new(body: &str) -> Self {
+        Self::from_clean(strip_hidden_html(body))
+    }
+    fn from_clean(clean: String) -> Self {
+        let bl = clean.to_lowercase();
+        VisiblePage {
+            title: title_texts_lower(&bl, "title"),
+            h1: title_texts_lower(&bl, "h1"),
+        }
+    }
+    fn title_or_h1_contains(&self, phrase: &str) -> bool {
+        self.title
+            .iter()
+            .chain(self.h1.iter())
+            .any(|t| t.contains(phrase))
+    }
+}
 fn title_texts(body: &str, tag: &str) -> Vec<String> {
     let clean = strip_hidden_html(body);
-    let bl = clean.to_lowercase();
+    title_texts_lower(&clean.to_lowercase(), tag)
+}
+/// `bl` is strip_hidden_html output, lowercased. M5: tag-name
+/// boundary (whitespace/'>'/'/' — <title-foo> is not a title) and
+/// quoted-attribute awareness (a "<title>" inside another tag's
+/// attribute value is not an element): scan tag by tag.
+fn title_texts_lower(bl: &str, tag: &str) -> Vec<String> {
     let open_tag = format!("<{tag}");
     let close_tag = format!("</{tag}");
     let mut out = vec![];
     let mut pos = 0usize;
-    while let Some(rel) = bl[pos..].find(&open_tag) {
-        let open = pos + rel;
-        let after = open + open_tag.len();
-        if bl[after..]
-            .chars()
-            .next()
-            .map(|c| c.is_ascii_alphanumeric())
-            .unwrap_or(false)
-        {
-            pos = after;
+    while pos < bl.len() {
+        let Some(rel) = bl[pos..].find('<') else {
+            break;
+        };
+        let at = pos + rel;
+        if !(bl[at..].starts_with(&open_tag) && tag_boundary(bl, at + open_tag.len())) {
+            // Ordinary tag (or bare '<'): skip quote-aware so a
+            // "<title>" in an attribute value never matches.
+            let next_ok = bl[at + 1..]
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+                .unwrap_or(false);
+            if next_ok {
+                match find_tag_end(bl, at + 1) {
+                    Some(gt) => {
+                        pos = gt + 1;
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            pos = at + 1;
             continue;
         }
-        let Some(gt) = find_tag_end(&bl, after) else {
+        let after = at + open_tag.len();
+        let Some(gt) = find_tag_end(bl, after) else {
             break;
         };
         // Close tag may carry whitespace: </h1 >
@@ -573,9 +680,9 @@ fn title_texts(body: &str, tag: &str) -> Vec<String> {
         let mut scan = gt + 1;
         while let Some(crel) = bl[scan..].find(&close_tag) {
             let c = scan + crel;
-            let after = &bl[c + close_tag.len()..];
-            let ws = after.len() - after.trim_start().len();
-            if after[ws..].starts_with('>') {
+            let rest = &bl[c + close_tag.len()..];
+            let ws = rest.len() - rest.trim_start().len();
+            if rest[ws..].starts_with('>') {
                 close = Some((c, c + close_tag.len() + ws + 1));
                 break;
             }
@@ -594,10 +701,7 @@ pub fn title_or_h1_contains(body: &str, phrase: &str) -> bool {
     if body.is_empty() {
         return false;
     }
-    title_texts(body, "title")
-        .iter()
-        .chain(title_texts(body, "h1").iter())
-        .any(|t| t.contains(phrase))
+    VisiblePage::new(body).title_or_h1_contains(phrase)
 }
 fn denied_error_page(body: &str) -> bool {
     let b = strip_hidden_html(body);
@@ -826,10 +930,14 @@ fn pct_decode_lower(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
             let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
-            if let Ok(v) = u8::from_str_radix(hex, 16) {
-                out.push(v);
-                i += 3;
-                continue;
+            // from_str_radix accepts a leading '+': "%+a" is not
+            // percent-encoding and must stay literal.
+            if hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
             }
         }
         out.push(b[i]);
@@ -861,7 +969,10 @@ fn disney_head_blocked(body: &str) -> bool {
     if DISNEY_PHRASES.iter().any(|p| hay.contains(p)) {
         return true;
     }
-    DISNEY_PHRASES.iter().any(|p| title_or_h1_contains(&b, p))
+    // One VisiblePage for all phrases (was one full strip per
+    // phrase per tag: 31x).
+    let page = VisiblePage::from_clean(b);
+    DISNEY_PHRASES.iter().any(|p| page.title_or_h1_contains(p))
 }
 fn netflix_unavailable(final_url: &str, body: &str) -> bool {
     path_contains(final_url, "nsfw") || title_or_h1_contains(body, "not available")
@@ -1022,6 +1133,12 @@ fn chatgpt_api_blocked_evidence(body: &str) -> bool {
 
 /// Whether a second probe is needed (Netflix title2 / ChatGPT api).
 pub fn needs_second(svc: &Service, p: &Probe) -> bool {
+    // A foreign final host (portal/intercept) is not the
+    // service's answer; do not spend the second probe on it
+    // (classify() already gates the verdict the same way).
+    if !p.final_url.is_empty() && !final_host_allowed(svc, &p.final_url) {
+        return false;
+    }
     match svc.key {
         "netflix" => {
             if p.status.is_none() || is_challenge(p.status, &p.body, &p.headers) {
@@ -1250,6 +1367,11 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             let Some(q) = p2 else {
                 return (Unknown, String::new());
             };
+            // M1: second-probe redirect-policy refusal is Unknown,
+            // same as the first probe (was Failed via status None).
+            if q.redirect_rejected {
+                return (Unknown, String::new());
+            }
             if q.status.is_none() {
                 return (Failed, String::new());
             }
@@ -1364,6 +1486,9 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             let Some(q) = p2 else {
                 return (Unknown, String::new());
             };
+            if q.redirect_rejected {
+                return (Unknown, String::new());
+            }
             if is_challenge(q.status, &q.body, &q.headers) {
                 return (Unknown, String::new());
             }
@@ -1644,5 +1769,69 @@ mod neon5_tests {
         assert_eq!(word_present("éyes éyes", "éyes"), vec![(0, 5), (6, 11)]);
         assert_eq!(word_present("éé", "é"), vec![(0, 2), (2, 4)]);
         assert_eq!(word_present("a yes b", "yes"), vec![(2, 5)]);
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn h5_wrapped_refusals_classify() {
+        for e in [
+            "error sending request for url (https://x.example/): client error (Connect): refusing non-public address 127.0.0.1",
+            "error sending request: refusing scheme ftp",
+            "refusing cross-origin redirect via proxy: local resolution failed: nxdomain",
+        ] {
+            assert!(is_redirect_policy_error(e), "{e}");
+        }
+    }
+    #[test]
+    fn m1_p2_redirect_rejected_is_unknown() {
+        // Netflix: p1 3xx nsfw -> p2 redirect-rejected.
+        let svc = SERVICES.iter().find(|s| s.key == "netflix").unwrap();
+        let mut p = Probe::failed();
+        p.status = Some(302);
+        p.final_url = "https://www.netflix.com/nsfw".into();
+        p.complete = true;
+        let mut q = Probe::failed();
+        q.redirect_rejected = true;
+        assert_eq!(classify(svc, &p, Some(&q), "").0, Unlock::Unknown);
+        // ChatGPT: p1 ok with loc -> p2 redirect-rejected.
+        let svc = SERVICES.iter().find(|s| s.key == "chatgpt").unwrap();
+        let mut p = Probe::failed();
+        p.status = Some(200);
+        p.final_url = "https://chatgpt.com/".into();
+        p.body = "loc=US\n".into();
+        p.complete = true;
+        assert_eq!(classify(svc, &p, Some(&q), "").0, Unlock::Unknown);
+    }
+    #[test]
+    fn m5_template_title_boundary_and_quotes() {
+        // <templatex> is not a template: weak marker inside counts.
+        assert!(body_is_challenge("<templatex>captcha</templatex>"));
+        // Real template content does not count.
+        assert!(!body_is_challenge(
+            "<template>captcha</template><p>hello</p>"
+        ));
+        // "<template>" inside a quoted attribute is not an element:
+        // the captcha after it is visible text.
+        assert!(body_is_challenge("<div title=\"<template>\">captcha</div>"));
+        // <title-foo> is not a title; attribute "<title>" neither.
+        assert!(!title_or_h1_contains(
+            "<title-foo>unavailable</title-foo>",
+            "unavailable"
+        ));
+        assert!(!title_or_h1_contains(
+            "<div title=\"<title>unavailable</title>\">x</div>",
+            "unavailable"
+        ));
+        assert!(title_or_h1_contains(
+            "<title>Unavailable</title>",
+            "unavailable"
+        ));
+        assert!(title_or_h1_contains(
+            "<h1 class=\"x\">Unavailable</h1 >",
+            "unavailable"
+        ));
     }
 }

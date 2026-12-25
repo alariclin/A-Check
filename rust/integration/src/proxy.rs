@@ -348,7 +348,12 @@ pub(crate) fn parse_http_body_framed(raw: &[u8]) -> Option<(String, bool)> {
                 );
             } else if k.eq_ignore_ascii_case("content-length") {
                 for part in v.split(',') {
-                    let n: usize = part.trim().parse().ok()?;
+                    // M4: digits only — parse::<usize> accepts "+5".
+                    let part = part.trim();
+                    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                        return None;
+                    }
+                    let n: usize = part.parse().ok()?;
                     if content_length.is_some_and(|prev| prev != n) {
                         return None;
                     }
@@ -358,7 +363,9 @@ pub(crate) fn parse_http_body_framed(raw: &[u8]) -> Option<(String, bool)> {
         }
         let body = &rest[pos + 4..];
         if (100..200).contains(&code) {
-            if code == 101 {
+            // M4: an interim response has no body; CL/TE on 1xx
+            // would make the next response parse start mid-body.
+            if code == 101 || has_te || content_length.is_some() {
                 return None;
             }
             interim += 1;
@@ -381,7 +388,16 @@ pub(crate) fn parse_http_body_framed(raw: &[u8]) -> Option<(String, bool)> {
             loop {
                 let eol = cur.windows(2).position(|w| w == b"\r\n")?;
                 let size_str = std::str::from_utf8(&cur[..eol]).ok()?;
-                let size = usize::from_str_radix(size_str.split(';').next()?.trim(), 16).ok()?;
+                // M4: hex digits only (from_str_radix accepts a
+                // leading '+', trim accepted embedded bare-\n).
+                let size_tok = size_str.split(';').next()?.trim();
+                if size_tok.is_empty()
+                    || !size_tok.bytes().all(|b| b.is_ascii_hexdigit())
+                    || size_str.bytes().any(|b| b == b'\n' || b == b'\r')
+                {
+                    return None;
+                }
+                let size = usize::from_str_radix(size_tok, 16).ok()?;
                 cur = &cur[eol + 2..];
                 if size == 0 {
                     // trailer: field lines then empty line, must be complete
@@ -391,7 +407,12 @@ pub(crate) fn parse_http_body_framed(raw: &[u8]) -> Option<(String, bool)> {
                             break;
                         }
                         let line = std::str::from_utf8(&cur[..eol]).ok()?;
-                        if !line.contains(':') {
+                        // M4: no bare LF/CR inside a trailer line,
+                        // and it must be a header field, not junk.
+                        if line.bytes().any(|b| b == b'\n' || b == b'\r')
+                            || !line.contains(':')
+                            || line.starts_with([' ', '\t'])
+                        {
                             return None;
                         }
                         cur = &cur[eol + 2..];
@@ -407,15 +428,18 @@ pub(crate) fn parse_http_body_framed(raw: &[u8]) -> Option<(String, bool)> {
                     return None;
                 }
             }
-            return Some((String::from_utf8_lossy(&out).trim().to_string(), true));
+            return Some((String::from_utf8(out).ok()?.trim().to_string(), true));
         }
         if let Some(n) = content_length {
             if body.len() < n {
                 return None;
             }
-            return Some((String::from_utf8_lossy(&body[..n]).trim().to_string(), true));
+            return Some((
+                std::str::from_utf8(&body[..n]).ok()?.trim().to_string(),
+                true,
+            ));
         }
-        return Some((String::from_utf8_lossy(body).trim().to_string(), false));
+        return Some((std::str::from_utf8(body).ok()?.trim().to_string(), false));
     }
 }
 
@@ -451,24 +475,38 @@ impl ChunkCounter {
                             self.bad = true;
                             break;
                         }
-                        let text = String::from_utf8_lossy(&line[..line.len() - 2]).to_string();
+                        // M4: strict ASCII, no lossy conversion.
+                        let Ok(text) = std::str::from_utf8(&line[..line.len() - 2]) else {
+                            self.bad = true;
+                            break;
+                        };
+                        let text = text.to_string();
                         if self.state == 3 {
                             if text.is_empty() {
                                 self.done = true;
-                            } else if !text.contains(':') {
+                            } else if !text.contains(':')
+                                || text.starts_with([' ', '\t'])
+                                || text.bytes().any(|b| b == b'\n' || b == b'\r')
+                            {
                                 self.bad = true;
                             }
                         } else {
-                            match usize::from_str_radix(
-                                text.split(';').next().unwrap_or("").trim(),
-                                16,
-                            ) {
-                                Ok(0) => self.state = 3,
-                                Ok(n) => {
+                            let size_tok = text.split(';').next().unwrap_or("").trim();
+                            let parsed = if !size_tok.is_empty()
+                                && size_tok.bytes().all(|b| b.is_ascii_hexdigit())
+                                && !text.bytes().any(|b| b == b'\n' || b == b'\r')
+                            {
+                                usize::from_str_radix(size_tok, 16).ok()
+                            } else {
+                                None
+                            };
+                            match parsed {
+                                Some(0) => self.state = 3,
+                                Some(n) => {
                                     self.remaining = n;
                                     self.state = 1;
                                 }
-                                Err(_) => self.bad = true,
+                                None => self.bad = true,
                             }
                         }
                     }
@@ -647,13 +685,24 @@ pub(crate) fn proxy_dl_once(
                 } else {
                     head.extend_from_slice(&buf[..n]);
                     while let Some(pos) = head.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let head_text = String::from_utf8_lossy(&head[..pos]).to_string();
-                        let code = head_text
-                            .split_whitespace()
-                            .nth(1)
-                            .and_then(|c| c.parse::<u16>().ok())
-                            .unwrap_or(0);
-                        if (100..200).contains(&code) && code != 101 {
+                        // M4: strict UTF-8 head (lossy conversion
+                        // let non-UTF8 garbage parse as a head) and
+                        // a strict status line (split_whitespace +
+                        // parse accepted "+100" / any version).
+                        let Ok(head_text) = std::str::from_utf8(&head[..pos]) else {
+                            budget.fetch_add(allowance, Ordering::SeqCst);
+                            reserved.fetch_sub(allowance, Ordering::SeqCst);
+                            return (0, true);
+                        };
+                        let head_text = head_text.to_string();
+                        let code = parse_status_code(&head_text).unwrap_or(0);
+                        let interim_framed = head_text.lines().skip(1).any(|l| {
+                            l.split_once(':').is_some_and(|(k, _)| {
+                                k.eq_ignore_ascii_case("content-length")
+                                    || k.eq_ignore_ascii_case("transfer-encoding")
+                            })
+                        });
+                        if (100..200).contains(&code) && code != 101 && !interim_framed {
                             interim += 1;
                             if interim > 8 {
                                 budget.fetch_add(allowance, Ordering::SeqCst);
@@ -710,12 +759,34 @@ pub(crate) fn proxy_dl_once(
     }
     (body_bytes, true)
 }
+/// Strict HTTP/1.x status line -> code (3 digits, no '+').
+pub(crate) fn parse_status_code(head: &str) -> Option<u16> {
+    let status = head.lines().next()?;
+    let mut parts = status.splitn(3, ' ');
+    if !matches!(parts.next()?, "HTTP/1.0" | "HTTP/1.1") {
+        return None;
+    }
+    let code_s = parts.next()?;
+    if code_s.len() != 3 || !code_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    code_s.parse().ok()
+}
 /// Strict download-response head: HTTP/1.x 2xx status line, valid
 /// header lines, Content-Length duplicates must agree (digits only),
 /// Transfer-Encoding only chunked/identity (other codings would be
 /// counted as raw body bytes), TE+CL together rejected (smuggling
 /// shape). Returns (chunked, content_length).
 pub(crate) fn parse_dl_head(head: &str) -> Option<(bool, Option<u64>)> {
+    // M4: lines() silently accepts bare-\n line endings; the
+    // download head must be CRLF-framed like parse_http_body.
+    let hb = head.as_bytes();
+    if hb.iter().enumerate().any(|(i, b)| {
+        (*b == b'\n' && (i == 0 || hb[i - 1] != b'\r'))
+            || (*b == b'\r' && hb.get(i + 1) != Some(&b'\n'))
+    }) {
+        return None;
+    }
     let mut lines = head.lines();
     let status = lines.next()?;
     let mut parts = status.splitn(3, ' ');
@@ -839,7 +910,12 @@ pub(crate) fn measure_download_proxy(
             while std::time::Instant::now() < stop && fails < 3 {
                 if budget.load(Ordering::SeqCst) == 0 {
                     // S14-02: temporary reservation vs true cap.
-                    if reserved.load(Ordering::SeqCst) == 0 {
+                    // M3: same TOCTOU as proxy_dl_once's Neon-C fix,
+                    // which this loop missed: budget sampled 0, then
+                    // the last reservation settled (refunding budget,
+                    // reserved -> 0); breaking on the stale pair
+                    // exits with budget still available. Re-sample.
+                    if reserved.load(Ordering::SeqCst) == 0 && budget.load(Ordering::SeqCst) == 0 {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(5));
@@ -941,6 +1017,12 @@ pub(crate) fn proxy_speed_regions(
     (rows, best)
 }
 
+/// Throughput stage runs only when the speed gate allowed it AND
+/// the SOCKS probe proved the proxy alive (Neon-final).
+pub(crate) fn speed_should_run(spd_ok: bool, probe_ok: bool) -> bool {
+    spd_ok && probe_ok
+}
+
 pub(crate) fn run_proxy_diag(
     app: &App,
     host: &str,
@@ -952,7 +1034,7 @@ pub(crate) fn run_proxy_diag(
     let lang = app.lang;
     if user.map(|u| !u.is_empty()).unwrap_or(false) != pass.map(|p| !p.is_empty()).unwrap_or(false)
     {
-        let out = json!({"proxy": format!("{host}:{port}"),
+        let out = json!({"proxy": batch::host_port_display(host, port),
             "socks5": {"ok": false, "error": t(lang, "proxy_auth_one_sided")},
             "egress": Value::Null, "egress_ip": Value::Null,
             "egress_error": Value::Null,
@@ -969,16 +1051,22 @@ pub(crate) fn run_proxy_diag(
         return out;
     }
     // Speed gate decided at entry (baseline), before any probing.
-    let spd_ok = speed_allowed(app, json_mode);
+    let spd_ok = speed_allowed_scenario(app, json_mode, SPEED_PROXY);
     // Baseline _note(): every diagnostic line carries a 2-space prefix.
     let note = |msg: String| {
         if !json_mode {
             println!("  {msg}");
         }
     };
+    // Neon-final: bracket IPv6 hosts in host:port display.
+    let disp_host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
     note(pct_format(
         t(lang, "diag_socks5_testing"),
-        &[host, &port.to_string()],
+        &[&disp_host, &port.to_string()],
     ));
     let probe = socks::socks5_probe(host, port, user, pass, Duration::from_secs(8));
     let probe_error = probe.error.as_deref().map(normalize_proxy_error);
@@ -1125,7 +1213,7 @@ pub(crate) fn run_proxy_diag(
     // S14-05: stage note before the synchronous test.
     note(pct_format(
         t(lang, "diag_tcp_testing"),
-        &[host, &port.to_string()],
+        &[&disp_host, &port.to_string()],
     ));
     // OPT-14: proxy already dead at TCP level (socks5_probe could
     // not even connect): 10x2s of pinging a blackhole only repeats
@@ -1152,7 +1240,7 @@ pub(crate) fn run_proxy_diag(
         note(report::red(t(lang, "diag_tcp_fail")));
     }
     let mut out = Map::new();
-    out.insert("proxy".into(), json!(format!("{host}:{port}")));
+    out.insert("proxy".into(), json!(batch::host_port_display(host, port)));
     out.insert("socks5".into(), socks_j);
     out.insert(
         "egress".into(),
@@ -1181,15 +1269,20 @@ pub(crate) fn run_proxy_diag(
     // throughput: baseline speed gate first (json/non-tty default off,
     // --with-speed on); rows/best via proxy_speed_regions (family 6 iff
     // egress v6 else 0). throughput key always present.
+    // Neon-final: a dead proxy (SOCKS probe failed) must not be
+    // force-run through the throughput stage -- every region can
+    // only fail the same way, burning the stage budget. Skip it
+    // exactly like a declined speed gate (empty rows, best null).
+    let spd_run = speed_should_run(spd_ok, probe.ok);
     note(
-        if spd_ok {
+        if spd_run {
             t(lang, "diag_speed_testing")
         } else {
             t(lang, "speed_skipped")
         }
         .to_string(),
     );
-    let (trows, tbest) = if spd_ok {
+    let (trows, tbest) = if spd_run {
         let family = if egress_ip.map(|i| i.is_ipv6()).unwrap_or(false) {
             6
         } else {
@@ -1215,7 +1308,7 @@ pub(crate) fn run_proxy_diag(
     } else {
         (Vec::new(), None)
     };
-    if spd_ok {
+    if spd_run {
         match &tbest {
             Some((region, mbps)) => note(report::green(&pct_format(
                 t(lang, "diag_speed_ok"),
@@ -1542,5 +1635,69 @@ mod neon_c_tests {
         assert!(!auth_prompt_allowed(true, false));
         assert!(auth_prompt_allowed(false, true));
         assert!(!auth_prompt_allowed(false, false));
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn m4_http_strictness() {
+        // +5 Content-Length rejected (parse::<usize> accepted it).
+        assert!(parse_http_body(b"HTTP/1.1 200 OK\r\nContent-Length: +5\r\n\r\nhello").is_none());
+        // Bare-LF head rejected.
+        assert!(parse_http_body(b"HTTP/1.1 200 OK\nContent-Length: 2\n\nok").is_none());
+        // Non-UTF8 body rejected, not lossy-decoded.
+        assert!(parse_http_body(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n\xff\xfe").is_none());
+        // 1xx carrying Content-Length rejected.
+        assert!(parse_http_body(
+            b"HTTP/1.1 100 Continue\r\nContent-Length: 5\r\n\r\nhelloHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+        )
+        .is_none());
+        // Clean 1xx still skipped.
+        assert_eq!(
+            parse_http_body(
+                b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+            )
+            .as_deref(),
+            Some("ok")
+        );
+        // Chunk size "+2" rejected; clean chunked ok.
+        assert!(parse_http_body(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nok\r\n0\r\n\r\n"
+        )
+        .is_none());
+        assert_eq!(
+            parse_http_body(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"
+            )
+            .as_deref(),
+            Some("ok")
+        );
+        // Download head: bare LF rejected, CRLF ok.
+        assert!(parse_dl_head("HTTP/1.1 200 OK\nContent-Length: 5").is_none());
+        assert!(parse_dl_head("HTTP/1.1 200 OK\r\nContent-Length: 5").is_some());
+        assert_eq!(parse_status_code("HTTP/1.1 +100 Continue"), None);
+        assert_eq!(parse_status_code("HTTP/1.1 100 Continue"), Some(100));
+        assert_eq!(parse_status_code("ICY 200 OK"), None);
+        // ChunkCounter: +size is bad.
+        let mut c = ChunkCounter::new();
+        c.feed(b"+2\r\nok\r\n0\r\n\r\n");
+        assert!(c.bad);
+        let mut c = ChunkCounter::new();
+        assert_eq!(c.feed(b"2\r\nok\r\n0\r\n\r\n"), 2);
+        assert!(c.done && !c.bad);
+    }
+}
+
+#[cfg(test)]
+mod neon_final_tests {
+    use super::*;
+    #[test]
+    fn dead_proxy_speed_skipped() {
+        assert!(speed_should_run(true, true));
+        assert!(!speed_should_run(true, false));
+        assert!(!speed_should_run(false, true));
+        assert!(!speed_should_run(false, false));
     }
 }

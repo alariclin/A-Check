@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.17.10) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.17.11) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::geo::*;
@@ -1315,4 +1315,77 @@ fn sweep_ds1_scoring() {
     assert_eq!(r.completeness.total, 5);
     assert!(r.completeness.failed.is_empty(), "{:?}", r.completeness);
     assert_eq!(r.completeness.confidence, 100, "{:?}", r.completeness);
+}
+
+#[test]
+fn neon41710_leg_b_scoring_regressions() {
+    // M21: a sole winner whose name conflicts with the voted code
+    // must not display the foreign name beside that code.
+    let s = json!({"ipwhois": {"ok": true, "country": "Canada", "country_code": "US"}});
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.country_code, "US", "{p:?}");
+    assert_eq!(p.country, "US", "{p:?}");
+    // M21: control chars cannot disguise a foreign country_code
+    // from the city-vote same-country gate.
+    let s = json!({
+        "ipwhois": {"ok": true, "country": "United States", "country_code": "US", "city": "Berkeley"},
+        "geojs": {"ok": true, "country": "Canada", "country_code": "C\u{0}A", "city": "Berkeley"}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.city_votes, 1, "{p:?}");
+    // M22: mapped CGNAT is not global; translated prefix is not
+    // public unicast (constant was shifted 16 bits short).
+    assert!(!v6_is_global("::ffff:100.64.0.1".parse().unwrap()));
+    assert!(v6_is_global("::ffff:8.8.8.8".parse().unwrap()));
+    assert!(!is_public_unicast(
+        "::ffff:0:808:808".parse::<IpAddr>().unwrap()
+    ));
+    // M24: RDAP EU placeholder falls back to ip.guide; ß must not
+    // uppercase into the real SS country code.
+    let s = json!({
+        "ipwhois": {"ok": true, "country": "United States", "country_code": "US"},
+        "rdap": {"ok": true, "country": "EU"},
+        "ipguide": {"ok": true, "reg_country": "DE"}
+    });
+    let prof = build_unified_profile(&s, None, None);
+    let a = residential_assessment(&s, &prof);
+    assert_eq!(a.native, Some(false), "{:?}", a.evidence);
+    assert!(
+        a.evidence.iter().any(|e| e.contains("registry=DE")),
+        "{:?}",
+        a.evidence
+    );
+    let s = json!({
+        "ipwhois": {"ok": true, "country": "South Sudan", "country_code": "SS"},
+        "rdap": {"ok": true, "country": "ß"}
+    });
+    let prof = build_unified_profile(&s, None, None);
+    assert_eq!(residential_assessment(&s, &prof).native, None);
+    // M25: X4B miss abstains instead of cancelling 2-vs-1 VPN
+    // consensus; a hit still votes.
+    let s = json!({
+        "proxycheck": {"ok": true, "vpn": true},
+        "ipwhois": {"ok": true, "vpn": true},
+        "iplocate": {"ok": true, "vpn": false},
+        "x4bvpn": {"ok": true, "listed": false}
+    });
+    assert_eq!(proxy_vpn_consensus(&s).1, Some(true));
+    let s = json!({"x4bvpn": {"ok": true, "listed": true}});
+    assert_eq!(proxy_vpn_consensus(&s).1, Some(true));
+    // Low value: -0.0 normalizes in coords and coerced scores.
+    let c = clean_coord(Some(&json!(-0.0)), -90.0, 90.0).unwrap();
+    assert_eq!(c, 0.0);
+    assert!(!c.is_sign_negative());
+    match coerce_score(Some(&json!(-0.0))) {
+        Some(Score::Float(f)) => assert!(!f.is_sign_negative()),
+        other => panic!("unexpected {other:?}"),
+    }
+    // M20: a 14-byte file claiming a 64MiB meta is rejected from
+    // the bytes actually present (no claimed-size preallocation;
+    // allocation behaviour itself is structural in Cap::vec).
+    let mut evil = b"ACHKGEO1".to_vec();
+    evil.extend_from_slice(&0u16.to_be_bytes());
+    evil.extend_from_slice(&(64u32 * 1024 * 1024).to_be_bytes());
+    assert_eq!(evil.len(), 14);
+    assert!(GeoDb::from_reader(&evil[..]).is_err());
 }

@@ -491,10 +491,7 @@ fn pack_section_cc(
             return err("v4 range address exceeds u32::MAX");
         }
     }
-    validate_ranges(
-        &ranges.iter().map(|r| r.0).collect::<Vec<_>>(),
-        &ranges.iter().map(|r| r.1).collect::<Vec<_>>(),
-    )?;
+    validate_range_pairs(ranges)?;
     out.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
     for (s, _, _) in ranges {
         push_addr(out, *s, v6);
@@ -520,10 +517,7 @@ fn pack_section_asn(
     {
         return err("v4 range address exceeds u32::MAX");
     }
-    validate_ranges(
-        &ranges.iter().map(|r| r.0).collect::<Vec<_>>(),
-        &ranges.iter().map(|r| r.1).collect::<Vec<_>>(),
-    )?;
+    validate_range_pairs(ranges)?;
     out.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
     for (s, _, _) in ranges {
         push_addr(out, *s, v6);
@@ -613,6 +607,21 @@ fn validate_cc_payload(raw: &[u8]) -> Result<(), GeoError> {
         let code = std::str::from_utf8(&raw[i * 2..i * 2 + 2]).unwrap();
         if code != "ZZ" && !geo_cc_ok(code) {
             return err("invalid country payload");
+        }
+    }
+    Ok(())
+}
+fn validate_range_pairs<P>(ranges: &[(u128, u128, P)]) -> Result<(), GeoError> {
+    for i in 0..ranges.len() {
+        let (s, e) = (ranges[i].0, ranges[i].1);
+        if e < s {
+            return err(format!("inverted range at {i}"));
+        }
+        if i > 0 && s <= ranges[i - 1].0 {
+            return err(format!("starts not strictly increasing at {i}"));
+        }
+        if i > 0 && s <= ranges[i - 1].1 {
+            return err(format!("overlapping ranges at {i}"));
         }
     }
     Ok(())
@@ -747,8 +756,20 @@ impl GeoDb {
                     .map_err(|e| GeoError(format!("geo truncated: {e}")))
             }
             fn vec(&mut self, n: usize) -> Result<Vec<u8>, GeoError> {
-                let mut v = vec![0u8; n];
-                self.exact(&mut v)?;
+                // M20: grow only as bytes actually arrive. The
+                // old vec![0; n] preallocated the claimed length:
+                // a 14-byte file claiming a 64MiB meta (or a
+                // section claiming the cap) allocated it all
+                // before the first read failed.
+                let mut v = Vec::with_capacity(n.min(64 * 1024));
+                let mut chunk = [0u8; 64 * 1024];
+                let mut left = n;
+                while left > 0 {
+                    let take = left.min(chunk.len());
+                    self.exact(&mut chunk[..take])?;
+                    v.extend_from_slice(&chunk[..take]);
+                    left -= take;
+                }
                 Ok(v)
             }
         }
@@ -769,7 +790,11 @@ impl GeoDb {
                 .ok_or_else(|| GeoError("section truncated".into()))?;
             let _ = need;
             let addrs = |r: &mut Cap<R>| -> Result<Vec<u128>, GeoError> {
-                let mut out = Vec::with_capacity(n);
+                // M20: no with_capacity(n) -- n is attacker-claimed
+                // (v4/cc n=6.7M within the byte cap meant 107MiB
+                // of u128 capacity per address array from a
+                // header-only file). Grow as chunks are read.
+                let mut out = Vec::with_capacity(n.min(4096));
                 let mut chunk = vec![0u8; width * 4096];
                 let mut left = n;
                 while left > 0 {
@@ -794,12 +819,22 @@ impl GeoDb {
                 validate_cc_payload(&raw)?;
                 Payload::Cc(raw)
             } else {
-                let raw = r.vec(n * 4)?;
-                Payload::Asn(
-                    (0..n)
-                        .map(|i| u32::from_be_bytes(raw[i * 4..i * 4 + 4].try_into().unwrap()))
-                        .collect(),
-                )
+                // Chunked like addrs: never materialize the raw
+                // n*4 buffer plus the u32 Vec at claimed size.
+                let mut vals = Vec::with_capacity(n.min(4096));
+                let mut chunk = vec![0u8; 4 * 4096];
+                let mut left = n;
+                while left > 0 {
+                    let take = left.min(4096);
+                    r.exact(&mut chunk[..take * 4])?;
+                    for i in 0..take {
+                        vals.push(u32::from_be_bytes(
+                            chunk[i * 4..i * 4 + 4].try_into().unwrap(),
+                        ));
+                    }
+                    left -= take;
+                }
+                Payload::Asn(vals)
             };
             validate_ranges(&starts, &ends)?;
             Ok(Section {

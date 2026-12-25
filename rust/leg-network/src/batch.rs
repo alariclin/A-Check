@@ -69,7 +69,10 @@ fn split_host_port(rest: &str) -> Option<(String, u16)> {
         let after = &stripped[end + 1..];
         // audit3 P-13: bracket form is an IP literal only;
         // [not-an-ip]:port must not pass as a hostname.
-        if stripped[..end].parse::<std::net::IpAddr>().is_err() {
+        // Neon-final: brackets are IPv6-literal syntax only
+        // (RFC 3986 IP-literal); [1.2.3.4]:port is not a valid
+        // authority and must be rejected, not silently unbracketed.
+        if stripped[..end].parse::<std::net::Ipv6Addr>().is_err() {
             return None;
         }
         (
@@ -91,6 +94,16 @@ fn split_host_port(rest: &str) -> Option<(String, u16)> {
         return None;
     }
     Some((host, port as u16))
+}
+/// Display form of host:port: IPv6 hosts regain their brackets
+/// (Neon-final: "[::1]:1080" parsed to host "::1" was echoed back
+/// as the ambiguous, unparseable "::1:1080" in JSON/text).
+pub fn host_port_display(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
 }
 /// Strict host:port for --proxy (rejects @, /, whitespace, control).
 pub fn parse_host_port_strict(spec: &str) -> Option<(String, u16)> {

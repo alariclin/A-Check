@@ -232,7 +232,9 @@ pub fn idna_encode(domain: &str) -> Result<String, String> {
     if trailing {
         out.push('.');
     }
-    if out.len() > 253 {
+    // 253 text chars without the root dot; a trailing dot is
+    // the same wire name (255) and must not count against it.
+    if out.len() > 253 + usize::from(trailing) {
         return Err("DNS name too long".into());
     }
     Ok(out)
@@ -860,6 +862,11 @@ pub fn reverse_name(ip: IpAddr) -> String {
 /// 198.18.0.0/15 and fdfe:dcba:9876::/64. A forward answer in
 /// these ranges is a proxy-core mapping, not the host's real
 /// address, so it can neither confirm nor refute FCrDNS.
+/// H4: fake-IP6 pools are commonly carved from ULA space beyond
+/// the mihomo default (e.g. fc00::/18-style allocations, Surge /
+/// sing-box fd00::/8 pools): any ULA answer to a public PTR
+/// host's AAAA is a mapping or a private answer, never the
+/// host's public address, so it is unresolved, not refuted.
 pub fn is_fake_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(a) => {
@@ -868,7 +875,7 @@ pub fn is_fake_ip(ip: IpAddr) -> bool {
         }
         IpAddr::V6(a) => {
             let s = a.segments();
-            s[0] == 0xfdfe && s[1] == 0xdcba && s[2] == 0x9876 && s[3] == 0
+            (s[0] & 0xfe00) == 0xfc00 // ULA fc00::/7 (incl. fdfe:dcba:9876::/64)
         }
     }
 }
@@ -877,13 +884,21 @@ pub fn is_fake_ip(ip: IpAddr) -> bool {
 /// or NXDOMAIN/NODATA), None unresolved (query failed, or every
 /// answer is a TUN fake-IP mapping).
 fn fwd_verdict(fwd: Option<&[String]>, ip: IpAddr) -> Option<bool> {
-    fwd_state(fwd, ip).0
+    // Fallback (public DNS) verdict: empty there is definitive.
+    fwd_state_inner(fwd, ip, true).0
 }
 /// (verdict, saw_fake_ip): query failure is (None, false) and keeps
 /// the legacy any_failed path; only fake-IP answers (None, true)
 /// earn a public-DNS re-check, so a dead system resolver cannot
 /// stack fallback latency onto the collect deadline.
 fn fwd_state(fwd: Option<&[String]>, ip: IpAddr) -> (Option<bool>, bool) {
+    fwd_state_inner(fwd, ip, false)
+}
+fn fwd_state_inner(
+    fwd: Option<&[String]>,
+    ip: IpAddr,
+    definitive_empty: bool,
+) -> (Option<bool>, bool) {
     let Some(fwd) = fwd else {
         return (None, false);
     };
@@ -905,8 +920,16 @@ fn fwd_state(fwd: Option<&[String]>, ip: IpAddr) -> (Option<bool>, bool) {
     } else if real {
         (Some(false), false)
     } else if fwd.is_empty() {
-        // Empty (NXDOMAIN/NODATA): definitive refutation.
-        (Some(false), false)
+        // H4: empty AAAA from the system resolver is NOT definitive
+        // for an IPv6 PTR: TUN/fake-IP resolvers commonly answer
+        // NODATA for AAAA while mapping A, which rendered a false
+        // PTR[✗]. Earn the public-DNS re-check; empty there (or
+        // empty A here) stays a definitive refutation.
+        if ip.is_ipv6() && !definitive_empty {
+            (None, true)
+        } else {
+            (Some(false), false)
+        }
     } else {
         // Unparseable-only answers: unresolved, not fake.
         (None, false)
@@ -920,8 +943,18 @@ fn fwd_state(fwd: Option<&[String]>, ip: IpAddr) -> (Option<bool>, bool) {
 /// DNS (1.1.1.1/8.8.8.8) directly; if that is also fake/failed the
 /// verdict is fcrdns:null (report renders yellow PTR[?]).
 pub fn ptr_check<R: Resolver>(resolver: &R, ip: IpAddr) -> serde_json::Value {
+    // H4: IPv6 PTR re-checks need IPv6 public DNS; on a v6-only
+    // host the hardcoded 1.1.1.1/8.8.8.8 are unreachable and every
+    // unresolved host stayed fcrdns:null.
     let public = UdpResolver {
-        servers: vec![IpAddr::from([1, 1, 1, 1]), IpAddr::from([8, 8, 8, 8])],
+        servers: if ip.is_ipv6() {
+            vec![
+                "2606:4700:4700::1111".parse().unwrap(),
+                "2001:4860:4860::8888".parse().unwrap(),
+            ]
+        } else {
+            vec![IpAddr::from([1, 1, 1, 1]), IpAddr::from([8, 8, 8, 8])]
+        },
         timeout: Duration::from_millis(800),
     };
     ptr_check_with_fallback(resolver, Some(&public), ip)
@@ -982,7 +1015,10 @@ pub fn ptr_check_with_fallback<R: Resolver, F: Resolver>(
                 if still_unresolved {
                     return json!({"ok":true,"ptr":first_host,"fcrdns":null});
                 }
-                return json!({"ok":true,"ptr":first_host,"fcrdns":false});
+                // H4: fall through to any_failed instead of an
+                // early fcrdns:false — another PTR host whose
+                // forward query outright failed must not be
+                // silently converted into a refutation.
             }
             if any_failed {
                 return json!({"ok":false,"err":"FCrDNS forward query failed"});
@@ -996,15 +1032,23 @@ mod ptr_fake_ip_tests {
     use super::*;
     #[test]
     fn fake_ip_ranges() {
-        for s in ["198.18.0.1", "198.19.255.254", "fdfe:dcba:9876::1"] {
+        // H4: whole ULA fc00::/7 counts as fake-IP6 pool space.
+        for s in [
+            "198.18.0.1",
+            "198.19.255.254",
+            "fdfe:dcba:9876::1",
+            "fd00::1",
+            "fc00::1",
+            "fd12:3456::9",
+        ] {
             assert!(is_fake_ip(s.parse().unwrap()), "{s}");
         }
         for s in [
             "198.17.0.1",
             "198.20.0.1",
             "8.8.8.8",
-            "fdfe:dcba:9877::1",
-            "fd00::1",
+            "fe80::1",
+            "2001:4860:4860::8888",
         ] {
             assert!(!is_fake_ip(s.parse().unwrap()), "{s}");
         }
@@ -1384,5 +1428,79 @@ mod neon5_tests {
         )
         .expect("TC answer must fall back to TCP");
         assert!(has_valid_a(&r), "{r:?}");
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    struct SeqResolver {
+        ptr: Vec<String>,
+        fwd: Option<Vec<String>>,
+    }
+    impl Resolver for SeqResolver {
+        fn query(&self, _d: &str, q: u16) -> Option<Vec<String>> {
+            if q == QTYPE_PTR {
+                Some(self.ptr.clone())
+            } else {
+                self.fwd.clone()
+            }
+        }
+    }
+    #[test]
+    fn h4_empty_aaaa_rechecked_not_refuted() {
+        let ip: IpAddr = "2606:4700:4700::1111".parse().unwrap();
+        // System resolver: NODATA AAAA. Public fallback: match.
+        let sys = SeqResolver {
+            ptr: vec!["host.example.".into()],
+            fwd: Some(vec![]),
+        };
+        let fb = SeqResolver {
+            ptr: vec![],
+            fwd: Some(vec!["2606:4700:4700::1111".into()]),
+        };
+        let v = ptr_check_with_fallback(&sys, Some(&fb), ip);
+        assert_eq!(v["fcrdns"], serde_json::json!(true), "{v}");
+        // Public fallback also NODATA: definitive false.
+        let fb2 = SeqResolver {
+            ptr: vec![],
+            fwd: Some(vec![]),
+        };
+        let v = ptr_check_with_fallback(&sys, Some(&fb2), ip);
+        assert_eq!(v["fcrdns"], serde_json::json!(false), "{v}");
+        // ULA fake-IP6 answer: unresolved -> recheck -> match.
+        let sys3 = SeqResolver {
+            ptr: vec!["host.example.".into()],
+            fwd: Some(vec!["fd12:3456::9".into()]),
+        };
+        let v = ptr_check_with_fallback(&sys3, Some(&fb), ip);
+        assert_eq!(v["fcrdns"], serde_json::json!(true), "{v}");
+    }
+    #[test]
+    fn h4_any_failed_not_bypassed_by_unresolved() {
+        // Host A: fake-IP (unresolved, fallback refutes).
+        // Host B: forward query fails outright.
+        // Old code early-returned fcrdns:false, hiding B's failure.
+        struct Two;
+        impl Resolver for Two {
+            fn query(&self, d: &str, q: u16) -> Option<Vec<String>> {
+                if q == QTYPE_PTR {
+                    Some(vec!["a.example.".into(), "b.example.".into()])
+                } else if d.starts_with("a.") {
+                    Some(vec!["198.18.0.9".into()])
+                } else {
+                    None
+                }
+            }
+        }
+        struct Fb;
+        impl Resolver for Fb {
+            fn query(&self, _d: &str, _q: u16) -> Option<Vec<String>> {
+                Some(vec!["203.0.113.8".into()])
+            }
+        }
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let v = ptr_check_with_fallback(&Two, Some(&Fb), ip);
+        assert_eq!(v["ok"], serde_json::json!(false), "{v}");
     }
 }

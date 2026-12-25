@@ -69,7 +69,7 @@ A-Check — однофайловый Rust-бинарник (`acheck-rs`, нол�
 
 Выше — пассивный отчёт IPv4 ([1]–[6]; атрибуты типа IP — ненумерованный подраздел [1], а [4] в пассивном режиме — только вывод, измеренный стриминг относится к самопроверке). Пассивный отчёт IPv6 короче: [1] базовая информация, [2] факторы риска, [3] сигналы репутации по источникам, [4] мошенничество и оценки по параметрам, [5] полнота данных — без вывода о стриминге и без рекомендаций DNS.
 
-В режиме самопроверки разделы также пронумерованы. IPv4 — это **[1]–[7]**: измеренный стриминг [4], полный тест DNS (26 UDP / 15 DoH / 12 DoT, ранжирование по задержке и отметка самого быстрого) и рекомендации [5], тест скорости [6], проверки порта 25 и DNSBL [7]. При наличии выходного IPv6 далее идут вердикт о работе в двух стеках (dual-stack) [8] и полный стек IPv6 **[9]–[16]** — отчёт IPv6 с сигналами репутации по источникам, тест IPv6 DNS (UDP / DoH / DoT, с отметкой самого быстрого), стриминг IPv6 и скорость IPv6, — а два выхода сравниваются на предмет утечки. Полнота завершает отчёт: IPv4 — [17], IPv6 — [18].
+В режиме самопроверки разделы также пронумерованы. IPv4 — это **[1]–[7]**: измеренный стриминг [4], полный тест DNS (26 UDP / 15 DoH / 12 DoT, ранжирование по задержке и отметка самого быстрого) и рекомендации [5], тест скорости [6], проверки порта 25 и DNSBL [7]. При наличии выходного IPv6 далее идут вердикт о работе в двух стеках (dual-stack) [8] и полный стек IPv6 **[9]–[16]** — отчёт IPv6 с сигналами репутации по источникам, стриминг IPv6, тест IPv6 DNS (UDP / DoH / DoT, с отметкой самого быстрого), скорость IPv6 и проверки порта 25 и DNSBL, — а два выхода сравниваются на предмет утечки. Полнота завершает отчёт: IPv4 — [17], IPv6 — [18].
 
 ## 13 функций главного меню
 
@@ -106,32 +106,32 @@ A-Check — однофайловый Rust-бинарник (`acheck-rs`, нол�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 Приложение macOS (универсальное, двойной щелчок):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Или запустите бинарник напрямую:

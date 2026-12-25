@@ -50,7 +50,7 @@ fn version_parse_baseline_edges() {
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
     assert_eq!(parse_version(""), None);
-    assert_eq!(parse_version("4.17.10-rc1"), None);
+    assert_eq!(parse_version("4.17.11-rc1"), None);
 }
 
 #[test]
@@ -190,6 +190,12 @@ fn expiry_future_revoked_unknown_badsig() {
     let revoked = vec![pubkey_fingerprint(&s.key.pubkey)];
     assert_eq!(
         verify_manifest_signature(&ok, &sign(&ok), &ring, &revoked, now),
+        Err(Reject::RevokedKey)
+    );
+    // H10: fingerprint comparison is case-insensitive.
+    let revoked_upper = vec![pubkey_fingerprint(&s.key.pubkey).to_uppercase()];
+    assert_eq!(
+        verify_manifest_signature(&ok, &sign(&ok), &ring, &revoked_upper, now),
         Err(Reject::RevokedKey)
     );
     let unknown = manifest(5, &format!("4.{}.0", 16), now - 60, now + 86400, "other");

@@ -447,66 +447,70 @@ pub(crate) fn batch_best_throughput(app: &App, results: &[batch::BatchResult]) {
     // baseline _batch_best_throughput: speed gate, first usable SOCKS5,
     // egress-family probe via proxy, proxy_speed_regions, text order
     // batch_tp_ok % (mbps, region); no usable => batch_tp_no_usable.
-    if !speed_allowed(app, false) {
+    // M17: find a usable SOCKS5 node BEFORE the speed-consent
+    // prompt — asking (and caching consent) when nothing can be
+    // tested wasted the prompt and, with the old shared decision,
+    // pre-authorised later speed runs.
+    let Some(r) = results
+        .iter()
+        .find(|r| r.usable() && r.node.proto == "socks5")
+    else {
+        println!("  {}", t(app.lang, "batch_tp_no_usable"));
+        return;
+    };
+    if !speed_allowed_scenario(app, false, SPEED_PROXY) {
         println!("  {}", report::dim(t(app.lang, "speed_skipped")));
         return;
     }
-    for r in results {
-        if !r.usable() || r.node.proto != "socks5" {
-            continue;
-        }
-        println!("{}", t(app.lang, "batch_tp_testing"));
-        let mut efam: Option<u8> = None;
-        for target in socks::PROXY_EGRESS_HOSTS {
-            if let (Some(body), _, _) = tls_via_socks(
-                &r.node.host,
-                r.node.port,
-                r.node.user.as_deref(),
-                r.node.pass.as_deref(),
-                target,
-            ) {
-                if let Some(ip) = socks::parse_proxy_egress(&body) {
-                    efam = Some(if ip.is_ipv6() { 6 } else { 0 });
-                    break;
-                }
-            }
-        }
-        let efam = efam.unwrap_or_else(|| {
-            if r.node
-                .host
-                .parse::<IpAddr>()
-                .map(|i| i.is_ipv6())
-                .unwrap_or(false)
-            {
-                6
-            } else {
-                0
-            }
-        });
-        let (_, tbest) = proxy_speed_regions(
+    println!("{}", t(app.lang, "batch_tp_testing"));
+    let mut efam: Option<u8> = None;
+    for target in socks::PROXY_EGRESS_HOSTS {
+        if let (Some(body), _, _) = tls_via_socks(
             &r.node.host,
             r.node.port,
             r.node.user.as_deref(),
             r.node.pass.as_deref(),
-            efam,
-            &|_, _| {},
-        );
-        match tbest {
-            Some((region, mbps)) => println!(
-                "{}",
-                report::green(&pct_format(
-                    t(app.lang, "batch_tp_ok"),
-                    &[
-                        &format!("{mbps:.1}"),
-                        &geo_l10n::loc_hub_name(app.lang, &region)
-                    ]
-                ))
-            ),
-            None => println!("{}", report::red(t(app.lang, "batch_tp_fail"))),
+            target,
+        ) {
+            if let Some(ip) = socks::parse_proxy_egress(&body) {
+                efam = Some(if ip.is_ipv6() { 6 } else { 0 });
+                break;
+            }
         }
-        return;
     }
-    println!("  {}", t(app.lang, "batch_tp_no_usable"));
+    let efam = efam.unwrap_or_else(|| {
+        if r.node
+            .host
+            .parse::<IpAddr>()
+            .map(|i| i.is_ipv6())
+            .unwrap_or(false)
+        {
+            6
+        } else {
+            0
+        }
+    });
+    let (_, tbest) = proxy_speed_regions(
+        &r.node.host,
+        r.node.port,
+        r.node.user.as_deref(),
+        r.node.pass.as_deref(),
+        efam,
+        &|_, _| {},
+    );
+    match tbest {
+        Some((region, mbps)) => println!(
+            "{}",
+            report::green(&pct_format(
+                t(app.lang, "batch_tp_ok"),
+                &[
+                    &format!("{mbps:.1}"),
+                    &geo_l10n::loc_hub_name(app.lang, &region)
+                ]
+            ))
+        ),
+        None => println!("{}", report::red(t(app.lang, "batch_tp_fail"))),
+    }
 }
 
 // ---------- shortcut / update ----------

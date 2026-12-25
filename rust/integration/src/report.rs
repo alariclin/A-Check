@@ -1131,7 +1131,12 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
         } else {
             rows.push((
                 t(lang, "heuristic").into(),
-                if is_residential_isp(&gs(iq, "isp"), &gs(iq, "org")) {
+                // Low: ipquery heuristic row only checked
+                // residential; a DC-keyword ISP read "unknown"
+                // where the ipwhois heuristic row reads DC.
+                if is_datacenter_heuristic(&gs(iq, "isp"), &gs(iq, "org")).0 {
+                    t(lang, "dc").into()
+                } else if is_residential_isp(&gs(iq, "isp"), &gs(iq, "org")) {
                     t(lang, "residential").into()
                 } else {
                     t(lang, "unknown").into()
@@ -1163,18 +1168,18 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
         for chunk in rows.chunks(table_chunk(2 + 12, 16)) {
             println!(
                 "  {}{}",
-                pad(&truncate_disp(t(lang, "database"), 12), 12),
+                pad(&truncate_disp(t(lang, "database"), 10), 12),
                 chunk
                     .iter()
-                    .map(|(n, _)| pad(&truncate_disp(n, 16), 16))
+                    .map(|(n, _)| pad(&truncate_disp(n, 14), 16))
                     .collect::<String>()
             );
             println!(
                 "  {}{}",
-                pad(&truncate_disp(t(lang, "usage_type"), 12), 12),
+                pad(&truncate_disp(t(lang, "usage_type"), 10), 12),
                 chunk
                     .iter()
-                    .map(|(_, ty)| pad(&truncate_disp(&type_block(lang, ty), 16), 16))
+                    .map(|(_, ty)| pad(&truncate_disp(&type_block(lang, ty), 14), 16))
                     .collect::<String>()
             );
         }
@@ -1844,33 +1849,13 @@ fn inference_signals(res: &Value) -> (Option<bool>, Option<bool>, bool) {
             None
         }
     };
-    let consensus = |vals: &[Option<bool>]| -> Option<bool> {
-        let tt = vals.iter().filter(|v| **v == Some(true)).count();
-        let ff = vals.iter().filter(|v| **v == Some(false)).count();
-        if tt == 0 && ff == 0 {
-            None
-        } else {
-            Some(tt > ff)
-        }
-    };
-    let is_proxy = consensus(&[
-        vote("proxycheck", "proxy"),
-        vote("ipwhois", "proxy"),
-        vote("freeipapi", "proxy"),
-        vote("iplocate", "proxy"),
-        vote("ipquery", "proxy"),
-        vote("ipapiis", "proxy"),
-    ]);
-    let is_vpn = consensus(&[
-        vote("proxycheck", "vpn"),
-        vote("ipwhois", "vpn"),
-        vote("iplocate", "vpn"),
-        vote("ipquery", "vpn"),
-        vote("x4bvpn", "listed"),
-        vote("ipapiis", "vpn"),
-    ]);
+    // Shared with score_platform (leg-scoring): one source set,
+    // one X4B-miss口径.
+    let null = Value::Null;
+    let (is_proxy, is_vpn) =
+        acheck_leg_scoring::scoring::proxy_vpn_consensus(res.get("sources").unwrap_or(&null));
     let pc = src(res, "proxycheck");
-    let is_tor = (ok(pc) && gs(pc, "type").to_uppercase() == "TOR")
+    let is_tor = (ok(pc) && gs(pc, "type").eq_ignore_ascii_case("tor"))
         || vote("proxycheck", "tor") == Some(true)
         || vote("ipwhois", "tor") == Some(true)
         || vote("iplocate", "tor") == Some(true)
@@ -2644,6 +2629,8 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
                 } else {
                     t(lang, "unknown")
                 };
+                // M14: +2 gutter — exact-fit cells (fa labels)
+                // glued onto the next column with zero gap.
                 [
                     disp_width(n),
                     disp_width(&gs(r, "status")),
@@ -2654,6 +2641,7 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
                 .max()
                 .unwrap_or(11)
                 .max(11)
+                    + 2
             })
             .collect();
         println!("  {}:", bold(t(lang, label)));
@@ -2679,7 +2667,7 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
                 entries
                     .iter()
                     .zip(widths.iter())
-                    .map(|((n, _), w)| pad(&truncate_disp(n, *w), *w))
+                    .map(|((n, _), w)| pad(&truncate_disp(n, w.saturating_sub(2)), *w))
                     .collect::<String>()
             );
             println!(
@@ -2689,7 +2677,7 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
                     .zip(widths.iter())
                     .map(|((_, r), w)| {
                         let status = gs(r, "status");
-                        let padded = pad(&truncate_disp(&status, *w), *w);
+                        let padded = pad(&truncate_disp(&status, w.saturating_sub(2)), *w);
                         if status == t(lang, "unlocked") {
                             green(&padded)
                         } else if status == t(lang, "reachable") {
@@ -2708,7 +2696,7 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
                     regions
                         .iter()
                         .zip(widths.iter())
-                        .map(|(r, w)| pad(&truncate_disp(r, *w), *w))
+                        .map(|(r, w)| pad(&truncate_disp(r, w.saturating_sub(2)), *w))
                         .collect::<String>()
                 );
             }
@@ -2724,7 +2712,7 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
                         } else {
                             t(lang, "unknown")
                         };
-                        let padded = pad(lbl, *w);
+                        let padded = pad(&truncate_disp(lbl, w.saturating_sub(2)), *w);
                         if native {
                             green(&padded)
                         } else {
@@ -2776,29 +2764,21 @@ pub fn print_dns(lang: Lang, dns: &Value) {
         let fail_rows: Vec<&Value> = rows.iter().filter(|r| !ok(r)).collect();
         all_ok.extend(ok_rows.iter().copied());
         println!("\n  {} ({}/{})", bold(title), ok_rows.len(), rows.len());
+        // M13: display width, not char count — {:<18} pads by
+        // chars, so CJK/wide names misaligned every column after
+        // them, and chars().take() truncated by chars not width.
         for r in &ok_rows {
-            let ip: String = gs(r, "ip").chars().take(ipw).collect();
+            let ip = pad(&truncate_disp(&gs(r, "ip"), ipw), ipw);
+            let name = pad(&truncate_disp(&gs(r, "name"), 18), 18);
             let rtt = valid_rtt(r)
                 .map(|f| format!("{f:6.1}ms"))
                 .unwrap_or_else(|| "     —".into());
-            println!(
-                "    {} {:<18} {:<width$} {}",
-                green("✓"),
-                gs(r, "name"),
-                ip,
-                rtt,
-                width = ipw
-            );
+            println!("    {} {} {} {}", green("✓"), name, ip, rtt);
         }
         for r in &fail_rows {
-            let ip: String = gs(r, "ip").chars().take(ipw).collect();
-            println!(
-                "    {} {:<18} {:<width$}",
-                red("✗"),
-                gs(r, "name"),
-                ip,
-                width = ipw
-            );
+            let ip = pad(&truncate_disp(&gs(r, "ip"), ipw), ipw);
+            let name = pad(&truncate_disp(&gs(r, "name"), 18), 18);
+            println!("    {} {} {}", red("✗"), name, ip);
         }
     }
     if let Some(best) = best_dns(&all_ok) {
@@ -3566,5 +3546,29 @@ mod neon_c_tests {
         assert_eq!(stream_chunk_ranges(&[11; 6], 76), vec![(0, 6)]);
         assert_eq!(stream_chunk_ranges(&[200], 76), vec![(0, 1)]);
         assert!(stream_chunk_ranges(&[], 76).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn h17_m14_truncate_leaves_gutter() {
+        // Menu/streaming pattern: truncate to colw-2, pad to colw
+        // always leaves >=2 spaces before the next column, even
+        // for an over-wide (ja/fa) cell.
+        let left = "あ".repeat(30); // disp width 60
+        let cell = pad(&truncate_disp(&left, 38), 40);
+        assert_eq!(disp_width(&cell), 40);
+        assert!(cell.ends_with("  "), "{cell:?}");
+        let exact = "x".repeat(40);
+        let cell = pad(&truncate_disp(&exact, 38), 40);
+        assert!(cell.ends_with("  "), "{cell:?}");
+    }
+    #[test]
+    fn m13_dns_name_disp_width() {
+        // CJK name: pad by display width, not char count.
+        let name = pad(&truncate_disp("東京ドーム", 18), 18);
+        assert_eq!(disp_width(&name), 18);
     }
 }

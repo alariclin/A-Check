@@ -69,7 +69,7 @@ A-Check 是一個單檔案 Rust 二進位（`acheck-rs`，零執行時依賴）�
 
 上列為 IPv4 被動報告（[1]–[6]；IP 類型屬性是 [1] 的無編號子節，[4] 在被動模式只有推測，串流實測屬於本機自檢）。IPv6 被動報告更短：[1] 基礎資訊、[2] 風險因子、[3] 逐源信譽訊號、[4] 欺詐與維度評分、[5] 資料完整度——無串流推測、無 DNS 推薦。
 
-自檢模式同樣按編號輸出：IPv4 為 **[1]–[7]**（串流實測 [4]、完整 DNS 測試（26 個 UDP / 15 個 DoH / 12 個 DoT，帶延遲排名與最快推薦）與推薦 [5]、測速 [6]、25 連接埠與 DNSBL 檢測 [7]）；偵測到 IPv6 出口時，其後是雙棧判定 [8] 與完整的 IPv6 章節 **[9]–[16]**（含逐源信譽訊號的 IPv6 報告、IPv6 DNS 測試（UDP / DoH / DoT，帶最快推薦）、IPv6 串流與 IPv6 測速），並對比雙出口給出洩漏判定；完整度收尾：IPv4 [17]、IPv6 [18]。
+自檢模式同樣按編號輸出：IPv4 為 **[1]–[7]**（串流實測 [4]、完整 DNS 測試（26 個 UDP / 15 個 DoH / 12 個 DoT，帶延遲排名與最快推薦）與推薦 [5]、測速 [6]、25 連接埠與 DNSBL 檢測 [7]）；偵測到 IPv6 出口時，其後是雙棧判定 [8] 與完整的 IPv6 章節 **[9]–[16]**（含逐源信譽訊號的 IPv6 報告、IPv6 串流、IPv6 DNS 測試（UDP / DoH / DoT，帶最快推薦）、IPv6 測速與 25 連接埠/DNSBL 檢測），並對比雙出口給出洩漏判定；完整度收尾：IPv4 [17]、IPv6 [18]。
 
 ## 主選單 13 項功能
 
@@ -106,32 +106,32 @@ A-Check 是一個單檔案 Rust 二進位（`acheck-rs`，零執行時依賴）�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS 應用程式（通用二進位，雙擊執行）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 也可以直接執行二進位本體：

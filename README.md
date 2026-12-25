@@ -69,7 +69,7 @@ A passive report is printed in numbered sections:
 
 The list above is the IPv4 passive report ([1]–[6]; IP type attributes are an unnumbered subsection of [1], and [4] is inference only — measured streaming belongs to self-check). An IPv6 passive report is shorter: [1] basics, [2] risk factors, [3] per-source reputation signals, [4] fraud & dimension scores, [5] data completeness — no streaming inference and no DNS recommendations.
 
-Self-check mode numbers its sections too. IPv4 runs **[1]–[7]**: measured streaming [4], a full DNS test (26 UDP / 15 DoH / 12 DoT resolvers, latency-ranked with a fastest pick) plus recommendations [5], the speed test [6] and port 25 & DNSBL checks [7]. When an IPv6 egress exists, a dual-stack verdict [8] and a complete IPv6 stack follow as **[9]–[16]** — the IPv6 report with per-source reputation signals, an IPv6 DNS test (UDP / DoH / DoT, fastest pick included), IPv6 streaming and IPv6 speed — and the two egresses are compared for leak risk. Completeness closes the report: IPv4 [17], IPv6 [18].
+Self-check mode numbers its sections too. IPv4 runs **[1]–[7]**: measured streaming [4], a full DNS test (26 UDP / 15 DoH / 12 DoT resolvers, latency-ranked with a fastest pick) plus recommendations [5], the speed test [6] and port 25 & DNSBL checks [7]. When an IPv6 egress exists, a dual-stack verdict [8] and a complete IPv6 stack follow as **[9]–[16]** — the IPv6 report with per-source reputation signals, IPv6 streaming, an IPv6 DNS test (UDP / DoH / DoT, fastest pick included), IPv6 speed and port 25 & DNSBL checks — and the two egresses are compared for leak risk. Completeness closes the report: IPv4 [17], IPv6 [18].
 
 ## The 13 menu features
 
@@ -106,32 +106,32 @@ Download the package for your system from [Releases](https://github.com/alaricli
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS app (universal, double-click):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Or run the binary directly:

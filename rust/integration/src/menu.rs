@@ -185,6 +185,17 @@ extern "C" fn on_signal(sig: i32) {
             libc::_exit(130);
         }
         libc::signal(sig, libc::SIG_DFL);
+        // H2: sa_mask blocks SIGINT+SIGTERM while this handler
+        // runs, so a bare raise() only queues the signal as
+        // pending and control falls through to _exit(143) — the
+        // process never actually dies BY SIGTERM (parent sees a
+        // normal exit 143, WIFSIGNALED false). Unblock first so
+        // the re-raised signal kills us with the default action.
+        // pthread_sigmask is async-signal-safe.
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, sig);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
         libc::raise(sig);
         libc::_exit(128 + sig);
     }
@@ -677,6 +688,7 @@ pub(crate) fn print_banner(app: &App) {
         v6: Option<String>,
         v6_state: Option<bool>, // Some(true)=verified, Some(false)=none, None=untested
         geo: Option<(String, String, String, Option<bool>)>, // country, city, org, hosting
+        geo_for_v6: bool,       // M11: geo was fetched for the v6 egress
     }
     static NET: OnceLock<Mutex<Option<(std::time::Instant, BannerNet, bool)>>> = OnceLock::new();
     let cell = NET.get_or_init(|| Mutex::new(None));
@@ -731,6 +743,10 @@ pub(crate) fn print_banner(app: &App) {
                 };
                 // DS2: --ipv6-only / v4-failed hosts still get geo
                 // from the v6 egress instead of a permanent blank.
+                // M11: remember WHICH egress the geo belongs to;
+                // it was only ever rendered on the IPv4 line, so
+                // v6 geo was fetched then discarded.
+                let geo_for_v6 = v4.is_none() && v6.is_some();
                 let geo = v4.as_ref().or(v6.as_ref()).and_then(|ip| {
                     let mut r = HttpRequest::get(format!("https://ipwho.is/{ip}"))
                         .header("User-Agent", &acheck_leg_network::transport::ua_tool());
@@ -773,6 +789,7 @@ pub(crate) fn print_banner(app: &App) {
                     v6,
                     v6_state,
                     geo,
+                    geo_for_v6,
                 };
                 // S12-01: an excluded family does not make the
                 // banner permanently incomplete.
@@ -830,34 +847,41 @@ pub(crate) fn print_banner(app: &App) {
         report::cyan(t(app.lang, "bn_hardware")),
         white(&hw_val)
     );
+    let geo_txt_of = |geo: &Option<(String, String, String, Option<bool>)>| -> String {
+        match geo {
+            Some((country, city, org, hosting)) => {
+                let mut parts: Vec<String> = Vec::new();
+                let ctry = geo_l10n::loc_country_name(app.lang, country);
+                if !ctry.is_empty() {
+                    parts.push(ctry);
+                }
+                let cty = geo_l10n::loc_city(app.lang, city, Some(country));
+                if !cty.is_empty() {
+                    parts.push(cty);
+                }
+                match hosting {
+                    Some(true) => parts.push(t(app.lang, "dc").to_string()),
+                    Some(false) => parts.push(t(app.lang, "residential").to_string()),
+                    None => {}
+                }
+                if !org.is_empty() {
+                    parts.push(org.clone());
+                }
+                if parts.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", parts.join(" · "))
+                }
+            }
+            None => String::new(),
+        }
+    };
     let v4 = match &net.v4 {
         Some(ip) => {
-            let geo_txt = match &net.geo {
-                Some((country, city, org, hosting)) => {
-                    let mut parts: Vec<String> = Vec::new();
-                    let ctry = geo_l10n::loc_country_name(app.lang, country);
-                    if !ctry.is_empty() {
-                        parts.push(ctry);
-                    }
-                    let cty = geo_l10n::loc_city(app.lang, city, Some(country));
-                    if !cty.is_empty() {
-                        parts.push(cty);
-                    }
-                    match hosting {
-                        Some(true) => parts.push(t(app.lang, "dc").to_string()),
-                        Some(false) => parts.push(t(app.lang, "residential").to_string()),
-                        None => {}
-                    }
-                    if !org.is_empty() {
-                        parts.push(org.clone());
-                    }
-                    if parts.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {}", parts.join(" · "))
-                    }
-                }
-                None => String::new(),
+            let geo_txt = if net.geo_for_v6 {
+                String::new()
+            } else {
+                geo_txt_of(&net.geo)
             };
             let txt = report::truncate_disp(
                 &format!("{ip}{geo_txt}"),
@@ -890,7 +914,18 @@ pub(crate) fn print_banner(app: &App) {
         report::dim("○")
     };
     let v6t = match &net.v6 {
-        Some(addr) => format!(" {addr}"),
+        Some(addr) => {
+            let geo_txt = if net.geo_for_v6 {
+                geo_txt_of(&net.geo)
+            } else {
+                String::new()
+            };
+            let txt = report::truncate_disp(
+                &format!("{addr}{geo_txt}"),
+                w.saturating_sub(1 + report::disp_width(t(app.lang, "bn_network")) + 3 + 7),
+            );
+            format!(" {txt}")
+        }
         None if net.v6_state == Some(false) => format!(" {}", t(app.lang, "bn_none")),
         None => format!(" {}", t(app.lang, "bn_untested")),
     };
@@ -935,15 +970,14 @@ pub(crate) fn print_menu(app: &App) {
     ];
     let colw = 40usize;
     for (left, right) in rows {
-        if 2 + report::disp_width(&left).max(colw) + report::disp_width(&right) <= 82 {
-            println!("  {}{}", report::pad(&left, colw), right);
-        } else {
-            println!(
-                "  {}{}",
-                report::pad(&report::truncate_disp(&left, colw), colw),
-                report::truncate_disp(&right, 82 - 2 - colw)
-            );
-        }
+        // H17: a left cell wider than the column (ja menu) made
+        // pad() a no-op and glued the right cell on with zero
+        // gap; an exactly-40 left cell did the same. Always
+        // reserve a 2-column gutter: content truncates to
+        // colw-2, the column stays colw wide.
+        let left = report::pad(&report::truncate_disp(&left, colw - 2), colw);
+        let right = report::truncate_disp(&right, 82 - 2 - colw);
+        println!("  {left}{right}");
     }
     println!("{}", report::cyan(&"═".repeat(78)));
     println!("  {} {}", report::cyan("0."), t(lang, "m_quit"));
@@ -1110,6 +1144,11 @@ pub(crate) fn menu(app: &App) -> i32 {
                         return 130;
                     }
                 };
+                // Neon-final: trim the menu username -- surrounding
+                // whitespace is paste noise, and a spaces-only entry
+                // means "no auth", not a username of spaces that
+                // then demands a password and fails auth.
+                let user_in = menu_proxy_user(&user_in);
                 let (user, pass) = if !user_in.is_empty() {
                     match read_password_prompt(t(lang, "prompt_proxy_pass")) {
                         Some(p) => (Some(user_in), Some(p)),
@@ -1168,6 +1207,12 @@ pub(crate) fn menu(app: &App) -> i32 {
         }
     }
     0
+}
+
+/// Menu proxy username: surrounding whitespace is paste noise;
+/// a spaces-only entry means "no auth" (Neon-final).
+pub(crate) fn menu_proxy_user(raw: &str) -> String {
+    raw.trim().to_string()
 }
 
 pub(crate) fn run_batch_nodes(app: &App) {
@@ -1332,6 +1377,7 @@ pub(crate) fn asn_display(v: Option<&Value>) -> String {
 /// S12-03: scope answer parsing. Prompt declares default 1, so
 /// empty = user-level; "1"/"2" explicit; anything else invalid
 /// (caller re-prompts); EOF is handled by the caller as cancel.
+#[cfg(any(unix, test))]
 pub(crate) fn parse_scope_answer(ans: &str) -> Option<bool> {
     match ans.trim() {
         "" | "1" => Some(false),
@@ -1341,14 +1387,12 @@ pub(crate) fn parse_scope_answer(ans: &str) -> Option<bool> {
 }
 
 /// Returns Some(system?) or None when the user cancels (EOF).
+/// M12: only called from the unix menu loop — on Windows the
+/// [13] early-return made this (and parse_scope_answer) dead
+/// code and clippy -D warnings failed the Windows build.
+#[cfg(unix)]
 pub(crate) fn shortcut_menu_scope(app: &App) -> Option<bool> {
-    #[cfg(not(unix))]
-    {
-        let _ = app;
-        return Some(false);
-    }
-    #[cfg(unix)]
-    return shortcut_menu_scope_unix(app);
+    shortcut_menu_scope_unix(app)
 }
 #[cfg(unix)]
 fn shortcut_menu_scope_unix(app: &App) -> Option<bool> {
@@ -1412,7 +1456,6 @@ pub(crate) fn shortcut_menu(app: &App) {
                 "Command shortcut management only supports Linux and macOS, not Windows."
             )
         );
-        return;
     }
     #[cfg(unix)]
     loop {
@@ -1592,5 +1635,17 @@ mod neon_c_tests {
         assert_eq!(menu_family(false, true), 6);
         assert_eq!(menu_family(true, false), 4);
         assert_eq!(menu_family(false, false), 0);
+    }
+}
+
+#[cfg(test)]
+mod neon_final_tests {
+    use super::*;
+    #[test]
+    fn menu_username_trimmed() {
+        assert_eq!(menu_proxy_user("  alice  "), "alice");
+        assert_eq!(menu_proxy_user("   "), "");
+        assert_eq!(menu_proxy_user("alice"), "alice");
+        assert_eq!(menu_proxy_user("\t alice bob \n"), "alice bob");
     }
 }

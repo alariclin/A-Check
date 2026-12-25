@@ -12,9 +12,13 @@ use super::*;
 fn kill_child_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        let pid = child.id() as i32;
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
+        // pid must be a positive i32 before negating: kill(0/-1)
+        // would signal our own group / every process.
+        let pid = i32::try_from(child.id()).unwrap_or(0);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+            }
         }
         let grace_end = std::time::Instant::now() + Duration::from_millis(200);
         loop {
@@ -24,8 +28,10 @@ fn kill_child_group(child: &mut std::process::Child) {
                 _ => std::thread::sleep(Duration::from_millis(10)),
             }
         }
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
         }
     }
     let _ = child.kill();
@@ -451,7 +457,7 @@ pub(crate) fn disk_total_gb() -> Option<u64> {
                 return None;
             }
             let total = (st.f_blocks as u128) * (st.f_frsize as u128);
-            Some((total / 1024 / 1024 / 1024) as u64)
+            Some(u64::try_from(total / 1024 / 1024 / 1024).unwrap_or(u64::MAX))
         }
     }
 }
@@ -764,7 +770,7 @@ fn free_bytes(path: &std::path::Path) -> Option<u64> {
             if libc::statvfs(c.as_ptr(), &mut st) != 0 {
                 return None;
             }
-            Some(((st.f_bavail as u128) * (st.f_frsize as u128)) as u64)
+            Some(u64::try_from((st.f_bavail as u128) * (st.f_frsize as u128)).unwrap_or(u64::MAX))
         }
     }
     #[cfg(windows)]
@@ -930,7 +936,16 @@ pub(crate) fn disk_io_test() -> Option<Value> {
             vary_disk_block(&mut block, i);
             f.write_all(&block).ok()?;
         }
-        f.sync_all().ok()?;
+        // M18: EINTR is not an IO failure (write_all already
+        // retries it internally; sync_all/read did not, so one
+        // signal discarded the whole measurement).
+        loop {
+            match f.sync_all() {
+                Ok(()) => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
         let write_mbs = 64.0 / t0.elapsed().as_secs_f64().max(1e-6);
         use std::io::{Read as _, Seek, SeekFrom};
         f.seek(SeekFrom::Start(0)).ok()?;
@@ -952,6 +967,10 @@ pub(crate) fn disk_io_test() -> Option<Value> {
                 return None;
             }
         }
+        // M18: allocate the read buffer before starting the read
+        // clock (alloc/page-fault time is not disk time).
+        #[cfg(not(windows))]
+        let mut buf = vec![0u8; 1024 * 1024];
         let t1 = std::time::Instant::now();
         let mut total = 0usize;
         #[cfg(windows)]
@@ -972,7 +991,11 @@ pub(crate) fn disk_io_test() -> Option<Value> {
             let mut raw = vec![0u8; 1024 * 1024 + 4096];
             let off = (4096 - (raw.as_ptr() as usize % 4096)) % 4096;
             loop {
-                let n = rf.read(&mut raw[off..off + 1024 * 1024]).ok()?;
+                let n = match rf.read(&mut raw[off..off + 1024 * 1024]) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return None,
+                };
                 if n == 0 {
                     break;
                 }
@@ -984,9 +1007,12 @@ pub(crate) fn disk_io_test() -> Option<Value> {
         }
         #[cfg(not(windows))]
         {
-            let mut buf = vec![0u8; 1024 * 1024];
             loop {
-                let n = f.read(&mut buf).ok()?;
+                let n = match f.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(_) => return None,
+                };
                 if n == 0 {
                     break;
                 }

@@ -269,10 +269,12 @@ pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
             return 2;
         }
         eprintln!("{msg}");
-        return 2;
+        2
     }
     #[cfg(unix)]
-    return cmd_shortcut_unix(app, action);
+    {
+        cmd_shortcut_unix(app, action)
+    }
 }
 #[cfg(unix)]
 fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
@@ -428,7 +430,11 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 return rc;
             }
             if let Some(v) = doc.get("installed_version").and_then(|v| v.as_str()) {
-                println!("  {}: {v}", inl("L0106"));
+                // M19: installed_version / managed_script fields
+                // come from on-disk state like every other status
+                // field; they were printed raw (terminal escape
+                // injection via a tampered state file).
+                println!("  {}: {}", inl("L0106"), report::strip_cc(v));
                 println!("  {}: {}", inl("L0107"), g("running_version"));
                 if doc.get("version_mismatch").and_then(|v| v.as_bool()) == Some(true) {
                     println!("  {}", inl("L0108"));
@@ -438,8 +444,8 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 println!(
                     "  {}: {} ({})",
                     inl("L0109"),
-                    ms.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-                    ms.get("status").and_then(|v| v.as_str()).unwrap_or("")
+                    report::strip_cc(ms.get("path").and_then(|v| v.as_str()).unwrap_or("")),
+                    report::strip_cc(ms.get("status").and_then(|v| v.as_str()).unwrap_or(""))
                 );
             }
             for e in &entries {
@@ -660,10 +666,8 @@ pub(crate) fn cmd_shortcut_menu_remove(app: &App) -> i32 {
     }
     res.rc
 }
-#[cfg(not(unix))]
-pub(crate) fn cmd_shortcut_menu_remove(app: &App) -> i32 {
-    cmd_shortcut(app, "remove")
-}
+// M12: no not(unix) stub — the only caller is the unix menu
+// loop, so the stub was dead code on Windows (clippy -D warnings).
 
 /// 200 + complete body only may classify; a truncated 200 is a
 /// response failure, never "latest"/"available" from partial JSON.

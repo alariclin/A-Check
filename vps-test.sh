@@ -19,6 +19,16 @@ else
     esac
     _tag="$(curl -fsSL --connect-timeout 10 --max-time 30 https://api.github.com/repos/alariclin/A-Check/releases/latest | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -1)"
     [ -n "$_tag" ] || { echo "FAIL: 无法获取最新 Release 版本"; exit 2; }
+    # M30: _tag is interpolated into download URLs and file names;
+    # a malformed/compromised API response must not smuggle path
+    # or URL metacharacters into them.
+    case "$_tag" in
+        v[0-9]*.[0-9]*.[0-9]*) ;;
+        *) echo "FAIL: Release tag 格式异常: $_tag"; exit 2 ;;
+    esac
+    case "$_tag" in
+        *[!0-9A-Za-z.-]*) echo "FAIL: Release tag 含非法字符: $_tag"; exit 2 ;;
+    esac
     curl -fSL --connect-timeout 10 --max-time 120 -o "$WORK/acheck.zip" \
         "https://github.com/alariclin/A-Check/releases/download/${_tag}/A-Check-${_tag}-${_asset}.zip" \
         || { echo "FAIL: 下载失败（网络/发布问题）"; exit 2; }
@@ -46,9 +56,9 @@ timeout 30 ./acheck-rs --json --nonexistent >/dev/null 2>&1; [ $? -eq 2 ] || { e
 echo "PASS 本地冒烟"
 if [ "${VPS_TEST_LOCAL_ONLY:-}" = "1" ]; then exit 0; fi
 timeout 90 ./acheck-rs 8.8.8.8 --json > result.json </dev/null || { echo "FAIL: 被动查询失败"; exit 2; }
-grep -q '"schema_version"' result.json || { echo "FAIL: JSON 无 schema_version"; exit 1; }
+grep -qF '"schema_version"' result.json || { echo "FAIL: JSON 无 schema_version"; exit 1; }
 echo "PASS 被动查询 8.8.8.8"
 timeout 120 ./acheck-rs 2606:4700:4700::1111 --json > result6.json </dev/null || { echo "FAIL: IPv6 被动查询失败"; exit 2; }
-grep -q '"schema_version"' result6.json || { echo "FAIL: IPv6 JSON 无 schema_version"; exit 1; }
+grep -qF '"schema_version"' result6.json || { echo "FAIL: IPv6 JSON 无 schema_version"; exit 1; }
 echo "PASS IPv6 被动查询"
 echo "ALL PASS"

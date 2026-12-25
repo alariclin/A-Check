@@ -148,7 +148,12 @@
    "body": "server error"
   },
   {
-   "match": "lists_vpn",
+   "match": "lists_vpn/main/output/vpn/",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "lists_vpn/main/output/datacenter/",
    "status": 500,
    "body": "server error"
   },
@@ -169,6 +174,31 @@
   },
   {
    "match": "nominatim",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "blackbox.ipinfo.app",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "rdap.db.ripe.net",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "rdap.apnic.net",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "rdap.lacnic.net",
+   "status": 500,
+   "body": "server error"
+  },
+  {
+   "match": "rdap.afrinic.net",
    "status": 500,
    "body": "server error"
   }

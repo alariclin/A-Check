@@ -69,7 +69,7 @@ A-Check は単一ファイルの Rust バイナリ（`acheck-rs`、実行時依�
 
 上記は IPv4 パッシブレポート（[1]–[6]。IP タイプ属性は [1] の番号なし小節で、[4] はパッシブでは推定のみ、ストリーミング実測はセルフチェック側）です。IPv6 パッシブレポートは短く、[1] 基本情報、[2] リスク因子、[3] ソース別レピュテーション信号、[4] 詐欺・項目別スコア、[5] データ完全性のみで、ストリーミング推定も DNS 推奨もありません。
 
-セルフチェックも番号付きです。IPv4 は **[1]–[7]**（ストリーミング実測 [4]、DNS のフルテスト（UDP 26 / DoH 15 / DoT 12、遅延ランキングと最速表示付き）と推奨 [5]、速度テスト [6]、25 番ポートと DNSBL [7]）。IPv6 出口がある場合はデュアルスタック判定 [8] と IPv6 の完全なスタック **[9]–[16]**（ソース別レピュテーション信号付き IPv6 レポート、IPv6 DNS テスト（UDP / DoH / DoT、最速表示付き）、IPv6 ストリーミング、IPv6 速度）が続き、両出口のリーク判定も行います。完全性は IPv4 が [17]、IPv6 が [18] で締めくくります。
+セルフチェックも番号付きです。IPv4 は **[1]–[7]**（ストリーミング実測 [4]、DNS のフルテスト（UDP 26 / DoH 15 / DoT 12、遅延ランキングと最速表示付き）と推奨 [5]、速度テスト [6]、25 番ポートと DNSBL [7]）。IPv6 出口がある場合はデュアルスタック判定 [8] と IPv6 の完全なスタック **[9]–[16]**（ソース別レピュテーション信号付き IPv6 レポート、IPv6 ストリーミング、IPv6 DNS テスト（UDP / DoH / DoT、最速表示付き）、IPv6 速度、25 番ポートと DNSBL チェック）が続き、両出口のリーク判定も行います。完全性は IPv4 が [17]、IPv6 が [18] で締めくくります。
 
 ## メインメニュー 13 機能
 
@@ -106,32 +106,32 @@ A-Check は単一ファイルの Rust バイナリ（`acheck-rs`、実行時依�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS アプリ（ユニバーサル、ダブルクリック）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 バイナリを直接実行することもできます：

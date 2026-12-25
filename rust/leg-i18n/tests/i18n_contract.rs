@@ -32,8 +32,30 @@ fn embedded_resource_matches_asset_and_is_compressed() {
     // extraction metadata); metadata assertions read the asset.
     let asset_doc: serde_json::Value = serde_json::from_str(&asset).unwrap();
     let embedded: serde_json::Value = serde_json::from_str(resource_json_text()).unwrap();
-    for key in ["str_keys", "strings", "inline", "help", "explain"] {
+    for key in ["str_keys", "strings", "help", "explain"] {
         assert_eq!(embedded[key], asset_doc[key], "embedded {key} drift");
+    }
+    // inline: runtime subset only (id/templates/condition);
+    // extraction metadata stays in the asset for contract tests.
+    let emb_inline = embedded["inline"].as_array().unwrap();
+    let ast_inline = asset_doc["inline"].as_array().unwrap();
+    assert_eq!(emb_inline.len(), ast_inline.len());
+    for (e, a) in emb_inline.iter().zip(ast_inline) {
+        for key in ["id", "templates", "condition"] {
+            assert_eq!(e[key], a[key], "embedded inline {key} drift");
+        }
+        for dead in [
+            "line",
+            "kind",
+            "zhtw_fallback_zh",
+            "pct_args",
+            "placeholders",
+        ] {
+            assert!(
+                e.get(dead).is_none(),
+                "dead inline metadata embedded: {dead}"
+            );
+        }
     }
     for dead in [
         "string_placeholders",
@@ -47,11 +69,11 @@ fn embedded_resource_matches_asset_and_is_compressed() {
         );
     }
     assert!(
-        EMBEDDED_ZST_LEN < asset.len() / 3,
-        "zst {EMBEDDED_ZST_LEN} vs raw {}",
+        EMBEDDED_GZ_LEN < asset.len() / 3,
+        "gz {EMBEDDED_GZ_LEN} vs raw {}",
         asset.len()
     );
-    assert_eq!(asset_doc["source"]["version"].as_str(), Some("4.17.10"));
+    assert_eq!(asset_doc["source"]["version"].as_str(), Some("4.17.11"));
     assert_eq!(
         asset_doc["source"]["sha256"].as_str(),
         Some("b0346f2f5117bcdb25efa55d29b0f38393c6048db0694d0870f6b5e50663784a")
@@ -138,7 +160,12 @@ fn placeholders_consistent_across_languages() {
 
 #[test]
 fn inline_entries_complete() {
-    let inline = resource()["inline"].as_array().unwrap();
+    // Metadata (zhtw_fallback_zh/kind) lives only in the asset;
+    // the embedded copy carries id/templates/condition.
+    let asset = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/i18n.json"))
+        .expect("read assets/i18n.json");
+    let asset_doc: serde_json::Value = serde_json::from_str(&asset).unwrap();
+    let inline = asset_doc["inline"].as_array().unwrap();
     assert_eq!(inline.len(), 185);
     let fallback = inline
         .iter()
@@ -175,9 +202,9 @@ fn inline_entries_complete() {
 fn help_and_explain_six_languages() {
     for lang in Lang::ALL {
         assert_eq!(fields_of(help_template(lang)), vec!["title", "version"]);
-        let rendered = help(lang, "4.17.10");
+        let rendered = help(lang, "4.17.11");
         assert!(
-            rendered.contains("v4.17.10"),
+            rendered.contains("v4.17.11"),
             "help {} version",
             lang.code()
         );
@@ -189,9 +216,9 @@ fn help_and_explain_six_languages() {
         assert!(!rendered.contains("{title}") && !rendered.contains("{version}"));
         assert!(explain(lang).len() > 1000, "explain {}", lang.code());
     }
-    assert!(help(Lang::En, "4.17.10").contains("Usage: acheck-rs"));
+    assert!(help(Lang::En, "4.17.11").contains("Usage: acheck-rs"));
     // baseline SCORING_RULES texts start with a leading newline, kept verbatim
-    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.17.10"));
+    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.17.11"));
 }
 
 #[test]
@@ -329,4 +356,24 @@ fn neon_d_pct_format_python_semantics() {
     assert_eq!(pct_format("%g", &["100000"]), "100000");
     assert_eq!(pct_format("%g", &["1000000"]), "1e+06");
     assert_eq!(pct_format("[%%]", &[]), "[%]");
+}
+
+#[test]
+fn neon41710_leg_b_python_format_regressions() {
+    // M28 values checked against CPython format() 2026-12-25.
+    assert_eq!(format_fields("{n:x}", &[("n", "-255")]), "-ff");
+    assert_eq!(
+        format_fields("{n:.6e}", &[("n", "12345.678")]),
+        "1.234568e+04"
+    );
+    assert_eq!(format_fields("{n:.2g}", &[("n", "1234567")]), "1.2e+06");
+    assert_eq!(format_fields("{n:.2}", &[("n", "3.14159")]), "3.1");
+    assert_eq!(format_fields("{n:.2}", &[("n", "1.0")]), "1.0");
+    assert_eq!(format_fields("{n:.2}", &[("n", "10.0")]), "1e+01");
+    assert_eq!(format_fields("{n:.6g}", &[("n", "999999.9")]), "1e+06");
+    assert_eq!(format_fields("{n:.2g}", &[("n", "0.00009999")]), "0.0001");
+    assert_eq!(format_fields("{n:g}", &[("n", "-0.0")]), "-0");
+    assert_eq!(format_fields("{n:08f}", &[("n", "nan")]), "00000nan");
+    assert_eq!(format_fields("{n:f}", &[("n", "inf")]), "inf");
+    assert_eq!(format_fields("{n:F}", &[("n", "-inf")]), "-INF");
 }

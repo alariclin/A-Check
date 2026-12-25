@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-pub const VERSION: &str = "4.17.10";
+pub const VERSION: &str = "4.17.11";
 pub const UA_BROWSER: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 pub fn ua_tool() -> String {
     format!("A-Check/{VERSION} (+https://github.com/alariclin/A-Check)")
@@ -524,13 +524,18 @@ impl<T: Transport> HttpClient<T> {
                 }
             }
             let remain = deadline.saturating_duration_since(Instant::now());
-            if attempt > 0 && remain.is_zero() {
+            if remain.is_zero() {
+                // Low: attempt 0 with an already-expired outer
+                // deadline (or zero timeout) ran a full attempt
+                // past the deadline; the cap below was skipped
+                // exactly when remain was zero.
+                if last.is_empty() {
+                    last = "timeout".into();
+                }
                 break;
             }
             let mut attempt_req = req.clone();
-            if !remain.is_zero() {
-                attempt_req.timeout = req.timeout.min(remain);
-            }
+            attempt_req.timeout = req.timeout.min(remain);
             match self.inner.get(&attempt_req) {
                 Ok(mut r) => {
                     if r.body.len() > req.cap_bytes {
@@ -727,6 +732,41 @@ fn retry_after_date_secs(v: &str) -> Option<u64> {
 /// encoding_rs (WHATWG) covers the common labels; iso-8859-1 and
 /// utf-32 are patched to Python codec semantics (WHATWG maps
 /// iso-8859-1 to windows-1252 and lacks utf-32).
+/// windows-1252 byte -> char (Python cp1252 semantics:
+/// undefined slots 81/8D/8F/90/9D -> U+FFFD).
+fn cp1252_char(b: u8) -> char {
+    match b {
+        0x80 => '\u{20ac}',
+        0x81 | 0x8d | 0x8f | 0x90 | 0x9d => '\u{fffd}',
+        0x82 => '\u{201a}',
+        0x83 => '\u{0192}',
+        0x84 => '\u{201e}',
+        0x85 => '\u{2026}',
+        0x86 => '\u{2020}',
+        0x87 => '\u{2021}',
+        0x88 => '\u{02c6}',
+        0x89 => '\u{2030}',
+        0x8a => '\u{0160}',
+        0x8b => '\u{2039}',
+        0x8c => '\u{0152}',
+        0x8e => '\u{017d}',
+        0x91 => '\u{2018}',
+        0x92 => '\u{2019}',
+        0x93 => '\u{201c}',
+        0x94 => '\u{201d}',
+        0x95 => '\u{2022}',
+        0x96 => '\u{2013}',
+        0x97 => '\u{2014}',
+        0x98 => '\u{02dc}',
+        0x99 => '\u{2122}',
+        0x9a => '\u{0161}',
+        0x9b => '\u{203a}',
+        0x9c => '\u{0153}',
+        0x9e => '\u{017e}',
+        0x9f => '\u{0178}',
+        _ => b as char,
+    }
+}
 pub fn decode_body(raw: &[u8], content_type: &str) -> String {
     let lower = content_type.to_ascii_lowercase();
     let mut charset: Option<String> = None;
@@ -806,19 +846,11 @@ pub fn decode_body(raw: &[u8], content_type: &str) -> String {
         "utf16be" => decode_utf16(raw, Some(false)),
         "windows1252" | "cp1252" | "xcp1252" => {
             // Python cp1252: undefined bytes -> U+FFFD (WHATWG
-            // maps them to C1 controls instead).
-            let enc = encoding_rs::WINDOWS_1252;
-            raw.iter()
-                .map(|b| match b {
-                    0x81 | 0x8d | 0x8f | 0x90 | 0x9d => '\u{fffd}',
-                    _ => enc
-                        .decode_without_bom_handling(&[*b])
-                        .0
-                        .chars()
-                        .next()
-                        .unwrap_or('\u{fffd}'),
-                })
-                .collect()
+            // maps them to C1 controls instead). OPT: static
+            // mapping for the 0x80..0xA0 window (identity
+            // elsewhere) instead of one encoding_rs decode call
+            // per byte (millions on a large body).
+            raw.iter().map(|b| cp1252_char(*b)).collect()
         }
         _ => match charset
             .as_deref()
@@ -1320,6 +1352,31 @@ mod cache_key_tests {
         assert_ne!(
             HttpClient::<Dummy>::cache_key(&a),
             HttpClient::<Dummy>::cache_key(&b)
+        );
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn opt_cp1252_static_matches_encoding_rs() {
+        for b in 0u16..=255 {
+            let b = b as u8;
+            let want = match b {
+                0x81 | 0x8d | 0x8f | 0x90 | 0x9d => '\u{fffd}',
+                _ => encoding_rs::WINDOWS_1252
+                    .decode_without_bom_handling(&[b])
+                    .0
+                    .chars()
+                    .next()
+                    .unwrap(),
+            };
+            assert_eq!(cp1252_char(b), want, "byte {b:#04x}");
+        }
+        assert_eq!(
+            decode_body(&[0x93, b'a', 0x94], "text/html; charset=windows-1252"),
+            "\u{201c}a\u{201d}"
         );
     }
 }

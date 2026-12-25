@@ -4,6 +4,18 @@
 # changing the TLS stack / static-linking story.
 [graph]
 all-features = true
+# M29: judge the graph for every shipped target, not just the
+# host triple -- a windows/macos-only dependency (and its
+# license/advisory/ban status) was invisible on the ubuntu leg.
+targets = [
+  "x86_64-unknown-linux-musl",
+  "aarch64-unknown-linux-musl",
+  "x86_64-unknown-linux-gnu",
+  "aarch64-apple-darwin",
+  "x86_64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+]
 
 [advisories]
 yanked = "deny"
@@ -25,7 +37,16 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
-multiple-versions = "warn"
+# M29: deny new duplicates; the four known transitive pairs are
+# skipped explicitly below so a fifth duplicate fails CI instead
+# of hiding in warning output nobody reads.
+multiple-versions = "deny"
+skip = [
+  { name = "base64", version = "0.22.1" },
+  { name = "getrandom", version = "0.2.17" },
+  { name = "windows-link", version = "0.2.1" },
+  { name = "windows-sys", version = "0.52.0" },
+]
 wildcards = "deny"
 allow-wildcard-paths = true
 deny = [

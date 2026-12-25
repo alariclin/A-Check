@@ -69,7 +69,7 @@ A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون ه
 
 فهرست بالا گزارش غیرفعال IPv4 است ([1]–[6]؛ ویژگی‌های نوع IP زیربخش بدون شمارهٔ [1] است و [4] در حالت غیرفعال فقط استنتاج است، تست واقعی استریم مربوط به خودآزمایی است). گزارش غیرفعال IPv6 کوتاه‌تر است: [1] اطلاعات پایه، [2] عوامل خطر، [3] سیگنال‌های اعتبار به تفکیک منبع، [4] امتیاز کلاهبرداری و ابعاد، [5] کامل بودن داده — بدون استنتاج استریم و بدون پیشنهاد DNS.
 
-در حالت خودآزمایی نیز بخش‌ها شماره‌دارند. IPv4 شامل **[1]–[7]** است: تست واقعی استریم [4]، تست کامل DNS (۲۶ UDP / ۱۵ DoH / ۱۲ DoT، با رتبه‌بندی تأخیر و نشان سریع‌ترین) و پیشنهادها [5]، تست سرعت [6]، بررسی پورت ۲۵ و DNSBL [7]. اگر خروجی IPv6 وجود داشته باشد، داوری دوپشته [8] و پشته کامل IPv6 در **[9]–[16]** می‌آید — گزارش IPv6 با سیگنال‌های اعتبار به تفکیک منبع، تست DNS IPv6 (UDP / DoH / DoT با نشان سریع‌ترین)، استریم IPv6 و سرعت IPv6 — و دو خروجی از نظر نشت مقایسه می‌شوند. کامل بودن پایان گزارش است: IPv4 [17] و IPv6 [18].
+در حالت خودآزمایی نیز بخش‌ها شماره‌دارند. IPv4 شامل **[1]–[7]** است: تست واقعی استریم [4]، تست کامل DNS (۲۶ UDP / ۱۵ DoH / ۱۲ DoT، با رتبه‌بندی تأخیر و نشان سریع‌ترین) و پیشنهادها [5]، تست سرعت [6]، بررسی پورت ۲۵ و DNSBL [7]. اگر خروجی IPv6 وجود داشته باشد، داوری دوپشته [8] و پشته کامل IPv6 در **[9]–[16]** می‌آید — گزارش IPv6 با سیگنال‌های اعتبار به تفکیک منبع، استریم IPv6، تست DNS IPv6 (UDP / DoH / DoT با نشان سریع‌ترین)، سرعت IPv6 و بررسی پورت ۲۵ و DNSBL — و دو خروجی از نظر نشت مقایسه می‌شوند. کامل بودن پایان گزارش است: IPv4 [17] و IPv6 [18].
 
 ## ۱۳ قابلیت منوی اصلی
 
@@ -106,32 +106,32 @@ A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون ه
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 برنامه macOS (یونیورسال، دوبار کلیک):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.10/A-Check-v4.17.10-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.11/A-Check-v4.17.11-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 یا باینری را مستقیم اجرا کنید:

@@ -13,9 +13,14 @@ historical record, superseded by this note where they conflict.**
 details below.** There is no release-draft workflow and no pinned
 1.100.1 release toolchain — release.yml builds on floating stable
 (MSRV 1.88 is gated separately in rust-ci). The drift leg runs only
-fixture-freeze-gate + version-consistency + png-version-gate (no
-replay57/golden36/cli40/interop CI steps; those suites are historical
-/ manual). The system matrix is 14 containers, pass=14 and fail=0
+fixture-freeze-gate + version-consistency + png-version-gate.
+The 57 replay fixtures are executed by the ubuntu leg
+(`cargo test --workspace --features replay`, integration
+replay_fixtures test, since 2026-12-25 Neon H16 repair);
+golden36/cli40/interop have no CI steps and are historical/manual.
+The H16 fixture repair modified existing fixtures, so the freeze
+gate stays red against the pre-repair tag until the next release
+tag re-blesses them (by design). The system matrix is 14 containers, pass=14 and fail=0
 for rc=0. Termux/FreeBSD/old-glibc have no Python fallback (deleted).
 Version bump must also cover rust/leg-i18n/assets/i18n.json
 (source.version + explain) and run.sh/run.command header version.
@@ -120,9 +125,9 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
   `rust-version` 与 CI msrv job、记录在本文件；禁止顺手跟随
   stable 漂移。stable job 失败而 MSRV 绿 = 工具链漂移告警，
   每周 schedule 全跑即为此设。
-- release-draft 打包钉版 1.100.1（与 rust-ci stable/MSRV 1.88
-  三口径并存，有意为之）：发版包以钉版工具链构建，升版须随
-  月度 Cargo.lock 更新一并评估并复验签名路径，不得顺手改。
+- （已作废）release-draft 打包钉版 1.100.1：draft 树已于
+  2026-12-25 删除（Neon H12），release.yml 以 floating stable
+  构建，无钉版工具链。
 
 ### Cargo.lock 更新节奏
 
@@ -145,7 +150,7 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
 
 ### replay 冻结 + 增量
 
-- 现有 55 fixture 冻结：不改既有 fixture 的 routes/期望来迁就
+- 现有 57 fixture 冻结：不改既有 fixture 的 routes/期望来迁就
   Rust 输出；Python 行为变更时先改 acheck.py，再以增量新
   fixture（varNN 续号）覆盖新行为，旧 fixture 只增不改。
   Neon5 B6 起由 CI 强制：rust-ci `drift` job 跑
@@ -239,16 +244,16 @@ fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
 
 | 判据 | CI 已覆盖 | 人工实测 | 未覆盖/缺口 |
 |---|---|---|---|
-| 1 回放对照 | drift 腿 replay57/golden36/cli40/interop + fixture 冻结门 | 流媒体 15 反例 | — |
+| 1 回放对照 | ubuntu 腿 replay57 真实执行（--features replay）+ drift 腿 fixture 冻结门；golden36/cli40/interop 无 CI 步 | 流媒体 15 反例 | golden/cli/interop 未入 CI |
 | 2 cargo/clippy/fmt + PR CI | rust-ci ubuntu/msrv/macos/windows-x64/windows-11-arm（test+release build+--help 冒烟） | — | cfg(windows/macos) 代码不经 clippy（只 ubuntu 腿） |
-| 3 系统矩阵 | linux-musl 腿 x86_64 冒烟+aarch64 cross-build；A-Check-ci harness 本地模式 Python 3.8–3.14 | 13 系统 docker 矩阵（acheck-all-systems-test.sh，PASS>0/SKIP=0 才 rc=0） | 14 容器 Rust 冒烟无 CI 步 |
-| 4 真网络/真机 | —（CI 不联网测源） | passive/active/speed/proxy/batch/shortcut/update 全模式 + macOS/Windows 真机 | 签名/公证路径在 release-draft（未装为 workflow，装后 tag/manual 触发） |
+| 3 系统矩阵 | linux-musl 腿 x86_64 冒烟+静态检查、aarch64 cross-build+静态检查 | 14 系统 docker 矩阵（acheck-all-systems-test.sh，pass=14/fail=0 才 rc=0） | 14 容器冒烟无 CI 步 |
+| 4 真网络/真机 | —（CI 不联网测源；source-probe 每日探活） | passive/active/speed/proxy/batch/shortcut/update 全模式 + macOS/Windows 真机 | 无 Developer ID 签名/公证（ad-hoc 签名） |
 | 5 安全专项 | drift/deny/consistency 门禁常驻 | — | RSS 趋势只记录不设门（判据 10 人工判定） |
 | 6 翻译/截图 | i18n 契约测试；PNG 门 24 张随 bump + 30 张合法性 | 截图重渲本身 | batch 不随 bump（无版本号，见判据 6） |
 | 7 灰度去遥测 | — | 灰度期人工确认 | — |
 | 8 MSRV | msrv 腿 1.88 构建+测试 | — | — |
-| 9 shortcut-state 兼容 | drift 腿 interop | 双向兼容实测 | — |
-| 10 内存红线 | RSS 趋势 artifact（非硬门） | 同机同输入人工判定 | — |
+| 9 shortcut-state 兼容 | leg-update-pack 单元测试（状态格式） | 双向兼容实测（历史） | 无 interop CI 步 |
+| 10 内存红线 | —（无 RSS CI 步） | 同机同输入人工判定 | RSS 未入 CI |
 
 ## 发版操作清单（资产组装真源）
 
@@ -280,5 +285,6 @@ fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
   deterministically (fixed timestamps, explicit exec bits) and
   `SHA256SUMS.txt` covers every asset.
 - After tagging, download the tag tarball, record its real sha256
-  into `Formula/a-check.rb`, and land that as a follow-up commit;
-  CI enforces the match once the tag is on origin.
+  into `Formula/a-check.rb`, and land that as a follow-up commit.
+  CI does not download the tarball to verify the sha256 (opt-in
+  local check only: FORMULA_TARBALL / CHECK_FORMULA_SHA=1).

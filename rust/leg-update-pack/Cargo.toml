@@ -27,6 +27,9 @@ libc = "0.2"
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
 
-[[test]]
-name = "update_test"
-required-features = ["signed-update"]
+# M27: update_test exercises the signed layer; enabling the
+# feature through a dev-dependency on self makes plain
+# `cargo test` run it (required-features silently ran 0 tests
+# by default) while production builds stay feature-off.
+[dev-dependencies]
+leg-update-pack = { path = ".", features = ["signed-update"] }

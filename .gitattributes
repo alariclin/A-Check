@@ -3,6 +3,17 @@
 *.sh text eol=lf
 *.py text eol=lf
 *.rs text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+*.jsonl text eol=lf
+*.plist text eol=lf
+*.manifest text eol=lf
+*.rb text eol=lf
+*.command text eol=lf
 *.png binary
 *.webp binary
 *.icns binary
