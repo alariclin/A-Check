@@ -4,6 +4,7 @@ use super::*;
 #[derive(Default, Clone)]
 pub(crate) struct Args {
     pub(crate) help: bool,
+    pub(crate) version: bool,
     pub(crate) active: bool,
     pub(crate) ipv4_only: bool,
     pub(crate) ipv6_only: bool,
@@ -134,6 +135,11 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
                 // argparse names the action "-h/--help" in errors.
                 no_inline("-h/--help", &inline_val)?;
                 a.help = true;
+            }
+            // Release smoke (H11) runs --version; it must exist.
+            "--version" => {
+                no_inline("--version", &inline_val)?;
+                a.version = true;
             }
             "--active" => {
                 no_inline(&flag, &inline_val)?;
