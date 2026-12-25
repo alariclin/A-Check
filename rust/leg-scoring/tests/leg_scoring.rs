@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.17.7) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.17.8) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::geo::*;
@@ -1071,7 +1071,6 @@ fn neon_b_profile_vote_code_and_rdap_not_geo() {
     assert_eq!(p.city, "Ashburn");
 }
 
-#[test]
 // ------------------------------------------------------------ neon-d (2026-12-24)
 #[test]
 fn neon_d_scoring_boundaries() {
