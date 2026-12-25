@@ -27,7 +27,9 @@ jobs:
           python3 - <<'PY'
           import os, plistlib, re, sys
           tag = os.environ["GITHUB_REF_NAME"]
-          assert re.fullmatch(r"v\d+\.\d+\.\d+", tag), f"bad tag {tag}"
+          # Explicit exit, never assert (PYTHONOPTIMIZE strips it).
+          if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+              sys.exit(f"bad tag {tag}")
           ver = tag[1:]
           checks = {
               "rust/integration/Cargo.toml": re.search(
@@ -35,6 +37,12 @@ jobs:
                   open("rust/integration/Cargo.toml").read(), re.M).group(1),
               "Formula/a-check.rb": re.search(
                   r'version "([^"]+)"',
+                  open("Formula/a-check.rb").read()).group(1),
+              # url tag must name the same version as the release
+              # tag (version-consistency.py also checks this; keep
+              # the release gate self-contained).
+              "Formula/a-check.rb#url-tag": re.search(
+                  r'url "[^"]*/v([^"/]+)\.tar\.gz"',
                   open("Formula/a-check.rb").read()).group(1),
               "A-Check.app/Contents/Info.plist": plistlib.load(
                   open("A-Check.app/Contents/Info.plist", "rb")

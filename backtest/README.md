@@ -37,7 +37,9 @@ accuracy instead of eyeballing single IPs.
 
 - `backtest-eval` (Rust bin in `rust/integration/src/bin/`, ported from the former `evaluate.py` 2026-12-18) — offline evaluator. It reads `samples.jsonl`
   plus a results file (`--results results.jsonl`, one
-  `{"id": ..., "verdict": ..., "type": ...}` per line, produced by
+  `{"id": ..., "verdict_code": ..., "verdict": ..., "type": ...}` per line
+  (`verdict_code`, the stable enum from `--json`, is preferred when
+  present; localized `verdict` text is the fallback), produced by
   whatever run you are evaluating) and reports per-kind accuracy and
   a confusion summary. It performs no network access itself, so it is
   safe to run in CI against recorded results.
@@ -47,7 +49,9 @@ accuracy instead of eyeballing single IPs.
 1. Fill placeholders with verified IPs (record `label_source` and date;
    re-verify stale labels before trusting them — IPs change hands).
 2. Produce results for the labelled set with the build under test.
-3. `cargo run --release --manifest-path rust/Cargo.toml -p acheck-rs --bin backtest-eval -- --results results.jsonl`
+3. `cargo run --release --manifest-path rust/Cargo.toml -p acheck-rs --bin backtest-eval -- --results results.jsonl --type-only`
+   (the current labelled set is purely type-only, so without
+   `--type-only` the NA FPR/recall gate exits 3 by design)
 4. Gate: `backtest-eval` exits 3 when false-positive rate > `--max-fpr`
    (default 0.10), recall < `--min-recall` (default 0.80), accuracy <
    `--min-accuracy` (default 0.80), any of those metrics is NA (zero
@@ -59,6 +63,9 @@ accuracy instead of eyeballing single IPs.
    missing results still gate) and is rejected if any labelled row
    carries an `expected_verdict`. Without the flag the gate stays
    strict. Gate fixtures: `backtest-eval --self-test`.
+   Labelled rows must carry a valid `ip` (canonical duplicates
+   gate-fail) and a `labelled_on` date within 90 days (stale or
+   missing dates gate-fail: re-verify the label first).
    A scoring change
    ships only if the gate passes and accuracy does not regress vs the
    previous recorded run.

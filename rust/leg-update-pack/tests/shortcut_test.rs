@@ -1205,3 +1205,128 @@ fn neon_c_dropped_tampered_launcher_reported_not_deleted() {
     );
     assert!(res.failed.contains(&"foo1".to_string()), "{:?}", res.failed);
 }
+
+#[test]
+fn supp08_rename_into_ac_shows_risk_notice() {
+    // Blocked foo1 -> custom rename to `ac`: the AcRisk explanation
+    // must be presented before the [4] accept prompt (previously
+    // only the initial Present covered original names).
+    let home = tmpdir("supp08-ac");
+    let src = fake_source(&home);
+    foreign_bin(&home, "foo1");
+    let prompts = std::cell::RefCell::new(Vec::<String>::new());
+    let replies = std::cell::RefCell::new(std::collections::VecDeque::from(vec![
+        ConflictReply::Choice(1),
+        ConflictReply::Name(Some("ac".into())),
+        ConflictReply::Choice(4),
+    ]));
+    let resolve = |prompt: ConflictPrompt| -> ConflictReply {
+        match &prompt {
+            ConflictPrompt::Present { .. } => {
+                prompts.borrow_mut().push("present".into());
+                ConflictReply::Ack
+            }
+            ConflictPrompt::Notice(ConflictNotice::AcRisk { name }) => {
+                prompts.borrow_mut().push(format!("ac-risk:{name}"));
+                ConflictReply::Ack
+            }
+            ConflictPrompt::Notice(_) => {
+                prompts.borrow_mut().push("notice".into());
+                ConflictReply::Ack
+            }
+            ConflictPrompt::Choose { risk_unconfirmed } => {
+                prompts
+                    .borrow_mut()
+                    .push(format!("choose:risk={risk_unconfirmed}"));
+                replies
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(ConflictReply::Eof)
+            }
+            ConflictPrompt::CustomName { .. } => {
+                prompts.borrow_mut().push("custom".into());
+                replies
+                    .borrow_mut()
+                    .pop_front()
+                    .unwrap_or(ConflictReply::Eof)
+            }
+        }
+    };
+    let res = install(&InstallOpts {
+        names: Some(vec!["foo1".into()]),
+        scope: Scope::User,
+        accept_ac_risk: false,
+        home: Some(&home),
+        sysroot: None,
+        source_path: Some(&src),
+        running_version: "4.17.8",
+        path_dirs: Some(vec![]),
+        system_dirs: Some(vec![]),
+        conflict: Some(&resolve),
+    });
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    assert_eq!(res.installed, vec!["ac".to_string()]);
+    let prompts = prompts.borrow();
+    let risk_at = prompts.iter().position(|p| p == "ac-risk:ac");
+    assert!(risk_at.is_some(), "no AcRisk notice: {prompts:?}");
+    // Notice precedes the final risk-unconfirmed Choose ([4] prompt).
+    let last_choose = prompts
+        .iter()
+        .rposition(|p| p == "choose:risk=true")
+        .unwrap();
+    assert!(risk_at.unwrap() < last_choose, "{prompts:?}");
+}
+
+#[test]
+fn supp03_dangling_legacy_symlink_not_silently_dropped() {
+    // acheck.py replaced by a dangling symlink before migration:
+    // exists() followed the link (false) and the legacy record was
+    // silently dropped; now it stays tracked and reported.
+    let (home, src) = legacy_two_entry_home("supp03-dangling");
+    let data = home.join(".local/share/acheck");
+    std::fs::remove_file(data.join("acheck.py")).unwrap();
+    std::os::unix::fs::symlink("/nonexistent/acheck.py", data.join("acheck.py")).unwrap();
+    let mut a = cmd("install", &home, &src);
+    a.names = Some(vec!["acheck".into(), "ac".into()]);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 1, "{out}");
+    assert!(
+        std::fs::symlink_metadata(data.join("acheck.py")).is_ok(),
+        "dangling symlink must stay"
+    );
+    let state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data.join("shortcut-state.json")).unwrap())
+            .unwrap();
+    assert!(
+        state.get("legacy_managed_sha256").is_some(),
+        "legacy record must stay tracked: {state}"
+    );
+}
+
+#[test]
+fn supp03_state_missing_managed_sha256_is_corrupt() {
+    let home = tmpdir("supp03-missing-sha");
+    let src = fake_source(&home);
+    let (out, _, rc) = cmd_shortcut(&cmd("install", &home, &src));
+    assert_eq!(rc, 0, "{out}");
+    let state_path = home.join(".local/share/acheck/shortcut-state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    state.as_object_mut().unwrap().remove("managed_sha256");
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let mut a = cmd("status", &home, &src);
+    a.json = true;
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 1, "{out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["corrupt"], true, "{doc}");
+    // Uppercase recorded hash is corrupt too (never matches).
+    let mut state: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    state["managed_sha256"] = serde_json::json!("A".repeat(64));
+    std::fs::write(&state_path, state.to_string()).unwrap();
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 1, "{out}");
+    let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["corrupt"], true, "{doc}");
+}

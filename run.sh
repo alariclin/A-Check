@@ -44,6 +44,6 @@ while [ -L "$_SRC" ]; do
 done
 _FINAL_DIR="$(dirname "$_SRC"; printf 'x')"; _FINAL_DIR="${_FINAL_DIR%x}"; _FINAL_DIR="${_FINAL_DIR%$'\n'}"
 # Rust only (v4.17.8): bundled acheck-rs binary, no Python needed.
-if [ -x "$_FINAL_DIR/acheck-rs" ]; then exec "$_FINAL_DIR/acheck-rs" "$@"; fi
+if [ -f "$_FINAL_DIR/acheck-rs" ] && [ -x "$_FINAL_DIR/acheck-rs" ]; then exec "$_FINAL_DIR/acheck-rs" "$@"; fi
 echo "未找到 acheck-rs 二进制，请从 Releases 下载对应平台包 / acheck-rs binary not found, download the package for your platform: https://github.com/alariclin/A-Check/releases" >&2
 exit 1

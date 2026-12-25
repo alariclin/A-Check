@@ -23,7 +23,8 @@ while [ -L "$_SRC" ]; do
         *)  _SRC="$_DIR/$_TGT" ;;
     esac
 done
-cd "$(dirname "$_SRC")" || exit 1
+_FINAL_DIR="$(dirname "$_SRC"; printf 'x')"; _FINAL_DIR="${_FINAL_DIR%x}"; _FINAL_DIR="${_FINAL_DIR%$'\n'}"
+cd "$_FINAL_DIR" || exit 1
 
 # N-35(d)：LANG 未设/C/POSIX 时兜底 UTF-8 locale（Finder 启动环境常无
 # LANG，终端编码与 acheck 语言判定都受益）；用户已有 locale 不动。
@@ -32,7 +33,7 @@ case "${LANG:-}" in
 esac
 
 # Rust only (v4.17.8): bundled acheck-rs binary, no Python needed.
-if [ -x "$PWD/acheck-rs" ]; then exec "$PWD/acheck-rs" "$@"; fi
+if [ -f "$PWD/acheck-rs" ] && [ -x "$PWD/acheck-rs" ]; then exec "$PWD/acheck-rs" "$@"; fi
 echo "未找到 acheck-rs 二进制，请从 Releases 下载 macOS 包 / acheck-rs binary not found, download the macOS package: https://github.com/alariclin/A-Check/releases"
 read -r -p "按回车退出 / Press Enter to exit..."
 exit 1

@@ -10,11 +10,15 @@ publish = false
 
 [profile.release]
 # opt "z" A/B re-measured 2026-12-15: 4,825,104 B vs "s" 5,128,000 B
-# (-5.9%), --help median 9.6ms vs 8.7ms; strip=true saved 8 B (no-op).
+# (-5.9%), --help median 9.6ms vs 8.7ms.
+# strip="symbols" below is explicit (not a no-op claim): it drops
+# the symbol table from the shipped binary.
 # Network-bound workload: keep "z".
 opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-# panic=unwind (default): pool/map_scoped catch_unwind must work;
-# abort turned any job panic into a whole-process SIGABRT.
+# panic="unwind" explicit (was the implicit default):
+# pool/map_scoped catch_unwind must work; abort turned any job
+# panic into a whole-process SIGABRT.
+panic = "unwind"
