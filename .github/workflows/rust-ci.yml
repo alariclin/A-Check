@@ -87,6 +87,13 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs
       - run: ./target/release/acheck-rs --help > /dev/null
+      # This repo is its own Homebrew tap (homebrew-tap repo merged
+      # back 2026-12-25): prove the documented long tap command
+      # installs a working a-check on a real macOS runner.
+      - run: brew tap alariclin/a-check https://github.com/alariclin/A-Check
+      - run: brew install a-check
+      - run: a-check --en --help > /dev/null
+      - run: brew test a-check
 
   windows-x64:
     timeout-minutes: 30

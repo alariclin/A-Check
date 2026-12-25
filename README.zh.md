@@ -100,7 +100,7 @@ A-Check 是一个单文件 Rust 二进制（`acheck-rs`，零运行时依赖）�
 - **macOS**：双击 `run.command`（或终端 `bash run.command`）
 - **Windows**：双击 `run.bat`
 - **Linux / VPS**：`bash run.sh`
-- **macOS（Homebrew）**：`brew tap alariclin/tap && brew install a-check`
+- **macOS（Homebrew）**：`brew tap alariclin/a-check https://github.com/alariclin/A-Check && brew install a-check`
 
 **一键运行**（复制粘贴即可，自动下载当前发布包并启动）：
 

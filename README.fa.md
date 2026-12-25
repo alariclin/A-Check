@@ -100,7 +100,7 @@ A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون ه
 - **macOS**: روی `run.command` دوبار کلیک کنید (یا `bash run.command`)
 - **Windows**: روی `run.bat` دوبار کلیک کنید
 - **Linux / VPS**: ‎`bash run.sh`
-- **macOS (Homebrew)**: `brew tap alariclin/tap && brew install a-check`
+- **macOS (Homebrew)**: `brew tap alariclin/a-check https://github.com/alariclin/A-Check && brew install a-check`
 
 **اجرای تک‌دستوری** (کپی و جای‌گذاری کنید — نسخهٔ فعلی را دانلود و اجرا می‌کند):
 

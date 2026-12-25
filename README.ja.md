@@ -100,7 +100,7 @@ A-Check は単一ファイルの Rust バイナリ（`acheck-rs`、実行時依�
 - **macOS**：`run.command` をダブルクリック（または `bash run.command`）
 - **Windows**：`run.bat` をダブルクリック
 - **Linux / VPS**：`bash run.sh`
-- **macOS（Homebrew）**：`brew tap alariclin/tap && brew install a-check`
+- **macOS（Homebrew）**：`brew tap alariclin/a-check https://github.com/alariclin/A-Check && brew install a-check`
 
 **ワンクリック実行**（コピー＆ペーストで現在のリリースをダウンロードして起動）：
 

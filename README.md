@@ -100,7 +100,7 @@ Download the package for your system from [Releases](https://github.com/alaricli
 - **macOS**: double-click `run.command` (or `bash run.command`)
 - **Windows**: double-click `run.bat`
 - **Linux / VPS**: `bash run.sh`
-- **macOS (Homebrew)**: `brew tap alariclin/tap && brew install a-check`
+- **macOS (Homebrew)**: `brew tap alariclin/a-check https://github.com/alariclin/A-Check && brew install a-check`
 
 **One-click run** (copy & paste — downloads the current release package and starts it):
 

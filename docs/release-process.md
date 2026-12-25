@@ -155,11 +155,13 @@ integration/README 各有一套 7+2，现合并为下表一套；integration/REA
 - golden36（6 场景 × 6 语）与 cli40 同理冻结+增量；删除用例须
   说明对应 Python 行为已删除。
 
-### Release 先于 tap
+### Release 先于 Formula sha
 
-- 发版顺序：先发 GitHub Release（资产可下载验证）→ 再更新
-  Homebrew tap Formula（`Formula/`、docs/homebrew-tap.md）。
-  tap 永不指向未发布的 tag/资产；Release 失败回滚时 tap 不动。
+- 本仓即 tap（2026-12-25 合并删除 homebrew-tap 独立仓，
+  docs/homebrew-tap.md）。发版顺序：先发 GitHub Release
+  （资产可下载验证）→ 再在本仓更新 `Formula/a-check.rb`
+  sha256 并提交（该提交即 tap 发布）。Formula 永不指向
+  未发布的 tag/资产；Release 失败回滚时 Formula 不动。
 
 ### 删 acheck.py 五证据
 
@@ -260,8 +262,8 @@ fail-safe 拒绝→Rust 收尾」，与实测矛盾，Neon5 夹具证伪后
    linux-arm64/windows-x64）+ SHA256SUMS.txt 由 release.yml
    在 tag 推送时组装（见文末 Release assets 节）。
 4. 打 `vX.Y.Z` tag 前确认 rust-ci 全绿（以 PR/分支全绿为准）。
-5. 发 GitHub Release（资产可下载验证）→ 再更新 Homebrew tap
-   （顺序见上文 Release 先于 tap）；保留近 3–5 版。
+5. 发 GitHub Release（资产可下载验证）→ 再在本仓更新
+   Formula sha256 提交（顺序见上文）；保留近 3–5 版。
 6. sign-manifest/Ed25519 更新签名层：**NOT ENABLED**（leg-update-pack
    有脚本与校验，release-process 未启用；启用须单独决定并补
    密钥管理与客户端验签，当前更新检查只读比对版本号）。
