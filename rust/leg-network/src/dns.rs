@@ -232,7 +232,9 @@ pub fn idna_encode(domain: &str) -> Result<String, String> {
     if trailing {
         out.push('.');
     }
-    if out.len() > 253 {
+    // 253 text chars without the root dot; a trailing dot is
+    // the same wire name (255) and must not count against it.
+    if out.len() > 253 + usize::from(trailing) {
         return Err("DNS name too long".into());
     }
     Ok(out)

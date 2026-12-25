@@ -430,7 +430,11 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 return rc;
             }
             if let Some(v) = doc.get("installed_version").and_then(|v| v.as_str()) {
-                println!("  {}: {v}", inl("L0106"));
+                // M19: installed_version / managed_script fields
+                // come from on-disk state like every other status
+                // field; they were printed raw (terminal escape
+                // injection via a tampered state file).
+                println!("  {}: {}", inl("L0106"), report::strip_cc(v));
                 println!("  {}: {}", inl("L0107"), g("running_version"));
                 if doc.get("version_mismatch").and_then(|v| v.as_bool()) == Some(true) {
                     println!("  {}", inl("L0108"));
@@ -440,8 +444,8 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 println!(
                     "  {}: {} ({})",
                     inl("L0109"),
-                    ms.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-                    ms.get("status").and_then(|v| v.as_str()).unwrap_or("")
+                    report::strip_cc(ms.get("path").and_then(|v| v.as_str()).unwrap_or("")),
+                    report::strip_cc(ms.get("status").and_then(|v| v.as_str()).unwrap_or(""))
                 );
             }
             for e in &entries {

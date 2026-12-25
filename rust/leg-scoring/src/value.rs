@@ -259,7 +259,8 @@ pub fn coerce_score(v: Option<&Value>) -> Option<Score> {
             if !f.is_finite() {
                 return None;
             }
-            Some(Score::Float(f.clamp(0.0, 100.0)))
+            let f = f.clamp(0.0, 100.0);
+            Some(Score::Float(if f == 0.0 { 0.0 } else { f }))
         }
         _ => None,
     }
@@ -281,7 +282,9 @@ pub fn clean_coord(v: Option<&Value>, lo: f64, hi: f64) -> Option<f64> {
     if !f.is_finite() || !(lo <= f && f <= hi) {
         return None;
     }
-    Some(f)
+    // Normalize -0.0: coordinates display/serialize as -0.0
+    // otherwise, a distinct-looking value for the same point.
+    Some(if f == 0.0 { 0.0 } else { f })
 }
 
 /// Python `float(str)`: trims whitespace, accepts inf/nan spellings and

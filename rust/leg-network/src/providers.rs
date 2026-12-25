@@ -232,9 +232,14 @@ pub const PROVIDERS: &[ProviderDef] = &[
         "rdap",
         "RDAP (RIR)",
         Kind::PerIpJson,
+        // All five RIRs, matching rdap() below (the def listed
+        // only ARIN/RIPE, so source listings under-reported).
         &[
             "https://rdap.arin.net/registry/ip/{ip}",
             "https://rdap.db.ripe.net/ip/{ip}",
+            "https://rdap.apnic.net/ip/{ip}",
+            "https://rdap.lacnic.net/rdap/ip/{ip}",
+            "https://rdap.afrinic.net/rdap/ip/{ip}",
         ],
     ),
     p(
@@ -709,6 +714,21 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             if ipinfo.get("count").is_none() {
                 return err("missing count field");
             }
+            // Nested record must be for the queried IP when it
+            // carries a number field (resp_ip_ok shape).
+            if let Some(v) = ipinfo.get("number") {
+                let vs = py_str(v);
+                let ok = match (
+                    vs.trim().parse::<std::net::IpAddr>(),
+                    ip.to_string().parse::<std::net::IpAddr>(),
+                ) {
+                    (Ok(a), Ok(b)) => a == b,
+                    _ => vs.trim() == ips,
+                };
+                if !ok {
+                    return err("ip mismatch");
+                }
+            }
             let count = safe_nonneg_int(ipinfo.get("count"));
             if !ipinfo.get("count").map(|v| v.is_null()).unwrap_or(false) && count.is_none() {
                 return err("malformed count field");
@@ -994,6 +1014,9 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             };
             if !d.is_object() || truthy(d.get("error")) {
                 return err("unexpected response");
+            }
+            if !resp_ip_ok(&d, &ips) {
+                return err("ip mismatch");
             }
             let cls = cs(&d, "classification").to_lowercase();
             if !matches!(
@@ -2362,10 +2385,12 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter().any(|c| {
+                    // v4prefix:null must not shadow v6prefix
+                    // (get() returns Some(Null), or_else never ran).
                     let pfx = c
                         .get("v4prefix")
-                        .or_else(|| c.get("v6prefix"))
                         .and_then(|v| v.as_str())
+                        .or_else(|| c.get("v6prefix").and_then(|v| v.as_str()))
                         .unwrap_or("");
                     match (
                         pfx.parse::<IpAddr>(),
@@ -2403,8 +2428,8 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
         for c in arr {
             let pfx = c
                 .get("v4prefix")
-                .or_else(|| c.get("v6prefix"))
                 .and_then(|v| v.as_str())
+                .or_else(|| c.get("v6prefix").and_then(|v| v.as_str()))
                 .unwrap_or("");
             if pfx.is_empty() {
                 continue;

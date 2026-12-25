@@ -803,10 +803,48 @@ fn wd_context_ok(
     if countries.is_empty() && placed_set.is_empty() {
         return false;
     }
-    let toks: Vec<&str> = context
+    // Country names containing a comma ("Korea, Republic of")
+    // must stay one token; naive comma splitting produced
+    // unresolved fragments and failed context verification.
+    const COMMA_COUNTRIES: &[&str] = &[
+        "korea, republic of",
+        "korea, north",
+        "iran, islamic republic of",
+        "moldova, republic of",
+        "tanzania, united republic of",
+        "venezuela, bolivarian republic of",
+        "bolivia, plurinational state of",
+        "micronesia, federated states of",
+        "palestine, state of",
+        "congo, democratic republic of the",
+        "virgin islands, u.s.",
+        "virgin islands, british",
+        "saint helena, ascension and tristan da cunha",
+        "bonaire, sint eustatius and saba",
+    ];
+    let raw_toks: Vec<&str> = context
         .split(',')
         .map(|t| t.trim())
-        .filter(|t| !t.is_empty() && t.to_lowercase() != name.to_lowercase())
+        .filter(|t| !t.is_empty())
+        .collect();
+    let mut merged: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < raw_toks.len() {
+        if i + 1 < raw_toks.len() {
+            let joined = format!("{}, {}", raw_toks[i], raw_toks[i + 1]);
+            if COMMA_COUNTRIES.contains(&joined.to_lowercase().as_str()) {
+                merged.push(joined);
+                i += 2;
+                continue;
+            }
+        }
+        merged.push(raw_toks[i].to_string());
+        i += 1;
+    }
+    let toks: Vec<&str> = merged
+        .iter()
+        .map(|t| t.as_str())
+        .filter(|t| t.to_lowercase() != name.to_lowercase())
         .collect();
     // S09-02: keep QIDs per context token. Merging region+country
     // into one set let a country hit mask a conflicting region
@@ -1058,8 +1096,12 @@ fn geo_extra_lookup(
         if ctx.eq_ignore_ascii_case(name) {
             tiers[2].insert(v);
         } else if want.is_some_and(|c| {
-            ctx.to_lowercase()
-                .ends_with(&format!(", {}", c.to_lowercase()))
+            // Suffix collision guard: the cached context must
+            // actually start with this name ("name, ..., country"),
+            // not merely end with the country.
+            let ctx_l = ctx.to_lowercase();
+            ctx_l.starts_with(&format!("{}, ", name.to_lowercase()))
+                && ctx_l.ends_with(&format!(", {}", c.to_lowercase()))
         }) {
             tiers[1].insert(v);
         }

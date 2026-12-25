@@ -1131,7 +1131,12 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
         } else {
             rows.push((
                 t(lang, "heuristic").into(),
-                if is_residential_isp(&gs(iq, "isp"), &gs(iq, "org")) {
+                // Low: ipquery heuristic row only checked
+                // residential; a DC-keyword ISP read "unknown"
+                // where the ipwhois heuristic row reads DC.
+                if is_datacenter_heuristic(&gs(iq, "isp"), &gs(iq, "org")).0 {
+                    t(lang, "dc").into()
+                } else if is_residential_isp(&gs(iq, "isp"), &gs(iq, "org")) {
                     t(lang, "residential").into()
                 } else {
                     t(lang, "unknown").into()
@@ -1844,33 +1849,13 @@ fn inference_signals(res: &Value) -> (Option<bool>, Option<bool>, bool) {
             None
         }
     };
-    let consensus = |vals: &[Option<bool>]| -> Option<bool> {
-        let tt = vals.iter().filter(|v| **v == Some(true)).count();
-        let ff = vals.iter().filter(|v| **v == Some(false)).count();
-        if tt == 0 && ff == 0 {
-            None
-        } else {
-            Some(tt > ff)
-        }
-    };
-    let is_proxy = consensus(&[
-        vote("proxycheck", "proxy"),
-        vote("ipwhois", "proxy"),
-        vote("freeipapi", "proxy"),
-        vote("iplocate", "proxy"),
-        vote("ipquery", "proxy"),
-        vote("ipapiis", "proxy"),
-    ]);
-    let is_vpn = consensus(&[
-        vote("proxycheck", "vpn"),
-        vote("ipwhois", "vpn"),
-        vote("iplocate", "vpn"),
-        vote("ipquery", "vpn"),
-        vote("x4bvpn", "listed"),
-        vote("ipapiis", "vpn"),
-    ]);
+    // Shared with score_platform (leg-scoring): one source set,
+    // one X4B-miss口径.
+    let null = Value::Null;
+    let (is_proxy, is_vpn) =
+        acheck_leg_scoring::scoring::proxy_vpn_consensus(res.get("sources").unwrap_or(&null));
     let pc = src(res, "proxycheck");
-    let is_tor = (ok(pc) && gs(pc, "type").to_uppercase() == "TOR")
+    let is_tor = (ok(pc) && gs(pc, "type").eq_ignore_ascii_case("tor"))
         || vote("proxycheck", "tor") == Some(true)
         || vote("ipwhois", "tor") == Some(true)
         || vote("iplocate", "tor") == Some(true)

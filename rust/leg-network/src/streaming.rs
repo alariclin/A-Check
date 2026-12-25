@@ -342,9 +342,19 @@ pub(crate) fn unescape_basic(t: &str) -> String {
             _ => {
                 let num = if let Some(h) = ent.strip_prefix("#x").or_else(|| ent.strip_prefix("#X"))
                 {
-                    u32::from_str_radix(h, 16).ok()
+                    // from_str_radix/parse accept a leading '+':
+                    // "&#x+41;" is not an entity.
+                    if !h.is_empty() && h.bytes().all(|c| c.is_ascii_hexdigit()) {
+                        u32::from_str_radix(h, 16).ok()
+                    } else {
+                        None
+                    }
                 } else if let Some(d) = ent.strip_prefix('#') {
-                    d.parse::<u32>().ok()
+                    if !d.is_empty() && d.bytes().all(|c| c.is_ascii_digit()) {
+                        d.parse::<u32>().ok()
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 };
@@ -920,10 +930,14 @@ fn pct_decode_lower(s: &str) -> String {
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
             let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
-            if let Ok(v) = u8::from_str_radix(hex, 16) {
-                out.push(v);
-                i += 3;
-                continue;
+            // from_str_radix accepts a leading '+': "%+a" is not
+            // percent-encoding and must stay literal.
+            if hex.bytes().all(|c| c.is_ascii_hexdigit()) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
             }
         }
         out.push(b[i]);
@@ -1119,6 +1133,12 @@ fn chatgpt_api_blocked_evidence(body: &str) -> bool {
 
 /// Whether a second probe is needed (Netflix title2 / ChatGPT api).
 pub fn needs_second(svc: &Service, p: &Probe) -> bool {
+    // A foreign final host (portal/intercept) is not the
+    // service's answer; do not spend the second probe on it
+    // (classify() already gates the verdict the same way).
+    if !p.final_url.is_empty() && !final_host_allowed(svc, &p.final_url) {
+        return false;
+    }
     match svc.key {
         "netflix" => {
             if p.status.is_none() || is_challenge(p.status, &p.body, &p.headers) {

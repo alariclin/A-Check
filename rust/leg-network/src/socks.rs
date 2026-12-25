@@ -106,6 +106,9 @@ fn readn(s: &mut TcpStream, n: usize, deadline: Instant) -> Result<Vec<u8>, Sock
         match s.read(&mut buf[got..]) {
             Ok(0) => return Err(se("SOCKS5 connection closed")),
             Ok(m) => got += m,
+            // EINTR is not a handshake failure; retry within
+            // the same deadline.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(se(e.to_string())),
         }
     }
@@ -278,7 +281,10 @@ fn handshake(
         let _ = s.set_write_timeout(Some(nonzero_timeout(
             deadline.saturating_duration_since(Instant::now()),
         )));
-        s.write_all(&auth).map_err(|e| se(e.to_string()))?;
+        let write_r = s.write_all(&auth);
+        // Credential buffer cleared before any early return.
+        auth.iter_mut().for_each(|b| *b = 0);
+        write_r.map_err(|e| se(e.to_string()))?;
         let a = readn(s, 2, deadline)?;
         if a[0] != 0x01 {
             return Err(se("invalid SOCKS5 auth version"));

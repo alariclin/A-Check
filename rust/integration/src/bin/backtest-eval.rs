@@ -202,7 +202,13 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
-    parse_args_from(&std::env::args().skip(1).collect::<Vec<_>>())
+    // args_os + lossy: non-UTF8 argv must not panic.
+    parse_args_from(
+        &std::env::args_os()
+            .skip(1)
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn parse_args_from(argv_in: &[String]) -> Result<Args, String> {

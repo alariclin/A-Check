@@ -776,7 +776,14 @@ fn sh_split(s: &str) -> Option<Vec<String>> {
                         // quotes; only the whole-word "$@" argument
                         // forwarding of our template is allowed.
                         '$' => {
-                            if chars.next() != Some('@') || chars.peek() != Some(&'"') {
+                            // Only the whole-word "$@" forwarding
+                            // form: "foo$@" concatenates argument
+                            // expansion into the word and must not
+                            // parse as a plain target path.
+                            if !cur.is_empty()
+                                || chars.next() != Some('@')
+                                || chars.peek() != Some(&'"')
+                            {
                                 return None;
                             }
                             cur.push_str("$@");
@@ -887,9 +894,11 @@ pub fn parse_launcher(text: &str, instance_id: &str) -> Option<ParsedLauncher> {
     // 4/5, pyc at 5/6, sha256 hash(es) after it. Every field is
     // shape-checked; the -c code itself stays untrusted (see
     // pyc_bootstrap) because no exact template survives to pin.
-    let pyc_shape = |pyc: &str| {
-        let mut it = pyc.rsplit('/');
-        it.next() == Some("acheck.pyc") && it.next() == Some("__pycache__")
+    // Pyc must sit in the script's own __pycache__, not any
+    // directory that happens to end with that shape.
+    let pyc_shape = |pyc: &str, script: &str| match script.rsplit_once('/') {
+        Some((dir, _)) => pyc == format!("{dir}/__pycache__/acheck.pyc"),
+        None => false,
     };
     if parts.len() == 8
         && parts[0] == "exec"
@@ -897,7 +906,7 @@ pub fn parse_launcher(text: &str, instance_id: &str) -> Option<ParsedLauncher> {
         && parts[7] == "$@"
         && valid_python_interp(&parts[1])
         && !parts[3].is_empty()
-        && pyc_shape(&parts[5])
+        && pyc_shape(&parts[5], &parts[4])
         && is_sha256_hex(&parts[6])
     {
         return Some(ParsedLauncher {
@@ -913,7 +922,7 @@ pub fn parse_launcher(text: &str, instance_id: &str) -> Option<ParsedLauncher> {
         && parts[9] == "$@"
         && valid_python_interp(&parts[1])
         && !parts[4].is_empty()
-        && pyc_shape(&parts[6])
+        && pyc_shape(&parts[6], &parts[5])
         && is_sha256_hex(&parts[7])
         && is_sha256_hex(&parts[8])
     {
@@ -999,16 +1008,68 @@ mod imp {
     }
 
     fn is_executable_file(p: &Path) -> bool {
-        // Effective-credential executability, not any mode bit:
-        // an EACCES file does not shadow later PATH entries.
+        // M26: access() checks REAL ids, and for root X_OK
+        // succeeds on any execute bit -- a system-scope install
+        // run as root misjudged shadowing both ways (owner-only
+        // 0100 foreign file "executable", and effective-id
+        // differences ignored). Root: any execute bit means
+        // some user can run it, so it shadows. Non-root:
+        // faccessat AT_EACCESS (effective ids) on Linux.
         use std::os::unix::ffi::OsStrExt;
-        if !fs::metadata(p).map(|m| m.is_file()).unwrap_or(false) {
-            return false;
+        let md = match fs::metadata(p) {
+            Ok(m) if m.is_file() => m,
+            _ => return false,
+        };
+        if unsafe { libc::geteuid() } == 0 {
+            return md.permissions().mode() & 0o111 != 0;
         }
         let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
             return false;
         };
-        unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+        #[cfg(target_os = "linux")]
+        unsafe {
+            libc::faccessat(libc::AT_FDCWD, c.as_ptr(), libc::X_OK, libc::AT_EACCESS) == 0
+        }
+        #[cfg(not(target_os = "linux"))]
+        unsafe {
+            libc::access(c.as_ptr(), libc::X_OK) == 0
+        }
+    }
+
+    /// M26 umask: create_dir_all under umask 077 made system
+    /// dirs 0700, so ordinary users could not traverse to the
+    /// 0755 launchers/managed copy. Newly created system dirs
+    /// are chmod 0755; the managed data_dir (ours alone) is
+    /// fixed even if a prior umask-077 install left it 0700.
+    /// Pre-existing shared dirs (bin_dir) are never re-moded.
+    fn ensure_dir(dir: &Path, scope: Scope, managed: bool) -> std::io::Result<()> {
+        if scope != Scope::System {
+            return fs::create_dir_all(dir);
+        }
+        let mut missing: Vec<PathBuf> = Vec::new();
+        let mut cur = Some(dir);
+        while let Some(d) = cur {
+            if fs::symlink_metadata(d).is_ok() {
+                break;
+            }
+            missing.push(d.to_path_buf());
+            cur = d.parent();
+        }
+        fs::create_dir_all(dir)?;
+        for d in &missing {
+            fs::set_permissions(d, fs::Permissions::from_mode(0o755))?;
+        }
+        if managed && missing.is_empty() {
+            // Only our own data_dir, and only when it is a real
+            // directory (never chmod through a symlink).
+            if fs::symlink_metadata(dir)
+                .map(|m| m.file_type().is_dir())
+                .unwrap_or(false)
+            {
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o755))?;
+            }
+        }
+        Ok(())
     }
 
     /// Single-name full check; writes nothing. Mirrors baseline order:
@@ -1375,7 +1436,7 @@ mod imp {
             ));
         }
         let body = body.expect("shape_ok implies serialized");
-        fs::create_dir_all(&paths.data_dir)
+        ensure_dir(&paths.data_dir, paths.scope, true)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let (tmp, tmp_file) = create_random_temp(&paths.data_dir, ".shortcut-state-", 0o600)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
@@ -1417,7 +1478,7 @@ mod imp {
                 PathBuf::from(os)
             };
             for _ in 0..100 {
-                fs::create_dir_all(&paths.data_dir)
+                ensure_dir(&paths.data_dir, paths.scope, true)
                     .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
                 let f = fs::OpenOptions::new()
                     .read(true)
@@ -1610,8 +1671,14 @@ mod imp {
         Err("recheck".into())
     }
 
-    fn publish_launcher(bin_dir: &Path, name: &str, content: &[u8]) -> SResult<PathBuf> {
-        fs::create_dir_all(bin_dir).map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
+    fn publish_launcher(
+        bin_dir: &Path,
+        name: &str,
+        content: &[u8],
+        scope: Scope,
+    ) -> SResult<PathBuf> {
+        ensure_dir(bin_dir, scope, false)
+            .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let target = bin_dir.join(name);
         let (tmp, mut tmp_file) =
             match create_random_temp(bin_dir, &format!(".acheck-launcher-{name}-"), 0o755) {
@@ -1635,6 +1702,21 @@ mod imp {
             return Err(ShortcutError::new(
                 ShortcutMessage::CannotWriteLauncherTemp {
                     err: Box::new(ShortcutMessage::io(&e)),
+                },
+                1,
+            ));
+        }
+        // M26 TOCTOU: smoke-test the random-named temp BEFORE
+        // linking it to the well-known target name. Verifying
+        // the target after publish executed whatever a swap in
+        // the (possibly shared) bin_dir put there between link
+        // and exec. Read-back equality first, so even a temp
+        // swap is not executed blindly.
+        if read_launcher_capped(&tmp).as_deref() != Some(content) || !verify_launcher(&tmp) {
+            let _ = fs::remove_file(&tmp);
+            return Err(ShortcutError::new(
+                ShortcutMessage::LauncherStartupCheck {
+                    name: name.to_string(),
                 },
                 1,
             ));
@@ -1761,8 +1843,10 @@ mod imp {
         name: &str,
         content: &[u8],
         old_still_ours: &dyn Fn(&Path) -> bool,
+        scope: Scope,
     ) -> SResult<PathBuf> {
-        fs::create_dir_all(bin_dir).map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
+        ensure_dir(bin_dir, scope, false)
+            .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let target = bin_dir.join(name);
         let (tmp, mut tmp_file) =
             create_random_temp(bin_dir, &format!(".acheck-launcher-{name}-"), 0o755).map_err(
@@ -1789,7 +1873,7 @@ mod imp {
                 1,
             ));
         }
-        if !verify_launcher(&tmp) {
+        if read_launcher_capped(&tmp).as_deref() != Some(content) || !verify_launcher(&tmp) {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
                 ShortcutMessage::LauncherStartupCheckOldKept {
@@ -1881,9 +1965,11 @@ mod imp {
     /// short grace, KILL), mirroring system.rs kill_child_group —
     /// child.kill() alone left grandchildren the launcher spawned.
     fn kill_launcher_group(child: &mut std::process::Child) {
-        let pid = child.id() as i32;
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
+        let pid = i32::try_from(child.id()).unwrap_or(0);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+            }
         }
         let grace_end = std::time::Instant::now() + std::time::Duration::from_millis(200);
         loop {
@@ -1893,8 +1979,10 @@ mod imp {
                 _ => std::thread::sleep(std::time::Duration::from_millis(10)),
             }
         }
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
         }
         let _ = child.kill();
         let _ = child.wait();
@@ -1955,14 +2043,12 @@ mod imp {
     pub fn bin_in_path(bin_dir: &Path) -> bool {
         let base = fs::canonicalize(bin_dir).unwrap_or_else(|_| bin_dir.to_path_buf());
         match std::env::var_os("PATH") {
-            Some(p) => std::env::split_paths(&p).any(|d| {
-                let raw = if d.as_os_str().is_empty() {
-                    PathBuf::from(".")
-                } else {
-                    d
-                };
-                fs::canonicalize(&raw).unwrap_or(raw) == base
-            }),
+            // Empty/relative PATH components resolve against the
+            // current cwd, not a fixed bin dir: they must not
+            // report bin_dir as in PATH just because the process
+            // happens to run from there.
+            Some(p) => std::env::split_paths(&p)
+                .any(|d| d.is_absolute() && fs::canonicalize(&d).unwrap_or(d) == base),
             None => false,
         }
     }
@@ -2377,7 +2463,13 @@ mod imp {
                         .unwrap_or(false)
                         || launcher_fork(t, &instance_id, paths)
                 };
-                match publish_launcher_replace(&paths.bin_dir, nm, content.as_bytes(), &check) {
+                match publish_launcher_replace(
+                    &paths.bin_dir,
+                    nm,
+                    content.as_bytes(),
+                    &check,
+                    paths.scope,
+                ) {
                     Ok(_) => {
                         entries.insert(nm.clone(), entry);
                         result.installed.push(nm.clone());
@@ -2389,25 +2481,12 @@ mod imp {
                 }
                 continue;
             }
-            match publish_launcher(&paths.bin_dir, nm, content.as_bytes()) {
-                Ok(_) if verify_launcher(&target) => {
+            // publish_launcher smoke-tests the temp pre-link
+            // (M26); the target is never executed post-publish.
+            match publish_launcher(&paths.bin_dir, nm, content.as_bytes(), paths.scope) {
+                Ok(_) => {
                     entries.insert(nm.clone(), entry);
                     result.installed.push(nm.clone());
-                }
-                Ok(_) => {
-                    // audit3 core scan: rollback failure must be
-                    // reported (L0093), not swallowed.
-                    if let Err(why) = unlink_if_intact(&target, &entry, &instance_id, paths) {
-                        result.errors.push(ShortcutMessage::RollbackIncomplete {
-                            name: nm.clone(),
-                            path: target.display().to_string(),
-                            why,
-                        });
-                    }
-                    result.failed.push(nm.clone());
-                    result
-                        .errors
-                        .push(ShortcutMessage::LauncherStartupCheck { name: nm.clone() });
                 }
                 Err(e) => {
                     result.failed.push(nm.clone());
@@ -2431,40 +2510,43 @@ mod imp {
         // files are never touched. A failed removal is reported
         // (failed + L0094) and the entry is kept for retry --
         // never silently swallowed (baseline R4-M-01/B-16-4).
-        for nm in &dropped {
-            if todo.contains(nm) {
-                continue;
-            }
-            let Some(ent) = entries.get(nm).cloned() else {
-                continue;
-            };
-            let target = paths.bin_dir.join(nm);
-            if entry_intact(&target, &ent, &instance_id, paths) {
-                match unlink_if_intact(&target, &ent, &instance_id, paths) {
-                    Ok(()) => {
-                        entries.remove(nm);
-                    }
-                    Err(why) => {
-                        result.failed.push(nm.clone());
-                        result.errors.push(ShortcutMessage::CannotRemoveDropped {
-                            path: target.display().to_string(),
-                            why,
-                        });
-                    }
+        //
+        // H8: classification only here; the actual unlink happens
+        // AFTER a transition state (new entries + dropped entries
+        // both recorded, like change()) is saved. Deleting before
+        // save_state meant a save failure rolled back the new
+        // launchers but the dropped old ones were already gone
+        // while the on-disk state still listed them -- the old
+        // install was unrecoverable. When nothing installed this
+        // round, dropped launchers are not deleted at all.
+        let mut pending_dropped: Vec<(String, Value)> = Vec::new();
+        if !result.installed.is_empty() {
+            for nm in &dropped {
+                if todo.contains(nm) {
+                    continue;
                 }
-            } else if fs::symlink_metadata(&target).is_ok() {
-                // Neon-C: dropped name now holds a foreign/tampered
-                // file. Never touch it, but do not silently keep
-                // the state entry either: report like a failed
-                // removal so the residue is visible and retryable.
-                result.failed.push(nm.clone());
-                result.errors.push(ShortcutMessage::CannotRemoveDropped {
-                    path: target.display().to_string(),
-                    why: "recheck".into(),
-                });
-            } else {
-                // Already gone: the dropped entry is retired.
-                entries.remove(nm);
+                let Some(ent) = entries.get(nm).cloned() else {
+                    continue;
+                };
+                let target = paths.bin_dir.join(nm);
+                if entry_intact(&target, &ent, &instance_id, paths) {
+                    pending_dropped.push((nm.clone(), ent));
+                    entries.remove(nm);
+                } else if fs::symlink_metadata(&target).is_ok() {
+                    // Neon-C: dropped name now holds a foreign/
+                    // tampered file. Never touch it, but do not
+                    // silently keep the state entry either: report
+                    // like a failed removal so the residue is
+                    // visible and retryable.
+                    result.failed.push(nm.clone());
+                    result.errors.push(ShortcutMessage::CannotRemoveDropped {
+                        path: target.display().to_string(),
+                        why: "recheck".into(),
+                    });
+                } else {
+                    // Already gone: the dropped entry is retired.
+                    entries.remove(nm);
+                }
             }
         }
         let failed_upgrade = result.installed.is_empty() && state.is_some();
@@ -2593,7 +2675,58 @@ mod imp {
                 new_state["legacy_managed_pyc_sha256"] = pyc;
             }
         }
-        if let Err(e) = save_state(paths, &new_state) {
+        // H8 transition save: with pending dropped deletions,
+        // first persist new+dropped entries (and any legacy
+        // record the final state would drop) so a crash or save
+        // failure never leaves a deleted launcher still listed
+        // as the only record, nor an untracked new one.
+        let first_save = if pending_dropped.is_empty() {
+            save_state(paths, &new_state)
+        } else {
+            let mut transitional = new_state.clone();
+            if let Some(obj) = transitional["entries"].as_object_mut() {
+                for (nm, ent) in &pending_dropped {
+                    obj.insert(nm.clone(), ent.clone());
+                }
+            }
+            if transitional.get("legacy_managed_sha256").is_none() {
+                if let Some(rec) = state.as_ref().and_then(|st| {
+                    st.raw
+                        .get("legacy_managed_sha256")
+                        .filter(|v| v.as_str().is_some_and(|t| !t.is_empty()))
+                        .or_else(|| {
+                            let is_legacy = st
+                                .raw
+                                .get("managed_script")
+                                .and_then(Value::as_str)
+                                .map(|ms| {
+                                    canon_entry(Path::new(ms))
+                                        == canon_entry(&paths.data_dir.join("acheck.py"))
+                                })
+                                .unwrap_or(false);
+                            if is_legacy {
+                                st.raw.get("managed_sha256")
+                            } else {
+                                None
+                            }
+                        })
+                        .cloned()
+                }) {
+                    transitional["legacy_managed_sha256"] = rec;
+                    if let Some(pyc) = state.as_ref().and_then(|st| {
+                        st.raw
+                            .get("legacy_managed_pyc_sha256")
+                            .filter(|v| v.as_str().is_some_and(|t| !t.is_empty()))
+                            .or_else(|| st.raw.get("managed_pyc_sha256"))
+                            .cloned()
+                    }) {
+                        transitional["legacy_managed_pyc_sha256"] = pyc;
+                    }
+                }
+            }
+            save_state(paths, &transitional)
+        };
+        if let Err(e) = first_save {
             // Roll back launchers written this round: restore replaced
             // old content atomically, unlink brand-new ones intact-only.
             for nm in result.installed.clone() {
@@ -2604,8 +2737,13 @@ mod imp {
                             .map(|e| entry_intact(t, e, &instance_id, paths))
                             .unwrap_or(false)
                     };
-                    if let Err(e) = publish_launcher_replace(&paths.bin_dir, &nm, old_bytes, &check)
-                    {
+                    if let Err(e) = publish_launcher_replace(
+                        &paths.bin_dir,
+                        &nm,
+                        old_bytes,
+                        &check,
+                        paths.scope,
+                    ) {
                         result.errors.push(ShortcutMessage::RollbackIncomplete {
                             name: nm.clone(),
                             path: paths.bin_dir.join(&nm).display().to_string(),
@@ -2630,6 +2768,58 @@ mod imp {
             });
             result.rc = 1;
             return;
+        }
+        if !pending_dropped.is_empty() {
+            // H8: transition state is on disk; now delete the
+            // dropped launchers (re-verified by unlink_if_intact)
+            // and persist the final entries. A final-save failure
+            // leaves the transition state listing already-deleted
+            // names, which the next install retires as gone --
+            // recoverable, unlike the old delete-first order.
+            let mut any_failed = false;
+            for (nm, ent) in &pending_dropped {
+                let target = paths.bin_dir.join(nm);
+                match unlink_if_intact(&target, ent, &instance_id, paths) {
+                    Ok(()) => {}
+                    Err(_) if fs::symlink_metadata(&target).is_err() => {
+                        // Vanished between classification and
+                        // unlink: retired, not a failure.
+                    }
+                    Err(why) => {
+                        any_failed = true;
+                        result.failed.push(nm.clone());
+                        result.errors.push(ShortcutMessage::CannotRemoveDropped {
+                            path: target.display().to_string(),
+                            why,
+                        });
+                        if let Some(obj) = new_state["entries"].as_object_mut() {
+                            obj.insert(nm.clone(), ent.clone());
+                        }
+                    }
+                }
+            }
+            if any_failed && new_state.get("legacy_managed_sha256").is_none() {
+                // A kept dropped entry may still reference the
+                // legacy script; keep its record tracked.
+                if let Some(rec) = state.as_ref().and_then(|st| {
+                    st.raw
+                        .get("legacy_managed_sha256")
+                        .filter(|v| v.as_str().is_some_and(|t| !t.is_empty()))
+                        .cloned()
+                }) {
+                    new_state["legacy_managed_sha256"] = rec;
+                }
+            }
+            if let Err(e) = save_state(paths, &new_state) {
+                result.errors.push(ShortcutMessage::CannotSaveState {
+                    err: Box::new(e.message),
+                });
+                result.rc = 1;
+                if let Some(bp) = &managed_backup {
+                    let _ = fs::remove_file(bp);
+                }
+                return;
+            }
         }
         if let Some(bp) = &managed_backup {
             let _ = fs::remove_file(bp);
@@ -2832,16 +3022,22 @@ mod imp {
                 1,
             )
         };
+        // H9: resolve the source symlink first (Homebrew:
+        // /opt/homebrew/bin/acheck -> ../Cellar/.../acheck).
+        // O_NOFOLLOW on the link itself always ELOOPs, so a
+        // Homebrew install could never create a shortcut. The
+        // canonical target is then opened O_NOFOLLOW as before.
+        let real_source = fs::canonicalize(source).map_err(|_| cannot_read())?;
         let mut input = fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-            .open(source)
+            .open(&real_source)
             .map_err(|_| cannot_read())?;
         match input.metadata() {
             Ok(m) if m.is_file() && m.len() > 0 && m.len() <= 1024 * 1024 * 1024 => {}
             _ => return Err(cannot_read()),
         }
-        fs::create_dir_all(&paths.data_dir)
+        ensure_dir(&paths.data_dir, paths.scope, true)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let (tmp, mut tmp_file) = create_random_temp(&paths.data_dir, ".acheck-bin-", 0o755)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
@@ -2879,7 +3075,7 @@ mod imp {
                 return Err(e);
             }
         };
-        if !verify_launcher(&tmp) {
+        if sha256_file_nofollow(&tmp).as_deref() != Some(sha.as_str()) || !verify_launcher(&tmp) {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
                 ShortcutMessage::NewManagedStartupCheck,
@@ -3353,26 +3549,11 @@ mod imp {
             }
         };
         let new_target = paths.bin_dir.join(new);
-        if let Err(e) = publish_launcher(&paths.bin_dir, new, content.as_bytes()) {
+        // publish_launcher smoke-tests the temp pre-link (M26
+        // TOCTOU: never exec the well-known target path).
+        if let Err(e) = publish_launcher(&paths.bin_dir, new, content.as_bytes(), paths.scope) {
             result.errors.push(e.message);
             result.rc = e.rc;
-            return result;
-        }
-        if !verify_launcher(&new_target) {
-            let entry = json!({"path": new_target.to_string_lossy(),
-                "sha256": sha256_hex(content.as_bytes()), "marker": state.instance_id});
-            if let Err(why) = unlink_if_intact(&new_target, &entry, &state.instance_id, &paths) {
-                result
-                    .errors
-                    .push(ShortcutMessage::ChangeRollbackIncomplete {
-                        path: new_target.display().to_string(),
-                        why,
-                    });
-            }
-            result.errors.push(ShortcutMessage::LauncherStartupCheck {
-                name: new.to_string(),
-            });
-            result.rc = 1;
             return result;
         }
         // Transition state first (new+old both recorded) so a crash
@@ -3684,13 +3865,22 @@ mod imp {
                         .and_then(Value::as_str)
                         .filter(|v| !v.is_empty())
                 });
-            let pyc_ok = sha256_file_nofollow(&pyc)
-                .map(|h| Some(h.as_str()) == pyc_recorded)
+            // M26: __pycache__ must be a real directory, never a
+            // symlink -- sha256_file_nofollow only refuses the
+            // final component, so a symlinked cache dir let the
+            // hash check and the delete reach files outside the
+            // managed dir.
+            let cache_real_dir = fs::symlink_metadata(paths.data_dir.join("__pycache__"))
+                .map(|md| md.file_type().is_dir())
                 .unwrap_or(false);
+            let pyc_ok = cache_real_dir
+                && sha256_file_nofollow(&pyc)
+                    .map(|h| Some(h.as_str()) == pyc_recorded)
+                    .unwrap_or(false);
             if legacy_ok {
                 try_remove(&legacy.clone(), &mut result);
             }
-            if legacy_ok || pyc_ok {
+            if (legacy_ok || pyc_ok) && cache_real_dir {
                 try_remove(&pyc.clone(), &mut result);
                 let _ = fs::remove_dir(paths.data_dir.join("__pycache__"));
             }
@@ -3704,17 +3894,30 @@ mod imp {
             let cache_dir = paths.data_dir.join("__pycache__");
             let mut cache_residual: Vec<String> = Vec::new();
             let mut cache_clean_err: Option<String> = None;
-            if fs::symlink_metadata(&cache_dir)
-                .map(|md| md.file_type().is_dir())
-                .unwrap_or(false)
-            {
+            if fs::symlink_metadata(&cache_dir).is_ok() && !cache_real_dir {
+                // M26: symlinked/file __pycache__ is foreign
+                // residue; never follow it, keep state for retry.
+                cache_clean_err = Some("not a directory".into());
+            }
+            if cache_real_dir {
                 match fs::read_dir(&cache_dir) {
                     Ok(rd) => {
                         for ent in rd.flatten() {
                             let name = ent.file_name().to_string_lossy().into_owned();
                             let ours = name == "acheck.pyc"
                                 || (name.starts_with("acheck.") && name.ends_with(".pyc"));
-                            if ours {
+                            // M26 pyc_ok bypass: this loop deleted
+                            // every acheck*.pyc unconditionally,
+                            // defeating the hash gate above (a
+                            // tampered pyc was deleted and success
+                            // reported). Only a verified legacy
+                            // script or hash-matched pyc authorizes
+                            // cache cleanup; otherwise residue.
+                            // Exact acheck.pyc is the hash-gated
+                            // file; version variants have no
+                            // recorded hash and baseline retires
+                            // them from the managed cache dir.
+                            if ours && (name != "acheck.pyc" || legacy_ok || pyc_ok) {
                                 // Baseline deletes every registered
                                 // acheck*.pyc; a failure is L0184,
                                 // never swallowed false success.
