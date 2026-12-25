@@ -214,27 +214,6 @@ pub fn sanitized_node(nd: &Node) -> serde_json::Value {
     };
     serde_json::json!({"host": host, "port": nd.port, "proto": nd.proto, "label": node_label(nd)})
 }
-#[cfg(test)]
-mod c1_tests {
-    use super::*;
-    #[test]
-    fn supp01_c1_controls_rejected_and_stripped() {
-        for c in ['\u{80}', '\u{9b}', '\u{9d}', '\u{9f}'] {
-            assert!(host_bad(&format!("a{c}b.example")), "{c:?}");
-            assert!(parse_node_line(&format!("a{c}b.example:1080")).is_none());
-            let nd = Node {
-                host: format!("a{c}b.example"),
-                port: 1080,
-                proto: "tcp",
-                user: None,
-                pass: None,
-            };
-            assert!(!node_label(&nd).contains(c), "{}", node_label(&nd));
-            assert!(!sanitized_node(&nd)["host"].as_str().unwrap().contains(c));
-        }
-        assert!(!host_bad("example.com"));
-    }
-}
 #[derive(Clone, Debug)]
 pub struct BatchResult {
     pub node: Node,
@@ -299,4 +278,26 @@ pub fn parse_batch(spec: &str) -> (Vec<Node>, Vec<(usize, &'static str)>) {
         }
     }
     (nodes, invalid)
+}
+
+#[cfg(test)]
+mod c1_tests {
+    use super::*;
+    #[test]
+    fn supp01_c1_controls_rejected_and_stripped() {
+        for c in ['\u{80}', '\u{9b}', '\u{9d}', '\u{9f}'] {
+            assert!(host_bad(&format!("a{c}b.example")), "{c:?}");
+            assert!(parse_node_line(&format!("a{c}b.example:1080")).is_none());
+            let nd = Node {
+                host: format!("a{c}b.example"),
+                port: 1080,
+                proto: "tcp",
+                user: None,
+                pass: None,
+            };
+            assert!(!node_label(&nd).contains(c), "{}", node_label(&nd));
+            assert!(!sanitized_node(&nd)["host"].as_str().unwrap().contains(c));
+        }
+        assert!(!host_bad("example.com"));
+    }
 }
