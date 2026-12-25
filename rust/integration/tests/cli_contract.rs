@@ -54,7 +54,10 @@ fn explain_json_shape() {
 #[test]
 fn error_exit_codes() {
     assert_eq!(run(&["--act"]).0, 2);
-    assert_eq!(run(&["--version"]).0, 2);
+    // --version is a real flag (release smoke H11 runs it).
+    let (rc, out, _) = run(&["--version"]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("4.17.11"), "{out}");
     assert_eq!(run(&["--ipv4-only", "--ipv6-only"]).0, 2);
     assert_eq!(run(&["--no-speed", "--with-speed"]).0, 2);
     assert_eq!(run(&["--json"]).0, 1);

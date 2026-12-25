@@ -316,6 +316,10 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         println!("{}", help(lang, VERSION));
         return 0;
     }
+    if args.version {
+        println!("acheck-rs {VERSION}");
+        return 0;
+    }
     if args.explain {
         if args.json {
             println!(
