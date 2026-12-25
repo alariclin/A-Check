@@ -176,7 +176,7 @@ fn build_client(
     b.build().map_err(|e| e.to_string())
 }
 
-// OPT (Neon v4.17.10): no DNS-timeout bucket in the client cache
+// OPT (Neon v4.17.11): no DNS-timeout bucket in the client cache
 // key (3 families x 5 buckets = up to 15 reqwest clients/pools
 // per proxy). The resolver timeout is a flat 5s cap; reqwest's
 // per-request timeout bounds the whole call including DNS, so a

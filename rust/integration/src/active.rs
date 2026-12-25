@@ -267,7 +267,7 @@ type DnsJob = (
     &'static str,
     Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
 );
-/// OPT (Neon v4.17.10): one shared 20-worker pool for all DNS
+/// OPT (Neon v4.17.11): one shared 20-worker pool for all DNS
 /// test segments. Plain+DoH+DoT run concurrently and each used
 /// to spawn up to 32 workers of its own (~56 threads total);
 /// segments now submit to the shared pool (20 threads, reused

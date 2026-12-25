@@ -4067,7 +4067,7 @@ mod imp {
                     "marker": "0123456789abcdef"
                 }},
                 "install_status": "ok",
-                "installed_version": "4.17.10"
+                "installed_version": "4.17.11"
             })
         }
 

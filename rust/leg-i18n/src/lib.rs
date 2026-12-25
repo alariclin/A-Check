@@ -1,4 +1,4 @@
-//! A-Check v4.17.10 六语言 i18n 资源层 (腿B)。
+//! A-Check v4.17.11 六语言 i18n 资源层 (腿B)。
 //!
 //! 资源 `assets/i18n.json` 由 `tools/extract_i18n.py` 从基线 `acheck.py`
 //! AST 提取 (STR/T() 键表、内联 `_L()`、help、SCORING_RULES/explain),

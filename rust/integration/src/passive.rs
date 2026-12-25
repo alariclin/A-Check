@@ -75,7 +75,7 @@ fn has_route_to(ip: IpAddr) -> bool {
         .is_ok()
 }
 
-/// H1 (Neon v4.17.10): classify a candidate nameserver.
+/// H1 (Neon v4.17.11): classify a candidate nameserver.
 /// The old `basic && (!ns_is_global || has_route)` inverted for
 /// special ranges: ns_is_global excludes documentation / discard /
 /// 2001::/23 / 192.0.2.0/24 / 198.18.0.0/15 / 240.0.0.0/4, so

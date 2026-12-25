@@ -125,7 +125,7 @@ pub enum UpdateStatus {
 
 /// Classify a fetched GitHub `releases/latest` body exactly as baseline:
 /// non-object JSON / missing, empty or unparseable tag -> response;
-/// strip exactly one leading `v` (`vv4.17.10` stays invalid).
+/// strip exactly one leading `v` (`vv4.17.11` stays invalid).
 pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
     let parsed: Result<Value, _> = serde_json::from_slice(body);
     let tag = match parsed {
