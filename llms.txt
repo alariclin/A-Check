@@ -22,7 +22,7 @@ Key facts for agents:
 
 ## Optional
 
-- [Homebrew tap notes](https://github.com/alariclin/A-Check/blob/main/docs/homebrew-tap.md): formula maintenance
+- [Homebrew install notes](https://github.com/alariclin/A-Check/blob/main/docs/homebrew-tap.md): formula maintenance
 - [Release process](https://github.com/alariclin/A-Check/blob/main/docs/release-process.md): how releases are built and verified
 
 Environment: ACHECK_SYSROOT (absolute path) redirects the system-scope shortcut install root; intended for testing/packaging, honored in production builds -- do not set it under sudo -E unless you mean it.

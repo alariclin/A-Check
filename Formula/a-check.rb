@@ -1,7 +1,7 @@
-# Prepared Homebrew formula (see docs/homebrew-tap.md).
-# Tap live since 2026-12-18: alariclin/homebrew-tap. sha256 is the real v4.17.10 release tarball digest
-# (CI fails on an all-zero placeholder -- M5); recompute it on every
-# version bump before copying this file into the tap.
+# Homebrew formula, served from this repo as its own tap:
+#   brew tap alariclin/a-check https://github.com/alariclin/A-Check
+# sha256 is the real release tarball digest (CI fails on an
+# all-zero placeholder); recompute it on every version bump.
 class ACheck < Formula
   desc "IP reputation and network quality checker (Rust)"
   homepage "https://github.com/alariclin/A-Check"
