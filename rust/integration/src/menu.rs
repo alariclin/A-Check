@@ -36,7 +36,12 @@ fn read_line_capped<R: BufRead>(reader: &mut R) -> Option<String> {
     // read_until allocated the whole line first, so a multi-GB
     // line with no newline OOMed before the cap applied.
     const CAP: usize = 64 * 1024;
+    // DS2: draining an overlong line is also bounded — an
+    // endless no-newline stream must return the truncated line
+    // instead of consuming input forever.
+    const DRAIN_CAP: usize = 1024 * 1024;
     let mut buf: Vec<u8> = Vec::new();
+    let mut drained: usize = 0;
     let mut saw_any = false;
     loop {
         let chunk = match reader.fill_buf() {
@@ -55,7 +60,8 @@ fn read_line_capped<R: BufRead>(reader: &mut R) -> Option<String> {
             buf.extend_from_slice(&chunk[..take]);
         }
         reader.consume(take_end);
-        if nl.is_some() {
+        drained += take_end;
+        if nl.is_some() || drained >= DRAIN_CAP {
             break;
         }
     }
@@ -125,14 +131,19 @@ pub(crate) fn read_secret_line() -> SecretLine {
 // echo (async-signal-safe tcsetattr/SetConsoleMode) then exits 130
 // for SIGINT; SIGTERM restores echo and re-raises with the default
 // disposition. Windows uses SetConsoleCtrlHandler equivalently.
+// Sweep-A A1: pthread_sigmask (SigBlock) only defers delivery on
+// the calling thread; a process-directed SIGINT can run the handler
+// on any other unblocked thread concurrently with register/drop.
+// So everything the handler touches is atomic: the fd plus the one
+// bit we changed (ECHO was on/off). No UnsafeCell termios snapshot
+// for the handler to read half-written. The handler claims the fd
+// (CAS to -2) before use; whoever loses the CAS (handler vs the
+// guard's unregister) must not close it, so the fd can never be
+// closed/reused under the handler. -1 = none, -2 = handler-claimed.
 #[cfg(unix)]
 static ECHO_FD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 #[cfg(unix)]
-struct SavedTermios(std::cell::UnsafeCell<Option<libc::termios>>);
-#[cfg(unix)]
-unsafe impl Sync for SavedTermios {}
-#[cfg(unix)]
-static ECHO_SAVED: SavedTermios = SavedTermios(std::cell::UnsafeCell::new(None));
+static ECHO_WAS_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 #[cfg(windows)]
 static ECHO_HANDLE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 #[cfg(windows)]
@@ -141,10 +152,33 @@ static ECHO_MODE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::n
 #[cfg(unix)]
 extern "C" fn on_signal(sig: i32) {
     unsafe {
-        let fd = ECHO_FD.load(std::sync::atomic::Ordering::SeqCst);
-        if fd >= 0 {
-            if let Some(saved) = &*ECHO_SAVED.0.get() {
-                libc::tcsetattr(fd, libc::TCSANOW, saved);
+        // Claim the published fd before touching it (A1). If the
+        // guard unregistered first the CAS fails and its Drop has
+        // already restored echo; if we win, Drop will not close.
+        let mut fd = ECHO_FD.load(std::sync::atomic::Ordering::SeqCst);
+        while fd >= 0 {
+            match ECHO_FD.compare_exchange(
+                fd,
+                -2,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            ) {
+                Ok(_) => {
+                    // tcgetattr/tcsetattr are async-signal-safe.
+                    // Restore only the ECHO bit we cleared; other
+                    // termios settings are not ours to clobber.
+                    let mut term: libc::termios = std::mem::zeroed();
+                    if libc::tcgetattr(fd, &mut term) == 0 {
+                        if ECHO_WAS_ON.load(std::sync::atomic::Ordering::SeqCst) {
+                            term.c_lflag |= libc::ECHO;
+                        } else {
+                            term.c_lflag &= !libc::ECHO;
+                        }
+                        libc::tcsetattr(fd, libc::TCSANOW, &term);
+                    }
+                    break;
+                }
+                Err(cur) => fd = cur,
             }
         }
         if sig == libc::SIGINT {
@@ -159,8 +193,26 @@ extern "C" fn on_signal(sig: i32) {
 unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> i32 {
     // CTRL_C_EVENT=0, CTRL_BREAK_EVENT=1, CTRL_CLOSE_EVENT=2
     if ctrl <= 2 {
-        let h = ECHO_HANDLE.load(std::sync::atomic::Ordering::SeqCst);
-        if h != 0 {
+        // A1 (Windows twin): claim the handle (CAS to -1) before
+        // use so Drop cannot CloseHandle it under us; if Drop
+        // unregistered first, it already restored the mode.
+        let mut h = ECHO_HANDLE.load(std::sync::atomic::Ordering::SeqCst);
+        let mut claimed = false;
+        while h != 0 && h != -1 {
+            match ECHO_HANDLE.compare_exchange(
+                h,
+                -1,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            ) {
+                Ok(_) => {
+                    claimed = true;
+                    break;
+                }
+                Err(cur) => h = cur,
+            }
+        }
+        if claimed {
             #[link(name = "kernel32")]
             extern "system" {
                 fn SetConsoleMode(h: isize, mode: u32) -> i32;
@@ -186,8 +238,7 @@ pub(crate) fn install_signal_handlers() {
         let mut sa: libc::sigaction = std::mem::zeroed();
         sa.sa_sigaction = on_signal as *const () as usize;
         // NEW-04: block both signals while either handler runs, so
-        // SIGTERM cannot re-enter on_signal mid-SIGINT (or vv.) and
-        // race the ECHO_SAVED UnsafeCell read.
+        // SIGTERM cannot re-enter on_signal mid-SIGINT (or vv.).
         libc::sigemptyset(&mut sa.sa_mask);
         libc::sigaddset(&mut sa.sa_mask, libc::SIGINT);
         libc::sigaddset(&mut sa.sa_mask, libc::SIGTERM);
@@ -207,10 +258,11 @@ pub(crate) fn install_signal_handlers() {
         SetConsoleCtrlHandler(Some(on_console_ctrl), 1);
     }
 }
-/// NEW-04: block SIGINT+SIGTERM for a critical section, restoring
-/// the previous mask on drop. A signal arriving inside stays
-/// pending and is delivered after unblock, when ECHO_SAVED /
-/// ECHO_FD are consistent again. Nesting is safe: the inner guard
+/// NEW-04: block SIGINT+SIGTERM on this thread for a critical
+/// section, restoring the previous mask on drop, so a signal
+/// delivered here stays pending until ECHO_FD is consistent again.
+/// (Per-thread only — cross-thread safety comes from the atomics +
+/// claim CAS above, sweep-A A1.) Nesting is safe: the inner guard
 /// saves and restores the already-blocked mask.
 #[cfg(unix)]
 struct SigBlock(libc::sigset_t);
@@ -238,33 +290,53 @@ impl Drop for SigBlock {
 }
 #[cfg(unix)]
 fn echo_register(fd: i32, saved: &libc::termios) {
-    // Cell write + fd publish are one critical section: the
-    // handler must never see fd>=0 with a half-written cell.
+    // Publish the ECHO bit before the fd: a handler that sees
+    // fd>=0 (SeqCst) also sees the matching bit.
     let _block = SigBlock::new();
-    unsafe {
-        *ECHO_SAVED.0.get() = Some(*saved);
-    }
+    ECHO_WAS_ON.store(
+        saved.c_lflag & libc::ECHO != 0,
+        std::sync::atomic::Ordering::SeqCst,
+    );
     ECHO_FD.store(fd, std::sync::atomic::Ordering::SeqCst);
 }
+/// Unregister `fd`; true only if we won the CAS, i.e. no handler
+/// has claimed it and the caller may close it (A1).
 #[cfg(unix)]
-fn echo_unregister() {
+fn echo_unregister(fd: i32) -> bool {
     let _block = SigBlock::new();
-    ECHO_FD.store(-1, std::sync::atomic::Ordering::SeqCst);
+    ECHO_FD
+        .compare_exchange(
+            fd,
+            -1,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_ok()
 }
 #[cfg(windows)]
 fn echo_register(h: isize, mode: u32) {
     ECHO_MODE.store(mode, std::sync::atomic::Ordering::SeqCst);
     ECHO_HANDLE.store(h, std::sync::atomic::Ordering::SeqCst);
 }
+/// Unregister `h`; true only if we won the CAS, i.e. no console
+/// handler has claimed it and the caller may close it (A1).
 #[cfg(windows)]
-fn echo_unregister() {
-    ECHO_HANDLE.store(0, std::sync::atomic::Ordering::SeqCst);
+fn echo_unregister(h: isize) -> bool {
+    ECHO_HANDLE
+        .compare_exchange(
+            h,
+            0,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .is_ok()
 }
 
 struct EchoGuard {
     // Owned duplicate of the terminal fd/handle: restore works even
     // if the original stdin/tty handle is closed or replaced while
-    // the guard lives; Drop closes the duplicate exactly once.
+    // the guard lives; Drop closes the duplicate unless a
+    // signal handler claimed it first (A1).
     #[cfg(unix)]
     saved: Option<(i32, libc::termios)>,
     #[cfg(windows)]
@@ -302,8 +374,11 @@ impl EchoGuard {
             echo_register(owned, &saved);
             term.c_lflag &= !libc::ECHO;
             if libc::tcsetattr(fd, libc::TCSANOW, &term) != 0 {
-                echo_unregister();
-                libc::close(owned);
+                // Close only if no handler claimed it (A1); a
+                // claimed fd stays open for the dying handler.
+                if echo_unregister(owned) {
+                    libc::close(owned);
+                }
                 return None;
             }
             Some(Self {
@@ -362,13 +437,15 @@ impl EchoGuard {
             // L-15: register before disabling echo (signal race).
             echo_register(owned, mode);
             if SetConsoleMode(h, mode & !ENABLE_ECHO_INPUT) == 0 {
-                echo_unregister();
                 // F-18: duplicated handle leaked on this path.
-                #[link(name = "kernel32")]
-                extern "system" {
-                    fn CloseHandle(h: isize) -> i32;
+                // A1: close only if no handler claimed it.
+                if echo_unregister(owned) {
+                    #[link(name = "kernel32")]
+                    extern "system" {
+                        fn CloseHandle(h: isize) -> i32;
+                    }
+                    CloseHandle(owned);
                 }
-                CloseHandle(owned);
                 return None;
             }
             Some(Self {
@@ -388,15 +465,17 @@ impl Drop for EchoGuard {
         // state and exited leaving echo disabled.
         #[cfg(unix)]
         if let Some((fd, saved)) = self.saved {
-            // Restore + unregister + close atomically w.r.t. the
-            // handler: it must not tcsetattr a closed/reused fd.
+            // SigBlock defers delivery on this thread; the claim
+            // CAS covers handlers on other threads (A1): close
+            // only if unregister won, else the handler owns fd.
             let _block = SigBlock::new();
             unsafe {
                 libc::tcsetattr(fd, libc::TCSANOW, &saved);
             }
-            echo_unregister();
-            unsafe {
-                libc::close(fd);
+            if echo_unregister(fd) {
+                unsafe {
+                    libc::close(fd);
+                }
             }
         }
         #[cfg(windows)]
@@ -408,8 +487,10 @@ impl Drop for EchoGuard {
                     fn CloseHandle(h: isize) -> i32;
                 }
                 SetConsoleMode(h, mode);
-                echo_unregister();
-                CloseHandle(h);
+                // A1: close only if no handler claimed it.
+                if echo_unregister(h) {
+                    CloseHandle(h);
+                }
             }
         }
     }
@@ -648,7 +729,9 @@ pub(crate) fn print_banner(app: &App) {
                         _ => Some(false),
                     }
                 };
-                let geo = v4.as_ref().and_then(|ip| {
+                // DS2: --ipv6-only / v4-failed hosts still get geo
+                // from the v6 egress instead of a permanent blank.
+                let geo = v4.as_ref().or(v6.as_ref()).and_then(|ip| {
                     let mut r = HttpRequest::get(format!("https://ipwho.is/{ip}"))
                         .header("User-Agent", &acheck_leg_network::transport::ua_tool());
                     r.timeout = Duration::from_secs(5);
@@ -693,7 +776,8 @@ pub(crate) fn print_banner(app: &App) {
                 };
                 // S12-01: an excluded family does not make the
                 // banner permanently incomplete.
-                let permanent = (app.args.ipv6_only || (n.v4.is_some() && n.geo.is_some()))
+                let permanent = n.geo.is_some()
+                    && (n.v4.is_some() || n.v6.is_some())
                     && (app.args.ipv4_only || n.v6_state.is_some());
                 *cell.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((std::time::Instant::now(), n.clone(), permanent));
@@ -1143,9 +1227,13 @@ pub(crate) fn menu_family(ipv4_only: bool, ipv6_only: bool) -> u8 {
 }
 pub(crate) fn run_dnsleak_only(app: &App) {
     // --ipv6-only must not silently probe the IPv4 egress.
+    // DS2: family 0 (either) falls back to v6 when v4 probing
+    // fails (pure-v6 host); explicit --ipv4-only never does.
     let egress_ip = match menu_family(app.args.ipv4_only, app.args.ipv6_only) {
         6 => egress::get_egress_ip6(&app.client, None),
-        _ => egress::get_egress_ip(&app.client, None),
+        4 => egress::get_egress_ip(&app.client, None),
+        _ => egress::get_egress_ip(&app.client, None)
+            .or_else(|| egress::get_egress_ip6(&app.client, None)),
     };
     let leak = dns_leak_check(app, egress_ip);
     match leak.get("verdict").and_then(|v| v.as_str()) {
@@ -1431,6 +1519,28 @@ mod neon10_tests {
         assert_eq!(read_line_capped(&mut cur).unwrap(), "next");
         let mut empty = std::io::Cursor::new(Vec::<u8>::new());
         assert!(read_line_capped(&mut empty).is_none());
+        // DS2: endless no-newline stream returns truncated, bounded.
+        struct Endless {
+            served: usize,
+        }
+        impl std::io::Read for Endless {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                buf.fill(b'x');
+                Ok(buf.len())
+            }
+        }
+        impl BufRead for Endless {
+            fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+                Ok(&[b'x'; 8192])
+            }
+            fn consume(&mut self, amt: usize) {
+                self.served += amt;
+            }
+        }
+        let mut endless = Endless { served: 0 };
+        let line = read_line_capped(&mut endless).unwrap();
+        assert_eq!(line.len(), 64 * 1024);
+        assert!(endless.served <= 1024 * 1024 + 8192, "{}", endless.served);
     }
     #[test]
     fn s12_03_scope_answer_parsing() {

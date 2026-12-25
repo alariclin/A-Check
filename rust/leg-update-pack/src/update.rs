@@ -125,7 +125,7 @@ pub enum UpdateStatus {
 
 /// Classify a fetched GitHub `releases/latest` body exactly as baseline:
 /// non-object JSON / missing, empty or unparseable tag -> response;
-/// strip exactly one leading `v` (`vv4.17.9` stays invalid).
+/// strip exactly one leading `v` (`vv4.17.10` stays invalid).
 pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
     let parsed: Result<Value, _> = serde_json::from_slice(body);
     let tag = match parsed {
@@ -706,7 +706,17 @@ mod signed {
                 }
                 // Idempotent re-check of the already-accepted manifest:
                 // its version may now equal the running version (we
-                // installed it), so NotNewer must not reject it.
+                // installed it), so equal must pass -- but a running
+                // version NEWER than the offered one (manual upgrade
+                // after a failed download) must not let the replayed
+                // manifest install a downgrade.
+                let offered = parse_version(&m.version).ok_or(Reject::BadField("version"))?;
+                let current = parse_version(current_version).ok_or(Reject::BadField("current"))?;
+                if cmp_version(&offered, &current) == std::cmp::Ordering::Less {
+                    return Err(Reject::NotNewer {
+                        offered: m.version.clone(),
+                    });
+                }
                 return Ok(());
             }
         }
@@ -1034,18 +1044,27 @@ mod seq_lock_tests {
         let first = SeqStateLock::acquire(&state).expect("first");
         let p2 = state.clone();
         let (tx, rx) = std::sync::mpsc::channel();
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            // Signal immediately before acquire: without this, a
+            // thread not yet scheduled within the probe window made
+            // the test pass even with no mutual exclusion at all.
+            let _ = ready_tx.send(());
             let got = SeqStateLock::acquire(&p2);
             let _ = tx.send(got.is_ok());
             drop(got);
         });
+        ready_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("second holder thread never started");
         // Unix flock blocks, windows polls: either way no acquire
         // while held (bounded wait exceeds this probe window).
-        assert!(
-            !rx.recv_timeout(std::time::Duration::from_millis(500))
-                .unwrap_or(false),
-            "second holder acquired while first held"
-        );
+        // Timeout = still blocked (pass); a value or a disconnect
+        // (thread panic) must fail, not read as blocked.
+        match rx.recv_timeout(std::time::Duration::from_millis(500)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            other => panic!("second holder acquired while first held: {other:?}"),
+        }
         drop(first);
         assert!(
             rx.recv_timeout(std::time::Duration::from_secs(6))

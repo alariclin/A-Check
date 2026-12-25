@@ -400,7 +400,18 @@ pub fn is_residential_isp(isp: &str, org: &str) -> bool {
 pub fn strong_signal(s: &Value) -> bool {
     let pc = get(s, "proxycheck");
     if src_ok(pc) {
-        if clamp_score(field(pc, "risk")).map(|r| r.as_f64() >= 90.0) == Some(true) {
+        // Providers gate risk to 0 unless a positive flag fired
+        // (anonymous alone, e.g. 8.8.8.8, stays 0); defence in
+        // depth: if every positive flag is explicitly false, a
+        // raw risk>=90 must not force Strong either.
+        let flags = ["proxy", "vpn", "tor", "hosting", "scraper", "compromised"];
+        let any_positive = flags
+            .iter()
+            .any(|f| strict_bool(field(pc, f)) == Some(true));
+        let any_known = flags.iter().any(|f| strict_bool(field(pc, f)).is_some());
+        if clamp_score(field(pc, "risk")).map(|r| r.as_f64() >= 90.0) == Some(true)
+            && (any_positive || !any_known)
+        {
             return true;
         }
         if strict_bool(field(pc, "proxy")) == Some(true)
@@ -970,17 +981,20 @@ fn completeness(
         .collect();
     let total = denom.len() as i64;
     let ok_count = denom.iter().filter(|p| src_ok(get(s, p.key))).count() as i64;
-    let failed: Vec<String> = avail
+    // failed/rate_limited/skipped/threat share the denom set:
+    // suppressed GreyNoise and na sources are in neither the
+    // total nor its breakdown/confidence denominator.
+    let failed: Vec<String> = denom
         .iter()
-        .filter(|p| !is_na(p.key) && !src_ok(get(s, p.key)))
+        .filter(|p| !src_ok(get(s, p.key)))
         .map(|p| p.name.to_string())
         .collect();
-    let rate_limited: Vec<String> = avail
+    let rate_limited: Vec<String> = denom
         .iter()
         .filter(|p| !src_ok(get(s, p.key)) && is_rate_limited_err(field(get(s, p.key), "err")))
         .map(|p| p.name.to_string())
         .collect();
-    let skipped: Vec<String> = avail
+    let skipped: Vec<String> = denom
         .iter()
         .filter(|p| cancelled_keys.contains(p.key))
         .map(|p| p.name.to_string())
@@ -994,7 +1008,7 @@ fn completeness(
     let core = core_ok(s);
     let avail_threat: Vec<&&str> = threat_keys
         .iter()
-        .filter(|k| avail.iter().any(|p| p.key == **k))
+        .filter(|k| denom.iter().any(|p| p.key == **k))
         .collect();
     let threat_ok = avail_threat.iter().filter(|k| src_ok(get(s, k))).count() as i64;
     Completeness {

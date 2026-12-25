@@ -105,7 +105,12 @@ def check(base, tip="HEAD", cwd=None):
             violations.append(f"{status} {' '.join(paths)} (unknown "
                               f"change kind, fail closed)")
     # Added fixtures must be contiguous continuation, per family.
-    for name in sorted(added):
+    # Numeric order per family: lexicographic put var100 before
+    # var99 and rejected a valid var99+var100 continuation.
+    def _added_key(name):
+        m = VAR_RE.match(name)
+        return (0, m.group(1), int(m.group(2))) if m else (1, name, 0)
+    for name in sorted(added, key=_added_key):
         m = VAR_RE.match(name)
         if not m:
             violations.append(

@@ -283,11 +283,35 @@ pub(crate) fn py_dumps(v: &Value) -> String {
     py_dumps_into(v, &mut out);
     out
 }
+/// DS2: CPython float.__repr__ shape for JSON floats (serde/ryu
+/// emits 1e-5 / 1e20; Python json.dumps emits 1e-05 / 1e+20, and
+/// fixed notation below 1e16 with a trailing .0 for integrals).
+fn py_number(n: &serde_json::Number) -> String {
+    if n.is_i64() || n.is_u64() {
+        return n.to_string();
+    }
+    let f = n.as_f64().unwrap_or(0.0);
+    if f == 0.0 {
+        return if f.is_sign_negative() { "-0.0" } else { "0.0" }.to_string();
+    }
+    let sci = format!("{f:e}"); // shortest mantissa, e.g. 1.5e-5
+    let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    if (-4..16).contains(&exp) {
+        let mut s = format!("{f}");
+        if !s.contains('.') {
+            s.push_str(".0");
+        }
+        s
+    } else {
+        format!("{mant}e{}{:02}", if exp < 0 { "-" } else { "+" }, exp.abs())
+    }
+}
 fn py_dumps_into(v: &Value, out: &mut String) {
     match v {
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::Number(n) => out.push_str(&py_number(n)),
         Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap()),
         Value::Array(a) => {
             out.push('[');
@@ -331,6 +355,24 @@ mod astra_tests {
         assert_eq!(py_dumps(&serde_json::json!([])), "[]");
         assert_eq!(py_dumps(&serde_json::json!({})), "{}");
         assert_eq!(py_dumps(&Value::Null), "null");
+    }
+    #[test]
+    fn ds2_py_dumps_python_float_repr() {
+        // CPython json.dumps float shapes.
+        for (v, want) in [
+            (serde_json::json!(1e-5), "1e-05"),
+            (serde_json::json!(1e20), "1e+20"),
+            (serde_json::json!(1e16), "1e+16"),
+            (serde_json::json!(1.5e-5), "1.5e-05"),
+            (serde_json::json!(0.0001), "0.0001"),
+            (serde_json::json!(2.5), "2.5"),
+            (serde_json::json!(100.0), "100.0"),
+            (serde_json::json!(-0.0), "-0.0"),
+            (serde_json::json!(1234567890123456.0), "1234567890123456.0"),
+            (serde_json::json!(42), "42"),
+        ] {
+            assert_eq!(py_dumps(&v), want, "{v}");
+        }
     }
     #[test]
     fn s06_08_shortcut_negative_and_dash_are_choice_values() {

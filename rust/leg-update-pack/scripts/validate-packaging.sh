@@ -125,6 +125,24 @@ req(url and url.group(1).endswith('/v%s.tar.gz' % ver),
 req('--bin\", \"acheck-rs\"' in formula, 'Formula missing --bin acheck-rs')
 m = re.search(r'sha256 \"([0-9a-f]{64})\"', formula)
 req(m and set(m.group(1)) != {'0'}, 'Formula sha256 placeholder')
+# A stale-but-real sha from the previous release passes the shape
+# check above and only fails at brew install time. Verifying it
+# needs the release tarball (GitHub-generated, not reproducible
+# offline, and the tag may not exist yet on a version-bump PR), so
+# it is opt-in: FORMULA_TARBALL=/path/to/vX.Y.Z.tar.gz checks a
+# local file, CHECK_FORMULA_SHA=1 downloads the formula url.
+import hashlib, os
+tarball = os.environ.get('FORMULA_TARBALL')
+if tarball:
+    digest = hashlib.sha256(open(tarball, 'rb').read()).hexdigest()
+    req(digest == m.group(1),
+        'Formula sha256 %s != tarball %s' % (m.group(1), digest))
+elif os.environ.get('CHECK_FORMULA_SHA') == '1':
+    import urllib.request
+    with urllib.request.urlopen(url.group(1), timeout=60) as r:
+        digest = hashlib.sha256(r.read()).hexdigest()
+    req(digest == m.group(1),
+        'Formula sha256 %s != downloaded tarball %s' % (m.group(1), digest))
 PY"
 
 [ "$fail" = 0 ] && echo "VALIDATE_OK" || { echo "VALIDATE_FAILED"; exit 1; }

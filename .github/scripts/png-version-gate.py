@@ -216,10 +216,13 @@ def invalid_pngs(paths):
     except (OSError, subprocess.SubprocessError):
         return list(paths)
     out, pos, bad = proc.stdout, 0, []
-    for path in paths:
+    for i, path in enumerate(paths):
         nl = out.find(b"\n", pos)
         if nl < 0:
-            return bad + list(paths[len(bad):])
+            # Sweep-A A7: truncated output — only the current and
+            # later paths are unverified; indexing by len(bad)
+            # also flagged already-verified PNGs as invalid.
+            return bad + list(paths[i:])
         header = out[pos:nl].split()
         pos = nl + 1
         if len(header) < 3 or header[1] != b"blob":

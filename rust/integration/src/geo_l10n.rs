@@ -593,10 +593,15 @@ impl Wd<'_> {
             return vec![q.to_string()];
         }
         let url = format!("https://www.wikidata.org/w/api.php?action=wbsearchentities&search={}&language=en&format=json&limit=5&type=item", quote(term.trim()));
+        // DS2: query/parse failure is damaged, not "no match" —
+        // wd_context_ok fails closed on it instead of letting a
+        // country-only hit validate a wrong-region candidate.
         let Some(raw) = self.get(&url) else {
+            self.damaged.push(term.trim().to_string());
             return Vec::new();
         };
         let Ok(data) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            self.damaged.push(term.trim().to_string());
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -799,6 +804,7 @@ fn wd_context_ok(
     // S09-02: keep QIDs per context token. Merging region+country
     // into one set let a country hit mask a conflicting region
     // (Springfield@Missouri validated by United States alone).
+    let damaged_before = wd.damaged.len();
     let mut token_qids: Vec<Vec<String>> = Vec::new();
     let mut unresolved = false;
     let mut unresolved_specific = false;
@@ -811,6 +817,9 @@ fn wd_context_ok(
             }
         }
         token_qids.push(qs);
+    }
+    if wd.damaged.len() > damaged_before {
+        return false; // DS2: a context token could not be verified
     }
     if token_qids.iter().all(|qs| qs.is_empty()) {
         return false;
@@ -865,11 +874,19 @@ fn geo_extra_store(
     if g.lang != Some(lang) {
         return false;
     }
-    if kind == "city" {
-        g.city.insert((name, ctx), v);
+    // DS2: bounded process cache; at cap a new key resets the
+    // map (labels re-resolve) instead of growing without limit
+    // in long-lived menu/streaming sessions.
+    const GEO_EXTRA_CAP: usize = 4096;
+    let map = if kind == "city" {
+        &mut g.city
     } else {
-        g.region.insert((name, ctx), v);
+        &mut g.region
+    };
+    if map.len() >= GEO_EXTRA_CAP && !map.contains_key(&(name.clone(), ctx.clone())) {
+        map.clear();
     }
+    map.insert((name, ctx), v);
     true
 }
 /// Baseline _resolve_geo_online(jobs): jobs (kind,name,context).
@@ -1015,39 +1032,40 @@ fn geo_extra_lookup(
     let map = if kind == "city" { &g.city } else { &g.region };
     let want = ctx_country.map(str::trim).filter(|c| !c.is_empty());
     let full = full_ctx.map(str::trim).filter(|c| !c.is_empty());
-    let matches: BTreeSet<&String> = map
-        .iter()
-        .filter(|((n, ctx), _)| {
-            if n != name {
-                return false;
+    // DS2 tiers: exact full-context > country-suffix >
+    // context-free. A context-free entry must not shadow or
+    // poison (ambiguity) a more specific match, and never hits
+    // when the caller knows the full context. Country match is
+    // a full suffix, so "Korea, Republic of" works (DS2).
+    let mut tiers: [BTreeSet<&String>; 3] = Default::default();
+    for ((n, ctx), v) in map.iter() {
+        if n != name {
+            continue;
+        }
+        if let Some(f) = full {
+            if ctx.eq_ignore_ascii_case(f) {
+                tiers[0].insert(v);
             }
-            if ctx.eq_ignore_ascii_case(name) {
-                return true; // context-free entry
-            }
-            match full {
-                // S09-01/05: caller knows the full context; only an
-                // exact (case-insensitive) context match may hit.
-                // Springfield@Missouri no longer inherits the
-                // Springfield@Illinois label, and "Exampletown,
-                // Illinois" (no country) hits its own entry.
-                Some(f) => ctx.eq_ignore_ascii_case(f),
-                // Country-only caller (report rows): trailing
-                // component must be that country; uniqueness below
-                // still guards ambiguous same-country entries.
-                None => want.is_some_and(|c| {
-                    ctx.rsplit(", ")
-                        .next()
-                        .is_some_and(|last| last.eq_ignore_ascii_case(c))
-                }),
-            }
-        })
-        .map(|(_, v)| v)
-        .collect();
-    if matches.len() == 1 {
-        matches.into_iter().next().cloned()
-    } else {
-        None
+            continue;
+        }
+        if ctx.eq_ignore_ascii_case(name) {
+            tiers[2].insert(v);
+        } else if want.is_some_and(|c| {
+            ctx.to_lowercase()
+                .ends_with(&format!(", {}", c.to_lowercase()))
+        }) {
+            tiers[1].insert(v);
+        }
     }
+    for tier in tiers {
+        if tier.len() == 1 {
+            return tier.into_iter().next().cloned();
+        }
+        if !tier.is_empty() {
+            return None; // ambiguous at the best tier present
+        }
+    }
+    None
 }
 /// _localize_profile_copy: online jobs (city ctx "city, region-en, country";
 /// region ctx "region, country") then static/extra localization.
@@ -1279,6 +1297,62 @@ mod tests {
         let prof = serde_json::json!({"country": null, "region": null, "city": null});
         assert_eq!(localize_profile(Lang::Zh, &prof), prof);
         assert_eq!(localize_profile(Lang::En, &prof), prof);
+    }
+
+    #[test]
+    fn ds2_lookup_tiers_and_country_suffix() {
+        {
+            let mut g = geo_extra().lock().unwrap_or_else(|e| e.into_inner());
+            g.lang = Some(Lang::Zh);
+            g.city
+                .insert(("Ds2town".into(), "Ds2town".into()), "自由条目".into());
+            g.city.insert(
+                ("Ds2town".into(), "Ds2town, Missouri, United States".into()),
+                "密苏里条目".into(),
+            );
+            g.city.insert(
+                (
+                    "Ds2seoul".into(),
+                    "Ds2seoul, Seoul, Korea, Republic of".into(),
+                ),
+                "首尔条目".into(),
+            );
+        }
+        // Exact full context wins over context-free (no ambiguity).
+        assert_eq!(
+            geo_extra_lookup(
+                Lang::Zh,
+                "city",
+                "Ds2town",
+                Some("United States"),
+                Some("Ds2town, Missouri, United States")
+            )
+            .as_deref(),
+            Some("密苏里条目")
+        );
+        // Full context with no exact entry: context-free must not hit.
+        assert_eq!(
+            geo_extra_lookup(
+                Lang::Zh,
+                "city",
+                "Ds2town",
+                Some("United States"),
+                Some("Ds2town, Illinois, United States")
+            ),
+            None
+        );
+        // Country containing ", " matches as a full suffix.
+        assert_eq!(
+            geo_extra_lookup(
+                Lang::Zh,
+                "city",
+                "Ds2seoul",
+                Some("Korea, Republic of"),
+                None
+            )
+            .as_deref(),
+            Some("首尔条目")
+        );
     }
 
     #[test]

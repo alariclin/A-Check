@@ -61,6 +61,24 @@ def main():
         except (OSError, ValueError):
             continue
         known = bool(KNOWN.match(p.as_posix()))
+        # Dependency manifests name OTHER packages' versions: a
+        # clap 4.5.0 in Cargo.lock / package.json is not a stale
+        # A-Check string (same-major rule false-redded the gate).
+        if p.name in ("Cargo.lock", "package.json", "package-lock.json",
+                      "yarn.lock", "pnpm-lock.yaml"):
+            continue
+        if p.name == "Cargo.toml":
+            # Only the [package] / [workspace.package] section is
+            # this crate's own version; [dependencies] versions
+            # belong to dependencies.
+            keep, section = [], ""
+            for line in text.splitlines(keepends=True):
+                m = re.match(r"\s*\[([^\]]+)\]", line)
+                if m:
+                    section = m.group(1).strip()
+                if section in ("package", "workspace.package"):
+                    keep.append(line)
+            text = "".join(keep)
         for hit in PAT.finditer(text):
             parts = hit.group(2).split(".")
             if len(parts) == 2:

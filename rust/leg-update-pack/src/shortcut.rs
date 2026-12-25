@@ -1331,7 +1331,18 @@ mod imp {
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(&tmp)
             {
-                Ok(f) => return Ok((tmp, f)),
+                Ok(f) => {
+                    // DeepSeek DS3: open mode is umask-filtered; a
+                    // system install under umask 077 published 0700
+                    // launchers ordinary users cannot execute.
+                    // fchmod the held fd to the exact mode.
+                    if let Err(e) = f.set_permissions(fs::Permissions::from_mode(mode)) {
+                        drop(f);
+                        let _ = fs::remove_file(&tmp);
+                        return Err(e);
+                    }
+                    return Ok((tmp, f));
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
             }
@@ -1377,7 +1388,15 @@ mod imp {
                 fs::set_permissions(&tmp, fs::Permissions::from_mode(0o644))?;
             }
             fs::rename(&tmp, &paths.state_path)?;
-            fs::File::open(&paths.data_dir)?.sync_all()
+            // Rename is the commit point (same rule as
+            // publish_launcher_replace): a dir-sync failure after
+            // it (unreadable 0333 dir, fs without dir fsync) must
+            // not report the already-changed state as unsaved --
+            // callers would roll back against a state that moved.
+            if let Ok(d) = fs::File::open(&paths.data_dir) {
+                let _ = d.sync_all();
+            }
+            Ok(())
         })();
         if r.is_err() {
             let _ = fs::remove_file(&tmp);
@@ -1620,7 +1639,14 @@ mod imp {
             ));
         }
         let result = match fs::hard_link(&tmp, &target) {
-            Ok(()) => Ok(target.clone()),
+            Ok(()) => {
+                // Persist the new directory entry like the direct
+                // and replace paths already do.
+                if let Ok(d) = fs::File::open(bin_dir) {
+                    let _ = d.sync_all();
+                }
+                Ok(target.clone())
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(ShortcutError::new(
                 ShortcutMessage::TargetAppeared {
                     path: target.display().to_string(),
@@ -1638,7 +1664,11 @@ mod imp {
                     .custom_flags(libc::O_NOFOLLOW)
                     .open(&target)
                 {
-                    Ok(mut f) => match f.write_all(content).and_then(|()| f.sync_all()) {
+                    Ok(mut f) => match f
+                        .set_permissions(fs::Permissions::from_mode(0o755))
+                        .and_then(|()| f.write_all(content))
+                        .and_then(|()| f.sync_all())
+                    {
                         Ok(()) => {
                             drop(f);
                             if let Ok(d) = fs::File::open(bin_dir) {
@@ -1666,6 +1696,58 @@ mod imp {
         };
         let _ = fs::remove_file(&tmp);
         result
+    }
+
+    /// Atomically swap two paths in the same directory.
+    /// Linux: renameat2(RENAME_EXCHANGE) via syscall (libc has no
+    /// wrapper); macOS: renameatx_np(RENAME_SWAP). Other unix:
+    /// ENOSYS so the caller falls back to check-then-rename.
+    fn rename_exchange(a: &Path, b: &Path) -> std::io::Result<()> {
+        use std::os::unix::ffi::OsStrExt as _;
+        let ca = std::ffi::CString::new(a.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "nul in path"))?;
+        let cb = std::ffi::CString::new(b.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "nul in path"))?;
+        #[cfg(target_os = "linux")]
+        {
+            let r = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    libc::AT_FDCWD,
+                    ca.as_ptr(),
+                    libc::AT_FDCWD,
+                    cb.as_ptr(),
+                    2u32, // RENAME_EXCHANGE
+                )
+            };
+            if r == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let r = unsafe {
+                libc::renameatx_np(
+                    libc::AT_FDCWD,
+                    ca.as_ptr(),
+                    libc::AT_FDCWD,
+                    cb.as_ptr(),
+                    libc::RENAME_SWAP,
+                )
+            };
+            if r == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (ca, cb);
+            Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+        }
     }
 
     /// Atomic replace of a verified-own launcher: write+fsync temp in
@@ -1715,6 +1797,62 @@ mod imp {
                 1,
             ));
         }
+        // Atomic exchange where the platform offers it
+        // (renameat2 RENAME_EXCHANGE / renameatx_np RENAME_SWAP):
+        // check-then-rename let a concurrent swap in a writable
+        // bin_dir put a foreign file at target between the check
+        // and the rename, which then silently overwrote it. Swap
+        // first, verify the object now at the temp path is the old
+        // launcher we meant to replace, and swap back if not --
+        // the foreign file is never deleted.
+        match rename_exchange(&tmp, &target) {
+            Ok(()) => {
+                if old_still_ours(&tmp) {
+                    let _ = fs::remove_file(&tmp);
+                    if let Ok(d) = fs::File::open(bin_dir) {
+                        let _ = d.sync_all();
+                    }
+                    return Ok(target);
+                }
+                // Not ours: put it back atomically. Only delete
+                // tmp when the swap back succeeded (then tmp holds
+                // our own new launcher); if the swap back failed,
+                // tmp still holds the foreign file, so keep it
+                // under the temp name rather than deleting it.
+                if rename_exchange(&tmp, &target).is_ok() {
+                    let _ = fs::remove_file(&tmp);
+                }
+                return Err(ShortcutError::new(
+                    ShortcutMessage::ChangedDuringInstall {
+                        name: name.to_string(),
+                    },
+                    1,
+                ));
+            }
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::ENOSYS) | Some(libc::EINVAL) | Some(libc::EOPNOTSUPP)
+                ) =>
+            {
+                // Filesystem/kernel without exchange: fall through
+                // to check-then-rename below.
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&tmp);
+                // Target vanished mid-install reads as changed,
+                // not as a raw io error.
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    return Err(ShortcutError::new(
+                        ShortcutMessage::ChangedDuringInstall {
+                            name: name.to_string(),
+                        },
+                        1,
+                    ));
+                }
+                return Err(ShortcutError::new(ShortcutMessage::io(&e), 1));
+            }
+        }
         if !old_still_ours(&target) {
             let _ = fs::remove_file(&tmp);
             return Err(ShortcutError::new(
@@ -1738,20 +1876,54 @@ mod imp {
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))
     }
 
+    /// Sweep-A A3: kill the launcher's whole process group (TERM,
+    /// short grace, KILL), mirroring system.rs kill_child_group —
+    /// child.kill() alone left grandchildren the launcher spawned.
+    fn kill_launcher_group(child: &mut std::process::Child) {
+        let pid = child.id() as i32;
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+        let grace_end = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                _ if std::time::Instant::now() >= grace_end => break,
+                _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     fn verify_launcher(path: &Path) -> bool {
         // Retry spawn errors only (ETXTBSY race when the managed copy
         // was just replaced); a launcher that runs and fails is final.
         // Bounded at 20s (baseline _shortcut_verify_launcher timeout):
         // a hanging --help must not hold the state lock forever.
         for attempt in 0..5 {
-            let child = std::process::Command::new(path)
-                .arg("--help")
+            let mut cmd = std::process::Command::new(path);
+            cmd.arg("--help")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .env_clear()
-                .current_dir(std::env::temp_dir())
-                .spawn();
+                .current_dir(std::env::temp_dir());
+            // Own process group so the timeout kill reaches
+            // grandchildren (A3).
+            unsafe {
+                use std::os::unix::process::CommandExt as _;
+                cmd.pre_exec(|| {
+                    if libc::setpgid(0, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let child = cmd.spawn();
             match child {
                 Ok(mut child) => {
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -1760,15 +1932,13 @@ mod imp {
                             Ok(Some(s)) => return s.success(),
                             Ok(None) => {
                                 if std::time::Instant::now() >= deadline {
-                                    let _ = child.kill();
-                                    let _ = child.wait();
+                                    kill_launcher_group(&mut child);
                                     return false;
                                 }
                                 std::thread::sleep(std::time::Duration::from_millis(20));
                             }
                             Err(_) => {
-                                let _ = child.kill();
-                                let _ = child.wait();
+                                kill_launcher_group(&mut child);
                                 return false;
                             }
                         }
@@ -2181,8 +2351,23 @@ mod imp {
                         .push(ShortcutMessage::ExistingNotOurs { name: nm.clone() });
                     continue;
                 }
-                if let Some(old_bytes) = read_launcher_capped(&target) {
-                    replaced_old.insert(nm.clone(), old_bytes);
+                // Rollback on save-state failure restores
+                // replaced_old or unlinks the new launcher; if the
+                // old bytes could not be captured (read race /
+                // oversize swap between the checks above), replacing
+                // would destroy the old install with no way back.
+                // Refuse this name instead.
+                match read_launcher_capped(&target) {
+                    Some(old_bytes) => {
+                        replaced_old.insert(nm.clone(), old_bytes);
+                    }
+                    None => {
+                        result.failed.push(nm.clone());
+                        result
+                            .errors
+                            .push(ShortcutMessage::ExistingNotOurs { name: nm.clone() });
+                        continue;
+                    }
                 }
                 let check = |t: &Path| {
                     own_entry
@@ -3654,7 +3839,9 @@ mod imp {
                     });
             }
         }
-        result.ok = result.kept.is_empty();
+        // A save-state failure after removal leaves stale entries
+        // on disk: kept==[] alone reported rc=0 success.
+        result.ok = result.kept.is_empty() && result.errors.is_empty();
         result.rc = if result.ok { 0 } else { 1 };
         result
     }
@@ -3676,7 +3863,7 @@ mod imp {
                     "marker": "0123456789abcdef"
                 }},
                 "install_status": "ok",
-                "installed_version": "4.17.9"
+                "installed_version": "4.17.10"
             })
         }
 

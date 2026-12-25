@@ -139,7 +139,12 @@ pub fn ipv4_mapped(ip: Ipv6Addr) -> Option<Ipv4Addr> {
 }
 
 fn v4_public_ok(ip: Ipv4Addr) -> bool {
-    v4_is_global(ip)
+    // 192.88.99.0/24: deprecated 6to4 relay anycast (RFC 7526),
+    // IANA special-purpose, not a routable query target. CPython
+    // is_global/reserved both miss it, so v4_is_reserved keeps
+    // CPython parity and the exclusion lives here + unicast.
+    !v4_in(ip, [192, 88, 99, 0], 24)
+        && v4_is_global(ip)
         && !v4_is_multicast(ip)
         && !v4_is_reserved(ip)
         && !v4_in(ip, [198, 18, 0, 0], 15)
@@ -228,7 +233,8 @@ pub fn parse_any_ip(s: &str) -> Result<(IpAddr, u8), &'static str> {
 pub fn is_public_unicast(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            !v4_is_multicast(v4)
+            !v4_in(v4, [192, 88, 99, 0], 24)
+                && !v4_is_multicast(v4)
                 && v4_is_global(v4)
                 && !v4_is_reserved(v4)
                 && !v4_in(v4, [198, 18, 0, 0], 15)

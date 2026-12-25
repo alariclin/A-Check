@@ -12,10 +12,11 @@ pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
     // route probes per service before).
     let unlock_ns = Arc::new(unlock_nameservers(family == Family::V6));
     // Unlock-type check runs inside each service thread right after
-    // classify (baseline pool behaviour). The 10s budget starts at
-    // that callback, per service — starting it before run_table let
-    // the probing phase eat the whole budget (baseline worst case
-    // per get_unlock_type call is 3x2.5s sys + 2.5s public).
+    // classify (baseline pool behaviour). DS2: ONE table-wide 10s
+    // deadline, initialized at the first callback (starting it
+    // before run_table let the probing phase eat the whole budget;
+    // per-service deadlines let staggered services each renew it).
+    let unlock_deadline = Arc::new(std::sync::OnceLock::<std::time::Instant>::new());
     let results = streaming::run_table(
         Arc::new(TransportShim(client)),
         family,
@@ -40,7 +41,13 @@ pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
                     return if v { Some("native".to_string()) } else { None };
                 }
             }
-            let deadline = std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE;
+            // DS2: env-proxied HTTP + direct-UDP DNS would leak
+            // and misjudge native vs unknown; fail closed.
+            if crate::transport::env_proxy_detected_for(&format!("https://{host}/")) {
+                return None;
+            }
+            let deadline =
+                *unlock_deadline.get_or_init(|| std::time::Instant::now() + UNLOCK_TOTAL_DEADLINE);
             let v = get_unlock_type_deadline_ns(host, family, deadline, &unlock_ns) == Some(true);
             memo.lock()
                 .unwrap_or_else(|e| e.into_inner())

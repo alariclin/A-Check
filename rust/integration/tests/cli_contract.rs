@@ -34,7 +34,7 @@ fn help_all_langs() {
     ] {
         let (rc, out, _) = run(&["--help", lg]);
         assert_eq!(rc, 0, "{lg}");
-        assert!(out.contains("4.17.9"), "{lg}: {out:.80}");
+        assert!(out.contains("4.17.10"), "{lg}: {out:.80}");
         assert!(
             out.contains(anchor),
             "{lg}: missing anchor {anchor}: {out:.120}"
@@ -135,14 +135,21 @@ fn shortcut_install_noninteractive_degrades() {
     let _ = std::fs::remove_dir_all(&dir);
     let (rc, out, err) = shortcut_run(&dir, &["--shortcut", "install", "--en"]);
     assert_eq!(rc, 2, "stdout={out} stderr={err}");
+    // DS2: only the ac-risk reason proves the confirmation gate
+    // ran. macOS ships /usr/sbin/ac and the fixed system-dir
+    // scan (leg-update-pack) refuses earlier there, so that
+    // platform explicitly skips instead of false-greening on a
+    // different refusal.
+    #[cfg(target_os = "macos")]
+    if std::path::Path::new("/usr/sbin/ac").exists() {
+        eprintln!("skip: /usr/sbin/ac pre-empts confirmation gate on macOS");
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    }
     #[cfg(not(windows))]
     assert!(
-        err.contains("--accept-ac-risk")
-            || out.contains("--accept-ac-risk")
-            // macOS runners ship /usr/sbin/ac: the system-path
-            // conflict refuses earlier, also rc=2, also specific.
-            || out.contains("Not installed: ac"),
-        "refusal must name its reason: stdout={out} stderr={err}"
+        err.contains("--accept-ac-risk") || out.contains("--accept-ac-risk"),
+        "refusal must name the ac-risk gate: stdout={out} stderr={err}"
     );
     // No entry/state may be installed. (The state lock file is
     // created before the confirmation gate; that residual is

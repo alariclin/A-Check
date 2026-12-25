@@ -12,54 +12,121 @@ MANIFEST="${1:?usage: sign-manifest.sh manifest.json}"
 [ -f "$MANIFEST" ] || { echo "no manifest: $MANIFEST" >&2; exit 1; }
 [ -f "$SIGNING_KEY_FILE" ] || { echo "no signing key file" >&2; exit 1; }
 [ ! -e "$MANIFEST.sig" ] || { echo "refusing to overwrite $MANIFEST.sig" >&2; exit 1; }
-python3 - "$MANIFEST" <<'PY'
+# Snapshot the manifest ONCE into a 0600 temp and validate, sign
+# and verify only the snapshot: validating $MANIFEST by path and
+# then letting openssl re-open the same path let a concurrent swap
+# get unvalidated bytes signed. If the original is swapped after
+# the snapshot, the .sig simply will not match it (fail closed).
+TMP_MANIFEST="$(mktemp "$MANIFEST.tmp.XXXXXX")"
+TMP_SIG="$(mktemp "$MANIFEST.sig.tmp.XXXXXX")"
+TMP_SIG_BIN="$(mktemp "$MANIFEST.sigbin.tmp.XXXXXX")"
+TMP_PUB="$(mktemp "$MANIFEST.pub.tmp.XXXXXX")"
+trap 'rm -f "$TMP_MANIFEST" "$TMP_SIG" "$TMP_SIG_BIN" "$TMP_PUB"' EXIT
+python3 - "$MANIFEST" "$TMP_MANIFEST" <<'PYEOF2'
+import sys
+raw = open(sys.argv[1], "rb").read(256 * 1024 + 1)
+with open(sys.argv[2], "wb") as f:
+    f.write(raw)
+PYEOF2
+python3 - "$TMP_MANIFEST" <<'PY'
 import json, re, sys, time
 # Explicit req()/sys.exit(1), never assert: PYTHONOPTIMIZE=1 strips
 # assert statements and would sign an unvalidated manifest.
+# Sweep-A A6: mirror the client's parse_manifest/verify rules
+# (leg-update-pack/src/update.rs) exactly, so we never sign a
+# manifest the client will reject after the seq is burned.
 def req(cond, msg):
     if not cond:
         print("manifest invalid:", msg, file=sys.stderr); sys.exit(1)
-m = json.load(open(sys.argv[1], "rb"))
+raw = open(sys.argv[1], "rb").read()
+req(len(raw) <= 256 * 1024, "manifest too large")
+m = json.loads(raw)
 req(isinstance(m, dict), "manifest must be an object")
-req(m.get("format_version") == 1, "bad format_version")
+req(set(m) <= {"format_version", "seq", "version", "issued_at",
+               "expires_at", "key_id", "assets"},
+    "unknown top-level field")
+req(type(m.get("format_version")) is int and m["format_version"] == 1,
+    "bad format_version")
 # type() is int, not isinstance: bool is an int subclass (seq=true).
-req(type(m.get("seq")) is int and m["seq"] > 0, "bad seq")
-req(isinstance(m.get("version"), str) and m["version"], "bad version")
-req(isinstance(m.get("key_id"), str) and m["key_id"], "bad key_id")
-req(type(m.get("issued_at")) is int and type(m.get("expires_at")) is int,
-    "issued_at/expires_at must be ints")
+req(type(m.get("seq")) is int and 0 < m["seq"] <= 2**64 - 1, "bad seq")
+def version_ok(v):
+    if not isinstance(v, str):
+        return False
+    pieces = v.strip().split(".")
+    return 1 <= len(pieces) <= 4 and all(
+        p and len(p) <= 10 and p.isascii() and p.isdigit()
+        and not (len(p) > 1 and p[0] == "0") for p in pieces)
+req(version_ok(m.get("version")), "bad version")
+req(isinstance(m.get("key_id"), str) and m["key_id"]
+    and len(m["key_id"]) <= 64
+    and re.fullmatch(r"[A-Za-z0-9._-]+", m["key_id"]), "bad key_id")
+req(type(m.get("issued_at")) is int and type(m.get("expires_at")) is int
+    and -(2**63) <= m["issued_at"] <= 2**63 - 1
+    and -(2**63) <= m["expires_at"] <= 2**63 - 1,
+    "issued_at/expires_at must be i64 ints")
 req(m["expires_at"] > m["issued_at"], "expires_at must exceed issued_at")
-req(m["expires_at"] > int(time.time()), "manifest already expired")
-req(isinstance(m.get("assets"), list) and m["assets"], "assets required")
+now = int(time.time())
+req(m["expires_at"] > now, "manifest already expired")
+req(m["issued_at"] <= now + 300, "issued_at in future (client CLOCK_SKEW_SECS=300)")
+req(isinstance(m.get("assets"), list) and 1 <= len(m["assets"]) <= 64,
+    "assets required (1..64)")
+RESERVED = {"CON", "PRN", "AUX", "NUL"} | \
+    {f"COM{i}" for i in range(1, 10)} | {f"LPT{i}" for i in range(1, 10)}
+def name_ok(n):
+    return (isinstance(n, str) and n and len(n) <= 128 and n.isascii()
+            and not any(c in n for c in '/\\:<>"|?*')
+            and ".." not in n and n != "."
+            and not n.endswith(".") and not n.endswith(" ")
+            and not any(ord(c) < 0x20 or ord(c) == 0x7f for c in n)
+            and n.split(".")[0].upper() not in RESERVED)
+def url_ok(u):
+    return (isinstance(u, str) and u.startswith("https://")
+            and len(u) <= 2048
+            and "@" not in u[8:].split("/")[0]
+            and "#" not in u
+            and not any(c.isspace() or ord(c) < 0x20 for c in u))
 names = set()
 for a in m["assets"]:
     req(isinstance(a, dict), "asset must be an object")
-    req(isinstance(a.get("name"), str) and a["name"]
-        and "/" not in a["name"] and "\\" not in a["name"], "bad asset name")
-    req(a["name"] not in names, "duplicate asset name")
-    names.add(a["name"])
+    req(set(a) <= {"name", "sha256", "size", "url"}, "unknown asset field")
+    req(name_ok(a.get("name")), "bad asset name")
+    req(a["name"].lower() not in names, "duplicate asset name")
+    names.add(a["name"].lower())
     req(isinstance(a.get("sha256"), str)
         and re.fullmatch(r"[0-9a-f]{64}", a["sha256"]),
         "sha256 must be lowercase hex")
-    req(type(a.get("size")) is int and a["size"] > 0, "bad asset size")
-    req(isinstance(a.get("url"), str) and a["url"].startswith("https://"),
-        "asset url must be https")
+    req(type(a.get("size")) is int and 0 < a["size"] <= 2**64 - 1,
+        "bad asset size")
+    req(url_ok(a.get("url")), "asset url must be https, no userinfo/fragment/whitespace, <=2048")
 print(f"manifest ok: seq={m['seq']} version={m['version']} assets={len(m['assets'])}")
 PY
-TMP_SIG="$(mktemp "$MANIFEST.sig.tmp.XXXXXX")"
-trap 'rm -f "$TMP_SIG"' EXIT
-openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY_FILE" -in "$MANIFEST" \
+openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY_FILE" -in "$TMP_MANIFEST" \
     | base64 | tr -d '\n' > "$TMP_SIG"
 printf '\n' >> "$TMP_SIG"
-# Verify our own signature before publishing it.
-python3 - "$TMP_SIG" <<'PYEOF'
+# Verify our own signature before publishing it: decode, require
+# 64 bytes, then cryptographically verify against the public key.
+# $SIGNING_PUBKEY_FILE pins the EXPECTED release key (a wrong
+# private key then fails here); without it the pubkey is derived
+# from the private key, which still catches corrupt/truncated
+# signatures the old length-only check waved through.
+python3 - "$TMP_SIG" "$TMP_SIG_BIN" <<'PYEOF'
 import base64, sys
 sig = base64.b64decode(open(sys.argv[1]).read().strip(), validate=True)
 if len(sig) != 64:
     print(f"Ed25519 sig must be 64 bytes, got {len(sig)}", file=sys.stderr)
     sys.exit(1)
+open(sys.argv[2], "wb").write(sig)
 PYEOF
+if [ -n "${SIGNING_PUBKEY_FILE:-}" ]; then
+    [ -f "$SIGNING_PUBKEY_FILE" ] || { echo "no signing pubkey file" >&2; exit 1; }
+    cp "$SIGNING_PUBKEY_FILE" "$TMP_PUB"
+else
+    openssl pkey -in "$SIGNING_KEY_FILE" -pubout -out "$TMP_PUB" 2>/dev/null
+fi
+openssl pkeyutl -verify -pubin -rawin -inkey "$TMP_PUB" \
+    -sigfile "$TMP_SIG_BIN" -in "$TMP_MANIFEST" >/dev/null \
+    || { echo "signature does not verify against public key" >&2; exit 1; }
 ln "$TMP_SIG" "$MANIFEST.sig"  # fails if .sig appeared meanwhile
-rm -f "$TMP_SIG"
+rm -f "$TMP_MANIFEST" "$TMP_SIG" "$TMP_SIG_BIN" "$TMP_PUB"
 trap - EXIT
 echo "signed: $MANIFEST.sig"

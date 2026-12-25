@@ -603,8 +603,8 @@ fn self_test() -> i32 {
             "{\"x\": {\"count\": -1}}",
             "{\"x\": {\"count\": 1, \"last_counted_day\": \"soon\"}}",
         ] {
-            std::fs::write(&sp, corrupt).unwrap();
-            ok = ok && load_state(&sp_s).is_err();
+            // Sweep-A A9: IO failure is a FAIL, not a panic.
+            ok = ok && std::fs::write(&sp, corrupt).is_ok() && load_state(&sp_s).is_err();
         }
         let mut m = Map::new();
         m.insert("x".into(), json!({"count": 2, "last_counted_day": 100}));

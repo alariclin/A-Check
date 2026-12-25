@@ -50,7 +50,7 @@ fn version_parse_baseline_edges() {
     assert_eq!(parse_version("1..2"), None);
     assert_eq!(parse_version("12345678901"), None); // >10 chars
     assert_eq!(parse_version(""), None);
-    assert_eq!(parse_version("4.17.9-rc1"), None);
+    assert_eq!(parse_version("4.17.10-rc1"), None);
 }
 
 #[test]
@@ -314,14 +314,17 @@ fn self_audit_load_seq_state_rejects_corrupt_hash_and_zero_seq() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 #[test]
-fn self_audit_load_seq_state_bounded_on_dev_zero() {
-    // A state path replaced by a symlink to /dev/zero must fail closed
-    // promptly, not read unboundedly into memory.
+fn self_audit_load_seq_state_bounded_on_oversize_file() {
+    // An oversize REGULAR state file must fail closed promptly, not
+    // read unboundedly into memory. (The old form used a symlink to
+    // /dev/zero, which the symlink refusal rejects before any read
+    // -- it passed even if the size cap was removed entirely.)
     let dir = tmpdir("seqzero");
     let path = dir.join("state.json");
-    std::os::unix::fs::symlink("/dev/zero", &path).unwrap();
+    let f = std::fs::File::create(&path).unwrap();
+    f.set_len(64 * 1024 + 1).unwrap();
+    drop(f);
     assert_eq!(load_seq_state(&path), Err(Reject::StateCorrupt));
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2,7 +2,8 @@
 use super::*;
 
 /// Run a helper command with a hard timeout (ML-05): a hung or
-/// PATH-shadowed sysctl/scutil/ipconfig must not hang the menu.
+/// A hung sysctl/scutil/ipconfig must not hang the menu
+/// (callers pass absolute paths, sweep-A A2).
 /// Returns stdout text, or None on spawn failure/timeout.
 /// Neon-C: terminate the helper's whole process group (SIGTERM,
 /// short grace, then SIGKILL) so grandchildren a PATH-shadowed
@@ -138,12 +139,18 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
         }
     }
     // Child exited; give the pipe a short grace to reach EOF,
-    // but a grandchild holding it open cannot hang us: return
-    // what was collected when the grace expires.
-    let _ = collect(
+    // but a grandchild holding it open cannot hang us.
+    // DS2: if the grace expires without EOF, kill the process
+    // group — the grandchild must not survive holding the pipe
+    // (drain thread + fd leak per call).
+    let eof = collect(
         &mut buf,
         (std::time::Instant::now() + Duration::from_secs(1)).min(deadline + Duration::from_secs(1)),
     );
+    if !eof {
+        kill_child_group(&mut child);
+        let _ = collect(&mut buf, std::time::Instant::now() + Duration::from_secs(1));
+    }
     Some(String::from_utf8_lossy(&buf).to_string())
 }
 
@@ -300,7 +307,7 @@ fn win_disk_gb() -> Option<u64> {
 
 pub(crate) fn system_info(lang: Lang) -> Value {
     let os = if cfg!(target_os = "macos") {
-        let ver = run_cmd("sw_vers", &["-productVersion"]);
+        let ver = run_cmd("/usr/bin/sw_vers", &["-productVersion"]);
         if ver.is_empty() {
             format!("Darwin {}", uname("-r"))
         } else {
@@ -331,7 +338,7 @@ pub(crate) fn system_info(lang: Lang) -> Value {
     let mut arch = std::env::consts::ARCH.to_string();
     if cfg!(target_os = "macos")
         && arch == "x86_64"
-        && run_cmd("sysctl", &["-n", "sysctl.proc_translated"]) == "1"
+        && run_cmd("/usr/sbin/sysctl", &["-n", "sysctl.proc_translated"]) == "1"
     {
         arch = "x86_64 (Rosetta)".into();
     }
@@ -358,7 +365,7 @@ fn cpu_name(arch: &str) -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        let v = run_cmd("sysctl", &["-n", "machdep.cpu.brand_string"]);
+        let v = run_cmd("/usr/sbin/sysctl", &["-n", "machdep.cpu.brand_string"]);
         if !v.is_empty() {
             return v;
         }
@@ -386,7 +393,7 @@ fn mem_string() -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        let v = run_cmd("sysctl", &["-n", "hw.memsize"]);
+        let v = run_cmd("/usr/sbin/sysctl", &["-n", "hw.memsize"]);
         if let Ok(b) = v.parse::<u64>() {
             return format!("{}GiB", b / 1024 / 1024 / 1024);
         }
@@ -417,7 +424,16 @@ fn mem_string() -> String {
 }
 
 pub(crate) fn uname(flag: &str) -> String {
-    run_cmd("uname", &[flag])
+    // Sweep-A A2: absolute paths only — a bare name resolves via
+    // PATH (and, on Windows, the current directory), so a planted
+    // same-name helper would run with our privileges. /bin/uname
+    // covers non-usrmerge Linux where /usr/bin/uname is absent.
+    let v = run_cmd("/usr/bin/uname", &[flag]);
+    if v.is_empty() {
+        run_cmd("/bin/uname", &[flag])
+    } else {
+        v
+    }
 }
 
 pub(crate) fn disk_total_gb() -> Option<u64> {
@@ -474,7 +490,7 @@ pub(crate) fn detect_virt(lang: Lang) -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        return match run_cmd("sysctl", &["-n", "kern.hv_vmm_present"]).as_str() {
+        return match run_cmd("/usr/sbin/sysctl", &["-n", "kern.hv_vmm_present"]).as_str() {
             "1" => t(lang, "virt_vm").to_string(),
             "0" => t(lang, "virt_phys").to_string(),
             _ => "?".into(),
@@ -671,9 +687,69 @@ fn real_disk_tempdir() -> Option<std::path::PathBuf> {
         }
         None
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        Some(std::env::temp_dir())
+        // DS2: TMPDIR may point at tmpfs/RAM/remote mounts;
+        // require a proven local filesystem via statfs.
+        for cand in [std::env::temp_dir(), std::path::PathBuf::from("/var/tmp")] {
+            if !cand.is_dir() {
+                continue;
+            }
+            use std::os::unix::ffi::OsStrExt;
+            let Ok(c) = std::ffi::CString::new(cand.as_os_str().as_bytes()) else {
+                continue;
+            };
+            unsafe {
+                let mut st: libc::statfs = std::mem::zeroed();
+                if libc::statfs(c.as_ptr(), &mut st) != 0 {
+                    continue;
+                }
+                let name: Vec<u8> = st
+                    .f_fstypename
+                    .iter()
+                    .take_while(|b| **b != 0)
+                    .map(|b| *b as u8)
+                    .collect();
+                if matches!(name.as_slice(), b"apfs" | b"hfs") {
+                    return Some(cand);
+                }
+            }
+        }
+        None
+    }
+    #[cfg(windows)]
+    {
+        // DS2: TEMP may be a RAM disk / network drive; require
+        // DRIVE_FIXED for the volume root.
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDriveTypeW(root: *const u16) -> u32;
+        }
+        let cand = std::env::temp_dir();
+        if !cand.is_dir() {
+            return None;
+        }
+        use std::os::windows::ffi::OsStrExt;
+        // Root of the temp path (e.g. C:\ or \\server\share\).
+        let mut root = cand.clone();
+        while let Some(parent) = root.parent() {
+            if parent == root {
+                break;
+            }
+            root = parent.to_path_buf();
+        }
+        let wide: Vec<u16> = root.as_os_str().encode_wide().chain([0]).collect();
+        const DRIVE_FIXED: u32 = 3;
+        if unsafe { GetDriveTypeW(wide.as_ptr()) } == DRIVE_FIXED {
+            Some(cand)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        // Unproven platform: fail closed rather than measure RAM.
+        None
     }
 }
 fn free_bytes(path: &std::path::Path) -> Option<u64> {
@@ -877,14 +953,45 @@ pub(crate) fn disk_io_test() -> Option<Value> {
             }
         }
         let t1 = std::time::Instant::now();
-        let mut buf = vec![0u8; 1024 * 1024];
         let mut total = 0usize;
-        loop {
-            let n = f.read(&mut buf).ok()?;
-            if n == 0 {
-                break;
+        #[cfg(windows)]
+        {
+            // DS2: sync_all does not evict the Windows cache;
+            // re-read via FILE_FLAG_NO_BUFFERING with a
+            // sector-aligned buffer so read_mbs measures disk,
+            // not page cache. Failure = no result (fail closed).
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_NO_BUFFERING: u32 = 0x2000_0000;
+            const FILE_FLAG_SEQUENTIAL_SCAN: u32 = 0x0800_0000;
+            drop(f);
+            let mut rf = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_NO_BUFFERING | FILE_FLAG_SEQUENTIAL_SCAN)
+                .open(&path)
+                .ok()?;
+            let mut raw = vec![0u8; 1024 * 1024 + 4096];
+            let off = (4096 - (raw.as_ptr() as usize % 4096)) % 4096;
+            loop {
+                let n = rf.read(&mut raw[off..off + 1024 * 1024]).ok()?;
+                if n == 0 {
+                    break;
+                }
+                total += n;
             }
-            total += n;
+            drop(rf);
+            // Rebind f for the shared drop below.
+            f = std::fs::File::open(&path).ok()?;
+        }
+        #[cfg(not(windows))]
+        {
+            let mut buf = vec![0u8; 1024 * 1024];
+            loop {
+                let n = f.read(&mut buf).ok()?;
+                if n == 0 {
+                    break;
+                }
+                total += n;
+            }
         }
         if total as u64 != size {
             return None;
@@ -1038,9 +1145,22 @@ mod neon_c_tests {
         let _ = std::fs::create_dir_all(&dir);
         let marker = dir.join("grandchild-survived");
         let _ = std::fs::remove_file(&marker);
-        let script = format!("(sleep 2; touch {}) & sleep 10", marker.display());
+        // DS2: marker as positional arg, not spliced unquoted
+        // (TMPDIR with spaces/globs broke the touch target).
         let t0 = std::time::Instant::now();
-        assert_eq!(run_cmd_timeout("sh", &["-c", &script], 1), None);
+        assert_eq!(
+            run_cmd_timeout(
+                "sh",
+                &[
+                    "-c",
+                    "(sleep 2; touch \"$1\") & sleep 10",
+                    "sh",
+                    &marker.to_string_lossy()
+                ],
+                1
+            ),
+            None
+        );
         assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
         std::thread::sleep(Duration::from_millis(1800));
         assert!(!marker.exists(), "grandchild survived timeout kill");
@@ -1050,6 +1170,9 @@ mod neon_c_tests {
     fn neon_c_spew_capped() {
         let out = run_cmd_timeout("sh", &["-c", "head -c 20000000 /dev/zero | tr '\\0' x"], 10)
             .expect("spew command");
-        assert!(out.len() <= 1024 * 1024, "{}", out.len());
+        // DS2: exactly the cap, all payload — clearing output on
+        // overflow must not pass.
+        assert_eq!(out.len(), 1024 * 1024);
+        assert!(out.bytes().all(|b| b == b'x'));
     }
 }

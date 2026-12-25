@@ -156,8 +156,14 @@ jobs:
           codesign -s - --force A-Check.app/Contents/Resources/acheck-rs
           lipo -info A-Check.app/Contents/Resources/acheck-rs
           A-Check.app/Contents/Resources/acheck-rs --en --help > /dev/null
-          arch -x86_64 A-Check.app/Contents/Resources/acheck-rs --en --help > /dev/null \
-            || echo "Rosetta x86_64 smoke unavailable on this runner (arm64 slice verified)"
+          # Probe Rosetta separately: the old `|| echo` also
+          # swallowed a genuinely broken x86_64 slice (bad
+          # signature, crash) whenever Rosetta WAS available.
+          if arch -x86_64 /usr/bin/true 2>/dev/null; then
+            arch -x86_64 A-Check.app/Contents/Resources/acheck-rs --en --help > /dev/null
+          else
+            echo "Rosetta unavailable on this runner (arm64 slice verified)"
+          fi
           python3 - "A-Check.app" "A-Check-v${V}-mac-app.zip" <<'PY'
           import os, sys, zipfile
           src, out = sys.argv[1], sys.argv[2]
