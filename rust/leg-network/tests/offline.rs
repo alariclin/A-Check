@@ -697,6 +697,7 @@ fn http_cache_and_retry() {
             headers: vec![],
             body: b"{}".to_vec().into(),
             complete: true,
+            cache_gen: 0,
         }),
     );
     let m = MockTransport {
@@ -1083,6 +1084,7 @@ fn neon4_charset_and_singleflight() {
                 headers: vec![],
                 body: b"ok".to_vec().into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }
@@ -1354,6 +1356,7 @@ fn self_audit_shared_budget_reservation() {
                 headers: vec![],
                 body: vec![b'x'; req.cap_bytes].into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }
@@ -1547,6 +1550,7 @@ fn self_audit2_singleflight_waiter_timeout() {
                 headers: vec![],
                 body: b"ok".to_vec().into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }
@@ -2149,6 +2153,7 @@ fn neon_b_retry_after_huge_date_no_overflow_no_retry() {
                 )],
                 body: Vec::new().into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }

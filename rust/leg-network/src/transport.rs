@@ -85,6 +85,14 @@ pub struct HttpResponse {
     pub body: std::sync::Arc<[u8]>,
     /// False when body was truncated by cap/deadline (baseline `complete`).
     pub complete: bool,
+    /// OPT-15: content generation assigned by `HttpClient` when this
+    /// response is stored in its cache (process-global monotonic,
+    /// never reused for different content, so it can key the
+    /// process-global parsed-index caches). 0 = not from the cache
+    /// (uncached fetch or a transport-constructed response). Lets
+    /// consumers key parsed-index caches on (url, cache_gen) in O(1)
+    /// instead of re-hashing a multi-MB body on every lookup.
+    pub cache_gen: u64,
 }
 impl HttpResponse {
     pub fn text(&self) -> String {
@@ -216,6 +224,11 @@ type HttpCache = (
     // Earliest expiry watermark (N-03): prune is O(1) until it passes.
     Option<Instant>,
 );
+/// OPT-15: process-global cache_gen source. Global (not per-client)
+/// because the parsed threat/ipsum index caches it keys are
+/// process-global statics; per-client counters would collide
+/// across clients. Starts at 1; 0 stays "not cached".
+static NEXT_CACHE_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 pub struct HttpClient<T: Transport> {
     pub inner: T,
     pub retry_sleep: Duration,
@@ -511,6 +524,12 @@ impl<T: Transport> HttpClient<T> {
                         }
                         let exp = Instant::now() + Duration::from_secs(300);
                         c.2 = Some(c.2.map_or(exp, |n| n.min(exp)));
+                        // OPT-15: every store is a new content
+                        // generation, even if the bytes happen to
+                        // be identical to the evicted entry's.
+                        r.cache_gen = NEXT_CACHE_GEN
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            .max(1);
                         c.0.insert(key, (req.url.clone(), exp, r.clone()));
                     }
                     return Ok(r);
@@ -903,6 +922,7 @@ impl MockTransport {
                 headers: vec![],
                 body: body.as_bytes().to_vec().into(),
                 complete: true,
+                cache_gen: 0,
             }),
         );
         self
@@ -938,6 +958,32 @@ impl Transport for MockTransport {
 pub use acheck_leg_scoring::ip::q_ip;
 // D-1: transport::parse_asn deleted (no callers; diverged from
 // value::parse_asn on integral floats and As/aS prefixes).
+
+#[cfg(test)]
+mod opt15_cache_gen_tests {
+    use super::*;
+    #[test]
+    fn cache_gen_stable_on_hit_new_after_evict_zero_uncached() {
+        let mock = MockTransport::new().route("https://example.invalid/list", 200, "body");
+        let client = HttpClient::new(mock);
+        let req = HttpRequest::get("https://example.invalid/list");
+        let first = client.get(&req).unwrap();
+        assert_ne!(first.cache_gen, 0, "stored response carries a gen");
+        let hit = client.get(&req).unwrap();
+        assert_eq!(hit.cache_gen, first.cache_gen, "cache hit keeps gen");
+        assert_eq!(client.inner.seen_urls().len(), 1, "second get was a hit");
+        client.evict("https://example.invalid/list");
+        let refetched = client.get(&req).unwrap();
+        assert_ne!(refetched.cache_gen, 0);
+        assert_ne!(
+            refetched.cache_gen, first.cache_gen,
+            "re-store after evict is a new generation"
+        );
+        let mut uncached = HttpRequest::get("https://example.invalid/list");
+        uncached.use_cache = false;
+        assert_eq!(client.get(&uncached).unwrap().cache_gen, 0);
+    }
+}
 
 #[cfg(test)]
 mod decode_neon4_tests {
@@ -1110,6 +1156,7 @@ mod audit3_singleflight_tests {
                 headers: vec![],
                 body: b"ok".to_vec().into(),
                 complete: true,
+                cache_gen: 0,
             })
         }
     }

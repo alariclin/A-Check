@@ -437,39 +437,46 @@ pub struct Section {
     pub payloads: Payload,
 }
 
-fn pack_section_cc(ranges: &[(u128, u128, String)], v6: bool) -> Result<Vec<u8>, GeoError> {
+/// OPT-12: append directly into the caller's preallocated `out`
+/// instead of building a temporary Vec per section (4 temp
+/// buffers, each copied once). Validation still runs before any
+/// byte of
+/// this section is written, so an error leaves `out` untouched
+/// for this section (the caller drops `out` on error regardless).
+fn pack_section_cc(
+    out: &mut Vec<u8>,
+    ranges: &[(u128, u128, String)],
+    v6: bool,
+) -> Result<(), GeoError> {
     for (_, _, p) in ranges {
         if p.len() != 2 || !p.is_ascii() {
             return err(format!("bad 2s payload: {:?}", p));
         }
     }
-    let mut buf = Vec::new();
-    buf.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
+    out.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
     for (s, _, _) in ranges {
-        push_addr(&mut buf, *s, v6);
+        push_addr(out, *s, v6);
     }
     for (_, e, _) in ranges {
-        push_addr(&mut buf, *e, v6);
+        push_addr(out, *e, v6);
     }
     for (_, _, p) in ranges {
-        buf.extend_from_slice(p.as_bytes());
+        out.extend_from_slice(p.as_bytes());
     }
-    Ok(buf)
+    Ok(())
 }
 
-fn pack_section_asn(ranges: &[(u128, u128, u32)], v6: bool) -> Vec<u8> {
-    let mut buf = Vec::new();
-    buf.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
+fn pack_section_asn(out: &mut Vec<u8>, ranges: &[(u128, u128, u32)], v6: bool) {
+    out.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
     for (s, _, _) in ranges {
-        push_addr(&mut buf, *s, v6);
+        push_addr(out, *s, v6);
     }
     for (_, e, _) in ranges {
-        push_addr(&mut buf, *e, v6);
+        push_addr(out, *e, v6);
     }
     for (_, _, p) in ranges {
-        buf.extend_from_slice(&p.to_be_bytes());
+        out.extend_from_slice(&p.to_be_bytes());
     }
-    buf
 }
 
 fn push_addr(buf: &mut Vec<u8>, v: u128, v6: bool) {
@@ -531,10 +538,10 @@ pub fn build_geo_bytes(
     out.extend_from_slice(&GEO_FORMAT_VERSION.to_be_bytes());
     out.extend_from_slice(&(meta.len() as u32).to_be_bytes());
     out.extend_from_slice(meta.as_bytes());
-    out.extend_from_slice(&pack_section_cc(v4c, false)?);
-    out.extend_from_slice(&pack_section_cc(v6c, true)?);
-    out.extend_from_slice(&pack_section_asn(v4a, false));
-    out.extend_from_slice(&pack_section_asn(v6a, true));
+    pack_section_cc(&mut out, v4c, false)?;
+    pack_section_cc(&mut out, v6c, true)?;
+    pack_section_asn(&mut out, v4a, false);
+    pack_section_asn(&mut out, v6a, true);
     Ok(out)
 }
 
@@ -908,6 +915,41 @@ mod neon4_tests {
             asn.is_empty(),
             "overflowing asn range must be dropped: {asn:?}"
         );
+    }
+    #[test]
+    fn opt12_build_geo_bytes_golden_layout() {
+        // Byte-exact golden layout (OPT-12 in-place packing must
+        // not change a single output byte vs the temp-Vec form):
+        // magic | version u16 | meta_len u32 | meta | 4 sections,
+        // each count u32 | starts | ends | payloads, all BE.
+        let v4c = vec![(0x01020304u128, 0x010203ff, "US".to_string())];
+        let v6c = vec![(1u128, 2u128, "CN".to_string())];
+        let v4a = vec![(0x0a000000u128, 0x0a0000ff, 15169u32)];
+        let v6a: Vec<(u128, u128, u32)> = vec![];
+        let bytes = build_geo_bytes(&v4c, &v6c, &v4a, &v6a, "t", Some(7), None, None).unwrap();
+        let meta = br#"{"source":"t","built":7}"#;
+        let mut want = Vec::new();
+        want.extend_from_slice(GEO_MAGIC);
+        want.extend_from_slice(&GEO_FORMAT_VERSION.to_be_bytes());
+        want.extend_from_slice(&(meta.len() as u32).to_be_bytes());
+        want.extend_from_slice(meta);
+        want.extend_from_slice(&1u32.to_be_bytes());
+        want.extend_from_slice(&0x01020304u32.to_be_bytes());
+        want.extend_from_slice(&0x010203ffu32.to_be_bytes());
+        want.extend_from_slice(b"US");
+        want.extend_from_slice(&1u32.to_be_bytes());
+        want.extend_from_slice(&1u128.to_be_bytes());
+        want.extend_from_slice(&2u128.to_be_bytes());
+        want.extend_from_slice(b"CN");
+        want.extend_from_slice(&1u32.to_be_bytes());
+        want.extend_from_slice(&0x0a000000u32.to_be_bytes());
+        want.extend_from_slice(&0x0a0000ffu32.to_be_bytes());
+        want.extend_from_slice(&15169u32.to_be_bytes());
+        want.extend_from_slice(&0u32.to_be_bytes());
+        assert_eq!(bytes, want);
+        // Bad payload in the second section still errors.
+        let bad = vec![(0u128, 1u128, "USA".to_string())];
+        assert!(build_geo_bytes(&v4c, &bad, &v4a, &v6a, "t", Some(7), None, None).is_err());
     }
     #[test]
     fn unpack_section_huge_count_rejected() {

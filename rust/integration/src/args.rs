@@ -275,29 +275,63 @@ pub(crate) fn ip_ignored_tpl(lang: Lang) -> &'static str {
 }
 
 /// Python json.dumps(..., ensure_ascii=False) default separators (', ', ': ').
+/// OPT-16: single output buffer threaded through the recursion
+/// instead of a fresh String + Vec + join per nesting level
+/// (byte-identical output).
 pub(crate) fn py_dumps(v: &Value) -> String {
+    let mut out = String::new();
+    py_dumps_into(v, &mut out);
+    out
+}
+fn py_dumps_into(v: &Value, out: &mut String) {
     match v {
-        Value::Null => "null".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
-        Value::String(s) => serde_json::to_string(s).unwrap(),
-        Value::Array(a) => format!(
-            "[{}]",
-            a.iter().map(py_dumps).collect::<Vec<_>>().join(", ")
-        ),
-        Value::Object(o) => format!(
-            "{{{}}}",
-            o.iter()
-                .map(|(k, v)| format!("{}: {}", serde_json::to_string(k).unwrap(), py_dumps(v)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => out.push_str(&n.to_string()),
+        Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap()),
+        Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                py_dumps_into(x, out);
+            }
+            out.push(']');
+        }
+        Value::Object(o) => {
+            out.push('{');
+            for (i, (k, x)) in o.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&serde_json::to_string(k).unwrap());
+                out.push_str(": ");
+                py_dumps_into(x, out);
+            }
+            out.push('}');
+        }
     }
 }
 
 #[cfg(test)]
 mod astra_tests {
     use super::*;
+    #[test]
+    fn opt16_py_dumps_single_buffer_byte_equivalent() {
+        let v = serde_json::json!({
+            "a": [1, 2.5, "x\"y", true, null, {"b": []}],
+            "c": {},
+            "d": "caf\u{e9}"
+        });
+        assert_eq!(
+            py_dumps(&v),
+            "{\"a\": [1, 2.5, \"x\\\"y\", true, null, {\"b\": []}], \"c\": {}, \"d\": \"caf\u{e9}\"}"
+        );
+        assert_eq!(py_dumps(&serde_json::json!([])), "[]");
+        assert_eq!(py_dumps(&serde_json::json!({})), "{}");
+        assert_eq!(py_dumps(&Value::Null), "null");
+    }
     #[test]
     fn s06_08_shortcut_negative_and_dash_are_choice_values() {
         // "-" / negative numbers are argparse values, not positionals:

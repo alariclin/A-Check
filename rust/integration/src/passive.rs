@@ -351,7 +351,14 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     // count as skipped; started-but-late = err "timeout", not skipped.
     let started: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let queue = Arc::new(Mutex::new(defs.to_vec()));
+    // OPT-16: VecDeque pop_front is O(1); Vec::remove(0) memmoved
+    // the remaining provider defs on every dispatch (same fix as
+    // diag.rs S07-03). Order is unchanged (FIFO).
+    let queue = Arc::new(Mutex::new(
+        defs.iter()
+            .copied()
+            .collect::<std::collections::VecDeque<_>>(),
+    ));
     // Collect deadline shared with every provider fetch: second
     // hops after it never fire (Ctx clamps per-attempt timeout).
     let collect_deadline = std::time::Instant::now() + Duration::from_secs(30);
@@ -370,11 +377,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             }
             let def = {
                 let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-                if q.is_empty() {
-                    None
-                } else {
-                    Some(q.remove(0))
-                }
+                q.pop_front()
             };
             let def = match def {
                 Some(d) => d,

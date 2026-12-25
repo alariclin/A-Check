@@ -1039,6 +1039,7 @@ impl Transport for ReqwestTransport {
             headers: o.headers,
             body: o.body.into(),
             complete: o.complete,
+            cache_gen: 0,
         })
     }
     fn download_count(&self, req: &HttpRequest) -> (u64, bool) {
@@ -1246,6 +1247,7 @@ impl Transport for ReplayTransport {
                     headers: headers.clone(),
                     body: out.into(),
                     complete,
+                    cache_gen: 0,
                 });
             }
         }
