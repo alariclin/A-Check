@@ -207,16 +207,16 @@ def main():
             print("ERROR: PR BASE_SHA missing/unusable in CI")
             print("VERDICT: ERROR")
             return 2
-        mb = git("merge-base", base_sha, "HEAD").stdout.strip()
-        if not mb:
-            print("ERROR: no merge-base(BASE_SHA,HEAD) in CI")
-            print("VERDICT: ERROR")
-            return 2
         tip = "HEAD"
         parents = git("rev-list", "--parents", "-n", "1",
                       "HEAD").stdout.split()
         if len(parents) > 2:  # synthetic PR merge commit
             tip = parents[2]
+        mb = git("merge-base", base_sha, tip).stdout.strip()
+        if not mb:
+            print("ERROR: no merge-base(BASE_SHA,tip) in CI")
+            print("VERDICT: ERROR")
+            return 2
         return check(mb, tip)
     if ref != "main" and usable(main_ref):
         mb = git("merge-base", main_ref, "HEAD").stdout.strip()

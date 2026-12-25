@@ -6,6 +6,7 @@
 all-features = true
 
 [advisories]
+yanked = "deny"
 unmaintained = "all"
 unsound = "all"
 
@@ -25,7 +26,8 @@ confidence-threshold = 0.8
 
 [bans]
 multiple-versions = "warn"
-wildcards = "allow" # workspace path deps are version-less by design
+wildcards = "deny"
+allow-wildcard-paths = true
 deny = [
   { name = "openssl" },
   { name = "openssl-sys" },

@@ -278,19 +278,16 @@ def main():
                 print("ERROR: PR BASE_SHA missing/unusable in CI")
                 print("VERDICT: ERROR")
                 return 2
-            mb = git("merge-base", base_sha, "HEAD").stdout.strip()
-            if not mb:
-                print("ERROR: no merge-base(BASE_SHA,HEAD) in CI")
-                print("VERDICT: ERROR")
-                return 2
-            # PR HEAD is a synthetic merge commit; first-parent
-            # history runs into the base branch, so walk/diff the
-            # PR branch tip (HEAD^2) when present.
             tip = "HEAD"
             parents = git("rev-list", "--parents", "-n", "1",
                           "HEAD").stdout.split()
             if len(parents) > 2:
                 tip = parents[2]
+            mb = git("merge-base", base_sha, tip).stdout.strip()
+            if not mb:
+                print("ERROR: no merge-base(BASE_SHA,tip) in CI")
+                print("VERDICT: ERROR")
+                return 2
             # Neon M4: judge the PR branch by its own tip VERSION, not
             # the synthetic merge commit's. When main bumped VERSION
             # (with PNGs) after the branch point, the merge commit

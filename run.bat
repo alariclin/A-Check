@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableDelayedExpansion
 chcp 65001 >nul 2>&1
 title A-Check
 cd /d "%~dp0" || exit /b 1
@@ -12,5 +12,6 @@ exit /b 1
 :run
 "%~dp0acheck-rs.exe" %*
 set "EXIT_CODE=%errorlevel%"
-if "%~1"=="" pause
+set "ARG1=%~1"
+if "!ARG1!"=="" pause
 exit /b %EXIT_CODE%

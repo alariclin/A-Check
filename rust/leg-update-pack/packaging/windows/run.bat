@@ -1,5 +1,5 @@
 @echo off
-setlocal
+setlocal EnableDelayedExpansion
 chcp 65001 >nul 2>&1
 title A-Check
 cd /d "%~dp0" || exit /b 1
@@ -12,7 +12,8 @@ goto :done
 goto :done
 :done
 set "EXIT_CODE=%errorlevel%"
-if "%~1"=="" pause
+set "ARG1=%~1"
+if "!ARG1!"=="" pause
 exit /b %EXIT_CODE%
 :no_binary
 echo [错误 / Error] 未找到 acheck.exe，请确认解压完整。/ acheck.exe not found; please re-extract the full archive.
