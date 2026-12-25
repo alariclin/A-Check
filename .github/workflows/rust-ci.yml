@@ -16,9 +16,9 @@ name: Rust CI
 on:
   push:
     branches: ["main", "fix/**"]
-    paths: ["rust/**", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py", "llms.txt", "acheck-all-systems-test.sh", "vps-test.sh", ".github/workflows/release.yml", ".github/workflows/source-probe.yml"]
+    paths: ["rust/**", ".cargo/**", "backtest/**", ".gitattributes", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py", "llms.txt", "acheck-all-systems-test.sh", "vps-test.sh", ".github/workflows/release.yml", ".github/workflows/source-probe.yml"]
   pull_request:
-    paths: ["rust/**", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py", "llms.txt", "acheck-all-systems-test.sh", "vps-test.sh", ".github/workflows/release.yml", ".github/workflows/source-probe.yml"]
+    paths: ["rust/**", ".cargo/**", "backtest/**", ".gitattributes", ".github/workflows/rust-ci.yml", ".github/scripts/fixture-freeze-gate.py", "Formula/**", "README*.md", "docs/**", "A-Check.app/**", "run.sh", "run.command", "run.bat", ".github/scripts/version-consistency.py", ".github/scripts/png-version-gate.py", "llms.txt", "acheck-all-systems-test.sh", "vps-test.sh", ".github/workflows/release.yml", ".github/workflows/source-probe.yml"]
   schedule:
     - cron: "17 3 * * 1" # weekly Mon 03:17 UTC
   workflow_dispatch:
@@ -59,6 +59,9 @@ jobs:
       # only clippy-compiled, never executed in the gate.
       - run: cargo test --workspace --features replay --locked
       - run: cargo test -p leg-update-pack --features signed-update --locked
+      # backtest-eval gate fixtures (moved from source-probe,
+      # which no longer builds this bin daily).
+      - run: cargo run --locked -p acheck-rs --bin backtest-eval -- --self-test
 
   msrv:
     timeout-minutes: 30
@@ -85,7 +88,7 @@ jobs:
       - run: echo "commit ${{ github.sha }}"
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p acheck-rs
+      - run: cargo build --release --locked -p acheck-rs --bin acheck-rs
       - run: ./target/release/acheck-rs --help > /dev/null
       # This repo is its own Homebrew tap (homebrew-tap repo merged
       # back 2026-12-25): prove the documented long tap command
@@ -99,7 +102,7 @@ jobs:
   windows-x64:
     timeout-minutes: 30
     runs-on: windows-latest
-    # static CRT from rust/.cargo/config.toml (Neon4 A7)
+    # static CRT from repo-root .cargo/config.toml (Neon4 A7; single source, cargo parent-chain discovery)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -114,13 +117,13 @@ jobs:
       - run: python --version
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p acheck-rs
+      - run: cargo build --release --locked -p acheck-rs --bin acheck-rs
       - run: ./target/release/acheck-rs.exe --help > $null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-11-arm:
     timeout-minutes: 30
     runs-on: windows-11-arm
-    # static CRT from rust/.cargo/config.toml (Neon4 A7)
+    # static CRT from repo-root .cargo/config.toml (Neon4 A7; single source, cargo parent-chain discovery)
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -133,7 +136,7 @@ jobs:
       - run: python --version
       - run: rustup toolchain install stable && rustup default stable
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p acheck-rs
+      - run: cargo build --release --locked -p acheck-rs --bin acheck-rs
       - run: ./target/release/acheck-rs.exe --help > $null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   drift:
@@ -152,6 +155,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main || echo "::warning::fetch origin/main failed; fixture gate will fail closed if its baseline is missing"
           python3 .github/scripts/fixture-freeze-gate.py --self-test
@@ -162,6 +166,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           python3 .github/scripts/version-consistency.py
           python3 .github/scripts/png-version-gate.py
@@ -195,9 +200,7 @@ jobs:
       - run: echo "commit ${{ github.sha }}"
       - name: packaging validation (bash -n/plist/YAML/fail-closed gates)
         working-directory: .
-        run: |
-          python3 -m pip install --user "pyyaml==6.0.2"
-          bash rust/leg-update-pack/scripts/validate-packaging.sh
+        run: bash rust/leg-update-pack/scripts/validate-packaging.sh
 
   linux-musl:
     # Linux release + musl static builds had no CI coverage
@@ -216,16 +219,25 @@ jobs:
       # aarch64 musl C deps (ring/zstd/mimalloc) need a real musl
       # cross compiler: glibc gcc-aarch64-linux-gnu emits fortify/
       # isoc23 symbols musl cannot resolve. zig cc provides one.
-      - run: python3 -m pip install --user ziglang==0.15.1
-      - run: cargo build --release --locked -p acheck-rs
+      # H13: hash-pinned pip install (wheel digest from PyPI
+      # ziglang 0.15.1 manylinux x86_64, fetched 2026-12-25).
+      - run: printf 'ziglang==0.15.1 --hash=sha256:4e45994a0e608d9b16ecad255698f5557a2e24de0bd7ba9efb156ab3f3683d9a\n' | python3 -m pip install --user --require-hashes -r /dev/stdin
+      - run: cargo build --release --locked -p acheck-rs --bin acheck-rs
       - run: ./target/release/acheck-rs --help > /dev/null
-      - run: cargo build --release --locked -p acheck-rs --target x86_64-unknown-linux-musl
+      - run: cargo build --release --locked -p acheck-rs --bin acheck-rs --target x86_64-unknown-linux-musl
       - name: x86_64 musl smoke + static check
         run: |
           ./target/x86_64-unknown-linux-musl/release/acheck-rs --help > /dev/null
           file ./target/x86_64-unknown-linux-musl/release/acheck-rs
-          if ldd ./target/x86_64-unknown-linux-musl/release/acheck-rs 2>&1 | grep -q "=>"; then
-            echo "musl binary is dynamically linked" >&2; exit 1
+          # H13: ldd on a static binary exits nonzero / prints
+          # "not a dynamic executable" and the old grep pipeline
+          # failed open on any ldd error. readelf is fail-closed:
+          # a static musl binary has no PT_INTERP and no NEEDED.
+          if readelf -l ./target/x86_64-unknown-linux-musl/release/acheck-rs | grep -q INTERP; then
+            echo "musl binary has PT_INTERP (dynamically linked)" >&2; exit 1
+          fi
+          if readelf -d ./target/x86_64-unknown-linux-musl/release/acheck-rs 2>/dev/null | grep -q NEEDED; then
+            echo "musl binary has NEEDED entries (dynamically linked)" >&2; exit 1
           fi
       - name: aarch64 musl cross-build (zig cc)
         run: |
@@ -251,5 +263,11 @@ jobs:
           chmod +x /tmp/aarch64-musl-cc
           CC_aarch64_unknown_linux_musl=/tmp/aarch64-musl-cc \
           CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=/tmp/aarch64-musl-cc \
-            cargo build --release --locked -p acheck-rs --target aarch64-unknown-linux-musl
+            cargo build --release --locked -p acheck-rs --bin acheck-rs --target aarch64-unknown-linux-musl
           file ./target/aarch64-unknown-linux-musl/release/acheck-rs
+          if readelf -l ./target/aarch64-unknown-linux-musl/release/acheck-rs | grep -q INTERP; then
+            echo "aarch64 musl binary has PT_INTERP (dynamically linked)" >&2; exit 1
+          fi
+          if readelf -d ./target/aarch64-unknown-linux-musl/release/acheck-rs 2>/dev/null | grep -q NEEDED; then
+            echo "aarch64 musl binary has NEEDED entries (dynamically linked)" >&2; exit 1
+          fi

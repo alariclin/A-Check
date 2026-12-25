@@ -4,7 +4,8 @@ name: release
 # verify job (version consistency + workspace tests) must pass
 # before any build; zips are deterministic with explicit exec bits;
 # mac-app asset is a universal (arm64+x86_64) .app with the Rust
-# binary inside (scheme B). No signing/notarization yet (needs an
+# binary in Contents/MacOS (standard Mach-O location). No
+# signing/notarization yet (needs an
 # Apple Developer certificate; README documents Gatekeeper steps).
 on:
   push:
@@ -72,6 +73,10 @@ jobs:
           - { os: windows-latest, target: x86_64-pc-windows-msvc, asset: windows-x64, exe: acheck-rs.exe }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      # H11: match Info.plist LSMinimumSystemVersion 10.15; without
+      # this the mac slices silently required the runner's macOS.
+      MACOSX_DEPLOYMENT_TARGET: "10.15"
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -83,6 +88,58 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: cargo build --release --locked --manifest-path rust/Cargo.toml -p acheck-rs --bin acheck-rs --target ${{ matrix.target }}
+      # H11: pin python on the Windows leg (msvcrt interlock /
+      # smoke helpers), same pin as rust-ci windows legs.
+      - name: setup-python (windows)
+        if: startsWith(matrix.asset, 'windows')
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      # H11: embed the UTF-8/long-path manifest and gate static
+      # CRT on the exact exe that ships. mt.exe/dumpbin.exe are
+      # not on PATH on GitHub windows runners (the old packaging
+      # script's Get-Command lookup always failed there); locate
+      # them via vswhere / the Windows SDK tree, fail closed.
+      - name: windows manifest embed + static CRT gate
+        if: startsWith(matrix.asset, 'windows')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "rust/target/${{ matrix.target }}/release/acheck-rs.exe"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -property installationPath
+          $dumpbin = Get-ChildItem "$vs\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found under $vs" }
+          $mt = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mt.exe" -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+          if (-not $mt) { throw "mt.exe not found in Windows SDK" }
+          & $mt.FullName -manifest rust/leg-update-pack/assets/acheck.exe.manifest -outputresource:"$exe;#1"
+          if ($LASTEXITCODE -ne 0) { throw "mt.exe manifest embed failed" }
+          $deps = & $dumpbin.FullName /dependents $exe | Out-String
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin /dependents failed" }
+          if ($deps -match "VCRUNTIME|MSVCP") { throw "dynamic CRT import found:`n$deps" }
+          Write-Host "manifest embedded; static CRT gate OK"
+      # H11: smoke every platform slice before packaging (the old
+      # flow only smoked the mac-app universal binary).
+      - name: smoke (all platforms)
+        shell: bash
+        run: |
+          set -e
+          BIN="rust/target/${{ matrix.target }}/release/${{ matrix.exe }}"
+          V="${GITHUB_REF_NAME#v}"
+          if [ "${{ matrix.asset }}" = "mac-x64" ] && ! arch -x86_64 /usr/bin/true 2>/dev/null; then
+            echo "Rosetta unavailable; verifying x86_64 slice architecture only"
+            file "$BIN" | grep -q "x86_64"
+            exit 0
+          fi
+          if [ "${{ matrix.asset }}" = "mac-x64" ]; then
+            arch -x86_64 "$BIN" --en --help > /tmp/smoke-help.txt
+            arch -x86_64 "$BIN" --version > /tmp/smoke-version.txt
+          else
+            "$BIN" --en --help > /tmp/smoke-help.txt
+            "$BIN" --version > /tmp/smoke-version.txt
+          fi
+          grep -qF "$V" /tmp/smoke-version.txt
+          echo "smoke OK: ${{ matrix.asset }} $(cat /tmp/smoke-version.txt)"
       - name: package (deterministic zip, explicit exec bits)
         shell: bash
         run: |
@@ -146,21 +203,21 @@ jobs:
           mkdir -p x-arm x-x64
           unzip -q dl-arm/*.zip -d x-arm
           unzip -q dl-x64/*.zip -d x-x64
-          mkdir -p A-Check.app/Contents/Resources
+          mkdir -p A-Check.app/Contents/Resources A-Check.app/Contents/MacOS
           lipo -create x-arm/acheck-mac-arm64/acheck-rs \
                        x-x64/acheck-mac-x64/acheck-rs \
-               -output A-Check.app/Contents/Resources/acheck-rs
-          chmod 755 A-Check.app/Contents/Resources/acheck-rs \
+               -output A-Check.app/Contents/MacOS/acheck-rs
+          chmod 755 A-Check.app/Contents/MacOS/acheck-rs \
                     A-Check.app/Contents/MacOS/A-Check
           # lipo drops the linker ad-hoc signature arm64 requires.
-          codesign -s - --force A-Check.app/Contents/Resources/acheck-rs
-          lipo -info A-Check.app/Contents/Resources/acheck-rs
-          A-Check.app/Contents/Resources/acheck-rs --en --help > /dev/null
+          codesign -s - --force A-Check.app/Contents/MacOS/acheck-rs
+          lipo -info A-Check.app/Contents/MacOS/acheck-rs
+          A-Check.app/Contents/MacOS/acheck-rs --en --help > /dev/null
           # Probe Rosetta separately: the old `|| echo` also
           # swallowed a genuinely broken x86_64 slice (bad
           # signature, crash) whenever Rosetta WAS available.
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            arch -x86_64 A-Check.app/Contents/Resources/acheck-rs --en --help > /dev/null
+            arch -x86_64 A-Check.app/Contents/MacOS/acheck-rs --en --help > /dev/null
           else
             echo "Rosetta unavailable on this runner (arm64 slice verified)"
           fi

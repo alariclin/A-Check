@@ -3,7 +3,7 @@
 # 双击运行：在终端中启动交互式 IP 检测（Rust 二进制，无需 Python）
 
 _DIR="$(dirname "$0"; printf 'x')"; _DIR="${_DIR%x}"; _DIR="${_DIR%$'\n'}"
-APP_DIR="$(cd "$_DIR/../Resources" && { pwd; printf 'x'; })" || exit 1
+APP_DIR="$(cd "$_DIR" && { pwd; printf 'x'; })" || exit 1
 APP_DIR="${APP_DIR%x}"; APP_DIR="${APP_DIR%$'\n'}"
 
 # LANG 未设/C/POSIX 时兜底 UTF-8 locale（Finder 启动环境常无 LANG）；

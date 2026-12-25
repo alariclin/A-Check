@@ -44,7 +44,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 use transport::{make_transport, replay_doc, AnyTransport};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION"); // single source: Cargo.toml (release-draft extracts it)
+const VERSION: &str = env!("CARGO_PKG_VERSION"); // single source: Cargo.toml
 
 pub(crate) use active::*;
 pub(crate) use args::*;

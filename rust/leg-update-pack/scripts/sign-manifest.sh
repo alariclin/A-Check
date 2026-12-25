@@ -22,6 +22,16 @@ TMP_SIG="$(mktemp "$MANIFEST.sig.tmp.XXXXXX")"
 TMP_SIG_BIN="$(mktemp "$MANIFEST.sigbin.tmp.XXXXXX")"
 TMP_PUB="$(mktemp "$MANIFEST.pub.tmp.XXXXXX")"
 trap 'rm -f "$TMP_MANIFEST" "$TMP_SIG" "$TMP_SIG_BIN" "$TMP_PUB"' EXIT
+# M30: mktemp already creates 0600, but make it explicit so a
+# future mktemp/umask change cannot widen the snapshot/sig temps.
+chmod 600 "$TMP_MANIFEST" "$TMP_SIG" "$TMP_SIG_BIN" "$TMP_PUB"
+# Warn (not fail: CI secret files are sometimes 0644 by platform
+# design) when the private key is group/world-readable.
+KEY_MODE="$(python3 -c 'import os,sys; print(oct(os.stat(sys.argv[1]).st_mode & 0o777))' "$SIGNING_KEY_FILE")"
+case "$KEY_MODE" in
+    0o600|0o400) ;;
+    *) echo "warning: signing key file mode is $KEY_MODE (want 0600)" >&2 ;;
+esac
 python3 - "$MANIFEST" "$TMP_MANIFEST" <<'PYEOF2'
 import sys
 raw = open(sys.argv[1], "rb").read(256 * 1024 + 1)
@@ -126,7 +136,21 @@ fi
 openssl pkeyutl -verify -pubin -rawin -inkey "$TMP_PUB" \
     -sigfile "$TMP_SIG_BIN" -in "$TMP_MANIFEST" >/dev/null \
     || { echo "signature does not verify against public key" >&2; exit 1; }
-ln "$TMP_SIG" "$MANIFEST.sig"  # fails if .sig appeared meanwhile
+# M30: the published .sig is a public artifact -- 0644, not the
+# temp's 0600 (a 0600 .sig broke release upload/read by other
+# users). ln preserves no-overwrite; filesystems without hard
+# links (FAT/exFAT, some network mounts) fall back to an O_EXCL
+# copy with the same refuse-if-exists semantics.
+chmod 644 "$TMP_SIG"
+if ! ln "$TMP_SIG" "$MANIFEST.sig" 2>/dev/null; then
+    python3 - "$TMP_SIG" "$MANIFEST.sig" <<'PYEOF3'
+import os, sys
+data = open(sys.argv[1], "rb").read()
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+with os.fdopen(fd, "wb") as f:
+    f.write(data)
+PYEOF3
+fi
 rm -f "$TMP_MANIFEST" "$TMP_SIG" "$TMP_SIG_BIN" "$TMP_PUB"
 trap - EXIT
 echo "signed: $MANIFEST.sig"

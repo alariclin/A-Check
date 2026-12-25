@@ -49,17 +49,29 @@ def main():
     major = int(ver.split(".")[0])
     bad = []
     skip = {".git", "__pycache__", ".ruff_cache", "target"}
+    # H15: never scan binary assets as text (32 PNG/WebP/ICNS
+    # blobs decoded with replace could false-hit or mask); the
+    # PNG gate validates those structurally instead.
+    binary_ext = {".png", ".webp", ".icns", ".jpg", ".jpeg", ".gif",
+                  ".ico", ".pdf", ".zip", ".gz", ".xz", ".bz2", ".7z",
+                  ".exe", ".dll", ".dylib", ".so", ".o", ".a", ".bin",
+                  ".woff", ".woff2", ".ttf", ".otf", ".mp3", ".mp4"}
     for p in sorted(pathlib.Path(".").rglob("*")):
         if not p.is_file() or any(part in skip for part in p.parts):
+            continue
+        if p.suffix.lower() in binary_ext:
             continue
         if p.as_posix() == SELF:
             continue
         # 自审2 P-8: one bad UTF-8 byte must not exempt the whole file
         # (a stale version could hide behind it); decode with replace.
         try:
-            text = p.read_text(encoding="utf-8", errors="replace")
-        except (OSError, ValueError):
+            raw = p.read_bytes()
+        except OSError:
             continue
+        if b"\0" in raw[:8192]:
+            continue  # binary content under a text-looking name
+        text = raw.decode("utf-8", errors="replace")
         known = bool(KNOWN.match(p.as_posix()))
         # Dependency manifests name OTHER packages' versions: a
         # clap 4.5.0 in Cargo.lock / package.json is not a stale
@@ -107,6 +119,39 @@ def main():
                     tok_major < major and hit.group(1)):
                 bad.append(f"{p}: {hit.group(0)}")
                 break
+    # H15: Cargo.lock is skipped by the token scan (dependency
+    # versions), but the workspace members' own lock entries must
+    # equal their Cargo.toml versions -- a bump that never
+    # regenerated the lock shipped a stale acheck-rs version
+    # string in the lockfile with every gate green.
+    lock_path = pathlib.Path("rust/Cargo.lock")
+    try:
+        lock_text = lock_path.read_text(encoding="utf-8")
+    except OSError:
+        bad.append("rust/Cargo.lock: missing (lock version assertion)")
+        lock_text = ""
+    lock_versions = {}
+    for block in lock_text.split("[[package]]")[1:]:
+        name = re.search(r'^name\s*=\s*"([^"]+)"', block, re.M)
+        lver = re.search(r'^version\s*=\s*"([^"]+)"', block, re.M)
+        if name and lver:
+            lock_versions.setdefault(name.group(1), set()).add(lver.group(1))
+    for manifest in sorted(pathlib.Path("rust").glob("*/Cargo.toml")):
+        mtext = manifest.read_text(encoding="utf-8", errors="replace")
+        pkg = re.search(r"\[package\](.*?)(?=\n\[|\Z)", mtext, re.S)
+        if not pkg:
+            continue
+        name = re.search(r'^name\s*=\s*"([^"]+)"', pkg.group(1), re.M)
+        mver = re.search(r'^version\s*=\s*"([^"]+)"', pkg.group(1), re.M)
+        if not name or not mver:
+            continue
+        got = lock_versions.get(name.group(1), set())
+        if got != {mver.group(1)}:
+            bad.append(
+                f"rust/Cargo.lock: {name.group(1)} lock version "
+                f"{sorted(got) or 'absent'} != {manifest} {mver.group(1)}")
+    if lock_versions.get("acheck-rs") != {ver}:
+        bad.append(f"rust/Cargo.lock: acheck-rs != VERSION {ver}")
     # M3: existence, not just absence of stale tokens -- deleting the
     # README badge / Formula version / plist field used to pass green.
     def _need(path, needle, what):

@@ -49,31 +49,34 @@ Legacy Python launchers (plain + pyc-bootstrap formats) parse for
 status/remove and are migrated by install (fork detection).
 Interactive prompts/i18n are callbacks for integration to wire.
 
-### `packaging/` + CI draft
-- macOS: `Info.plist` (com.alariclin.ipcheck, 10.15, version
-  substituted), minimal hardened-runtime entitlements (apple-events +
-  network.client), wrapper `A-Check` (Finder double-click → Terminal
-  via osascript argv/quoted-form, LANG fallback; args/tty → direct
-  exec), `build-macos.sh` (both darwin targets → `lipo` universal,
-  MACOSX_DEPLOYMENT_TARGET=10.15; `SIGN=1` fail-closed on missing
-  identity/profile, inside-out codesign, notarytool --wait, staple,
-  spctl assess, re-zip after staple).
-- Windows: `run.bat` equivalent (chcp 65001, cd %~dp0, args/exit-code
-  passthrough, pause on no args), `build-windows.ps1` (msvc
-  `+crt-static`, dumpbin VCRUNTIME/MSVCP gate, mt.exe UTF-8 manifest
-  embed, CRLF-normalized run.bat, zip), UTF-8/longPath manifest,
-  `.cargo/config.toml` snippet.
-- `run.command`/`run.sh` binary equivalents (symlink-chain ≤40 hops).
-- `packaging/ci/release-draft.yml`: macos universal + windows msvc,
-  signing only on manual dispatch with secrets (fail-closed), shortcut
-  Windows-refusal smoke, contents:read, persist-credentials false.
+### `assets/` + release packaging
+- The draft `packaging/` build-script tree (build-macos.sh /
+  build-windows.ps1 / release-draft.yml / launcher copies) was
+  deleted 2026-12-25 (Neon H12: BSD `wc` padding broke its
+  version check on macOS, `Get-Command mt.exe` never finds the
+  SDK tool on GitHub windows runners, and nothing in CI ran it).
+  Real packaging is `.github/workflows/release.yml` (five
+  platform zips + universal mac-app, MACOSX_DEPLOYMENT_TARGET
+  10.15, windows manifest embed + static-CRT gate, all-platform
+  smoke) plus repo-root `run.sh`/`run.command`/`run.bat` and
+  `A-Check.app` (launcher + universal binary both in
+  `Contents/MacOS`).
+- `assets/entitlements.plist`: minimal hardened-runtime
+  entitlements (apple-events + network.client) for a future
+  Developer-ID/notarization path; current releases are ad-hoc
+  signed without them.
+- `assets/acheck.exe.manifest`: UTF-8 code page + long-path
+  manifest, embedded by release.yml via mt.exe.
+- `scripts/validate-packaging.sh` validates that real path
+  (stdlib-only, no pip).
 
 ## Verified locally
 - `cargo test --offline`: 13/13 (6 update + 7 shortcut), 10× repeat
   after ETXTBSY spawn-retry fix; `cargo fmt` clean; clippy lib clean
   (3 ptr_arg warnings in tests only).
 - `scripts/validate-packaging.sh`: VALIDATE_OK (bash -n, plist
-  identity/10.15/entitlements, bat/CRT/notarize gates, YAML parse).
+  identity/10.15/entitlements, bat CRLF, root .cargo crt-static,
+  release.yml gates).
 - `sign-manifest.sh` end-to-end with throwaway key: signed, overwrite
   refused rc 1 (key/manifest in /tmp, deleted).
 

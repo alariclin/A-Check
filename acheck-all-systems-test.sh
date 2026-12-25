@@ -28,9 +28,9 @@ smoke() {  # $1=二进制路径; 本机/容器内同一口径
     NO_COLOR=1 ACHECK_NO_GEO_UPDATE=1 "$_b" --json 10.0.0.1 >"$SMOKE_DIR/j.txt" 2>&1; _rc3=$?
     NO_COLOR=1 ACHECK_NO_GEO_UPDATE=1 "$_b" --act >"$SMOKE_DIR/u.txt" 2>&1; _rc4=$?
     [ $_rc1 -eq 0 ] && [ $_rc2 -eq 0 ] && [ $_rc3 -eq 1 ] && [ $_rc4 -eq 2 ] \
-        && grep -q '"language": "zh"' "$SMOKE_DIR/e.txt" \
-        && grep -q "invalid or non-public" "$SMOKE_DIR/j.txt" \
-        && grep -q "$VER" "$SMOKE_DIR/h.txt"
+        && grep -qF '"language": "zh"' "$SMOKE_DIR/e.txt" \
+        && grep -qF "invalid or non-public" "$SMOKE_DIR/j.txt" \
+        && grep -qF "$VER" "$SMOKE_DIR/h.txt"
 }
 
 if [ "${ACHECK_LOCAL_ONLY:-}" = "1" ]; then
@@ -42,15 +42,20 @@ command -v docker >/dev/null 2>&1 || { echo "请先安装 Docker，或改用本�
 IMAGES="debian:trixie-slim debian:bookworm-slim debian:bullseye-slim debian:buster-slim ubuntu:24.04 ubuntu:22.04 ubuntu:20.04 rockylinux:9 rockylinux:8 almalinux:9 almalinux:8 alpine:3.19 alpine:3.18 fedora:40"
 pass=0; fail=0
 for img in $IMAGES; do
-  out=$(timeout 300 docker run --rm -v "$BIN_ABS:/acheck-rs:ro" -e NO_COLOR=1 -e ACHECK_NO_GEO_UPDATE=1 -e VER="$VER" "$img" sh -c '
+  # M30: timeout kills the docker CLIENT, not the container; a
+  # hung container kept running (and --rm never fired). Name the
+  # container and kill/remove it explicitly on timeout.
+  _cname="acheck-smoke-$$-$(echo "$img" | tr -c 'a-zA-Z0-9' '-')"
+  out=$(timeout --foreground 300 docker run --rm --name "$_cname" -v "$BIN_ABS:/acheck-rs:ro" -e NO_COLOR=1 -e ACHECK_NO_GEO_UPDATE=1 -e VER="$VER" "$img" sh -c '
     /acheck-rs --help --en >/tmp/h 2>&1; rc1=$?
     /acheck-rs --explain --json --zh >/tmp/e 2>&1; rc2=$?
     /acheck-rs --json 10.0.0.1 >/tmp/j 2>&1; rc3=$?
     /acheck-rs --act >/tmp/u 2>&1; rc4=$?
-    grep -q "\"language\": \"zh\"" /tmp/e && grep -q "invalid or non-public" /tmp/j \
-      && grep -q "$VER" /tmp/h \
+    grep -qF "\"language\": \"zh\"" /tmp/e && grep -qF "invalid or non-public" /tmp/j \
+      && grep -qF "$VER" /tmp/h \
       && [ $rc1 -eq 0 ] && [ $rc2 -eq 0 ] && [ $rc3 -eq 1 ] && [ $rc4 -eq 2 ] && echo SMOKE_OK || echo "SMOKE_FAIL rc=$rc1,$rc2,$rc3,$rc4"
-  ' 2>&1)
+  ' 2>&1); _rc=$?
+  if [ $_rc -eq 124 ]; then docker kill "$_cname" >/dev/null 2>&1; docker rm -f "$_cname" >/dev/null 2>&1; fi
   if echo "$out" | grep -q SMOKE_OK; then echo "PASS $img"; pass=$((pass+1));
   else echo "FAIL $img: $out"; fail=$((fail+1)); fi
 done
