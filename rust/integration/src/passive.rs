@@ -35,6 +35,7 @@ fn parse_resolv_conf(path: &str) -> Vec<IpAddr> {
     out
 }
 
+#[cfg(all(test, not(windows)))]
 fn ns_is_global(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -74,22 +75,83 @@ fn has_route_to(ip: IpAddr) -> bool {
         .is_ok()
 }
 
-fn ns_usable(ip: IpAddr) -> bool {
-    // Drop site-local / unscoped link-local / unspecified / multicast,
-    // and global NS with no local route to that address itself.
-    let basic = match ip {
-        // S13-05: broadcast is not a usable DNS server.
+/// H1 (Neon v4.17.10): classify a candidate nameserver.
+/// The old `basic && (!ns_is_global || has_route)` inverted for
+/// special ranges: ns_is_global excludes documentation / discard /
+/// 2001::/23 / 192.0.2.0/24 / 198.18.0.0/15 / 240.0.0.0/4, so
+/// `!ns_is_global` was true and they were waved through with no
+/// route check at all. Only legitimate local ranges (RFC1918,
+/// loopback, CGNAT, ULA) skip the route probe; documentation /
+/// discard / reserved / benchmark / site-local / link-local /
+/// multicast / unspecified / broadcast are rejected outright;
+/// everything else must be public unicast AND routable.
+#[derive(Debug, PartialEq, Eq)]
+enum NsClass {
+    Reject,
+    Local,
+    Global,
+}
+fn ns_class(ip: IpAddr) -> NsClass {
+    match ip {
         IpAddr::V4(v4) => {
-            !v4.is_unspecified() && !v4.is_multicast() && !v4.is_link_local() && !v4.is_broadcast()
+            let o = v4.octets();
+            if v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_documentation()
+                || o[0] == 0 // 0.0.0.0/8 "this host"
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18.0.0/15 benchmark
+                || o[0] >= 240 // 240.0.0.0/4 reserved (incl. broadcast)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0 && o[3] != 9 && o[3] != 10)
+                || (o[0] == 192 && o[1] == 88 && o[2] == 99)
+            // 192.88.99.0/24 deprecated
+            {
+                NsClass::Reject
+            } else if v4.is_private()
+                || v4.is_loopback()
+                || (o[0] == 100 && (64..128).contains(&o[1]))
+            // CGNAT 100.64.0.0/10
+            {
+                NsClass::Local
+            } else if acheck_leg_scoring::ip::is_public_unicast(ip) {
+                NsClass::Global
+            } else {
+                NsClass::Reject
+            }
         }
         IpAddr::V6(v6) => {
-            !v6.is_unspecified()
-                && !v6.is_multicast()
-                && (v6.segments()[0] & 0xffc0) != 0xfe80
-                && (v6.segments()[0] & 0xffc0) != 0xfec0
+            // v4-mapped: judge the embedded IPv4 address.
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return ns_class(IpAddr::V4(mapped));
+            }
+            let s = v6.segments();
+            if v6.is_unspecified()
+                || v6.is_multicast()
+                || (s[0] & 0xffc0) == 0xfe80 // link-local (unscoped)
+                || (s[0] & 0xffc0) == 0xfec0
+            // site-local
+            {
+                NsClass::Reject
+            } else if v6.is_loopback() || (s[0] & 0xfe00) == 0xfc00 {
+                NsClass::Local // ::1, ULA fc00::/7
+            } else if acheck_leg_scoring::ip::is_public_unicast(ip) {
+                // is_public_unicast already excludes 2001:db8::/32,
+                // 100::/64, 2001::/23 (minus its global exceptions),
+                // 3fff::/20, reserved space outside 2000::/3, etc.
+                NsClass::Global
+            } else {
+                NsClass::Reject
+            }
         }
-    };
-    basic && (!ns_is_global(ip) || has_route_to(ip))
+    }
+}
+fn ns_usable(ip: IpAddr) -> bool {
+    match ns_class(ip) {
+        NsClass::Reject => false,
+        NsClass::Local => true,
+        NsClass::Global => has_route_to(ip),
+    }
 }
 
 pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
@@ -232,7 +294,9 @@ fn ptr_result_timeout(ip: IpAddr, timeout: Duration) -> Value {
         }
     }
     let resolver = dns::UdpResolver {
-        servers: system_nameservers(),
+        // H4: an IPv6 PTR on a v6-only host must not fall back to
+        // IPv4 public DNS (unreachable there).
+        servers: system_nameservers_for(ip.is_ipv6()),
         timeout,
     };
     let mut v = dns::ptr_check(&resolver, ip);
@@ -666,5 +730,65 @@ mod self_audit_tests {
             std::time::Instant::now() - Duration::from_secs(1),
         );
         assert_eq!(v.get("ok").and_then(|x| x.as_bool()), Some(false));
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn h1_special_ranges_rejected_local_exempt() {
+        // Documentation / discard / special / benchmark / reserved:
+        // rejected outright (old logic waved them through).
+        for ip in [
+            "192.0.2.1",
+            "198.51.100.1",
+            "203.0.113.1",
+            "198.18.0.1",
+            "198.19.255.1",
+            "240.0.0.1",
+            "192.0.0.1",
+            "0.1.2.3",
+            "169.254.1.1",
+            "224.0.0.1",
+            "2001:db8::1",
+            "100::1",
+            "2001::1",
+            "2001:2::1",
+            "3fff::1",
+            "fe80::1",
+            "fec0::1",
+            "ff02::1",
+            "::",
+            "2002::1",
+        ] {
+            assert_eq!(ns_class(ip.parse().unwrap()), NsClass::Reject, "{ip}");
+            assert!(!ns_usable(ip.parse().unwrap()), "{ip}");
+        }
+        // Legit local: no route probe needed.
+        for ip in [
+            "192.168.1.1",
+            "10.0.0.1",
+            "172.16.0.1",
+            "127.0.0.53",
+            "100.64.0.1",
+            "100.127.255.1",
+            "::1",
+            "fd00::1",
+            "fc12::1",
+            "::ffff:192.168.1.1",
+        ] {
+            assert_eq!(ns_class(ip.parse().unwrap()), NsClass::Local, "{ip}");
+            assert!(ns_usable(ip.parse().unwrap()), "{ip}");
+        }
+        // Global: route-checked class (usability depends on host).
+        for ip in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "2606:4700:4700::1111",
+            "2001:4860:4860::8888",
+        ] {
+            assert_eq!(ns_class(ip.parse().unwrap()), NsClass::Global, "{ip}");
+        }
     }
 }

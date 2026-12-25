@@ -269,10 +269,12 @@ pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
             return 2;
         }
         eprintln!("{msg}");
-        return 2;
+        2
     }
     #[cfg(unix)]
-    return cmd_shortcut_unix(app, action);
+    {
+        cmd_shortcut_unix(app, action)
+    }
 }
 #[cfg(unix)]
 fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
@@ -660,10 +662,8 @@ pub(crate) fn cmd_shortcut_menu_remove(app: &App) -> i32 {
     }
     res.rc
 }
-#[cfg(not(unix))]
-pub(crate) fn cmd_shortcut_menu_remove(app: &App) -> i32 {
-    cmd_shortcut(app, "remove")
-}
+// M12: no not(unix) stub — the only caller is the unix menu
+// loop, so the stub was dead code on Windows (clippy -D warnings).
 
 /// 200 + complete body only may classify; a truncated 200 is a
 /// response failure, never "latest"/"available" from partial JSON.

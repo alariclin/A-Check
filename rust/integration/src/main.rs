@@ -20,7 +20,9 @@ mod shortcut_cmd;
 mod system;
 mod transport;
 
-use acheck_i18n::{explain, help, inline_conditional, inline_template, pct_format, t, Lang};
+#[cfg(unix)]
+use acheck_i18n::inline_conditional;
+use acheck_i18n::{explain, help, inline_template, pct_format, t, Lang};
 use acheck_leg_network::batch;
 use acheck_leg_network::dns;
 use acheck_leg_network::egress;
@@ -82,7 +84,11 @@ pub(crate) struct App {
     pub(crate) client: Arc<HttpClient<AnyTransport>>,
     pub(crate) args: Args,
     pub(crate) geo_started: Mutex<bool>,
-    pub(crate) speed_decision: Arc<Mutex<Option<bool>>>,
+    /// M10: per-scenario speed consent [active, proxy/batch]:
+    /// approving the small proxy-hub test must not silently
+    /// authorise the 1-2GiB active speed run later in the same
+    /// menu session (and vice versa).
+    pub(crate) speed_decision: Arc<Mutex<[Option<bool>; 2]>>,
 }
 impl App {
     fn start_geo(&self, consume: bool) {
@@ -353,7 +359,7 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         client: Arc::new(HttpClient::new(make_transport())),
         args: args.clone(),
         geo_started: Mutex::new(false),
-        speed_decision: Arc::new(Mutex::new(None)),
+        speed_decision: Arc::new(Mutex::new([None, None])),
     };
     if let Some(action) = &args.shortcut {
         return cmd_shortcut(&app, action);

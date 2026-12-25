@@ -479,11 +479,16 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
     if geo_refreshed_by_other(&target, &before) {
         return Ok(());
     }
-    GEO_PUBLISHING.store(true, std::sync::atomic::Ordering::SeqCst);
+    // H7: RAII guard on a counter, not a bare bool store pair:
+    // a panic inside publish left the flag set forever (every
+    // later join burned the 60s publish budget), and one
+    // publisher finishing cleared the flag while another was
+    // still publishing.
+    let _publishing = GeoPublishingGuard::new();
     let published = geo_publish_locked(
         &dir, &target, &read_path, &before, from_dbip, v4c, v6c, v4a, v6a, source,
     );
-    GEO_PUBLISHING.store(false, std::sync::atomic::Ordering::SeqCst);
+    drop(_publishing);
     if published && geo_path().as_deref() == Some(target.as_path()) {
         Ok(())
     } else if published {
@@ -1036,7 +1041,22 @@ fn geo_registry() -> &'static Mutex<Vec<std::thread::JoinHandle<()>>> {
     static REG: OnceLock<Mutex<Vec<std::thread::JoinHandle<()>>>> = OnceLock::new();
     REG.get_or_init(|| Mutex::new(Vec::new()))
 }
-static GEO_PUBLISHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GEO_PUBLISHING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+struct GeoPublishingGuard;
+impl GeoPublishingGuard {
+    fn new() -> Self {
+        GEO_PUBLISHING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for GeoPublishingGuard {
+    fn drop(&mut self) {
+        GEO_PUBLISHING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+fn geo_publishing() -> bool {
+    GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
 fn geo_join_impl() {
     geo_join_impl_with(Duration::from_secs(5), Duration::from_secs(60));
 }
@@ -1050,16 +1070,21 @@ fn geo_join_impl_with(download_budget: Duration, publish_budget: Duration) {
     // S08-03: if publishing STARTS during the download wait, the
     // deadline extends to the publish budget from first sighting;
     // sampling GEO_PUBLISHING once at entry killed live publishes.
+    // H7: single load — the old pair could disagree (deadline
+    // from the download budget, extended=true from a publish
+    // that started between the loads, so the extension below
+    // never fired and the join detached mid-publish).
+    let publishing_at_entry = geo_publishing();
     let mut deadline = std::time::Instant::now()
-        + if GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst) {
+        + if publishing_at_entry {
             publish_budget
         } else {
             download_budget
         };
-    let mut extended = GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst);
+    let mut extended = publishing_at_entry;
     for h in handles {
         while !h.is_finished() {
-            if !extended && GEO_PUBLISHING.load(std::sync::atomic::Ordering::SeqCst) {
+            if !extended && geo_publishing() {
                 extended = true;
                 deadline = deadline.max(std::time::Instant::now() + publish_budget);
             }
@@ -1631,7 +1656,7 @@ mod tests {
     #[test]
     fn s08_03_join_extends_when_publishing_starts() {
         use std::sync::atomic::Ordering::SeqCst;
-        GEO_PUBLISHING.store(false, SeqCst);
+        GEO_PUBLISHING.store(0, SeqCst);
         // DS2: handshake that publishing is set before joining and
         // a completion flag after, so scheduling delay cannot
         // fake-pass (elapsed alone) or fake-fail this test.
@@ -1639,11 +1664,11 @@ mod tests {
         let done2 = done.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let h = std::thread::spawn(move || {
-            GEO_PUBLISHING.store(true, SeqCst);
+            GEO_PUBLISHING.store(1, SeqCst);
             let _ = tx.send(());
             std::thread::sleep(Duration::from_millis(400));
             done2.store(true, SeqCst);
-            GEO_PUBLISHING.store(false, SeqCst);
+            GEO_PUBLISHING.store(0, SeqCst);
         });
         geo_register_handle(h);
         rx.recv_timeout(Duration::from_secs(5))
@@ -1658,6 +1683,33 @@ mod tests {
             "detached during publish: {:?}",
             t0.elapsed()
         );
-        GEO_PUBLISHING.store(false, SeqCst);
+        GEO_PUBLISHING.store(0, SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn h7_publishing_guard_counter_and_panic() {
+        assert!(!geo_publishing());
+        {
+            let _g1 = GeoPublishingGuard::new();
+            assert!(geo_publishing());
+            {
+                let _g2 = GeoPublishingGuard::new();
+                assert!(geo_publishing());
+            }
+            // Inner guard dropped: still publishing (counter, not bool).
+            assert!(geo_publishing());
+        }
+        assert!(!geo_publishing());
+        // Panic inside the guard still clears it (RAII).
+        let r = std::panic::catch_unwind(|| {
+            let _g = GeoPublishingGuard::new();
+            panic!("publish boom");
+        });
+        assert!(r.is_err());
+        assert!(!geo_publishing());
     }
 }

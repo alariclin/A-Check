@@ -176,13 +176,11 @@ fn build_client(
     b.build().map_err(|e| e.to_string())
 }
 
-/// Whole-second DNS-timeout bucket, rounded UP (A/B vs floor):
-/// floor gave a 1.1s request a 1s resolver that could die inside
-/// its own budget; ceil keeps the same 1..=5 cache buckets and
-/// reqwest's per-request timeout still caps the total call.
-fn dns_timeout_bucket(d: Duration) -> u64 {
-    d.as_millis().div_ceil(1000).clamp(1, 5) as u64
-}
+// OPT (Neon v4.17.10): no DNS-timeout bucket in the client cache
+// key (3 families x 5 buckets = up to 15 reqwest clients/pools
+// per proxy). The resolver timeout is a flat 5s cap; reqwest's
+// per-request timeout bounds the whole call including DNS, so a
+// short request cannot overrun its budget through the resolver.
 
 /// Strip userinfo (user:password@) from a URL string for
 /// final_url / error reporting: credentials must not leak into
@@ -198,7 +196,29 @@ fn redact_userinfo(raw: &str) -> String {
     }
 }
 
-type ClientCache = HashMap<(u8, Option<String>, u64), reqwest::blocking::Client>;
+/// H3: strip userinfo from every URL occurrence in an assembled
+/// error chain: the request URL and the proxy URL, in both their
+/// raw and redacted spellings (reqwest may echo either).
+fn redact_error_chain(chain: &str, url: &str, proxy_url: Option<&str>) -> String {
+    let mut out = chain.to_string();
+    for raw in [Some(url), proxy_url].into_iter().flatten() {
+        out = out.replace(raw, &redact_userinfo(raw));
+        // reqwest/hyper may echo a differently-normalized spelling
+        // (path dropped, default port added): also scrub the bare
+        // "user:password@" token wherever it appears.
+        if let Ok(u) = reqwest::Url::parse(raw) {
+            if !u.username().is_empty() {
+                if let Some(pw) = u.password() {
+                    out = out.replace(&format!("{}:{}@", u.username(), pw), "");
+                }
+                out = out.replace(&format!("{}@", u.username()), "");
+            }
+        }
+    }
+    out
+}
+
+type ClientCache = HashMap<(u8, Option<String>), reqwest::blocking::Client>;
 
 pub struct ReqwestTransport {
     clients: Mutex<ClientCache>,
@@ -221,16 +241,13 @@ impl ReqwestTransport {
         proxy_url: Option<&str>,
         dns_timeout: Duration,
     ) -> Result<reqwest::blocking::Client, String> {
-        // Bucket DNS timeout to whole seconds (min 1) so the
-        // client cache stays small while short requests are not
-        // stuck behind a flat 5s resolver.
-        let bucket = dns_timeout_bucket(dns_timeout);
-        let key = (family.code(), proxy_url.map(|s| s.to_string()), bucket);
+        let _ = dns_timeout; // flat resolver cap; see above
+        let key = (family.code(), proxy_url.map(|s| s.to_string()));
         let mut map = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = map.get(&key) {
             return Ok(c.clone());
         }
-        let c = build_client(family, proxy_url, Duration::from_secs(bucket))?;
+        let c = build_client(family, proxy_url, Duration::from_secs(5))?;
         map.insert(key, c.clone());
         Ok(c)
     }
@@ -387,10 +404,14 @@ fn no_proxy_bypass(url: &reqwest::Url, get: &dyn Fn(&str) -> Option<String>) -> 
         Some(v) => v,
         None => get("NO_PROXY").unwrap_or_default(),
     };
+    // M6: "example.com." is the same host as "example.com";
+    // strip the root dot on BOTH sides or '.'/'*.' entries miss
+    // trailing-dot FQDNs (and vice versa).
     let host = url
         .host_str()
         .unwrap_or("")
         .trim_matches(|c| c == '[' || c == ']')
+        .trim_end_matches('.')
         .to_ascii_lowercase();
     let port = url.port_or_known_default().unwrap_or(0);
     for entry in no_proxy.split(',') {
@@ -445,7 +466,8 @@ fn no_proxy_bypass(url: &reqwest::Url, get: &dyn Fn(&str) -> Option<String>) -> 
         let eh = eh_raw
             .strip_prefix("*.")
             .unwrap_or(eh_raw)
-            .trim_start_matches('.');
+            .trim_start_matches('.')
+            .trim_end_matches('.');
         if host == eh || host.ends_with(&format!(".{eh}")) {
             return true;
         }
@@ -534,7 +556,15 @@ fn proxy_redirect_guard(
     {
         return Ok(()); // validate_hop already checked the literal
     }
-    let addrs = resolve(host)?;
+    // M9 (evaluated): local resolution failure stays fail-closed.
+    // Allowing the hop when local DNS is dead would let a redirect
+    // reach internal names only the proxy/LAN resolves (SSRF via
+    // proxy); the TUN fake-IP shape still passes validate_addrs.
+    // The error is phrased as a redirect-policy refusal so
+    // streaming reports Unknown, not a network Failed.
+    let addrs = resolve(host).map_err(|e| {
+        format!("refusing cross-origin redirect via proxy: local resolution failed: {e}")
+    })?;
     validate_addrs(addrs, Family::Any).map(|_| ())
 }
 
@@ -608,15 +638,19 @@ impl ReqwestTransport {
                 // reqwest errors embed the request URL verbatim,
                 // userinfo included: redact before it can reach
                 // logs/JSON.
-                let mut s = e
-                    .to_string()
-                    .replace(url.as_str(), &redact_userinfo(url.as_str()));
+                // H3: build the FULL source chain first, then
+                // redact: inner causes embed the request URL (and
+                // proxy errors embed the proxy URL) verbatim,
+                // userinfo included — redacting only the top
+                // Display leaked credentials from the chain.
+                let mut s = e.to_string();
                 let mut src = std::error::Error::source(&e);
                 while let Some(inner) = src {
                     s.push_str(": ");
                     s.push_str(&inner.to_string());
                     src = inner.source();
                 }
+                s = redact_error_chain(&s, url.as_str(), proxy_url.as_deref());
                 s.chars().take(240).collect::<String>()
             })?;
             let status = resp.status().as_u16();
@@ -633,7 +667,12 @@ impl ReqwestTransport {
                     let loc = loc
                         .to_str()
                         .map_err(|_| "bad redirect location".to_string())?;
-                    let next = url.join(loc).map_err(|e| e.to_string())?;
+                    // H5: unify malformed-Location errors under the
+                    // redirect-policy prefix streaming classifies on;
+                    // a bare url::ParseError text classified Failed.
+                    let next = url
+                        .join(loc)
+                        .map_err(|_| "bad redirect location".to_string())?;
                     if next.scheme() != url.scheme() {
                         return Err(format!(
                             "refusing cross-scheme redirect {} -> {}",
@@ -1003,6 +1042,9 @@ fn read_capped<R: Read>(
     let mut counted: u64 = 0;
     let mut complete = true;
     let mut eof = false;
+    // OPT: one stack buffer for the whole loop; re-declaring
+    // [0u8; 16384] per read memset 16KiB every chunk.
+    let mut buf = [0u8; 16384];
     loop {
         let done = if count_only {
             counted
@@ -1039,7 +1081,6 @@ fn read_capped<R: Read>(
             allowance = reserved;
         }
         let want = allowance.min(cap - done).min(16384) as usize;
-        let mut buf = [0u8; 16384];
         match reader.read(&mut buf[..want.max(1)]) {
             Ok(0) => {
                 eof = true;
@@ -2702,13 +2743,17 @@ mod tests {
             redact_userinfo("https://example.com/x"),
             "https://example.com/x"
         );
-        // Timeout bucket rounds up: a 1.1s request must not get a
-        // 1s resolver that dies inside its own budget; reqwest's
-        // per-request timeout still caps the total.
-        assert_eq!(dns_timeout_bucket(Duration::from_millis(1100)), 2);
-        assert_eq!(dns_timeout_bucket(Duration::from_millis(1000)), 1);
-        assert_eq!(dns_timeout_bucket(Duration::from_millis(200)), 1);
-        assert_eq!(dns_timeout_bucket(Duration::from_secs(30)), 5);
+        // H3: inner-chain / proxy-URL userinfo is redacted too.
+        let chain = "error sending request for url (https://user:secret@example.com/x): \
+                     client error (Connect): proxy https://pxuser:pxsecret@proxy.example:8080 refused";
+        let red = redact_error_chain(
+            chain,
+            "https://user:secret@example.com/x",
+            Some("https://pxuser:pxsecret@proxy.example:8080"),
+        );
+        assert!(!red.contains("secret"), "{red}");
+        assert!(red.contains("https://example.com/x"), "{red}");
+        assert!(red.contains("https://proxy.example:8080"), "{red}");
     }
 
     #[cfg(feature = "replay")]
@@ -2765,5 +2810,68 @@ mod tests {
         );
         assert!(ReplayTransport::from_file(&f).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod neon41710_a_tests {
+    use super::*;
+    #[test]
+    fn m6_no_proxy_trailing_dot() {
+        let url = reqwest::Url::parse("https://example.com./x").unwrap();
+        for np in [
+            ".example.com",
+            "*.example.com",
+            "example.com",
+            ".example.com.",
+            "*.example.com.",
+        ] {
+            let get = |k: &str| {
+                if k == "no_proxy" {
+                    Some(np.to_string())
+                } else {
+                    None
+                }
+            };
+            assert!(no_proxy_bypass(&url, &get), "no_proxy={np}");
+        }
+        let url2 = reqwest::Url::parse("https://sub.example.com/x").unwrap();
+        let get = |k: &str| {
+            if k == "no_proxy" {
+                Some(".example.com.".to_string())
+            } else {
+                None
+            }
+        };
+        assert!(no_proxy_bypass(&url2, &get));
+        // Non-matching still proxied.
+        let get = |k: &str| {
+            if k == "no_proxy" {
+                Some(".other.example".to_string())
+            } else {
+                None
+            }
+        };
+        assert!(!no_proxy_bypass(&url, &get));
+    }
+    #[test]
+    fn m9_guard_failure_is_policy_phrased() {
+        let prev = origin(&reqwest::Url::parse("https://provider.example/").unwrap());
+        let fail = |_: &str| Err("nxdomain".to_string());
+        let e = proxy_redirect_guard(
+            &reqwest::Url::parse("https://cdn.example/").unwrap(),
+            Some(&prev),
+            true,
+            &fail,
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("refusing cross-origin redirect via proxy"),
+            "{e}"
+        );
+        assert!(
+            acheck_leg_network::streaming::is_redirect_policy_error(&e),
+            "{e}"
+        );
     }
 }
