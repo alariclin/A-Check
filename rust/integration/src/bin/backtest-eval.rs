@@ -63,6 +63,26 @@ fn flagged(v: &str) -> Option<bool> {
     }
 }
 
+/// Expected verdict may be a pipe-separated class set
+/// ("clean|low", "medium|high"): ground truth for range/infra
+/// labels is the flagged class, not the exact band, which depends
+/// on source coverage. Accuracy hits on any member; the
+/// flagged-class gate uses the set only when every member agrees.
+fn verdict_set(v: &str) -> Vec<&str> {
+    v.split('|').map(str::trim).collect()
+}
+
+fn expected_flagged(v: &str) -> Option<bool> {
+    let mut seen: Option<bool> = None;
+    for member in verdict_set(v) {
+        match flagged(member) {
+            Some(f) if seen.is_none() || seen == Some(f) => seen = Some(f),
+            _ => return None,
+        }
+    }
+    seen
+}
+
 /// Result verdict: prefer the stable `verdict_code` enum from
 /// --json (SUPP-06); localized `verdict` text is only a fallback
 /// for old result files. A present-but-unknown code stays unknown
@@ -72,7 +92,20 @@ fn result_verdict(r: &Value) -> String {
     // non-string) must not fall back to display text; only a
     // missing or null code is an old-format result.
     match r.get("verdict_code") {
-        None | Some(Value::Null) => {}
+        // Adapter: a raw product --json row carries the code at
+        // top level and summary.verdict_code; accept the latter
+        // when the former is absent (never when it is corrupt).
+        None | Some(Value::Null) => {
+            if let Some(code) = r
+                .get("summary")
+                .and_then(|s| s.get("verdict_code"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return code.to_ascii_lowercase();
+            }
+        }
         Some(v) => {
             return match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(code) => code.to_ascii_lowercase(),
@@ -81,6 +114,17 @@ fn result_verdict(r: &Value) -> String {
         }
     }
     verdict_map(r.get("verdict").and_then(Value::as_str).unwrap_or("None")).to_string()
+}
+
+/// Days since 1970-01-01 for a civil date (Hinnant's algorithm).
+/// Result type adapter: backtest rows use `type`; a raw product
+/// --json row carries summary.ip_type (and assessment.label).
+/// Without this, feeding product JSON to the evaluator scored
+/// every type row as missing.
+fn result_type(r: &Value) -> Option<String> {
+    norm_type(r.get("type"))
+        .or_else(|| norm_type(r.get("summary").and_then(|s| s.get("ip_type"))))
+        .or_else(|| norm_type(r.get("assessment").and_then(|a| a.get("label"))))
 }
 
 /// Days since 1970-01-01 for a civil date (Hinnant's algorithm).
@@ -156,7 +200,18 @@ fn norm_type(t: Option<&Value>) -> Option<String> {
         match s.as_str() {
             "hosting" | "dc" | "data_center" => "datacenter",
             "isp" => "residential",
-            "cellular" => "mobile",
+            // Legacy pseudo-types (Neon C2/C3): the product
+            // ip_type vocabulary is only residential/datacenter/
+            // unknown, so old result files naming a coverage
+            // bucket map onto it instead of never matching.
+            // Samples themselves are gate-validated against the
+            // product vocabulary (see evaluate), so this adapter
+            // cannot resurrect pseudo-type labels there.
+            "cellular" | "mobile" => "residential",
+            "vpn" | "proxy" | "tor" | "malicious" | "broadcast" | "clean-other" | "clean_other" => {
+                "datacenter"
+            }
+            "education" => "unknown",
             _ => return Some(s),
         }
         .to_string(),
@@ -311,12 +366,33 @@ fn evaluate(a: &Args) -> i32 {
                 s.get("expected_verdict"),
                 None | Some(Value::Null) | Some(Value::String(_))
             ) || matches!(s.get("expected_verdict").and_then(Value::as_str),
-                Some(v) if !matches!(v, "clean"|"low"|"medium"|"high"|"insufficient"|"strong_signal"))
+                Some(v) if verdict_set(v).iter().any(|m| !matches!(*m,
+                    "clean"|"low"|"medium"|"high"|"insufficient"|"strong_signal")))
         })
         .map(|s| format!("{:?}", s.get("expected_verdict")))
         .collect();
     if !bad_verdict.is_empty() {
-        println!("GATE FAIL: expected_verdict outside clean/low/medium/high/insufficient/strong_signal/null: {bad_verdict:?}");
+        println!("GATE FAIL: expected_verdict outside clean/low/medium/high/insufficient/strong_signal (pipe sets allowed)/null: {bad_verdict:?}");
+        return 3;
+    }
+    // C2/C3: labelled expected_type must be product vocabulary
+    // (residential/datacenter/unknown) or null. Pseudo-types
+    // (mobile/vpn/tor/malicious/clean-other/broadcast/education)
+    // can never equal summary.ip_type and made 55/78 rows
+    // mathematically unhittable; kind keeps the coverage bucket.
+    let bad_type: Vec<String> = labelled
+        .iter()
+        .filter(|s| {
+            matches!(s.get("expected_type"), Some(v) if !v.is_null()
+                && !matches!(v.as_str().map(|x| x.trim().to_ascii_lowercase()).as_deref(),
+                    Some("residential" | "datacenter" | "unknown")))
+        })
+        .map(|s| format!("{:?}", s.get("expected_type")))
+        .collect();
+    if !bad_type.is_empty() {
+        println!(
+            "GATE FAIL: expected_type outside residential/datacenter/unknown/null: {bad_type:?}"
+        );
         return 3;
     }
     let mut ids: HashSet<String> = HashSet::new();
@@ -454,14 +530,14 @@ fn evaluate(a: &Args) -> i32 {
                     "type:{}",
                     norm_type(s.get("expected_type")).unwrap_or_else(|| "None".into())
                 ),
-                format!(
-                    "type:{}",
-                    norm_type(r.get("type")).unwrap_or_else(|| "None".into())
-                ),
+                format!("type:{}", result_type(r).unwrap_or_else(|| "None".into())),
             ),
             Some(v) => (v.to_string(), result_verdict(r)),
         };
-        let ok = want == got;
+        let ok = match expected {
+            Some(v) => verdict_set(v).contains(&got.as_str()),
+            None => want == got,
+        };
         let e = per_kind.entry(s["kind"].as_str().unwrap()).or_default();
         e.0 += ok as usize;
         e.1 += 1;
@@ -469,7 +545,7 @@ fn evaluate(a: &Args) -> i32 {
             *confusion.entry((want, got)).or_default() += 1;
         }
         if let Some(v) = expected {
-            match (flagged(v), flagged(&result_verdict(r))) {
+            match (expected_flagged(v), flagged(&result_verdict(r))) {
                 (Some(true), Some(true)) => tp += 1,
                 (Some(false), Some(true)) => fp += 1,
                 (Some(true), Some(false)) => fn_ += 1,
@@ -799,6 +875,70 @@ fn self_test() -> i32 {
             ),
             3,
             "insufficient unscored (sole gate)",
+        ),
+        // C2/C3: pipe verdict class set hits on any member and
+        // drives FPR/recall as a class.
+        (
+            run(
+                concat!(
+                    r#"{"id":"v1","kind":"tor","expected_verdict":"medium|high","expected_type":"datacenter","status":"labelled"}"#,
+                    "\n",
+                    r#"{"id":"v2","kind":"education","expected_verdict":"clean|low","expected_type":"unknown","status":"labelled"}"#
+                ),
+                Some(concat!(
+                    r#"{"id":"v1","verdict_code":"medium","type":"datacenter"}"#,
+                    "\n",
+                    r#"{"id":"v2","verdict_code":"low","type":"unknown"}"#
+                )),
+                false,
+            ),
+            0,
+            "pipe verdict set pass",
+        ),
+        // C2/C3: raw product --json row adapter (summary.ip_type
+        // + summary.verdict_code, no type/verdict_code top keys
+        // beyond summary).
+        (
+            run(
+                concat!(
+                    r#"{"id":"t1","kind":"mobile","expected_verdict":null,"expected_type":"residential","status":"labelled"}"#,
+                    "\n",
+                    r#"{"id":"v1","kind":"tor","expected_verdict":"medium|high","expected_type":"datacenter","status":"labelled"}"#,
+                    "\n",
+                    r#"{"id":"v2","kind":"education","expected_verdict":"clean|low","expected_type":"unknown","status":"labelled"}"#
+                ),
+                Some(concat!(
+                    r#"{"id":"t1","summary":{"ip_type":"residential","verdict_code":"clean"}}"#,
+                    "\n",
+                    r#"{"id":"v1","summary":{"ip_type":"datacenter","verdict_code":"high"}}"#,
+                    "\n",
+                    r#"{"id":"v2","summary":{"ip_type":"unknown","verdict_code":"clean"}}"#
+                )),
+                false,
+            ),
+            0,
+            "product json adapter",
+        ),
+        // C2/C3: pseudo-type expected_type gate-fails in samples.
+        (
+            run(
+                r#"{"id":"t1","kind":"vpn","expected_verdict":null,"expected_type":"vpn","status":"labelled"}"#,
+                Some(r#"{"id":"t1","type":"datacenter"}"#),
+                true,
+            ),
+            3,
+            "pseudo expected_type rejected",
+        ),
+        // C2/C3: legacy pseudo-type on the RESULT side maps onto
+        // product vocabulary instead of never matching.
+        (
+            run(
+                type_row,
+                Some(r#"{"id":"t1","type":"vpn"}"#),
+                true,
+            ),
+            0,
+            "legacy result type adapter",
         ),
         // DS2: labelled samples without --results never pass.
         (run(verdict_rows, None, false), 3, "labelled no results"),

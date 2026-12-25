@@ -27,13 +27,16 @@ and workflow_dispatch had no usable base and errored. Now:
      main cumulative check instead of passing vacuously.
 
 Env: EVENT_NAME, REF_NAME (github.event_name / github.ref_name),
-BASE_SHA (PR base), BEFORE_SHA (legacy local fallback only),
+BASE_SHA (PR base), HEAD_SHA (PR head, authoritative tip),
+BEFORE_SHA (legacy local fallback only),
 MAIN_REF (default origin/main; fixture override).
 Exit 0 = PASS, 1 = FAIL, 2 = ERROR (no usable base / no VERSION).
 Prints a VERDICT line in all cases.
 """
 import os
 import re
+import struct
+import zlib
 import subprocess
 import sys
 
@@ -231,12 +234,47 @@ def invalid_pngs(paths):
         size = int(header[2])
         data = out[pos:pos + size]
         pos += size + 1  # blob + trailing LF
-        if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n" \
-                or data[12:16] != b"IHDR" \
-                or int.from_bytes(data[16:20], "big") < 100 \
-                or int.from_bytes(data[20:24], "big") < 100:
+        if not png_structure_ok(data):
             bad.append(path)
     return bad
+
+
+def png_structure_ok(data):
+    """Full chunk walk (M29): signature + IHDR >=100x100 alone let
+    a truncated file (no IDAT/IEND), a bad-CRC chunk, or trailing
+    garbage after IEND pass as a valid screenshot. Require:
+    IHDR first, >=1 IDAT, every chunk CRC32 correct, IEND last
+    and exactly at EOF."""
+    if len(data) < 33 or data[:8] != b"\x89PNG\r\n\x1a\n":
+        return False
+    pos, seen_idat, first = 8, False, True
+    while pos < len(data):
+        if pos + 8 > len(data):
+            return False
+        length = int.from_bytes(data[pos:pos + 4], "big")
+        ctype = data[pos + 4:pos + 8]
+        end = pos + 8 + length
+        if end + 4 > len(data):
+            return False
+        crc_stored = int.from_bytes(data[end:end + 4], "big")
+        if zlib.crc32(data[pos + 4:end]) & 0xFFFFFFFF != crc_stored:
+            return False
+        if first and ctype != b"IHDR":
+            return False
+        if ctype == b"IHDR":
+            if length != 13:
+                return False
+            w = int.from_bytes(data[pos + 8:pos + 12], "big")
+            h = int.from_bytes(data[pos + 12:pos + 16], "big")
+            if w < 100 or h < 100:
+                return False
+        elif ctype == b"IDAT":
+            seen_idat = True
+        elif ctype == b"IEND":
+            return seen_idat and length == 0 and end + 4 == len(data)
+        first = False
+        pos = end + 4
+    return False  # EOF without IEND
 
 
 def main():
@@ -254,7 +292,7 @@ def main():
     invalid = invalid_pngs(ALL_PNGS)
     if invalid:
         print(f"ERROR: {len(invalid)}/30 showcase PNGs at HEAD are "
-              "not valid PNGs (signature/IHDR/size):")
+              "not valid PNGs (signature/IHDR/IDAT/IEND/CRC):")
         for p in invalid:
             print(f"  - {p}")
         print("VERDICT: FAIL")
@@ -281,11 +319,27 @@ def main():
                 print("ERROR: PR BASE_SHA missing/unusable in CI")
                 print("VERDICT: ERROR")
                 return 2
-            tip = "HEAD"
-            parents = git("rev-list", "--parents", "-n", "1",
-                          "HEAD").stdout.split()
-            if len(parents) > 2:
-                tip = parents[2]
+            # M29 parents bypass: parents[2] is only the PR head
+            # for GitHub's synthetic merge commit. A PR head that
+            # is itself a merge commit (checked out directly)
+            # made tip jump to its second parent, skipping the
+            # head's own changes. CI passes the authoritative
+            # pull_request.head.sha; parents are a local fallback
+            # and an octopus merge fails closed.
+            head_sha = os.environ.get("HEAD_SHA", "").strip()
+            if usable(head_sha):
+                tip = head_sha
+            else:
+                tip = "HEAD"
+                parents = git("rev-list", "--parents", "-n", "1",
+                              "HEAD").stdout.split()
+                if len(parents) > 3:
+                    print("ERROR: octopus merge HEAD without HEAD_SHA; "
+                          "cannot determine PR tip")
+                    print("VERDICT: ERROR")
+                    return 2
+                if len(parents) == 3:
+                    tip = parents[2]
             mb = git("merge-base", base_sha, tip).stdout.strip()
             if not mb:
                 print("ERROR: no merge-base(BASE_SHA,tip) in CI")

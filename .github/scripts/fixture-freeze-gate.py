@@ -29,7 +29,8 @@ follow-up push cannot wash a violation green):
                  family landing after the tag is its creation, not
                  a freeze violation, and every later edit/addition
                  is still judged against the introduced set.
-Env: EVENT_NAME, REF_NAME, BASE_SHA, MAIN_REF (default
+Env: EVENT_NAME, REF_NAME, BASE_SHA, HEAD_SHA (PR head),
+MAIN_REF (default
 origin/main), FIXTURE_BASE (explicit base override, local use).
 Exit 0 = PASS, 1 = FAIL, 2 = ERROR (no usable base).
 --self-test builds a temp git repo and checks both directions.
@@ -212,11 +213,25 @@ def main():
             print("ERROR: PR BASE_SHA missing/unusable in CI")
             print("VERDICT: ERROR")
             return 2
-        tip = "HEAD"
-        parents = git("rev-list", "--parents", "-n", "1",
-                      "HEAD").stdout.split()
-        if len(parents) > 2:  # synthetic PR merge commit
-            tip = parents[2]
+        # M29 parents bypass: see png-version-gate.py. CI passes
+        # pull_request.head.sha; parents[2] is only a local
+        # fallback for GitHub's synthetic merge commit, and an
+        # octopus merge fails closed instead of silently judging
+        # the second parent.
+        head_sha = os.environ.get("HEAD_SHA", "").strip()
+        if usable(head_sha):
+            tip = head_sha
+        else:
+            tip = "HEAD"
+            parents = git("rev-list", "--parents", "-n", "1",
+                          "HEAD").stdout.split()
+            if len(parents) > 3:
+                print("ERROR: octopus merge HEAD without HEAD_SHA; "
+                      "cannot determine PR tip")
+                print("VERDICT: ERROR")
+                return 2
+            if len(parents) == 3:  # synthetic PR merge commit
+                tip = parents[2]
         mb = git("merge-base", base_sha, tip).stdout.strip()
         if not mb:
             print("ERROR: no merge-base(BASE_SHA,tip) in CI")

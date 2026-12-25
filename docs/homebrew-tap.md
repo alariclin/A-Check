@@ -24,9 +24,10 @@ the `brew trust` step is required, verified on a macOS CI runner
 2. After the tag is pushed and the GitHub Release assets verify,
    download `archive/refs/tags/vX.Y.Z.tar.gz`, record its real
    sha256 into `Formula/a-check.rb`, land as a follow-up commit.
-   CI downloads the tag tarball and fails unless its sha256 equals
-   the formula value (warning-only before the tag exists; CI fails
-   on a zero sha).
+   CI does NOT download the tag tarball to verify the sha256
+   (opt-in local check only: FORMULA_TARBALL=/path or
+   CHECK_FORMULA_SHA=1 with validate-packaging.sh; CI fails on a
+   zero sha), so recording the real digest is a manual step.
 3. No second repo to sync: the tap reads `Formula/` from this
    repo's default branch, so the follow-up commit is the publish.
 
