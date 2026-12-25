@@ -266,12 +266,17 @@ fn collect_dns_rows(jobs: Vec<DnsJob>, budget: Duration) -> Vec<dns::DnsTestRow>
         meta.push((job.0.clone(), job.1.clone(), job.2));
         queue.push_back((i, job));
     }
-    let queue = Mutex::new(queue);
+    let queue = Arc::new(Mutex::new(queue));
     let workers = 32usize.min(meta.len().max(1));
-    std::thread::scope(|sc| {
+    // Neon-C: detached workers, never thread::scope — scope joins
+    // every worker at exit, so one hung job defeats the hard
+    // deadline the recv_timeout below is meant to enforce. Late
+    // workers send into a dropped channel and exit on their own;
+    // queued jobs past the deadline never start.
+    {
         for _ in 0..workers {
-            let (queue, tx) = (&queue, tx.clone());
-            sc.spawn(move || loop {
+            let (queue, tx) = (queue.clone(), tx.clone());
+            std::thread::spawn(move || loop {
                 let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                 let Some((i, (_, _, _, job))) = item else {
                     break;
@@ -311,7 +316,7 @@ fn collect_dns_rows(jobs: Vec<DnsJob>, budget: Duration) -> Vec<dns::DnsTestRow>
             .collect();
         dns::sort_rows(&mut rows);
         rows
-    })
+    }
 }
 
 pub(crate) fn dns_test_json(app: &App, family: u8) -> Value {
@@ -1239,5 +1244,34 @@ mod tests {
             None
         );
         assert!(t0.elapsed() < Duration::from_secs(1));
+    }
+}
+
+#[cfg(test)]
+mod neon_c_tests {
+    use super::*;
+    #[test]
+    fn neon_c_collect_dns_rows_hard_deadline() {
+        // A hung job must not defeat the budget via scope join.
+        let jobs: Vec<DnsJob> = vec![(
+            "slow".into(),
+            "127.0.0.1".into(),
+            "plain",
+            Box::new(|| {
+                std::thread::sleep(Duration::from_secs(3));
+                dns::DnsTestRow {
+                    name: "slow".into(),
+                    endpoint: "127.0.0.1".into(),
+                    proto: "plain",
+                    ok: true,
+                    rtt_ms: Some(1.0),
+                }
+            }),
+        )];
+        let t0 = std::time::Instant::now();
+        let rows = collect_dns_rows(jobs, Duration::from_millis(200));
+        assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].ok);
     }
 }

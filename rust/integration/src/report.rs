@@ -2459,6 +2459,28 @@ pub fn print_passive_opts(lang: Lang, res: &Value, v6: bool, opts: &ReportOpts) 
 }
 
 // ---- streaming table (active) ----
+/// Neon-C: split columns into chunks whose summed widths fit
+/// the budget (80 - indent). The streaming table printed all
+/// columns on one line; long localized labels (fa) pushed it
+/// far past 80 cols, unlike the chunked inference/type tables.
+pub(crate) fn stream_chunk_ranges(widths: &[usize], budget: usize) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    let mut used = 0usize;
+    for (i, w) in widths.iter().enumerate() {
+        let w = (*w).min(budget.max(1));
+        if i > start && used + w > budget {
+            ranges.push((start, i));
+            start = i;
+            used = 0;
+        }
+        used += w;
+    }
+    if start < widths.len() {
+        ranges.push((start, widths.len()));
+    }
+    ranges
+}
 pub fn print_streaming(lang: Lang, streaming: &Value) {
     // baseline _run_streaming_table_impl text: per category bold name,
     // name/status/region/native rows padded 11 (widened as needed by pad)
@@ -2502,35 +2524,7 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
             })
             .collect();
         println!("  {}:", bold(t(lang, label)));
-        println!(
-            "    {}",
-            entries
-                .iter()
-                .zip(&widths)
-                .map(|((n, _), w)| pad(n, *w))
-                .collect::<String>()
-        );
-        println!(
-            "    {}",
-            entries
-                .iter()
-                .zip(&widths)
-                .map(|((_, r), w)| {
-                    let status = gs(r, "status");
-                    let padded = pad(&status, *w);
-                    if status == t(lang, "unlocked") {
-                        green(&padded)
-                    } else if status == t(lang, "reachable") {
-                        cyan(&padded)
-                    } else if status == t(lang, "blocked") {
-                        red(&padded)
-                    } else {
-                        dim(&padded)
-                    }
-                })
-                .collect::<String>()
-        );
-        let regions: Vec<String> = entries
+        let regions_all: Vec<String> = entries
             .iter()
             .map(|(_, r)| {
                 let rg = gs(r, "region");
@@ -2541,37 +2535,72 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
                 }
             })
             .collect();
-        if regions.iter().any(|r| !r.is_empty()) {
+        // Cap each column at the line budget; cells truncate to it.
+        let widths: Vec<usize> = widths.iter().map(|w| (*w).min(76)).collect();
+        for (cs, ce) in stream_chunk_ranges(&widths, 76) {
+            let entries = &entries[cs..ce];
+            let widths = &widths[cs..ce];
+            let regions = &regions_all[cs..ce];
             println!(
                 "    {}",
-                regions
+                entries
                     .iter()
-                    .zip(&widths)
-                    .map(|(r, w)| pad(r, *w))
+                    .zip(widths.iter())
+                    .map(|((n, _), w)| pad(&truncate_disp(n, *w), *w))
+                    .collect::<String>()
+            );
+            println!(
+                "    {}",
+                entries
+                    .iter()
+                    .zip(widths.iter())
+                    .map(|((_, r), w)| {
+                        let status = gs(r, "status");
+                        let padded = pad(&truncate_disp(&status, *w), *w);
+                        if status == t(lang, "unlocked") {
+                            green(&padded)
+                        } else if status == t(lang, "reachable") {
+                            cyan(&padded)
+                        } else if status == t(lang, "blocked") {
+                            red(&padded)
+                        } else {
+                            dim(&padded)
+                        }
+                    })
+                    .collect::<String>()
+            );
+            if regions.iter().any(|r| !r.is_empty()) {
+                println!(
+                    "    {}",
+                    regions
+                        .iter()
+                        .zip(widths.iter())
+                        .map(|(r, w)| pad(&truncate_disp(r, *w), *w))
+                        .collect::<String>()
+                );
+            }
+            println!(
+                "    {}",
+                entries
+                    .iter()
+                    .zip(widths.iter())
+                    .map(|((_, r), w)| {
+                        let native = gs(r, "method") == "native";
+                        let lbl = if native {
+                            t(lang, "native")
+                        } else {
+                            t(lang, "unknown")
+                        };
+                        let padded = pad(lbl, *w);
+                        if native {
+                            green(&padded)
+                        } else {
+                            dim(&padded)
+                        }
+                    })
                     .collect::<String>()
             );
         }
-        println!(
-            "    {}",
-            entries
-                .iter()
-                .zip(&widths)
-                .map(|((_, r), w)| {
-                    let native = gs(r, "method") == "native";
-                    let lbl = if native {
-                        t(lang, "native")
-                    } else {
-                        t(lang, "unknown")
-                    };
-                    let padded = pad(lbl, *w);
-                    if native {
-                        green(&padded)
-                    } else {
-                        dim(&padded)
-                    }
-                })
-                .collect::<String>()
-        );
         println!();
     }
 }
@@ -3320,5 +3349,22 @@ mod astra_c_tests {
         assert!(disp_width(label) > 38);
         assert!(disp_width(&truncate_disp(label, 38)) <= 38);
         assert_eq!(disp_width(&pad(&truncate_disp(label, 38), 38)), 38);
+    }
+}
+
+#[cfg(test)]
+mod neon_c_tests {
+    use super::*;
+    #[test]
+    fn neon_c_stream_chunks_fit_budget() {
+        // Six 20-wide columns: 3 per 76-wide chunk, not one 120 line.
+        let ranges = stream_chunk_ranges(&[20; 6], 76);
+        assert_eq!(ranges, vec![(0, 3), (3, 6)]);
+        for (a, b) in &ranges {
+            assert!((b - a) * 20 <= 76);
+        }
+        assert_eq!(stream_chunk_ranges(&[11; 6], 76), vec![(0, 6)]);
+        assert_eq!(stream_chunk_ranges(&[200], 76), vec![(0, 1)]);
+        assert!(stream_chunk_ranges(&[], 76).is_empty());
     }
 }
