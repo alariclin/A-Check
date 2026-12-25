@@ -146,8 +146,20 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         if !truthy(Some(v)) {
             continue;
         }
-        let text = py_str(v).to_uppercase().replace("AS", "");
-        let text = text.trim();
+        // Integral-float ASN (15169.0) is valid JSON-source shape;
+        // py_str would render "15169.0" and fail the int parse.
+        if v.is_number() {
+            if let Some(n) = parse_asn(Some(v)).filter(|n| *n >= 1) {
+                asn = Some(n as i64);
+                break;
+            }
+            continue;
+        }
+        // "AS" is a prefix only: deleting it anywhere turned
+        // garbage "123AS456" into AS123456.
+        let upper = py_str(v).to_uppercase();
+        let text = upper.trim();
+        let text = text.strip_prefix("AS").unwrap_or(text).trim();
         if text.is_empty() {
             continue;
         }
@@ -362,6 +374,12 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                     }
                 }
             }
+            return true;
+        }
+        // No country evidence at all = unknown, not foreign
+        // (absence != mismatch, cf. resp_ip_ok): the source's
+        // city/coords/tz still vote.
+        if sc.is_empty() && scc.is_empty() {
             return true;
         }
         if !sc.is_empty() && sc == sel_name {

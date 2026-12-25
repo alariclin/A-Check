@@ -1684,6 +1684,9 @@ fn neon10_f01_http404_clean_ip_mock() {
         .route("https://internetdb.shodan.io/8.8.8.8", 404, "{}")
         .route("https://rdap.arin.net/registry/ip/8.8.8.8", 404, "{}")
         .route("https://rdap.db.ripe.net/ip/8.8.8.8", 404, "{}")
+        .route("https://rdap.apnic.net/ip/8.8.8.8", 404, "{}")
+        .route("https://rdap.lacnic.net/rdap/ip/8.8.8.8", 404, "{}")
+        .route("https://rdap.afrinic.net/rdap/ip/8.8.8.8", 404, "{}")
         .route(
             "https://api.ipapi.is/?ip=8.8.8.8",
             200,
@@ -2195,4 +2198,102 @@ fn neon_b_mx_private_answer_is_unknown_not_blocked() {
         mail::check_mx_port25(&MxLiteral, "gmail.com", Duration::from_secs(1), 4),
         None
     );
+}
+
+#[test]
+fn neon_d_rdap_five_rirs_and_scamalytics_fraud_score() {
+    // APNIC-held IP: ARIN/RIPE 404, APNIC answers. Only two RIRs
+    // were queried, so APAC/LatAm/Africa records were missed
+    // whenever ARIN did not redirect.
+    let ip: IpAddr = "1.1.1.1".parse().unwrap();
+    let m = MockTransport::new()
+        .route("https://rdap.arin.net/registry/ip/1.1.1.1", 404, "{}")
+        .route("https://rdap.db.ripe.net/ip/1.1.1.1", 404, "{}")
+        .route(
+            "https://rdap.apnic.net/ip/1.1.1.1",
+            200,
+            r#"{"name":"APNIC-LABS","country":"AU","startAddress":"1.1.1.0","endAddress":"1.1.1.255","entities":[]}"#,
+        );
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "rdap")
+        .unwrap();
+    let v = providers::check_one(&ctx, def, ip);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["country"], "AU");
+    // fraud_score spelling: neither the "score" needle nor the
+    // word-bounded "fraud" matched it.
+    let m2 = MockTransport::new().route(
+        "https://scamalytics.com/ip/8.8.8.8",
+        200,
+        r#"{"fraud_score": 42, "risk": "medium"}"#,
+    );
+    let c2 = client(m2);
+    let ctx2 = providers::Ctx {
+        client: &c2,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def2 = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "scamalytics")
+        .unwrap();
+    let ip2: IpAddr = "8.8.8.8".parse().unwrap();
+    assert_eq!(providers::check_one(&ctx2, def2, ip2)["fraud_score"], 42);
+}
+
+#[test]
+fn neon_d_streaming_chatgpt_loc_tag_boundary() {
+    // loc=ZZ/XX is not a country: no second probe, no [ZZ] tag.
+    let svc = streaming::SERVICES
+        .iter()
+        .find(|s| s.key == "chatgpt")
+        .unwrap();
+    for loc in ["ZZ", "XX", "T1"] {
+        let p = streaming::Probe {
+            status: Some(200),
+            final_url: "https://chatgpt.com/cdn-cgi/trace".into(),
+            body: format!("fl=1\nloc={loc}\n"),
+            complete: true,
+            headers: vec![],
+        };
+        assert!(!streaming::needs_second(svc, &p), "loc={loc}");
+        let (st, tag) = streaming::classify(svc, &p, None, "Orig");
+        assert_eq!(st, streaming::Unlock::Unknown, "loc={loc}");
+        assert!(tag.is_empty(), "loc={loc} tag={tag}");
+    }
+    // Real loc still goes to second probe.
+    let p = streaming::Probe {
+        status: Some(200),
+        final_url: "https://chatgpt.com/cdn-cgi/trace".into(),
+        body: "loc=US\n".into(),
+        complete: true,
+        headers: vec![],
+    };
+    assert!(streaming::needs_second(svc, &p));
+}
+
+#[test]
+fn neon_d_singleflight_auth_cache_isolation() {
+    // Different Authorization values must not share a cache entry;
+    // identical ones must (singleflight/cache still collapses).
+    let url = "https://example.com/x";
+    let m = MockTransport::new().route(url, 200, "ok");
+    let c = client(m);
+    let mk = |auth: &str| {
+        let mut r = transport::HttpRequest::get(url);
+        r.headers.push(("Authorization".into(), auth.into()));
+        r
+    };
+    c.get(&mk("Bearer aaa")).unwrap();
+    c.get(&mk("Bearer aaa")).unwrap();
+    assert_eq!(c.inner.seen_urls().len(), 1);
+    c.get(&mk("Bearer bbb")).unwrap();
+    assert_eq!(c.inner.seen_urls().len(), 2);
 }

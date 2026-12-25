@@ -837,7 +837,12 @@ fn chatgpt_loc(body: &str) -> Option<String> {
         return None;
     }
     let v = &vals[0];
-    if v.len() == 2 && v.bytes().all(|b| b.is_ascii_uppercase()) {
+    // ZZ/XX placeholders are not countries: no [ZZ] tag, no
+    // second probe burned on a non-answer.
+    if v.len() == 2
+        && v.bytes().all(|b| b.is_ascii_uppercase())
+        && acheck_leg_scoring::tables::geo_cc_ok(v)
+    {
         Some(v.clone())
     } else {
         None

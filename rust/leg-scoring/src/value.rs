@@ -346,8 +346,17 @@ pub fn resp_ip_ok(d: &Value, ip: &str) -> bool {
             Some(v) => v,
         };
         let rip_s = py_str(rip);
+        // IPv4-mapped IPv6 (::ffff:1.2.3.4) is the same address
+        // as the dotted quad some providers echo.
+        let norm = |a: IpAddr| match a {
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .map(IpAddr::V4)
+                .unwrap_or(IpAddr::V6(v6)),
+            v4 => v4,
+        };
         let ok = match (rip_s.trim().parse::<IpAddr>(), ip.parse::<IpAddr>()) {
-            (Ok(a), Ok(b)) => a == b,
+            (Ok(a), Ok(b)) => norm(a) == norm(b),
             _ => rip_s.trim() == ip,
         };
         if !ok {

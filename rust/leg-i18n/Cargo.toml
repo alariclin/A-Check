@@ -15,5 +15,6 @@ serde_json = { version = "1", features = ["preserve_order"] }
 zstd = { version = "0.13", default-features = false }
 
 [build-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
 zstd = { version = "0.13", default-features = false }
 
