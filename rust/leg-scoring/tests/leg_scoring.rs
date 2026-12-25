@@ -1048,3 +1048,25 @@ fn leg_a_audit_regressions_20261219() {
     assert!(!acheck_leg_scoring::tables::geo_cc_ok("XX"));
     assert!(!acheck_leg_scoring::tables::geo_cc_ok("us"));
 }
+
+#[test]
+fn neon_b_profile_vote_code_and_rdap_not_geo() {
+    // Winner derived from canonical name while its country_code
+    // field is invalid: final code must be the voted win code.
+    let s = json!({
+        "ipwhois": {"ok": true, "country": "United States", "country_code": "ZZ", "city": "Ashburn"},
+        "dbip": {"ok": true, "country": "United States", "country_code": "US", "city": "Ashburn"}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.country, "United States");
+    assert_eq!(p.country_code, "US", "{p:?}");
+    // RDAP registry country is not geo evidence: it must not
+    // become country_code (and then filter city votes) alone.
+    let s = json!({
+        "rdap": {"ok": true, "org": "Example ISP", "country": "CN"},
+        "ipwhois": {"ok": true, "city": "Ashburn", "region": "Virginia"}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.country_code, "", "{p:?}");
+    assert_eq!(p.city, "Ashburn");
+}

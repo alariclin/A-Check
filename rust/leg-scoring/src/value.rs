@@ -25,7 +25,7 @@ pub fn truthy(v: Option<&Value>) -> bool {
 /// Bidi controls incl. LRM/RLM (F-15: marks can reorder a
 /// displayed org/hostname just like overrides). ZWNJ/ZWJ kept:
 /// legitimate in Persian/Arabic text.
-fn is_bidi_ctrl(ch: char) -> bool {
+pub fn is_bidi_ctrl(ch: char) -> bool {
     matches!(
         ch,
         '\u{202a}'..='\u{202e}'

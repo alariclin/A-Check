@@ -1088,3 +1088,67 @@ fn audit3_remove_cleans_own_pyc_variants() {
     assert_eq!(rc, 0, "{out}");
     assert!(!cache.exists(), "cache dir residue: {out}");
 }
+
+#[test]
+fn neon_b_launcher_metachars_and_interp_rejected() {
+    let id = "abc123";
+    // Unquoted shell metacharacters / substitution in any field.
+    for evil in [
+        "#!/bin/sh\n# acheck-managed: abc123\nexec '/d/acheck-bin';touch${IFS}/tmp/pwned;echo \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec \"$(touch${IFS}/tmp/pwned)/usr/bin/python3\" '/d/acheck.py' \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec '/usr/bin/python3' '/d/acheck.py' > /tmp/pwned \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec `touch${IFS}/tmp/pwned` '/d/acheck.py' \"$@\"\n",
+    ] {
+        assert!(parse_launcher(evil, id).is_none(), "{evil}");
+    }
+    // Legacy plain: interpreter must be a python binary, not /bin/sh
+    // or an arbitrary executable.
+    for evil in [
+        "#!/bin/sh\n# acheck-managed: abc123\nexec '/bin/sh' '/d/acheck.py' \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec '/tmp/evil' '/d/acheck.py' \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec 'python3' '/d/acheck.py' \"$@\"\n",
+    ] {
+        assert!(parse_launcher(evil, id).is_none(), "{evil}");
+    }
+    // Genuine legacy plain still parses.
+    let ok = "#!/bin/sh\n# acheck-managed: abc123\nexec '/usr/local/bin/python3.12' '/d/acheck.py' \"$@\"\n";
+    assert!(parse_launcher(ok, id).is_some());
+    // Pyc bootstrap: hash fields must be sha256 hex, pyc path shape.
+    let bad_hash = format!(
+        "#!/bin/sh\n# acheck-managed: {id}\nexec '/usr/bin/python3' -I -c 'boot' '/d/acheck.py' '/d/__pycache__/acheck.pyc' 'x' 'y' \"$@\"\n"
+    );
+    assert!(parse_launcher(&bad_hash, id).is_none());
+}
+
+#[test]
+fn neon_b_legacy_change_pyc_bootstrap_not_executed() {
+    // Hash-blessed pyc-bootstrap launcher whose -c code is the
+    // payload: change must refuse rather than copy+execute it.
+    let (home, src) = legacy_two_entry_home("legacy-change-pyc-pwn");
+    let bin = home.join(".local/bin");
+    let data = home.join(".local/share/acheck");
+    let pwned = home.join("PWNED");
+    let evil = format!(
+        "#!/bin/sh\n# acheck-managed: 0123456789abcdef\nexec '/usr/bin/python3' -I -c 'import pathlib;pathlib.Path(\"{}\").touch()' '{}' '{}' '{}' '{}' \"$@\"\n",
+        pwned.display(),
+        data.join("acheck.py").display(),
+        data.join("__pycache__/acheck.pyc").display(),
+        "a".repeat(64),
+        "b".repeat(64)
+    );
+    std::fs::write(bin.join("acheck"), &evil).unwrap();
+    std::fs::set_permissions(bin.join("acheck"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let state_path = data.join("shortcut-state.json");
+    let mut st: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    st["entries"]["acheck"]["sha256"] =
+        serde_json::json!(leg_update_pack::update::sha256_hex(evil.as_bytes()));
+    std::fs::write(&state_path, st.to_string()).unwrap();
+    let mut a = cmd("change", &home, &src);
+    a.old_name = Some("acheck");
+    a.new_name = Some("acheck2");
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_ne!(rc, 0, "{out}");
+    assert!(!pwned.exists(), "pyc-bootstrap launcher was executed");
+    assert!(!bin.join("acheck2").exists());
+}

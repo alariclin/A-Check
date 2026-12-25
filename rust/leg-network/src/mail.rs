@@ -2,6 +2,10 @@
 //! resolver; 127.0.0.2-254 = listed, Spamhaus 127.0.0.10/11 = PBL,
 //! 127.255.x = refused/unknown (never counted clean), empty = clean,
 //! unrecognised non-empty = unknown. IPv6 only zen.spamhaus.org.
+//! Zone code table: z.mailspike.net answers only 127.0.0.2 when
+//! listed (official usage page); the .10-.20 reputation codes
+//! belong to rep.mailspike.net, so on the z zone they are unknown,
+//! never a listing.
 use crate::dns::{Resolver, QTYPE_MX};
 use std::net::{IpAddr, TcpStream};
 use std::time::{Duration, Instant};
@@ -63,6 +67,12 @@ pub fn classify_dnsbl_flags(zone: &str, answers: Option<&[String]>) -> DnsblFlag
     for a in ans {
         if zone == "zen.spamhaus.org" && (a == "127.0.0.10" || a == "127.0.0.11") {
             f.pbl = true;
+        } else if zone == "z.mailspike.net" {
+            if a == "127.0.0.2" {
+                f.listed = true;
+            } else {
+                f.unknown = true;
+            }
         } else if let Some(rest) = a.strip_prefix("127.0.0.") {
             match rest.parse::<u32>() {
                 Ok(n) if (2..=254).contains(&n) => f.listed = true,
@@ -172,6 +182,23 @@ pub fn check_dnsbl<R: Resolver + Sync>(resolver: &R, ip: IpAddr) -> DnsblResult 
 }
 /// TCP connect to host:port, family-pinned when requested. Hostname
 /// resolution here is for user/mail targets (baseline _connect_host).
+/// TUN fake-IP ranges (mirrors integration transport): a hostname
+/// resolving there is intercepted by the proxy core and mapped
+/// back to the domain; refusing it breaks mail checks in exactly
+/// the fake-IP environment this tool targets. A fake-IP *literal*
+/// host is still refused (mappings are allocated per hostname).
+fn is_fake_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(a) => {
+            let o = a.octets();
+            o[0] == 198 && (o[1] & 0xFE) == 18
+        }
+        IpAddr::V6(a) => {
+            let s = a.segments();
+            s[0] == 0xfdfe && s[1] == 0xdcba && s[2] == 0x9876 && s[3] == 0
+        }
+    }
+}
 pub fn connect_host(
     host: &str,
     port: u16,
@@ -181,6 +208,24 @@ pub fn connect_host(
     let deadline = Instant::now() + timeout;
     let addrs = crate::dns::resolve_timed(host, port, timeout)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::TimedOut, e))?;
+    // SSRF guard: MX hostnames are resolver-controlled. Every
+    // resolved address must be public unicast (or TUN fake-IP for
+    // a hostname); one private answer poisons the name, exactly
+    // like the HTTP validating resolver. Loopback/LAN/link-local/
+    // metadata answers are never connected to.
+    let literal = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+        .is_ok();
+    if let Some(bad) = addrs.iter().find(|a| {
+        !acheck_leg_scoring::ip::is_public_unicast(a.ip()) && (literal || !is_fake_ip(a.ip()))
+    }) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refusing non-public address {}", bad.ip()),
+        ));
+    }
     let addrs: Vec<_> = addrs
         .into_iter()
         .filter(|a| family == 0 || (family == 4 && a.is_ipv4()) || (family == 6 && a.is_ipv6()))
@@ -230,23 +275,44 @@ pub fn check_mx_port25<R: Resolver>(
     timeout: Duration,
     family: u8,
 ) -> Option<bool> {
-    check_mx_with(
+    check_mx_core(
         resolver,
         domain,
         timeout,
-        family,
         std::sync::Arc::new(move |host: &str, to: Duration| {
-            connect_host(host, 25, to, family).is_ok()
+            match connect_host(host, 25, to, family) {
+                Ok(_) => Some(true),
+                // SSRF-refused (non-public MX answer) is unknown,
+                // not a definitive "port 25 blocked".
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => None,
+                Err(_) => Some(false),
+            }
         }),
     )
 }
 pub type MxConnect = std::sync::Arc<dyn Fn(&str, Duration) -> bool + Send + Sync>;
+type MxConnectTri = std::sync::Arc<dyn Fn(&str, Duration) -> Option<bool> + Send + Sync>;
 pub fn check_mx_with<R: Resolver>(
     resolver: &R,
     domain: &str,
     timeout: Duration,
     _family: u8,
     connect: MxConnect,
+) -> Option<bool> {
+    check_mx_core(
+        resolver,
+        domain,
+        timeout,
+        std::sync::Arc::new(move |host: &str, to: Duration| Some(connect(host, to))),
+    )
+}
+/// Tri-state core: connect None = attempt inconclusive (policy
+/// refusal), counted like a truncated attempt, never as refused.
+fn check_mx_core<R: Resolver>(
+    resolver: &R,
+    domain: &str,
+    timeout: Duration,
+    connect: MxConnectTri,
 ) -> Option<bool> {
     if timeout.is_zero() {
         return None; // no budget: unknown, never a definitive false
@@ -295,7 +361,7 @@ pub fn check_mx_with<R: Resolver>(
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     // Detached workers + channel: first success returns immediately,
     // a hung MX never joins/blocks the verdict (scope would join all).
-    let (tx, rx) = std::sync::mpsc::channel::<(bool, bool)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(Option<bool>, bool)>();
     for _ in 0..8usize.min(total) {
         let (tx, connect, queue, stop) = (tx.clone(), connect.clone(), queue.clone(), stop.clone());
         std::thread::spawn(move || loop {
@@ -333,13 +399,15 @@ pub fn check_mx_with<R: Resolver>(
             return None;
         }
         match rx.recv_timeout(remain) {
-            Ok((true, _)) => {
+            Ok((Some(true), _)) => {
                 stop.store(true, std::sync::atomic::Ordering::SeqCst);
                 return Some(true);
             }
-            Ok((false, truncated)) => {
+            Ok((attempt, truncated)) => {
                 done += 1;
-                any_truncated |= truncated;
+                // None (inconclusive/policy-refused) is not a
+                // definitive refusal either.
+                any_truncated |= truncated || attempt.is_none();
                 if done >= total {
                     // All attempted hosts refused; definitive only
                     // if every attempt had its full timeout.

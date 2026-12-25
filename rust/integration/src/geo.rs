@@ -38,19 +38,34 @@ pub(crate) fn geo_dirs() -> Vec<std::path::PathBuf> {
 /// passwd entry, and so do we.
 #[cfg(unix)]
 fn passwd_home() -> Option<std::path::PathBuf> {
+    // getpwuid_r, not getpwuid: the latter returns a pointer to a
+    // static buffer another thread's lookup can overwrite between
+    // the null check and the pw_dir copy (geo_dirs runs on worker
+    // threads). Grow the scratch buffer on ERANGE, bounded.
     unsafe {
-        let pw = libc::getpwuid(libc::getuid());
-        if pw.is_null() || (*pw).pw_dir.is_null() {
-            return None;
-        }
-        let dir = std::ffi::CStr::from_ptr((*pw).pw_dir)
-            .to_string_lossy()
-            .into_owned();
-        let p = std::path::PathBuf::from(dir);
-        if p.is_absolute() {
-            Some(p)
-        } else {
-            None
+        let mut pwd: libc::passwd = std::mem::zeroed();
+        let mut buf = vec![0u8; 1024];
+        loop {
+            let mut result: *mut libc::passwd = std::ptr::null_mut();
+            let rc = libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr() as *mut libc::c_char,
+                buf.len(),
+                &mut result,
+            );
+            if rc == libc::ERANGE && buf.len() < 64 * 1024 {
+                buf.resize(buf.len() * 2, 0);
+                continue;
+            }
+            if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
+                return None;
+            }
+            let dir = std::ffi::CStr::from_ptr(pwd.pw_dir)
+                .to_string_lossy()
+                .into_owned();
+            let p = std::path::PathBuf::from(dir);
+            return if p.is_absolute() { Some(p) } else { None };
         }
     }
 }
@@ -1031,6 +1046,20 @@ fn geo_join_impl_with(download_budget: Duration, publish_budget: Duration) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn neon_b_passwd_home_concurrent_consistent() {
+        let want = passwd_home();
+        let got: Vec<_> = (0..8)
+            .map(|_| std::thread::spawn(passwd_home))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert!(got.iter().all(|g| *g == want), "{got:?} vs {want:?}");
+        if let Some(p) = &want {
+            assert!(p.is_absolute());
+        }
+    }
     #[test]
     fn self_audit_epoch_date_huge_ts_no_overflow() {
         // asn_built comes from old-cache meta (attacker/corrupt file):

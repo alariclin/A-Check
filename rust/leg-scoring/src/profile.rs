@@ -193,6 +193,10 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     };
     let mut country = String::new();
     let mut country_src: Src = None;
+    // The voted code itself: display-name source may carry an
+    // invalid/conflicting country_code field (vote derived from
+    // its canonical name), so win.0 is authoritative for output.
+    let mut voted_code = String::new();
     {
         // groups: code -> (count, first_idx)
         let mut groups: Vec<(String, i64, usize)> = Vec::new();
@@ -232,6 +236,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 })
                 .or_else(|| winners.first().copied())
                 .flatten();
+            voted_code = win.0.clone();
             if let Some(src) = country_src {
                 country = cs(Some(src), "country");
                 if country.is_empty() {
@@ -256,6 +261,9 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         Some(src) => clean_str(field(Some(src), "country_code")),
         None => String::new(),
     };
+    if !voted_code.is_empty() {
+        country_code = voted_code;
+    }
     let ct = country.trim();
     if country_code.is_empty()
         && ct.len() == 2
@@ -309,7 +317,8 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             (ti, "country_code"),
             (ai, "country_code"),
             (ci, "country_code"),
-            (rd, "country"),
+            // RDAP registry country deliberately absent: it is
+            // registration data, not geo evidence (see vote note).
         ]);
     }
 

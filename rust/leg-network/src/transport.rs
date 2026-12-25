@@ -228,6 +228,21 @@ pub struct HttpClient<T: Transport> {
     /// the entry is pruned when the leader finishes.
     inflight: Mutex<HashMap<String, std::sync::Arc<Flight>>>,
 }
+/// Attempts are caller-set pub fields; cap them so a bogus huge
+/// value cannot turn the retry loop into an unbounded amplifier
+/// (in-tree callers use 1-2). Deadline arithmetic is checked: a
+/// saturating budget must not panic Instant addition.
+fn capped_attempts(req: &HttpRequest) -> u32 {
+    req.attempts.clamp(1, 10)
+}
+fn budget_deadline(timeout: Duration, attempts: u32, sleep: Duration) -> Instant {
+    let budget = timeout
+        .saturating_mul(attempts)
+        .saturating_add(sleep.saturating_mul(attempts - 1));
+    Instant::now()
+        .checked_add(budget)
+        .unwrap_or_else(|| Instant::now() + Duration::from_secs(86400))
+}
 impl<T: Transport> HttpClient<T> {
     pub fn new(inner: T) -> Self {
         Self {
@@ -258,10 +273,8 @@ impl<T: Transport> HttpClient<T> {
         let key = Self::cache_key(req);
         // The waiter's own total budget: per-attempt timeout x
         // attempts plus the retry sleeps between them.
-        let attempts = req.attempts.max(1);
-        let budget =
-            req.timeout.saturating_mul(attempts) + self.retry_sleep.saturating_mul(attempts - 1);
-        let wait_deadline = Instant::now() + budget;
+        let attempts = capped_attempts(req);
+        let wait_deadline = budget_deadline(req.timeout, attempts, self.retry_sleep);
         loop {
             // Fast path: a previous leader already cached it.
             if let Some(r) = self.cache_get(&key) {
@@ -370,22 +383,35 @@ impl<T: Transport> HttpClient<T> {
         // must not push the call past attempts*timeout + normal
         // backoffs (callers budget around that); a wait that
         // would overrun the remaining budget ends the call.
-        let attempts = req.attempts.max(1);
-        let budget_deadline = Instant::now()
-            + req.timeout.saturating_mul(attempts)
-            + self.retry_sleep.saturating_mul(attempts - 1);
+        let attempts = capped_attempts(req);
+        let deadline = budget_deadline(req.timeout, attempts, self.retry_sleep);
         for attempt in 0..attempts {
             if attempt > 0 {
                 // ML-06: honor Retry-After over the fixed backoff.
+                // A timed-out attempt consumes its full timeout
+                // (plus scheduling slack), so requiring wait +
+                // full timeout to fit made timeout retries never
+                // fire. Instead the wait must leave some budget,
+                // and the next attempt's timeout is capped to
+                // what remains: total stays inside the budget.
                 let wait = retry_after.take().unwrap_or(self.retry_sleep);
-                if Instant::now() + wait + req.timeout > budget_deadline {
+                let remain = deadline.saturating_duration_since(Instant::now());
+                if wait >= remain {
                     break;
                 }
                 if !wait.is_zero() {
                     std::thread::sleep(wait);
                 }
             }
-            match self.inner.get(req) {
+            let remain = deadline.saturating_duration_since(Instant::now());
+            if attempt > 0 && remain.is_zero() {
+                break;
+            }
+            let mut attempt_req = req.clone();
+            if !remain.is_zero() {
+                attempt_req.timeout = req.timeout.min(remain);
+            }
+            match self.inner.get(&attempt_req) {
                 Ok(mut r) => {
                     if r.body.len() > req.cap_bytes {
                         r.body = r.body[..req.cap_bytes].into();
@@ -484,10 +510,17 @@ impl<T: Transport> HttpClient<T> {
 }
 /// Retry-After HTTP-date (IMF-fixdate) -> seconds from now.
 fn retry_after_date_secs(v: &str) -> Option<u64> {
-    // "Wed, 25 Dec 2026 00:00:00 GMT"
+    // "Wed, 25 Dec 2026 00:00:00 GMT" (IMF-fixdate). Every field
+    // is range-checked before arithmetic: an unbounded year
+    // overflowed days*86400 (panic in debug, wrap in release,
+    // turning a far-future Retry-After into an immediate retry).
     let mut it = v.split_whitespace();
-    let _dow = it.next()?;
-    let day: i64 = it.next()?.parse().ok()?;
+    match it.next()? {
+        "Mon," | "Tue," | "Wed," | "Thu," | "Fri," | "Sat," | "Sun," => {}
+        _ => return None,
+    }
+    let day_s = it.next()?;
+    let day: i64 = day_s.parse().ok()?;
     let mon = match it.next()? {
         "Jan" => 1,
         "Feb" => 2,
@@ -503,17 +536,52 @@ fn retry_after_date_secs(v: &str) -> Option<u64> {
         "Dec" => 12,
         _ => return None,
     };
-    let year: i64 = it.next()?.parse().ok()?;
-    let mut hms = it.next()?.split(':');
-    let (h, mi, sec): (i64, i64, i64) = (
-        hms.next()?.parse().ok()?,
-        hms.next()?.parse().ok()?,
-        hms.next()?.parse().ok()?,
-    );
-    if it.next()? != "GMT" || !(1..=31).contains(&day) || h > 23 || mi > 59 || sec > 60 {
+    let year_s = it.next()?;
+    if year_s.len() != 4 || !year_s.bytes().all(|b| b.is_ascii_digit()) {
+        // A far-future date in any other shape still means
+        // "do not retry soon" if it parses as a huge year.
+        if year_s.bytes().all(|b| b.is_ascii_digit()) && year_s.len() > 4 {
+            return Some(u64::MAX);
+        }
         return None;
     }
-    // days-from-civil (Howard Hinnant algorithm)
+    let year: i64 = year_s.parse().ok()?;
+    let hms: Vec<&str> = it.next()?.split(':').collect();
+    if hms.len() != 3
+        || hms
+            .iter()
+            .any(|x| x.len() != 2 || !x.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return None;
+    }
+    let (h, mi, sec): (i64, i64, i64) = (
+        hms[0].parse().ok()?,
+        hms[1].parse().ok()?,
+        hms[2].parse().ok()?,
+    );
+    if it.next()? != "GMT" || it.next().is_some() {
+        return None;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let dim = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][(mon - 1) as usize];
+    if !(1..=dim).contains(&day) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    // days-from-civil (Howard Hinnant algorithm); year is
+    // 4-digit so every product is far inside i64.
     let y = if mon <= 2 { year - 1 } else { year };
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
@@ -526,7 +594,7 @@ fn retry_after_date_secs(v: &str) -> Option<u64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_secs() as i64;
-    Some((target - now).max(0) as u64)
+    Some(target.saturating_sub(now).max(0) as u64)
 }
 /// _decode_body: charset parameter must start at a parameter
 /// boundary (x-charset must not match); quoted values allowed.
