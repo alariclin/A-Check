@@ -353,11 +353,20 @@ mod signed {
                 None => (authority, None),
             }
         };
-        if host.is_empty()
-            || !host
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '[' | ']' | ':'))
-        {
+        // Neon-final: a bracketed host must be an IPv6 literal
+        // ([::1] yes; [1.2.3.4] / [junk] no), and a reg-name host
+        // carries no brackets or colons at all.
+        let host_ok = if host.starts_with('[') {
+            host.strip_prefix('[')
+                .and_then(|r| r.strip_suffix(']'))
+                .is_some_and(|inner| inner.parse::<std::net::Ipv6Addr>().is_ok())
+        } else {
+            !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+        };
+        if !host_ok {
             return false;
         }
         match port {

@@ -1017,6 +1017,12 @@ pub(crate) fn proxy_speed_regions(
     (rows, best)
 }
 
+/// Throughput stage runs only when the speed gate allowed it AND
+/// the SOCKS probe proved the proxy alive (Neon-final).
+pub(crate) fn speed_should_run(spd_ok: bool, probe_ok: bool) -> bool {
+    spd_ok && probe_ok
+}
+
 pub(crate) fn run_proxy_diag(
     app: &App,
     host: &str,
@@ -1028,7 +1034,7 @@ pub(crate) fn run_proxy_diag(
     let lang = app.lang;
     if user.map(|u| !u.is_empty()).unwrap_or(false) != pass.map(|p| !p.is_empty()).unwrap_or(false)
     {
-        let out = json!({"proxy": format!("{host}:{port}"),
+        let out = json!({"proxy": batch::host_port_display(host, port),
             "socks5": {"ok": false, "error": t(lang, "proxy_auth_one_sided")},
             "egress": Value::Null, "egress_ip": Value::Null,
             "egress_error": Value::Null,
@@ -1052,9 +1058,15 @@ pub(crate) fn run_proxy_diag(
             println!("  {msg}");
         }
     };
+    // Neon-final: bracket IPv6 hosts in host:port display.
+    let disp_host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
     note(pct_format(
         t(lang, "diag_socks5_testing"),
-        &[host, &port.to_string()],
+        &[&disp_host, &port.to_string()],
     ));
     let probe = socks::socks5_probe(host, port, user, pass, Duration::from_secs(8));
     let probe_error = probe.error.as_deref().map(normalize_proxy_error);
@@ -1201,7 +1213,7 @@ pub(crate) fn run_proxy_diag(
     // S14-05: stage note before the synchronous test.
     note(pct_format(
         t(lang, "diag_tcp_testing"),
-        &[host, &port.to_string()],
+        &[&disp_host, &port.to_string()],
     ));
     // OPT-14: proxy already dead at TCP level (socks5_probe could
     // not even connect): 10x2s of pinging a blackhole only repeats
@@ -1228,7 +1240,7 @@ pub(crate) fn run_proxy_diag(
         note(report::red(t(lang, "diag_tcp_fail")));
     }
     let mut out = Map::new();
-    out.insert("proxy".into(), json!(format!("{host}:{port}")));
+    out.insert("proxy".into(), json!(batch::host_port_display(host, port)));
     out.insert("socks5".into(), socks_j);
     out.insert(
         "egress".into(),
@@ -1257,15 +1269,20 @@ pub(crate) fn run_proxy_diag(
     // throughput: baseline speed gate first (json/non-tty default off,
     // --with-speed on); rows/best via proxy_speed_regions (family 6 iff
     // egress v6 else 0). throughput key always present.
+    // Neon-final: a dead proxy (SOCKS probe failed) must not be
+    // force-run through the throughput stage -- every region can
+    // only fail the same way, burning the stage budget. Skip it
+    // exactly like a declined speed gate (empty rows, best null).
+    let spd_run = speed_should_run(spd_ok, probe.ok);
     note(
-        if spd_ok {
+        if spd_run {
             t(lang, "diag_speed_testing")
         } else {
             t(lang, "speed_skipped")
         }
         .to_string(),
     );
-    let (trows, tbest) = if spd_ok {
+    let (trows, tbest) = if spd_run {
         let family = if egress_ip.map(|i| i.is_ipv6()).unwrap_or(false) {
             6
         } else {
@@ -1291,7 +1308,7 @@ pub(crate) fn run_proxy_diag(
     } else {
         (Vec::new(), None)
     };
-    if spd_ok {
+    if spd_run {
         match &tbest {
             Some((region, mbps)) => note(report::green(&pct_format(
                 t(lang, "diag_speed_ok"),
@@ -1670,5 +1687,17 @@ mod neon41710_a_tests {
         let mut c = ChunkCounter::new();
         assert_eq!(c.feed(b"2\r\nok\r\n0\r\n\r\n"), 2);
         assert!(c.done && !c.bad);
+    }
+}
+
+#[cfg(test)]
+mod neon_final_tests {
+    use super::*;
+    #[test]
+    fn dead_proxy_speed_skipped() {
+        assert!(speed_should_run(true, true));
+        assert!(!speed_should_run(true, false));
+        assert!(!speed_should_run(false, true));
+        assert!(!speed_should_run(false, false));
     }
 }

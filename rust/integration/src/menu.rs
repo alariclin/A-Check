@@ -1144,6 +1144,11 @@ pub(crate) fn menu(app: &App) -> i32 {
                         return 130;
                     }
                 };
+                // Neon-final: trim the menu username -- surrounding
+                // whitespace is paste noise, and a spaces-only entry
+                // means "no auth", not a username of spaces that
+                // then demands a password and fails auth.
+                let user_in = menu_proxy_user(&user_in);
                 let (user, pass) = if !user_in.is_empty() {
                     match read_password_prompt(t(lang, "prompt_proxy_pass")) {
                         Some(p) => (Some(user_in), Some(p)),
@@ -1202,6 +1207,12 @@ pub(crate) fn menu(app: &App) -> i32 {
         }
     }
     0
+}
+
+/// Menu proxy username: surrounding whitespace is paste noise;
+/// a spaces-only entry means "no auth" (Neon-final).
+pub(crate) fn menu_proxy_user(raw: &str) -> String {
+    raw.trim().to_string()
 }
 
 pub(crate) fn run_batch_nodes(app: &App) {
@@ -1624,5 +1635,17 @@ mod neon_c_tests {
         assert_eq!(menu_family(false, true), 6);
         assert_eq!(menu_family(true, false), 4);
         assert_eq!(menu_family(false, false), 0);
+    }
+}
+
+#[cfg(test)]
+mod neon_final_tests {
+    use super::*;
+    #[test]
+    fn menu_username_trimmed() {
+        assert_eq!(menu_proxy_user("  alice  "), "alice");
+        assert_eq!(menu_proxy_user("   "), "");
+        assert_eq!(menu_proxy_user("alice"), "alice");
+        assert_eq!(menu_proxy_user("\t alice bob \n"), "alice bob");
     }
 }

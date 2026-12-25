@@ -426,6 +426,15 @@ fn no_proxy_bypass(url: &reqwest::Url, get: &dyn Fn(&str) -> Option<String>) -> 
         // ([::1]:8080); bare IPv6 (::1) has no port. An out-of-range
         // port makes the entry not match (Python proxy_bypass + curl
         // measured) — never widen it to all ports.
+        // Neon-final: bracket form is IPv6-literal only; a
+        // bracketed IPv4/hostname entry ([1.2.3.4]) is invalid and
+        // must not match as if unbracketed.
+        if let Some(rest) = e.strip_prefix('[') {
+            match rest.split_once(']') {
+                Some((h, _)) if h.parse::<std::net::Ipv6Addr>().is_err() => continue,
+                _ => {}
+            }
+        }
         let (eh_raw, ep): (&str, Option<u16>) = if let Some(rest) = e.strip_prefix('[') {
             match rest.split_once(']') {
                 Some((h, "")) => (h, None),
@@ -2873,5 +2882,32 @@ mod neon41710_a_tests {
             acheck_leg_network::streaming::is_redirect_policy_error(&e),
             "{e}"
         );
+    }
+}
+
+#[cfg(test)]
+mod neon_final_tests {
+    use super::*;
+    #[test]
+    fn no_proxy_bracket_ipv4_does_not_bypass() {
+        let url = reqwest::Url::parse("http://1.2.3.4/x").unwrap();
+        let get = |k: &str| {
+            if k == "no_proxy" {
+                Some("[1.2.3.4]".to_string())
+            } else {
+                None
+            }
+        };
+        assert!(!no_proxy_bypass(&url, &get));
+        // Bracketed IPv6 still bypasses its own address.
+        let url6 = reqwest::Url::parse("http://[::1]/x").unwrap();
+        let get6 = |k: &str| {
+            if k == "no_proxy" {
+                Some("[::1]".to_string())
+            } else {
+                None
+            }
+        };
+        assert!(no_proxy_bypass(&url6, &get6));
     }
 }

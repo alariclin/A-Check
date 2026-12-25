@@ -2545,3 +2545,33 @@ fn sweep_ds1_network() {
     assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
     assert_eq!(v["ok"], true, "{v}");
 }
+
+#[test]
+fn neon_final_bracket_ipv4_rejected_ipv6_display() {
+    // Brackets are IPv6-literal syntax only.
+    assert_eq!(batch::parse_host_port_strict("[1.2.3.4]:1080"), None);
+    assert!(batch::parse_node_line("socks5://[1.2.3.4]:1080").is_none());
+    assert!(batch::parse_node_line("[1.2.3.4]:1080").is_none());
+    assert_eq!(
+        batch::parse_host_port_strict("[::1]:1080"),
+        Some(("::1".into(), 1080))
+    );
+    assert_eq!(
+        batch::parse_host_port_strict("[::ffff:1.2.3.4]:1080"),
+        Some(("::ffff:1.2.3.4".into(), 1080))
+    );
+    // Display regains brackets (round-trips through the parser).
+    assert_eq!(batch::host_port_display("::1", 1080), "[::1]:1080");
+    assert_eq!(
+        batch::host_port_display("127.0.0.1", 1080),
+        "127.0.0.1:1080"
+    );
+    assert_eq!(
+        batch::host_port_display("example.com", 1080),
+        "example.com:1080"
+    );
+    assert_eq!(
+        batch::parse_host_port_strict(&batch::host_port_display("::1", 1080)),
+        Some(("::1".into(), 1080))
+    );
+}
