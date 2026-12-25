@@ -165,7 +165,7 @@ fn build_client(
     if let Some(px) = proxy_url {
         // Proxy host may be private/local: default resolver for the
         // proxy itself; the proxy resolves the target (trust boundary).
-        let proxy = reqwest::Proxy::all(px).map_err(|e| e.to_string())?;
+        let proxy = reqwest::Proxy::all(px).map_err(|_| "invalid proxy URL".to_string())?;
         b = b.proxy(proxy);
     } else {
         b = b.dns_resolver(Arc::new(ValidatingResolver {
@@ -174,6 +174,28 @@ fn build_client(
         }));
     }
     b.build().map_err(|e| e.to_string())
+}
+
+/// Whole-second DNS-timeout bucket, rounded UP (A/B vs floor):
+/// floor gave a 1.1s request a 1s resolver that could die inside
+/// its own budget; ceil keeps the same 1..=5 cache buckets and
+/// reqwest's per-request timeout still caps the total call.
+fn dns_timeout_bucket(d: Duration) -> u64 {
+    d.as_millis().div_ceil(1000).clamp(1, 5) as u64
+}
+
+/// Strip userinfo (user:password@) from a URL string for
+/// final_url / error reporting: credentials must not leak into
+/// logs, JSON output or evidence strings.
+fn redact_userinfo(raw: &str) -> String {
+    match reqwest::Url::parse(raw) {
+        Ok(mut u) if !u.username().is_empty() || u.password().is_some() => {
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.to_string()
+        }
+        _ => raw.to_string(),
+    }
 }
 
 type ClientCache = HashMap<(u8, Option<String>, u64), reqwest::blocking::Client>;
@@ -202,7 +224,7 @@ impl ReqwestTransport {
         // Bucket DNS timeout to whole seconds (min 1) so the
         // client cache stays small while short requests are not
         // stuck behind a flat 5s resolver.
-        let bucket = dns_timeout.as_secs().clamp(1, 5);
+        let bucket = dns_timeout_bucket(dns_timeout);
         let key = (family.code(), proxy_url.map(|s| s.to_string()), bucket);
         let mut map = self.clients.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(c) = map.get(&key) {
@@ -517,7 +539,12 @@ impl ReqwestTransport {
                 // ("error sending request"); the source chain
                 // carries dns/connect/timeout detail callers
                 // classify on. Join the whole chain.
-                let mut s = e.to_string();
+                // reqwest errors embed the request URL verbatim,
+                // userinfo included: redact before it can reach
+                // logs/JSON.
+                let mut s = e
+                    .to_string()
+                    .replace(url.as_str(), &redact_userinfo(url.as_str()));
                 let mut src = std::error::Error::source(&e);
                 while let Some(inner) = src {
                     s.push_str(": ");
@@ -574,7 +601,7 @@ impl ReqwestTransport {
                     continue;
                 }
             }
-            let final_url = resp.url().to_string();
+            let final_url = redact_userinfo(resp.url().as_str());
             let resp_headers: Vec<(String, String)> = resp
                 .headers()
                 .iter()
@@ -1074,15 +1101,17 @@ impl ReplayTransport {
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_default();
+        // routes, when present, must be an array: a typo'd
+        // object used to silently become zero routes.
+        let route_rows = match doc.get("routes") {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .cloned()
+                .ok_or_else(|| "replay routes must be an array".to_string())?,
+        };
         let mut routes = Vec::new();
-        for (idx, r) in doc
-            .get("routes")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
+        for (idx, r) in route_rows.iter().enumerate() {
             // S21-05: match must be an explicit string; a missing
             // or non-string match used to become "" and silently
             // match every URL (first route wins). An explicit ""
@@ -1109,7 +1138,11 @@ impl ReplayTransport {
                     serde_json::Value::String(s) => s.clone().into_bytes(),
                     other => serde_json::to_vec(other).unwrap_or_default(),
                 }
-            } else if let Some(f) = r.get("body_file").and_then(|v| v.as_str()) {
+            } else if r.get("body_file").is_some() {
+                let f = r
+                    .get("body_file")
+                    .and_then(|v| v.as_str())
+                    .ok_or_else(|| format!("replay route {idx}: body_file must be a string"))?;
                 // H3: replay fixtures must stay under base; reject
                 // absolute paths and .. components.
                 let rel = std::path::Path::new(f);
@@ -1120,30 +1153,61 @@ impl ReplayTransport {
                 {
                     return Err(format!("replay route {idx}: body_file escapes fixture dir"));
                 }
-                std::fs::read(base.join(rel)).map_err(|e| e.to_string())?
+                // Symlink escape: canonical target must stay
+                // under the canonical fixture dir.
+                let canon_base = base.canonicalize().map_err(|e| e.to_string())?;
+                let canon = base.join(rel).canonicalize().map_err(|e| e.to_string())?;
+                if !canon.starts_with(&canon_base) {
+                    return Err(format!("replay route {idx}: body_file escapes fixture dir"));
+                }
+                std::fs::read(canon).map_err(|e| e.to_string())?
             } else {
                 Vec::new()
             };
-            let headers = r
-                .get("headers")
-                .and_then(|v| v.as_object())
-                .map(|o| {
-                    o.iter()
-                        .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
-                        .collect()
-                })
-                .unwrap_or_default();
+            // Wrong-typed optional fields fail closed instead of
+            // silently dropping (complete:"yes" used to mean true).
+            let opt_str = |key: &str| -> Result<Option<String>, String> {
+                match r.get(key) {
+                    None => Ok(None),
+                    Some(v) => v
+                        .as_str()
+                        .map(|s| Some(s.to_string()))
+                        .ok_or_else(|| format!("replay route {idx}: {key} must be a string")),
+                }
+            };
+            let headers = match r.get("headers") {
+                None => Vec::new(),
+                Some(v) => {
+                    let o = v
+                        .as_object()
+                        .ok_or_else(|| format!("replay route {idx}: headers must be an object"))?;
+                    let mut out = Vec::new();
+                    for (k, val) in o {
+                        out.push((
+                            k.clone(),
+                            val.as_str()
+                                .ok_or_else(|| {
+                                    format!("replay route {idx}: header {k} must be a string")
+                                })?
+                                .to_string(),
+                        ));
+                    }
+                    out
+                }
+            };
+            let complete = match r.get("complete") {
+                None => true,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| format!("replay route {idx}: complete must be a boolean"))?,
+            };
             routes.push((
                 m,
                 status,
                 body,
-                r.get("final_url")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                r.get("error")
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_string()),
-                r.get("complete").and_then(|v| v.as_bool()).unwrap_or(true),
+                opt_str("final_url")?,
+                opt_str("error")?,
+                complete,
                 headers,
             ));
         }
@@ -2483,5 +2547,82 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(out.status.code(), Some(2), "{out:?}");
+    }
+
+    #[test]
+    fn neon_d_redact_userinfo_and_timeout_bucket() {
+        // Credentials in a URL must not survive into final_url /
+        // error strings.
+        assert_eq!(
+            redact_userinfo("https://user:secret@example.com/x?y=1"),
+            "https://example.com/x?y=1"
+        );
+        assert_eq!(
+            redact_userinfo("https://example.com/x"),
+            "https://example.com/x"
+        );
+        // Timeout bucket rounds up: a 1.1s request must not get a
+        // 1s resolver that dies inside its own budget; reqwest's
+        // per-request timeout still caps the total.
+        assert_eq!(dns_timeout_bucket(Duration::from_millis(1100)), 2);
+        assert_eq!(dns_timeout_bucket(Duration::from_millis(1000)), 1);
+        assert_eq!(dns_timeout_bucket(Duration::from_millis(200)), 1);
+        assert_eq!(dns_timeout_bucket(Duration::from_secs(30)), 5);
+    }
+
+    #[cfg(feature = "replay")]
+    #[test]
+    fn neon_d_replay_fixture_type_validation() {
+        let dir = std::env::temp_dir().join(format!("acheck-replay-neon-d-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let write = |name: &str, body: &str| -> String {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            p.to_string_lossy().into_owned()
+        };
+        // routes not an array must not silently become zero routes
+        let f = write("a.json", r#"{"routes": {"match": "x"}}"#);
+        assert!(ReplayTransport::from_file(&f).is_err());
+        // complete/final_url/error/headers wrong types fail closed
+        for (name, body) in [
+            ("b.json", r#"{"routes":[{"match":"x","complete":"yes"}]}"#),
+            ("c.json", r#"{"routes":[{"match":"x","final_url":42}]}"#),
+            ("d.json", r#"{"routes":[{"match":"x","error":42}]}"#),
+            ("e.json", r#"{"routes":[{"match":"x","headers":{"A":42}}]}"#),
+            ("f.json", r#"{"routes":[{"match":"x","body_file":42}]}"#),
+        ] {
+            let f = write(name, body);
+            assert!(ReplayTransport::from_file(&f).is_err(), "{name}");
+        }
+        // body_file symlink escaping the fixture dir is rejected
+        #[cfg(unix)]
+        {
+            let outside_path = std::env::temp_dir()
+                .join(format!("acheck-replay-outside-{}.txt", std::process::id()));
+            std::fs::write(&outside_path, "secret").unwrap();
+            let outside = outside_path.to_string_lossy().into_owned();
+            let link = dir.join("link.txt");
+            let _ = std::fs::remove_file(&link);
+            // link inside a subdir pointing at ../outside.txt
+            let sub = dir.join("sub");
+            let _ = std::fs::create_dir_all(&sub);
+            let link2 = sub.join("link.txt");
+            let _ = std::fs::remove_file(&link2);
+            std::os::unix::fs::symlink(&outside_path, &link2).unwrap();
+            let f = write(
+                "g.json",
+                r#"{"routes":[{"match":"x","body_file":"sub/link.txt"}]}"#,
+            );
+            assert!(ReplayTransport::from_file(&f).is_err(), "symlink escape");
+            let _ = outside;
+            let _ = link;
+        }
+        // Well-formed fixture still loads.
+        let f = write(
+            "ok.json",
+            r#"{"routes":[{"match":"x","status":200,"body":"hi","complete":true,"headers":{"A":"b"}}]}"#,
+        );
+        assert!(ReplayTransport::from_file(&f).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1048,3 +1048,72 @@ fn leg_a_audit_regressions_20261219() {
     assert!(!acheck_leg_scoring::tables::geo_cc_ok("XX"));
     assert!(!acheck_leg_scoring::tables::geo_cc_ok("us"));
 }
+
+// ------------------------------------------------------------ neon-d (2026-12-24)
+#[test]
+fn neon_d_scoring_boundaries() {
+    // Negative age_years is invalid data, not a newborn prefix:
+    // coerce_score clamping -3 -> 0 must not earn the <1yr +10.
+    assert_eq!(
+        score_reputation(&json!({"ripestat": {"ok": true, "age_years": -3}})).0,
+        0
+    );
+    // String "false" is not a Tor fact (strict_bool semantics,
+    // same as score_platform): fraud risk stays halved, and the
+    // threat Tor-exit +15 does not fire.
+    let (pts, _) = score_fraud(&json!({"proxycheck": {"ok": true, "risk": 80, "tor": "false"}}));
+    assert_eq!(pts.as_f64(), 40.0);
+    assert_eq!(
+        score_threat(&json!({"tor_exit": {"ok": true, "is_tor_exit": "false"}})).0,
+        0
+    );
+    // No votes at all (only hosting flags): certainty is unknown,
+    // not a displayed 0%.
+    let s = json!({"ipwhois": {"ok": true, "hosting": true}});
+    let prof = build_unified_profile(&s, None, None);
+    let a = residential_assessment(&s, &prof);
+    assert_eq!(a.label, "unknown");
+    assert_eq!(a.certainty, None, "evidence: {:?}", a.evidence);
+    // IPv4-mapped IPv6 echo is the same address.
+    assert!(resp_ip_ok(&json!({"ip": "::ffff:1.2.3.4"}), "1.2.3.4"));
+    assert!(resp_ip_ok(&json!({"ip": "1.2.3.4"}), "::ffff:102:304"));
+    assert!(!resp_ip_ok(&json!({"ip": "::ffff:1.2.3.5"}), "1.2.3.4"));
+}
+
+#[test]
+fn neon_d_profile_asn_and_same_country() {
+    // Integral-float ASN from a JSON source is a valid ASN.
+    let s = json!({"ipwhois": {"ok": true, "asn": 15169.0}});
+    assert_eq!(build_unified_profile(&s, None, None).asn, Some(15169));
+    // "AS" is a prefix, not a substring to delete anywhere:
+    // "123AS456" is garbage and must not become AS123456; the
+    // later valid source wins.
+    let s = json!({
+        "ipwhois": {"ok": true, "asn": "123AS456"},
+        "ripestat": {"ok": true, "asn": 13335}
+    });
+    assert_eq!(build_unified_profile(&s, None, None).asn, Some(13335));
+    // A source with no country fields at all is unknown-country,
+    // not foreign: its city still votes (absence != mismatch,
+    // same rule as resp_ip_ok). ipwhois pins US; geojs has only
+    // a city.
+    let s = json!({
+        "ipwhois": {"ok": true, "country": "United States", "country_code": "US", "city": "Berkeley"},
+        "geojs": {"ok": true, "city": "Berkeley"}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.city, "Berkeley");
+    assert_eq!(p.city_votes, 2, "city {}/{}", p.city_votes, p.city_total);
+}
+
+#[test]
+fn neon_d_csv_field_limit_early_and_rows() {
+    // Oversized field errors (already did) — and a normal doc
+    // still parses exactly.
+    let big = "a".repeat(200_000);
+    assert!(csv_rows(&format!("{big},x\n")).is_err());
+    assert_eq!(
+        csv_rows("1.0.0.0,1.0.0.255,AU\n\"a,b\",c,\"d\"\"e\"\n").unwrap(),
+        vec![vec!["1.0.0.0", "1.0.0.255", "AU"], vec!["a,b", "c", "d\"e"]]
+    );
+}

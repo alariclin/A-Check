@@ -188,8 +188,11 @@ pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
     if text.contains('\0') {
         return err("csv: line contains NUL");
     }
-    let mut rows = Vec::new();
-    let mut row: Vec<String> = Vec::new();
+    // Pre-size from the newline count (capped: a hostile
+    // ",\n" flood must not preallocate the full row cap).
+    let est_rows = text.bytes().filter(|b| *b == b'\n').count() + 1;
+    let mut rows = Vec::with_capacity(est_rows.min(1 << 20));
+    let mut row: Vec<String> = Vec::with_capacity(4);
     let mut field = String::new();
     let mut chars = text.chars().peekable();
     let mut in_quotes = false;
@@ -232,6 +235,9 @@ pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
                 }
             } else {
                 field.push(c);
+                if field.len() > FIELD_LIMIT {
+                    return err("csv: field larger than field limit");
+                }
             }
             continue;
         }
@@ -254,6 +260,9 @@ pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
             '\n' => end_row!(),
             _ => {
                 field.push(c);
+                if field.len() > FIELD_LIMIT {
+                    return err("csv: field larger than field limit");
+                }
                 field_started = true;
                 row_started = true;
             }

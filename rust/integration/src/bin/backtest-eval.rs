@@ -40,7 +40,26 @@ fn verdict_map(v: &str) -> &str {
         | "● 証拠不十分"
         | "● Недостаточно данных"
         | "● شواهد ناکافی" => "insufficient",
+        "● 发现单源强信号待核实（其余源未证实）"
+        | "● 發現單源強訊號待核實（其餘源未證實）"
+        | "● Single-source strong signal, unverified by other sources"
+        | "● 単一ソースの強い信号（他ソース未確認）"
+        | "● Сильный сигнал одного источника, другими не подтверждён"
+        | "● سیگنال قوی تک‌منبعی، توسط منابع دیگر تأیید نشده" => {
+            "strong_signal"
+        }
         other => other,
+    }
+}
+
+/// Flagged-class membership: medium/high/strong_signal are
+/// flagged; clean/low are not; insufficient/unknown/missing is
+/// unscored (None) and must never count as TN/FN.
+fn flagged(v: &str) -> Option<bool> {
+    match verdict_map(v) {
+        "medium" | "high" | "strong_signal" => Some(true),
+        "clean" | "low" => Some(false),
+        _ => None,
     }
 }
 
@@ -194,12 +213,12 @@ fn evaluate(a: &Args) -> i32 {
                 s.get("expected_verdict"),
                 None | Some(Value::Null) | Some(Value::String(_))
             ) || matches!(s.get("expected_verdict").and_then(Value::as_str),
-                Some(v) if !matches!(v, "clean"|"low"|"medium"|"high"|"insufficient"))
+                Some(v) if !matches!(v, "clean"|"low"|"medium"|"high"|"insufficient"|"strong_signal"))
         })
         .map(|s| format!("{:?}", s.get("expected_verdict")))
         .collect();
     if !bad_verdict.is_empty() {
-        println!("GATE FAIL: expected_verdict outside clean/low/medium/high/insufficient/null: {bad_verdict:?}");
+        println!("GATE FAIL: expected_verdict outside clean/low/medium/high/insufficient/strong_signal/null: {bad_verdict:?}");
         return 3;
     }
     let mut ids: HashSet<String> = HashSet::new();
@@ -214,6 +233,19 @@ fn evaluate(a: &Args) -> i32 {
             _ => {
                 println!("GATE FAIL: labelled rows need an id and a string kind");
                 return 3;
+            }
+        }
+    }
+    // Duplicate labelled IPs (different ids) double-count one
+    // address in every metric.
+    {
+        let mut ips: HashSet<String> = HashSet::new();
+        for s in &labelled {
+            if let Some(ip) = s.get("ip").and_then(Value::as_str) {
+                if !ips.insert(ip.trim().to_ascii_lowercase()) {
+                    println!("GATE FAIL: duplicate labelled sample ip {ip}");
+                    return 3;
+                }
             }
         }
     }
@@ -263,6 +295,7 @@ fn evaluate(a: &Args) -> i32 {
     let mut confusion: BTreeMap<(String, String), usize> = BTreeMap::new();
     let mut missing = 0usize;
     let (mut tp, mut fp, mut fn_, mut tn) = (0usize, 0usize, 0usize, 0usize);
+    let mut unscored = 0usize;
     for s in &labelled {
         let Some(r) = results.get(&id_key(s.get("id")).unwrap()) else {
             missing += 1;
@@ -293,16 +326,18 @@ fn evaluate(a: &Args) -> i32 {
             *confusion.entry((want, got)).or_default() += 1;
         }
         if let Some(v) = expected {
-            let want_pos = matches!(v, "medium" | "high");
-            let got_pos = matches!(
-                verdict_map(r.get("verdict").and_then(Value::as_str).unwrap_or("")),
-                "medium" | "high"
-            );
-            match (want_pos, got_pos) {
-                (true, true) => tp += 1,
-                (false, true) => fp += 1,
-                (true, false) => fn_ += 1,
-                (false, false) => tn += 1,
+            match (
+                flagged(v),
+                flagged(r.get("verdict").and_then(Value::as_str).unwrap_or("")),
+            ) {
+                (Some(true), Some(true)) => tp += 1,
+                (Some(false), Some(true)) => fp += 1,
+                (Some(true), Some(false)) => fn_ += 1,
+                (Some(false), Some(false)) => tn += 1,
+                // Expected insufficient: accuracy-only row.
+                (None, _) => {}
+                // Got insufficient/unknown: unscored, never TN.
+                (Some(_), None) => unscored += 1,
             }
         }
     }
@@ -342,6 +377,11 @@ fn evaluate(a: &Args) -> i32 {
     let mut breaches: Vec<String> = Vec::new();
     if missing > 0 {
         breaches.push(format!("missing results: {missing}"));
+    }
+    if unscored > 0 {
+        breaches.push(format!(
+            "unscored verdicts (insufficient/unknown): {unscored}"
+        ));
     }
     if !extra.is_empty() {
         breaches.push(format!(
@@ -505,6 +545,37 @@ fn self_test() -> i32 {
             3,
             "s06-02 empty type",
         ),
+        // Neon-D: strong_signal is a flagged verdict, not a
+        // negative: high-expected + strong_signal must count TP
+        // (recall), never FN/TN.
+        (
+            run(
+                verdict_rows,
+                Some(concat!(
+                    r#"{"id":"v1","verdict":"strong_signal","type":"datacenter"}"#,
+                    "\n",
+                    r#"{"id":"v2","verdict":"clean","type":"residential"}"#
+                )),
+                false,
+            ),
+            3, // accuracy: strong_signal != high exact, but recall must not breach
+            "strong_signal accuracy-only",
+        ),
+        // Neon-D: insufficient got-verdict is unscored, not TN:
+        // it must gate-fail instead of inflating the FPR base.
+        (
+            run(
+                verdict_rows,
+                Some(concat!(
+                    r#"{"id":"v1","verdict":"high","type":"datacenter"}"#,
+                    "\n",
+                    r#"{"id":"v2","verdict":"insufficient","type":"residential"}"#
+                )),
+                false,
+            ),
+            3,
+            "insufficient not TN",
+        ),
     ];
     let _ = std::fs::remove_dir_all(&dir);
     for (got, want, name) in &cases {
@@ -539,6 +610,22 @@ mod astra_tests {
             norm_type(Some(&Value::String(" Hosting ".into()))).as_deref(),
             Some("datacenter")
         );
+    }
+    #[test]
+    fn neon_d_flagged_class_strong_and_insufficient() {
+        // strong_signal (code + localized) is flagged, not TN/FN.
+        assert_eq!(flagged("strong_signal"), Some(true));
+        assert_eq!(
+            flagged("● Single-source strong signal, unverified by other sources"),
+            Some(true)
+        );
+        assert_eq!(flagged("medium"), Some(true));
+        assert_eq!(flagged("clean"), Some(false));
+        // insufficient / unknown / missing verdict is unscored:
+        // never TN (would inflate the FPR denominator).
+        assert_eq!(flagged("insufficient"), None);
+        assert_eq!(flagged(""), None);
+        assert_eq!(flagged("garbage"), None);
     }
     #[test]
     fn s06_03_boolean_switch_rejects_value() {

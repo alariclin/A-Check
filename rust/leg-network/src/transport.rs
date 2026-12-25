@@ -238,7 +238,36 @@ impl<T: Transport> HttpClient<T> {
         }
     }
     fn cache_key(req: &HttpRequest) -> String {
-        let mut h = req.headers.clone();
+        // Sensitive header values enter the key only as an FNV-1a
+        // digest: the key string lives in the cache/inflight maps
+        // and must not carry credentials in plaintext, while
+        // different credentials still isolate cache entries.
+        let mut h: Vec<(String, String)> = req
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                let lk = k.to_ascii_lowercase();
+                if matches!(
+                    lk.as_str(),
+                    "authorization"
+                        | "proxy-authorization"
+                        | "cookie"
+                        | "x-api-key"
+                        | "api-key"
+                        | "x-auth-token"
+                        | "x-access-token"
+                ) {
+                    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+                    for b in v.bytes() {
+                        hash ^= b as u64;
+                        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+                    }
+                    (k.clone(), format!("fnv1a:{hash:016x}"))
+                } else {
+                    (k.clone(), v.clone())
+                }
+            })
+            .collect();
         h.sort();
         format!(
             "{}|{:?}|{}|{}|{}|{}|{}",

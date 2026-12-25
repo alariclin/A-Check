@@ -595,7 +595,12 @@ fn print_basic_block(
     if ok(rs) {
         let age = match rs.get("age_years") {
             Some(v) if !v.is_null() => {
-                let a = py_str(v);
+                // Provider keeps 3dp for the <1yr scoring edge;
+                // display stays 1dp (integer fixtures verbatim).
+                let a = match v.as_f64() {
+                    Some(f) if v.is_f64() => format!("{f:.1}"),
+                    _ => py_str(v),
+                };
                 if lang == Lang::Ru {
                     let n = v.as_f64().unwrap_or(0.0);
                     format!(
