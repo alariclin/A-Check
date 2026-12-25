@@ -721,11 +721,19 @@ pub struct ParsedLauncher {
     /// Managed target: binary (new) or acheck.py (legacy formats).
     pub target: String,
     pub old_format: bool,
+    /// Legacy pyc-bootstrap (-c code): parseable for migration /
+    /// removal, but its -c payload is arbitrary Python, so it must
+    /// never be copied-and-executed (change/rename path).
+    pub pyc_bootstrap: bool,
 }
 
 /// Split one sh command line into words honoring single/double quotes
 /// and backslash (subset of shlex.split sufficient for our templates,
-/// including quoted paths spanning lines).
+/// including quoted paths spanning lines). Shell metacharacters
+/// outside single quotes are rejected, not split through: the old
+/// splitter treated `;cmd`, `$(cmd)`, backticks, redirections and
+/// globs as literal word text, so a launcher the shell would run
+/// as multiple commands parsed as one innocent exec.
 fn sh_split(s: &str) -> Option<Vec<String>> {
     let mut words = Vec::new();
     let mut cur = String::new();
@@ -733,12 +741,18 @@ fn sh_split(s: &str) -> Option<Vec<String>> {
     let mut in_word = false;
     while let Some(c) = chars.next() {
         match c {
-            ' ' | '\t' | '\n' | '\r' => {
+            ' ' | '\t' => {
                 if in_word {
                     words.push(std::mem::take(&mut cur));
                     in_word = false;
                 }
             }
+            // Unquoted newline/CR terminates the command: a second
+            // command line is not our template.
+            '\n' | '\r' => return None,
+            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '$' | '`' | '*' | '?' | '[' => return None,
+            // Comment / tilde expansion only at word start.
+            '#' | '~' if !in_word => return None,
             '\'' => {
                 in_word = true;
                 loop {
@@ -753,7 +767,18 @@ fn sh_split(s: &str) -> Option<Vec<String>> {
                 loop {
                     match chars.next()? {
                         '"' => break,
+                        // Substitution still runs inside double
+                        // quotes; only the whole-word "$@" argument
+                        // forwarding of our template is allowed.
+                        '$' => {
+                            if chars.next() != Some('@') || chars.peek() != Some(&'"') {
+                                return None;
+                            }
+                            cur.push_str("$@");
+                        }
+                        '`' => return None,
                         '\\' => match chars.next()? {
+                            '\n' => return None, // line continuation
                             c @ ('"' | '\\' | '$' | '`') => cur.push(c),
                             c => {
                                 cur.push('\\');
@@ -766,7 +791,10 @@ fn sh_split(s: &str) -> Option<Vec<String>> {
             }
             '\\' => {
                 in_word = true;
-                cur.push(chars.next()?);
+                match chars.next()? {
+                    '\n' => return None, // line continuation
+                    c => cur.push(c),
+                }
             }
             c => {
                 in_word = true;
@@ -778,6 +806,37 @@ fn sh_split(s: &str) -> Option<Vec<String>> {
         words.push(cur);
     }
     Some(words)
+}
+
+/// Legacy interpreter must be an absolute python binary path
+/// (sys.executable shape): /bin/sh or an arbitrary executable
+/// pointing at acheck.py is not a legacy launcher of ours.
+fn valid_python_interp(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    let base = path.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+    for stem in ["python", "pypy"] {
+        if let Some(rest) = base.strip_prefix(stem) {
+            // "", "3", "3.12"
+            let ok = rest.is_empty()
+                || rest.bytes().all(|b| b.is_ascii_digit())
+                || rest.split_once('.').is_some_and(|(a, b)| {
+                    !a.is_empty()
+                        && !b.is_empty()
+                        && a.bytes().all(|c| c.is_ascii_digit())
+                        && b.bytes().all(|c| c.is_ascii_digit())
+                });
+            if ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Parse new format + both legacy Python formats (migration/removal).
@@ -807,20 +866,39 @@ pub fn parse_launcher(text: &str, instance_id: &str) -> Option<ParsedLauncher> {
         return Some(ParsedLauncher {
             target: parts[1].clone(),
             old_format: false,
+            pyc_bootstrap: false,
         });
     }
     // legacy plain: exec <interp> <script> "$@"
-    if parts.len() == 4 && parts[0] == "exec" && parts[3] == "$@" {
+    if parts.len() == 4 && parts[0] == "exec" && parts[3] == "$@" && valid_python_interp(&parts[1])
+    {
         return Some(ParsedLauncher {
             target: parts[2].clone(),
             old_format: true,
+            pyc_bootstrap: false,
         });
     }
-    // legacy pyc bootstrap (8 or 10 fields, -c / -I -c): script at 4/5
-    if parts.len() == 8 && parts[0] == "exec" && parts[2] == "-c" && parts[7] == "$@" {
+    // legacy pyc bootstrap (8 or 10 fields, -c / -I -c): script at
+    // 4/5, pyc at 5/6, sha256 hash(es) after it. Every field is
+    // shape-checked; the -c code itself stays untrusted (see
+    // pyc_bootstrap) because no exact template survives to pin.
+    let pyc_shape = |pyc: &str| {
+        let mut it = pyc.rsplit('/');
+        it.next() == Some("acheck.pyc") && it.next() == Some("__pycache__")
+    };
+    if parts.len() == 8
+        && parts[0] == "exec"
+        && parts[2] == "-c"
+        && parts[7] == "$@"
+        && valid_python_interp(&parts[1])
+        && !parts[3].is_empty()
+        && pyc_shape(&parts[5])
+        && is_sha256_hex(&parts[6])
+    {
         return Some(ParsedLauncher {
             target: parts[4].clone(),
             old_format: true,
+            pyc_bootstrap: true,
         });
     }
     if parts.len() == 10
@@ -828,10 +906,16 @@ pub fn parse_launcher(text: &str, instance_id: &str) -> Option<ParsedLauncher> {
         && parts[2] == "-I"
         && parts[3] == "-c"
         && parts[9] == "$@"
+        && valid_python_interp(&parts[1])
+        && !parts[4].is_empty()
+        && pyc_shape(&parts[6])
+        && is_sha256_hex(&parts[7])
+        && is_sha256_hex(&parts[8])
     {
         return Some(ParsedLauncher {
             target: parts[5].clone(),
             old_format: true,
+            pyc_bootstrap: true,
         });
     }
     None
@@ -1453,7 +1537,25 @@ mod imp {
         if !entry_intact(path, entry, instance_id, paths) {
             return Err("recheck".into());
         }
-        fs::remove_file(path).map_err(|e| e.to_string())
+        // Neon-C TOCTOU: verify-then-unlink by path lets a swap
+        // between check and remove_file delete a foreign file.
+        // Rename to a random sibling first (atomic, same dir),
+        // re-verify the renamed object, and only then unlink it;
+        // a swapped-in foreign file fails re-verify and is
+        // renamed back untouched. entry_intact reads through
+        // O_NOFOLLOW, so a symlink swap also fails closed.
+        let dir = path.parent().ok_or("no parent")?;
+        let suffix = random_suffix().ok_or("no strong randomness")?;
+        let aside = dir.join(format!(".acheck-unlink-{suffix}.tmp"));
+        fs::rename(path, &aside).map_err(|e| e.to_string())?;
+        if entry_intact(&aside, entry, instance_id, paths) {
+            return fs::remove_file(&aside).map_err(|e| e.to_string());
+        }
+        // Not ours: put it back if the slot is still free.
+        if fs::symlink_metadata(path).is_err() {
+            let _ = fs::rename(&aside, path);
+        }
+        Err("recheck".into())
     }
 
     fn publish_launcher(bin_dir: &Path, name: &str, content: &[u8]) -> SResult<PathBuf> {
@@ -1499,6 +1601,9 @@ mod imp {
                     .write(true)
                     .create_new(true)
                     .mode(0o755)
+                    // Neon-C: O_NOFOLLOW like every other create
+                    // in this module (defense in depth with O_EXCL).
+                    .custom_flags(libc::O_NOFOLLOW)
                     .open(&target)
                 {
                     Ok(mut f) => match f.write_all(content).and_then(|()| f.sync_all()) {
@@ -2142,6 +2247,19 @@ mod imp {
                         });
                     }
                 }
+            } else if fs::symlink_metadata(&target).is_ok() {
+                // Neon-C: dropped name now holds a foreign/tampered
+                // file. Never touch it, but do not silently keep
+                // the state entry either: report like a failed
+                // removal so the residue is visible and retryable.
+                result.failed.push(nm.clone());
+                result.errors.push(ShortcutMessage::CannotRemoveDropped {
+                    path: target.display().to_string(),
+                    why: "recheck".into(),
+                });
+            } else {
+                // Already gone: the dropped entry is retired.
+                entries.remove(nm);
             }
         }
         let failed_upgrade = result.installed.is_empty() && state.is_some();
@@ -2849,12 +2967,21 @@ mod imp {
             // Never copy+execute a tampered legacy launcher: the old
             // entry must verify intact (hash+marker+legacy target)
             // before its bytes are trusted as the new launcher.
-            if !entry_intact(
-                &paths.bin_dir.join(old),
-                &old_entry,
-                &state.instance_id,
-                &paths,
-            ) {
+            // A pyc-bootstrap launcher's -c code is arbitrary
+            // Python: intact-for-migration is not trusted to
+            // copy-and-execute. Migrate via install first.
+            let pyc_bootstrap = read_launcher_capped(&paths.bin_dir.join(old))
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|t| parse_launcher(&t, &state.instance_id))
+                .is_some_and(|p| p.pyc_bootstrap);
+            if pyc_bootstrap
+                || !entry_intact(
+                    &paths.bin_dir.join(old),
+                    &old_entry,
+                    &state.instance_id,
+                    &paths,
+                )
+            {
                 result.errors.push(ShortcutMessage::ExistingNotOurs {
                     name: old.to_string(),
                 });

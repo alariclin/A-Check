@@ -1684,6 +1684,9 @@ fn neon10_f01_http404_clean_ip_mock() {
         .route("https://internetdb.shodan.io/8.8.8.8", 404, "{}")
         .route("https://rdap.arin.net/registry/ip/8.8.8.8", 404, "{}")
         .route("https://rdap.db.ripe.net/ip/8.8.8.8", 404, "{}")
+        .route("https://rdap.apnic.net/ip/8.8.8.8", 404, "{}")
+        .route("https://rdap.lacnic.net/rdap/ip/8.8.8.8", 404, "{}")
+        .route("https://rdap.afrinic.net/rdap/ip/8.8.8.8", 404, "{}")
         .route(
             "https://api.ipapi.is/?ip=8.8.8.8",
             200,
@@ -2087,4 +2090,214 @@ fn leg_audit_20261223_streaming() {
         "{:?}",
         t0.elapsed()
     );
+}
+
+#[test]
+fn neon_b_mailspike_z_code_table() {
+    // Official mailspike usage: z.mailspike.net always answers
+    // 127.0.0.2 when listed; rep codes (.10-.20) belong to
+    // rep.mailspike.net and must not count as a z listing.
+    assert_eq!(
+        mail::classify_dnsbl("z.mailspike.net", Some(&["127.0.0.2".into()])),
+        mail::DnsblVerdict::Listed
+    );
+    for code in ["127.0.0.10", "127.0.0.15", "127.0.0.20"] {
+        assert_eq!(
+            mail::classify_dnsbl("z.mailspike.net", Some(&[code.into()])),
+            mail::DnsblVerdict::Unknown,
+            "{code}"
+        );
+    }
+}
+
+#[test]
+fn neon_b_connect_host_refuses_non_public() {
+    // MX hostnames are resolver-controlled: a loopback/private
+    // answer must never be connected to (SSRF / false port-25).
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let e = mail::connect_host("127.0.0.1", port, Duration::from_secs(2), 4)
+        .expect_err("loopback connect must be refused");
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+    for host in ["10.0.0.1", "169.254.169.254", "::1"] {
+        let e = mail::connect_host(host, 25, Duration::from_millis(200), 0)
+            .expect_err("non-public connect must be refused");
+        assert_eq!(
+            e.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{host}: {e}"
+        );
+    }
+}
+
+#[test]
+fn neon_b_retry_after_huge_date_no_overflow_no_retry() {
+    struct Ra(std::sync::atomic::AtomicUsize);
+    impl transport::Transport for Ra {
+        fn get(&self, _req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(transport::HttpResponse {
+                status: 429,
+                final_url: "https://example.invalid/".into(),
+                headers: vec![(
+                    "retry-after".into(),
+                    "Wed, 01 Jan 99999999999999999 00:00:00 GMT".into(),
+                )],
+                body: Vec::new().into(),
+                complete: true,
+            })
+        }
+    }
+    let mut hc = HttpClient::new(Ra(std::sync::atomic::AtomicUsize::new(0)));
+    hc.retry_sleep = Duration::ZERO;
+    let mut req = transport::HttpRequest::get("https://example.invalid/");
+    req.use_cache = false;
+    req.attempts = 3;
+    let r = hc.get(&req);
+    assert_eq!(r.unwrap_err(), "HTTP 429");
+    assert_eq!(hc.inner.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn neon_b_timeout_retry_stays_in_budget() {
+    struct SlowErr(std::sync::atomic::AtomicUsize);
+    impl transport::Transport for SlowErr {
+        fn get(&self, req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(req.timeout);
+            Err("timed out".into())
+        }
+    }
+    let mut hc = HttpClient::new(SlowErr(std::sync::atomic::AtomicUsize::new(0)));
+    hc.retry_sleep = Duration::from_millis(10);
+    let mut req = transport::HttpRequest::get("https://example.invalid/");
+    req.use_cache = false;
+    // 200ms timeout: scheduling slack on a loaded CI runner
+    // (macos 2026-12-24) ate a 60ms budget whole and the retry
+    // never fired; the mechanism under test is budget capping,
+    // not the absolute scale.
+    req.timeout = Duration::from_millis(200);
+    req.attempts = 2;
+    let t0 = std::time::Instant::now();
+    assert!(hc.get(&req).is_err());
+    // attempts*timeout + one sleep = 410ms budget; generous slack.
+    assert!(
+        t0.elapsed() < Duration::from_millis(800),
+        "{:?}",
+        t0.elapsed()
+    );
+    assert_eq!(hc.inner.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[test]
+fn neon_b_mx_private_answer_is_unknown_not_blocked() {
+    // Literal private MX host: deterministic policy refusal.
+    struct MxLiteral;
+    impl dns::Resolver for MxLiteral {
+        fn query(&self, _d: &str, _t: u16) -> Option<Vec<String>> {
+            Some(vec!["10 127.0.0.1".into()])
+        }
+    }
+    assert_eq!(
+        mail::check_mx_port25(&MxLiteral, "gmail.com", Duration::from_secs(1), 4),
+        None
+    );
+}
+
+#[test]
+fn neon_d_rdap_five_rirs_and_scamalytics_fraud_score() {
+    // APNIC-held IP: ARIN/RIPE 404, APNIC answers. Only two RIRs
+    // were queried, so APAC/LatAm/Africa records were missed
+    // whenever ARIN did not redirect.
+    let ip: IpAddr = "1.1.1.1".parse().unwrap();
+    let m = MockTransport::new()
+        .route("https://rdap.arin.net/registry/ip/1.1.1.1", 404, "{}")
+        .route("https://rdap.db.ripe.net/ip/1.1.1.1", 404, "{}")
+        .route(
+            "https://rdap.apnic.net/ip/1.1.1.1",
+            200,
+            r#"{"name":"APNIC-LABS","country":"AU","startAddress":"1.1.1.0","endAddress":"1.1.1.255","entities":[]}"#,
+        );
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "rdap")
+        .unwrap();
+    let v = providers::check_one(&ctx, def, ip);
+    assert_eq!(v["ok"], true, "{v}");
+    assert_eq!(v["country"], "AU");
+    // fraud_score spelling: neither the "score" needle nor the
+    // word-bounded "fraud" matched it.
+    let m2 = MockTransport::new().route(
+        "https://scamalytics.com/ip/8.8.8.8",
+        200,
+        r#"{"fraud_score": 42, "risk": "medium"}"#,
+    );
+    let c2 = client(m2);
+    let ctx2 = providers::Ctx {
+        client: &c2,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def2 = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "scamalytics")
+        .unwrap();
+    let ip2: IpAddr = "8.8.8.8".parse().unwrap();
+    assert_eq!(providers::check_one(&ctx2, def2, ip2)["fraud_score"], 42);
+}
+
+#[test]
+fn neon_d_streaming_chatgpt_loc_tag_boundary() {
+    // loc=ZZ/XX is not a country: no second probe, no [ZZ] tag.
+    let svc = streaming::SERVICES
+        .iter()
+        .find(|s| s.key == "chatgpt")
+        .unwrap();
+    for loc in ["ZZ", "XX", "T1"] {
+        let p = streaming::Probe {
+            status: Some(200),
+            final_url: "https://chatgpt.com/cdn-cgi/trace".into(),
+            body: format!("fl=1\nloc={loc}\n"),
+            complete: true,
+            headers: vec![],
+        };
+        assert!(!streaming::needs_second(svc, &p), "loc={loc}");
+        let (st, tag) = streaming::classify(svc, &p, None, "Orig");
+        assert_eq!(st, streaming::Unlock::Unknown, "loc={loc}");
+        assert!(tag.is_empty(), "loc={loc} tag={tag}");
+    }
+    // Real loc still goes to second probe.
+    let p = streaming::Probe {
+        status: Some(200),
+        final_url: "https://chatgpt.com/cdn-cgi/trace".into(),
+        body: "loc=US\n".into(),
+        complete: true,
+        headers: vec![],
+    };
+    assert!(streaming::needs_second(svc, &p));
+}
+
+#[test]
+fn neon_d_singleflight_auth_cache_isolation() {
+    // Different Authorization values must not share a cache entry;
+    // identical ones must (singleflight/cache still collapses).
+    let url = "https://example.com/x";
+    let m = MockTransport::new().route(url, 200, "ok");
+    let c = client(m);
+    let mk = |auth: &str| {
+        let mut r = transport::HttpRequest::get(url);
+        r.headers.push(("Authorization".into(), auth.into()));
+        r
+    };
+    c.get(&mk("Bearer aaa")).unwrap();
+    c.get(&mk("Bearer aaa")).unwrap();
+    assert_eq!(c.inner.seen_urls().len(), 1);
+    c.get(&mk("Bearer bbb")).unwrap();
+    assert_eq!(c.inner.seen_urls().len(), 2);
 }

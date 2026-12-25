@@ -4,16 +4,54 @@ use super::*;
 /// Run a helper command with a hard timeout (ML-05): a hung or
 /// PATH-shadowed sysctl/scutil/ipconfig must not hang the menu.
 /// Returns stdout text, or None on spawn failure/timeout.
+/// Neon-C: terminate the helper's whole process group (SIGTERM,
+/// short grace, then SIGKILL) so grandchildren a PATH-shadowed
+/// helper spawned cannot outlive the timeout. The child is put
+/// in its own group at spawn (unix); elsewhere plain kill.
+fn kill_child_group(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    {
+        let pid = child.id() as i32;
+        unsafe {
+            libc::kill(-pid, libc::SIGTERM);
+        }
+        let grace_end = std::time::Instant::now() + Duration::from_millis(200);
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                _ if std::time::Instant::now() >= grace_end => break,
+                _ => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
 pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<String> {
-    let mut child = std::process::Command::new(prog)
-        .args(args)
+    let mut cmd = std::process::Command::new(prog);
+    cmd.args(args)
         // B-2: never inherit stdin (a helper must not consume
         // menu input).
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
+        .stderr(std::process::Stdio::null());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        // Own process group so timeout kill reaches grandchildren.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    let mut child = cmd.spawn().ok()?;
     // F-05: drain stdout on a side thread while waiting. Polling
     // try_wait without reading deadlocks once the child fills
     // the pipe buffer (>64KiB: ipconfig /all, scutil --dns).
@@ -21,15 +59,26 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
     // time-bounded — a grandchild inheriting the pipe must not
     // block the caller past the hard timeout via join().
     let mut out_pipe = child.stdout.take()?;
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    // Neon-C OOM bound: bounded channel + forwarding cap in the
+    // drain thread itself. An unbounded channel let a spewing
+    // helper queue chunks faster than the 20ms collect slices
+    // drained them; past the 1MiB cap we read-and-discard so the
+    // pipe never blocks and memory stays flat.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
     std::thread::spawn(move || {
         use std::io::Read as _;
         let mut chunk = [0u8; 8192];
+        let mut forwarded = 0usize;
         loop {
             match out_pipe.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    if tx.send(chunk[..n].to_vec()).is_err() {
+                    if forwarded >= 1024 * 1024 {
+                        continue; // discard past cap, keep draining
+                    }
+                    let take = (1024 * 1024 - forwarded).min(n);
+                    forwarded += take;
+                    if tx.send(chunk[..take].to_vec()).is_err() {
                         break;
                     }
                 }
@@ -66,8 +115,7 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
             Ok(Some(_)) => break,
             Ok(None) => {
                 if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    kill_child_group(&mut child);
                     return None;
                 }
                 // Drain what is available without blocking past
@@ -84,8 +132,7 @@ pub(crate) fn run_cmd_timeout(prog: &str, args: &[&str], secs: u64) -> Option<St
                 }
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_child_group(&mut child);
                 return None;
             }
         }
@@ -977,5 +1024,32 @@ mod legb_tests {
             t0.elapsed()
         );
         assert!(t0.elapsed() < Duration::from_millis(3000));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod neon_c_tests {
+    use super::*;
+    #[test]
+    fn neon_c_timeout_kills_process_group() {
+        // Grandchild must die with the timed-out child (SIGTERM to
+        // the group), not survive to write after the deadline.
+        let dir = std::env::temp_dir().join(format!("acheck-neonc-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let marker = dir.join("grandchild-survived");
+        let _ = std::fs::remove_file(&marker);
+        let script = format!("(sleep 2; touch {}) & sleep 10", marker.display());
+        let t0 = std::time::Instant::now();
+        assert_eq!(run_cmd_timeout("sh", &["-c", &script], 1), None);
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+        std::thread::sleep(Duration::from_millis(1800));
+        assert!(!marker.exists(), "grandchild survived timeout kill");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn neon_c_spew_capped() {
+        let out = run_cmd_timeout("sh", &["-c", "head -c 20000000 /dev/zero | tr '\\0' x"], 10)
+            .expect("spew command");
+        assert!(out.len() <= 1024 * 1024, "{}", out.len());
     }
 }

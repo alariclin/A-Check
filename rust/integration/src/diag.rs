@@ -16,11 +16,46 @@ pub(crate) fn resolver_ips_one(timeout: Duration) -> Vec<String> {
         Err(_) => Vec::new(),
     }
 }
+/// Neon-C: collect worker results under a hard deadline.
+/// join() waited however long a wedged resolver thread took,
+/// defeating dns_leak_check's 8s budget; late workers are
+/// detached and their sends land in a dropped channel.
+pub(crate) fn collect_bounded<T: Send + 'static>(
+    jobs: Vec<Box<dyn FnOnce() -> T + Send>>,
+    deadline: std::time::Instant,
+) -> Vec<T> {
+    let (tx, rx) = mpsc::channel::<T>();
+    let n = jobs.len();
+    for job in jobs {
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+        });
+    }
+    drop(tx);
+    let mut out = Vec::new();
+    while out.len() < n {
+        let Some(remain) = deadline.checked_duration_since(std::time::Instant::now()) else {
+            break;
+        };
+        match rx.recv_timeout(remain) {
+            Ok(v) => out.push(v),
+            Err(_) => break,
+        }
+    }
+    out
+}
 pub(crate) fn ip_asn_org(
     app: &App,
     ip: &str,
     timeout: Duration,
 ) -> (Option<Value>, Option<String>, Option<String>) {
+    // Neon-C: an exhausted budget is unknown, never a zero
+    // timeout handed to the transport (zero can mean unbounded
+    // or an instant spurious failure depending on the leg).
+    if timeout.is_zero() {
+        return (None, None, None);
+    }
     let mut req = HttpRequest::get(format!(
         "https://ipwho.is/{}?fields=connection,country",
         ip.chars()
@@ -105,18 +140,16 @@ pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>) -> Value {
     // 3 concurrent probes
     let mut resolvers: Vec<String> = Vec::new();
     {
-        let handles: Vec<_> = (0..3)
+        let jobs: Vec<Box<dyn FnOnce() -> Vec<String> + Send>> = (0..3)
             .map(|_| {
                 let t = left(deadline);
-                std::thread::spawn(move || resolver_ips_one(t))
+                Box::new(move || resolver_ips_one(t)) as Box<dyn FnOnce() -> Vec<String> + Send>
             })
             .collect();
-        for h in handles {
-            if let Ok(ips) = h.join() {
-                for ip in ips {
-                    if !resolvers.contains(&ip) {
-                        resolvers.push(ip);
-                    }
+        for ips in collect_bounded(jobs, deadline) {
+            for ip in ips {
+                if !resolvers.contains(&ip) {
+                    resolvers.push(ip);
                 }
             }
         }
@@ -534,5 +567,24 @@ mod neon5_tests {
         assert_eq!(parse_ip_asn_org(true, body).0, Some(json!(64500)));
         let body = br#"{"success":true,"country":"US","connection":{"asn":true,"org":"Example"}}"#;
         assert_eq!(parse_ip_asn_org(true, body).0, None);
+    }
+}
+
+#[cfg(test)]
+mod neon_c_tests {
+    use super::*;
+    #[test]
+    fn neon_c_collect_bounded_hard_deadline() {
+        let jobs: Vec<Box<dyn FnOnce() -> u8 + Send>> = vec![
+            Box::new(|| 1),
+            Box::new(|| {
+                std::thread::sleep(Duration::from_secs(3));
+                2
+            }),
+        ];
+        let t0 = std::time::Instant::now();
+        let out = collect_bounded(jobs, t0 + Duration::from_millis(300));
+        assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+        assert_eq!(out, vec![1]);
     }
 }

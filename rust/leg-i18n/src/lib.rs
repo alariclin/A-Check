@@ -1,4 +1,4 @@
-//! A-Check v4.17.7 六语言 i18n 资源层 (腿B)。
+//! A-Check v4.17.8 六语言 i18n 资源层 (腿B)。
 //!
 //! 资源 `assets/i18n.json` 由 `tools/extract_i18n.py` 从基线 `acheck.py`
 //! AST 提取 (STR/T() 键表、内联 `_L()`、help、SCORING_RULES/explain),
@@ -68,7 +68,8 @@ fn resource_text() -> &'static str {
     })
 }
 
-/// 解压后的 i18n.json 原文 (与 assets/i18n.json 逐字节一致)。
+/// 解压后的嵌入 i18n 文本 (运行时子集: str_keys/strings/
+/// inline/help/explain; 提取元数据不嵌入, 见 build.rs)。
 pub fn resource_json_text() -> &'static str {
     resource_text()
 }
@@ -419,7 +420,12 @@ fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
         'd' | 'i' | 'u' | 'x' | 'X' | 'o' => match value.parse::<f64>() {
             Ok(n) => {
                 let v = value.trim().parse::<i64>().unwrap_or(n as i64);
+                // Python sign-magnitude for %x/%o negatives
+                // ("-ff"), not Rust's two's-complement i64 fmt.
                 let mut s = match conv {
+                    'x' if v < 0 => format!("-{:x}", v.unsigned_abs()),
+                    'X' if v < 0 => format!("-{:X}", v.unsigned_abs()),
+                    'o' if v < 0 => format!("-{:o}", v.unsigned_abs()),
                     'x' => format!("{v:x}"),
                     'X' => format!("{v:X}"),
                     'o' => format!("{v:o}"),
@@ -444,9 +450,8 @@ fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
         },
         'f' | 'F' | 'e' | 'E' | 'g' | 'G' => match value.parse::<f64>() {
             Ok(n) => match conv {
-                'e' => format!("{:.*e}", precision.unwrap_or(6), n),
-                'E' => format!("{:.*E}", precision.unwrap_or(6), n),
-                'g' | 'G' => format!("{n}"),
+                'e' | 'E' => py_exp_format(n, precision.unwrap_or(6), conv == 'E'),
+                'g' | 'G' => py_g_format(n, precision, conv == 'G'),
                 _ => format!("{:.*}", precision.unwrap_or(6), n),
             },
             Err(_) => value.to_string(),
@@ -491,6 +496,50 @@ fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
         format!("{}{}", " ".repeat(padn), out)
     }
 }
+
+/// Python %e: signed at-least-two-digit exponent ("1.23e+04"),
+/// where Rust LowerExp prints "1.23e4".
+fn py_exp_format(n: f64, precision: usize, upper: bool) -> String {
+    if !n.is_finite() {
+        return format!("{n}");
+    }
+    let s = format!("{:.*e}", precision, n);
+    let (mant, exp) = s.split_once('e').unwrap_or((s.as_str(), "0"));
+    let exp: i32 = exp.parse().unwrap_or(0);
+    let e = if upper { 'E' } else { 'e' };
+    format!("{mant}{e}{exp:+03}")
+}
+
+/// Python %g: precision = significant digits (default 6, 0 -> 1);
+/// scientific when exponent < -4 or >= precision, trailing
+/// zeros stripped in both forms.
+fn py_g_format(n: f64, precision: Option<usize>, upper: bool) -> String {
+    if !n.is_finite() {
+        return format!("{n}");
+    }
+    if n == 0.0 {
+        return "0".to_string();
+    }
+    let p = precision.unwrap_or(6).max(1);
+    let exp = n.abs().log10().floor() as i32;
+    let strip = |s: String| -> String {
+        if s.contains('.') {
+            s.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            s
+        }
+    };
+    if exp < -4 || exp >= p as i32 {
+        let s = py_exp_format(n, p - 1, upper);
+        let (mant, e) = s.split_once(['e', 'E']).unwrap();
+        let e_char = if upper { 'E' } else { 'e' };
+        format!("{}{e_char}{e}", strip(mant.to_string()))
+    } else {
+        let decimals = (p as i32 - 1 - exp).max(0) as usize;
+        strip(format!("{:.*}", decimals, n))
+    }
+}
+
 pub fn pct_format(template: &str, args: &[&str]) -> String {
     let mut out = String::with_capacity(template.len());
     let bytes = template.as_bytes();

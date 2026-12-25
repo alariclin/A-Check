@@ -1222,6 +1222,39 @@ fn word_boundary_at(s: &str, start: usize, len: usize) -> bool {
 }
 fn scamalytics_score(raw: &str) -> Option<i64> {
     let low = raw.to_lowercase();
+    // "fraud_score": N spelling: the word-bounded "fraud" scan
+    // and the bare "score" needle both miss it (underscore).
+    for key in ["\"fraud_score\"", "\"fraudscore\""] {
+        let mut i = 0;
+        while let Some(pos) = low[i..].find(key) {
+            let mut j = i + pos + key.len();
+            let bytes = low.as_bytes();
+            while j < bytes.len() && (bytes[j] as char).is_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b':' {
+                j += 1;
+                while j < bytes.len() && (bytes[j] as char).is_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'"' {
+                    j += 1;
+                }
+                let start = j;
+                while j < bytes.len() && bytes[j].is_ascii_digit() && j - start < 3 {
+                    j += 1;
+                }
+                let boundary_ok =
+                    j >= bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_');
+                if j > start && boundary_ok {
+                    if let Ok(v) = low[start..j].parse::<i64>() {
+                        return Some(v.clamp(0, 100));
+                    }
+                }
+            }
+            i = i + pos + key.len();
+        }
+    }
     let fraud_pos: Vec<usize> = low
         .match_indices("fraud")
         .map(|(i, _)| i)
@@ -1532,8 +1565,14 @@ fn ripestat<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
                     if let Some(e) = &earliest {
                         first_seen = json!(e);
                         if let Some(days) = days_since(e) {
-                            age_years =
-                                json!(((days as f64 / 365.25).max(0.0) * 10.0).round() / 10.0);
+                            // Future first-seen is invalid data, not
+                            // age 0. Keep 3dp: rounding to 0.1yr
+                            // turned 364 days into 1.0 and dropped
+                            // the <1yr reputation signal; the report
+                            // formats to 1dp for display.
+                            if days >= 0 {
+                                age_years = json!((days as f64 / 365.25 * 1000.0).round() / 1000.0);
+                            }
                         }
                     }
                     if seen_fp && (earliest.is_some() || max_peers > 0) {
@@ -2209,9 +2248,16 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
     let mut saw_failure = false;
     let mut tries = 0;
     let mut http404s = 0;
+    // All five RIRs (IANA bootstrap bases): ARIN usually
+    // redirects foreign space, but when it 404s instead, APAC /
+    // LatAm / Africa records were never queried at all. The
+    // collect deadline clamp bounds the extra tries.
     for base in [
         "https://rdap.arin.net/registry/ip/",
         "https://rdap.db.ripe.net/ip/",
+        "https://rdap.apnic.net/ip/",
+        "https://rdap.lacnic.net/rdap/ip/",
+        "https://rdap.afrinic.net/rdap/ip/",
     ] {
         tries += 1;
         let raw = match ctx.fetch(&format!("{base}{q}"), false) {

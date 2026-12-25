@@ -142,22 +142,22 @@ pub fn score_threat(s: &Value) -> (i64, Vec<String>) {
         }
     }
     let fe = get(s, "feodo");
-    if src_ok(fe) && truthy(field(fe, "listed")) {
+    if src_ok(fe) && strict_bool(field(fe, "listed")) == Some(true) {
         pts += 30;
         ev.push("Feodo C2 listed +30".to_string());
     }
     let et = get(s, "et_compromised");
-    if src_ok(et) && truthy(field(et, "listed")) {
+    if src_ok(et) && strict_bool(field(et, "listed")) == Some(true) {
         pts += 25;
         ev.push("EmergingThreats listed +25".to_string());
     }
     let sp = get(s, "spamhaus");
-    if src_ok(sp) && truthy(field(sp, "listed")) {
+    if src_ok(sp) && strict_bool(field(sp, "listed")) == Some(true) {
         pts += 25;
         ev.push("Spamhaus DROP listed +25".to_string());
     }
     let te = get(s, "tor_exit");
-    if src_ok(te) && truthy(field(te, "is_tor_exit")) {
+    if src_ok(te) && strict_bool(field(te, "is_tor_exit")) == Some(true) {
         pts += 15;
         ev.push("Tor exit +15".to_string());
     }
@@ -188,7 +188,7 @@ pub fn score_fraud(s: &Value) -> (Score, Vec<String>) {
     if let Some(r_score) = r_score {
         if r_score.as_f64() > 0.0 {
             // Python: pc.get("tor") or str(pc.get("type") or "").upper()=="TOR"
-            let is_tor = truthy(field(pc, "tor"))
+            let is_tor = strict_bool(field(pc, "tor")) == Some(true)
                 || field(pc, "type")
                     .and_then(|v| v.as_str())
                     .map(|x| x.trim().eq_ignore_ascii_case("TOR"))
@@ -234,7 +234,14 @@ pub fn score_reputation(s: &Value) -> (i64, Vec<String>) {
         }
     }
     let r = get(s, "ripestat");
-    let age = if src_ok(r) {
+    // Negative age is invalid data, not a newborn prefix:
+    // coerce_score would clamp -3 to 0 and earn the <1yr +10.
+    let age = if src_ok(r)
+        && field(r, "age_years")
+            .and_then(|v| v.as_f64())
+            .map(|f| f >= 0.0)
+            .unwrap_or(false)
+    {
         coerce_score(field(r, "age_years"))
     } else {
         None
@@ -610,7 +617,9 @@ pub fn residential_assessment_parts(
         _ => host_true.max(host_false),
     };
     let tot = res_votes + dc_votes + 2 * dissent;
-    let certainty = if tot > 0 {
+    // Hosting flags alone (no votes) carry no certainty figure;
+    // a displayed 0% reads as measured disagreement.
+    let certainty = if tot > 0 && res_votes + dc_votes > 0 {
         Some(py_round(
             100.0 * res_votes.max(dc_votes) as f64 / tot as f64,
         ))
@@ -811,7 +820,7 @@ pub fn score_platform(s: &Value) -> (i64, Vec<String>) {
             pc_tor = Some(false);
         }
     }
-    if (src_ok(te) && truthy(field(te, "is_tor_exit")))
+    if (src_ok(te) && strict_bool(field(te, "is_tor_exit")) == Some(true))
         || consensus(&[
             vote(wi, "tor"),
             pc_tor,
@@ -1012,7 +1021,7 @@ pub fn score_all_v4(
     let platform = score_platform(s);
     let malicious_listed = ["feodo", "et_compromised", "spamhaus"]
         .iter()
-        .any(|k| src_ok(get(s, k)) && truthy(field(get(s, k), "listed")));
+        .any(|k| src_ok(get(s, k)) && strict_bool(field(get(s, k), "listed")) == Some(true));
     let combined = combined_score(
         t_pts as f64,
         fraud.0.as_f64(),
@@ -1063,8 +1072,8 @@ pub fn score_all_v6(
         r_ev.push("IPv6 calibration: reputation x2 (ceiling 15->30)".to_string());
     }
     let (t_pts, r_pts) = calibrate_v6_dims(t_raw, r_raw);
-    let malicious_listed =
-        src_ok(get(s, "spamhaus")) && truthy(field(get(s, "spamhaus"), "listed"));
+    let malicious_listed = src_ok(get(s, "spamhaus"))
+        && strict_bool(field(get(s, "spamhaus"), "listed")) == Some(true);
     let combined = combined_score(
         t_pts as f64,
         fraud.0.as_f64(),

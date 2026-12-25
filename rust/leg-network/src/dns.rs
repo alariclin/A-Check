@@ -648,7 +648,14 @@ fn query_udp_port(
     let sock = UdpSocket::bind(bind).ok()?;
     sock.set_read_timeout(Some(nonzero_timeout(timeout))).ok()?;
     sock.connect((server, port)).ok()?;
-    sock.send(&pkt).ok()?;
+    // EINTR is not a failure: retry within the deadline.
+    loop {
+        match sock.send(&pkt) {
+            Ok(_) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
     let deadline = Instant::now() + timeout;
     let mut buf = [0u8; 4096];
     loop {
@@ -659,14 +666,64 @@ fn query_udp_port(
             return None;
         }
         sock.set_read_timeout(Some(nonzero_timeout(remain))).ok()?;
-        let (n, _) = sock.recv_from(&mut buf).ok()?;
+        let (n, _) = match sock.recv_from(&mut buf) {
+            Ok(v) => v,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
         if let Some(r) = validate_response(&buf[..n], id, &pkt) {
             return Some(r);
+        }
+        // Truncated (TC) answer to our query: the query carries
+        // no EDNS, so >512B answers truncate. Standard fallback
+        // is the same query over TCP, inside the same deadline.
+        if n >= 12
+            && u16::from_be_bytes([buf[0], buf[1]]) == id
+            && buf[2] & 0x80 != 0
+            && buf[2] & 0x02 != 0
+        {
+            let remain = deadline.checked_duration_since(Instant::now())?;
+            if remain.is_zero() {
+                return None;
+            }
+            return query_tcp_same(server, port, &pkt, id, remain);
         }
         if Instant::now() >= deadline {
             return None;
         }
     }
+}
+
+/// Same wire query over TCP (TC fallback), deadline-bounded.
+fn query_tcp_same(
+    server: IpAddr,
+    port: u16,
+    pkt: &[u8],
+    id: u16,
+    timeout: Duration,
+) -> Option<DnsResponse> {
+    let mut stream = std::net::TcpStream::connect_timeout(
+        &SocketAddr::new(server, port),
+        nonzero_timeout(timeout),
+    )
+    .ok()?;
+    stream
+        .set_read_timeout(Some(nonzero_timeout(timeout)))
+        .ok()?;
+    stream
+        .set_write_timeout(Some(nonzero_timeout(timeout)))
+        .ok()?;
+    stream.write_all(&(pkt.len() as u16).to_be_bytes()).ok()?;
+    stream.write_all(pkt).ok()?;
+    let mut len = [0u8; 2];
+    stream.read_exact(&mut len).ok()?;
+    let n = u16::from_be_bytes(len) as usize;
+    if !(12..=16384).contains(&n) {
+        return None;
+    }
+    let mut buf = vec![0u8; n];
+    stream.read_exact(&mut buf).ok()?;
+    validate_response(&buf, id, pkt)
 }
 /// Resolver abstraction so PTR/DNSBL/MX are mockable offline.
 pub trait Resolver: Send + Sync {
@@ -1079,5 +1136,69 @@ mod neon5_tests {
             "8 silent servers stretched query to {:?}",
             t0.elapsed()
         );
+    }
+
+    #[test]
+    fn neon_d_truncated_udp_falls_back_to_tcp() {
+        // No EDNS in the query: a >512B answer comes back TC=1.
+        // Standard fallback is the same query over TCP; without
+        // it the answer was dropped as invalid (unknown, never
+        // clean — but also never data).
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = udp.local_addr().unwrap().port();
+        let tcp = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            let Ok((n, peer)) = udp.recv_from(&mut buf) else {
+                return;
+            };
+            let mut resp = buf[..n].to_vec();
+            resp[2] = 0x83; // QR+TC+RD
+            resp[3] = 0x80;
+            resp[6] = 0;
+            resp[7] = 0;
+            resp[8] = 0;
+            resp[9] = 0;
+            resp[10] = 0;
+            resp[11] = 0;
+            let _ = udp.connect(peer);
+            let _ = udp.send(&resp);
+        });
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = tcp.accept() else {
+                return;
+            };
+            let mut len = [0u8; 2];
+            if stream.read_exact(&mut len).is_err() {
+                return;
+            }
+            let n = u16::from_be_bytes(len) as usize;
+            let mut q = vec![0u8; n];
+            if stream.read_exact(&mut q).is_err() {
+                return;
+            }
+            let mut resp = q.clone();
+            resp[2] = 0x81;
+            resp[3] = 0x80;
+            resp[6] = 0;
+            resp[7] = 1; // an=1
+            resp[8] = 0;
+            resp[9] = 0;
+            resp[10] = 0;
+            resp[11] = 0;
+            // answer: ptr to qname, A, IN, ttl 60, 1.2.3.4
+            resp.extend_from_slice(&[0xC0, 0x0C, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 1, 2, 3, 4]);
+            let _ = stream.write_all(&(resp.len() as u16).to_be_bytes());
+            let _ = stream.write_all(&resp);
+        });
+        let r = query_udp_port(
+            "127.0.0.1".parse().unwrap(),
+            port,
+            "example.com",
+            QTYPE_A,
+            Duration::from_secs(2),
+        )
+        .expect("TC answer must fall back to TCP");
+        assert!(has_valid_a(&r), "{r:?}");
     }
 }

@@ -45,7 +45,7 @@ fn cmd<'a>(action: &'a str, home: &'a std::path::Path, src: &'a std::path::Path)
         accept_ac_risk: true,
         old_name: None,
         new_name: None,
-        running_version: "4.17.7",
+        running_version: "4.17.8",
         home,
         src,
         path_dirs: Some(vec![]),
@@ -166,7 +166,7 @@ fn install_status_change_remove_cycle() {
     let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(doc["scope"], "user");
     assert_eq!(doc["installed"], true);
-    assert_eq!(doc["installed_version"], "4.17.7");
+    assert_eq!(doc["installed_version"], "4.17.8");
     assert_eq!(doc["version_mismatch"], false);
     assert_eq!(doc["managed_script"]["status"], "OK");
     assert_eq!(doc["entries"].as_array().unwrap().len(), 2);
@@ -301,7 +301,7 @@ fn legacy_python_launcher_status_and_remove() {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.7\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.8\"\n").unwrap();
     let id = "0123456789abcdef";
     let launcher = format!(
         "#!/bin/sh\n# acheck-managed: {id}\nexec '/usr/bin/python3' '{}' \"$@\"\n",
@@ -312,12 +312,12 @@ fn legacy_python_launcher_status_and_remove() {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.7\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.8\"\n"),
         "bin_dir": bin.to_string_lossy(),
         "entries": {"acheck": {"path": bin.join("acheck").to_string_lossy(),
             "sha256": leg_update_pack::update::sha256_hex(launcher.as_bytes()),
             "marker": id}},
-        "install_status": "ok", "installed_version": "4.17.7"
+        "install_status": "ok", "installed_version": "4.17.8"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
 
@@ -570,7 +570,7 @@ fn legacy_two_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.7\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.8\"\n").unwrap();
     let id = "0123456789abcdef";
     let mut entries = serde_json::Map::new();
     for nm in ["acheck", "ac"] {
@@ -591,9 +591,9 @@ fn legacy_two_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.7\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.8\"\n"),
         "bin_dir": bin.to_string_lossy(), "entries": entries,
-        "install_status": "ok", "installed_version": "4.17.7"
+        "install_status": "ok", "installed_version": "4.17.8"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
     (home, src)
@@ -670,7 +670,7 @@ fn legacy_three_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.7\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.8\"\n").unwrap();
     let id = "0123456789abcdef";
     let mut entries = serde_json::Map::new();
     for nm in ["acheck", "ac", "xyz"] {
@@ -691,10 +691,10 @@ fn legacy_three_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.7\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.8\"\n"),
         "managed_pyc_sha256": "a".repeat(64),
         "bin_dir": bin.to_string_lossy(), "entries": entries,
-        "install_status": "ok", "installed_version": "4.17.7"
+        "install_status": "ok", "installed_version": "4.17.8"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
     (home, src)
@@ -828,7 +828,7 @@ fn scripted_install(
         home: Some(home),
         sysroot: None,
         source_path: Some(src),
-        running_version: "4.17.7",
+        running_version: "4.17.8",
         path_dirs: Some(vec![]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
@@ -1050,7 +1050,7 @@ fn audit3_conflict_degraded_drops_own_old_launcher() {
         home: Some(&home),
         sysroot: None,
         source_path: Some(&src),
-        running_version: "4.17.7",
+        running_version: "4.17.8",
         path_dirs: Some(vec![other]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
@@ -1087,4 +1087,121 @@ fn audit3_remove_cleans_own_pyc_variants() {
     let (out, _, rc) = cmd_shortcut(&cmd("remove", &home, &src));
     assert_eq!(rc, 0, "{out}");
     assert!(!cache.exists(), "cache dir residue: {out}");
+}
+
+#[test]
+fn neon_b_launcher_metachars_and_interp_rejected() {
+    let id = "abc123";
+    // Unquoted shell metacharacters / substitution in any field.
+    for evil in [
+        "#!/bin/sh\n# acheck-managed: abc123\nexec '/d/acheck-bin';touch${IFS}/tmp/pwned;echo \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec \"$(touch${IFS}/tmp/pwned)/usr/bin/python3\" '/d/acheck.py' \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec '/usr/bin/python3' '/d/acheck.py' > /tmp/pwned \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec `touch${IFS}/tmp/pwned` '/d/acheck.py' \"$@\"\n",
+    ] {
+        assert!(parse_launcher(evil, id).is_none(), "{evil}");
+    }
+    // Legacy plain: interpreter must be a python binary, not /bin/sh
+    // or an arbitrary executable.
+    for evil in [
+        "#!/bin/sh\n# acheck-managed: abc123\nexec '/bin/sh' '/d/acheck.py' \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec '/tmp/evil' '/d/acheck.py' \"$@\"\n",
+        "#!/bin/sh\n# acheck-managed: abc123\nexec 'python3' '/d/acheck.py' \"$@\"\n",
+    ] {
+        assert!(parse_launcher(evil, id).is_none(), "{evil}");
+    }
+    // Genuine legacy plain still parses.
+    let ok = "#!/bin/sh\n# acheck-managed: abc123\nexec '/usr/local/bin/python3.12' '/d/acheck.py' \"$@\"\n";
+    assert!(parse_launcher(ok, id).is_some());
+    // Pyc bootstrap: hash fields must be sha256 hex, pyc path shape.
+    let bad_hash = format!(
+        "#!/bin/sh\n# acheck-managed: {id}\nexec '/usr/bin/python3' -I -c 'boot' '/d/acheck.py' '/d/__pycache__/acheck.pyc' 'x' 'y' \"$@\"\n"
+    );
+    assert!(parse_launcher(&bad_hash, id).is_none());
+}
+
+#[test]
+fn neon_b_legacy_change_pyc_bootstrap_not_executed() {
+    // Hash-blessed pyc-bootstrap launcher whose -c code is the
+    // payload: change must refuse rather than copy+execute it.
+    let (home, src) = legacy_two_entry_home("legacy-change-pyc-pwn");
+    let bin = home.join(".local/bin");
+    let data = home.join(".local/share/acheck");
+    let pwned = home.join("PWNED");
+    let evil = format!(
+        "#!/bin/sh\n# acheck-managed: 0123456789abcdef\nexec '/usr/bin/python3' -I -c 'import pathlib;pathlib.Path(\"{}\").touch()' '{}' '{}' '{}' '{}' \"$@\"\n",
+        pwned.display(),
+        data.join("acheck.py").display(),
+        data.join("__pycache__/acheck.pyc").display(),
+        "a".repeat(64),
+        "b".repeat(64)
+    );
+    std::fs::write(bin.join("acheck"), &evil).unwrap();
+    std::fs::set_permissions(bin.join("acheck"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let state_path = data.join("shortcut-state.json");
+    let mut st: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    st["entries"]["acheck"]["sha256"] =
+        serde_json::json!(leg_update_pack::update::sha256_hex(evil.as_bytes()));
+    std::fs::write(&state_path, st.to_string()).unwrap();
+    let mut a = cmd("change", &home, &src);
+    a.old_name = Some("acheck");
+    a.new_name = Some("acheck2");
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_ne!(rc, 0, "{out}");
+    assert!(!pwned.exists(), "pyc-bootstrap launcher was executed");
+    assert!(!bin.join("acheck2").exists());
+}
+
+#[test]
+fn neon_c_dropped_tampered_launcher_reported_not_deleted() {
+    // Own foo1+bar1 installed; foo1 then tampered (foreign bytes)
+    // and a PATH hit blocks foo1 on reinstall. Degraded choice
+    // drops foo1: the tampered file must stay untouched AND the
+    // failure must be reported (not silently kept in state).
+    let home = tmpdir("neoncdropped");
+    let src = fake_source(&home);
+    let res = scripted_install(&home, &src, &["foo1", "bar1"], true, vec![]);
+    assert_eq!(res.rc, 0, "{:?}", res.errors);
+    let foo = home.join(".local/bin/foo1");
+    std::fs::write(&foo, "tampered\n").unwrap();
+    let other = home.join("otherbin");
+    std::fs::create_dir_all(&other).unwrap();
+    let hit = other.join("foo1");
+    std::fs::write(&hit, "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&hit, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let queue = std::cell::RefCell::new(std::collections::VecDeque::from(vec![
+        ConflictReply::Choice(2),
+    ]));
+    let resolve = |prompt: ConflictPrompt| -> ConflictReply {
+        match prompt {
+            ConflictPrompt::Present { .. } | ConflictPrompt::Notice(_) => ConflictReply::Ack,
+            _ => queue.borrow_mut().pop_front().unwrap_or(ConflictReply::Eof),
+        }
+    };
+    let res = install(&InstallOpts {
+        names: Some(vec!["foo1".into(), "bar1".into()]),
+        scope: Scope::User,
+        accept_ac_risk: true,
+        home: Some(&home),
+        sysroot: None,
+        source_path: Some(&src),
+        running_version: "4.17.8",
+        path_dirs: Some(vec![other]),
+        system_dirs: Some(vec![]),
+        conflict: Some(&resolve),
+    });
+    assert_eq!(
+        std::fs::read_to_string(&foo).unwrap(),
+        "tampered\n",
+        "foreign file must not be deleted"
+    );
+    assert!(
+        res.errors
+            .iter()
+            .any(|e| matches!(e, ShortcutMessage::CannotRemoveDropped { .. })),
+        "dropped tampered launcher silently swallowed: {:?}",
+        res.errors
+    );
+    assert!(res.failed.contains(&"foo1".to_string()), "{:?}", res.failed);
 }

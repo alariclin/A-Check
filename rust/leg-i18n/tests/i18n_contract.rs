@@ -28,15 +28,32 @@ const PROTOCOL_TOKENS: &[&str] = &[
 fn embedded_resource_matches_asset_and_is_compressed() {
     let asset = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/i18n.json"))
         .expect("read assets/i18n.json");
-    assert_eq!(resource_json_text(), asset);
+    // Embedded copy is the runtime subset only (build.rs strips
+    // extraction metadata); metadata assertions read the asset.
+    let asset_doc: serde_json::Value = serde_json::from_str(&asset).unwrap();
+    let embedded: serde_json::Value = serde_json::from_str(resource_json_text()).unwrap();
+    for key in ["str_keys", "strings", "inline", "help", "explain"] {
+        assert_eq!(embedded[key], asset_doc[key], "embedded {key} drift");
+    }
+    for dead in [
+        "string_placeholders",
+        "t_calls",
+        "dynamic_t_calls",
+        "source",
+    ] {
+        assert!(
+            embedded.get(dead).is_none(),
+            "dead metadata embedded: {dead}"
+        );
+    }
     assert!(
-        EMBEDDED_ZST_LEN < asset.len() / 2,
+        EMBEDDED_ZST_LEN < asset.len() / 3,
         "zst {EMBEDDED_ZST_LEN} vs raw {}",
         asset.len()
     );
-    assert_eq!(resource()["source"]["version"].as_str(), Some("4.17.7"));
+    assert_eq!(asset_doc["source"]["version"].as_str(), Some("4.17.8"));
     assert_eq!(
-        resource()["source"]["sha256"].as_str(),
+        asset_doc["source"]["sha256"].as_str(),
         Some("b0346f2f5117bcdb25efa55d29b0f38393c6048db0694d0870f6b5e50663784a")
     );
 }
@@ -58,14 +75,19 @@ fn str_key_sets_equal_across_six_languages() {
 
 #[test]
 fn t_call_coverage() {
-    let t_calls = resource()["t_calls"].as_object().unwrap();
+    // t_calls is extraction metadata: read from the asset, it is
+    // not part of the embedded runtime subset.
+    let asset = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/i18n.json"))
+        .expect("read assets/i18n.json");
+    let asset_doc: serde_json::Value = serde_json::from_str(&asset).unwrap();
+    let t_calls = asset_doc["t_calls"].as_object().unwrap();
     assert_eq!(t_calls.len(), 231, "literal T() keys");
     let unused: Vec<&str> = str_keys()
         .into_iter()
         .filter(|k| !t_calls.contains_key(*k))
         .collect();
     assert_eq!(unused, vec!["private_ip"]);
-    assert_eq!(resource()["dynamic_t_calls"].as_array().unwrap().len(), 2);
+    assert_eq!(asset_doc["dynamic_t_calls"].as_array().unwrap().len(), 2);
 }
 
 #[test]
@@ -153,8 +175,8 @@ fn inline_entries_complete() {
 fn help_and_explain_six_languages() {
     for lang in Lang::ALL {
         assert_eq!(fields_of(help_template(lang)), vec!["title", "version"]);
-        let rendered = help(lang, "4.17.7");
-        assert!(rendered.contains("v4.17.7"), "help {} version", lang.code());
+        let rendered = help(lang, "4.17.8");
+        assert!(rendered.contains("v4.17.8"), "help {} version", lang.code());
         assert!(
             rendered.contains(t(lang, "title")),
             "help {} title",
@@ -163,9 +185,9 @@ fn help_and_explain_six_languages() {
         assert!(!rendered.contains("{title}") && !rendered.contains("{version}"));
         assert!(explain(lang).len() > 1000, "explain {}", lang.code());
     }
-    assert!(help(Lang::En, "4.17.7").contains("Usage: acheck-rs"));
+    assert!(help(Lang::En, "4.17.8").contains("Usage: acheck-rs"));
     // baseline SCORING_RULES texts start with a leading newline, kept verbatim
-    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.17.7"));
+    assert!(explain(Lang::En).starts_with("\nScoring rules (v4.17.8"));
 }
 
 #[test]
@@ -286,4 +308,21 @@ fn h2_format_width_precision_capped() {
     assert!(out.chars().count() <= 1000, "{}", out.chars().count());
     let out = acheck_i18n::format_fields("{n:.999999999f}", &[("n", "1.5")]);
     assert!(out.chars().count() <= 1002, "{}", out.chars().count());
+}
+
+#[test]
+fn neon_d_pct_format_python_semantics() {
+    // Python: "%x" % -255 == "-ff" (sign-magnitude, not two's complement)
+    assert_eq!(pct_format("%x", &["-255"]), "-ff");
+    assert_eq!(pct_format("%X", &["-255"]), "-FF");
+    assert_eq!(pct_format("%o", &["-8"]), "-10");
+    // Python: "%e" % 12345.678 == "1.234568e+04" (signed 2-digit exp)
+    assert_eq!(pct_format("%e", &["12345.678"]), "1.234568e+04");
+    assert_eq!(pct_format("%.2E", &["0.00123"]), "1.23E-03");
+    // Python: "%.3g" % 12345.0 == "1.23e+04"; "%g" % 0.0000123 == "1.23e-05"
+    assert_eq!(pct_format("%.3g", &["12345"]), "1.23e+04");
+    assert_eq!(pct_format("%g", &["0.0000123"]), "1.23e-05");
+    assert_eq!(pct_format("%g", &["100000"]), "100000");
+    assert_eq!(pct_format("%g", &["1000000"]), "1e+06");
+    assert_eq!(pct_format("[%%]", &[]), "[%]");
 }

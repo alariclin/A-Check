@@ -146,8 +146,20 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         if !truthy(Some(v)) {
             continue;
         }
-        let text = py_str(v).to_uppercase().replace("AS", "");
-        let text = text.trim();
+        // Integral-float ASN (15169.0) is valid JSON-source shape;
+        // py_str would render "15169.0" and fail the int parse.
+        if v.is_number() {
+            if let Some(n) = parse_asn(Some(v)).filter(|n| *n >= 1) {
+                asn = Some(n as i64);
+                break;
+            }
+            continue;
+        }
+        // "AS" is a prefix only: deleting it anywhere turned
+        // garbage "123AS456" into AS123456.
+        let upper = py_str(v).to_uppercase();
+        let text = upper.trim();
+        let text = text.strip_prefix("AS").unwrap_or(text).trim();
         if text.is_empty() {
             continue;
         }
@@ -193,6 +205,10 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     };
     let mut country = String::new();
     let mut country_src: Src = None;
+    // The voted code itself: display-name source may carry an
+    // invalid/conflicting country_code field (vote derived from
+    // its canonical name), so win.0 is authoritative for output.
+    let mut voted_code = String::new();
     {
         // groups: code -> (count, first_idx)
         let mut groups: Vec<(String, i64, usize)> = Vec::new();
@@ -232,6 +248,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 })
                 .or_else(|| winners.first().copied())
                 .flatten();
+            voted_code = win.0.clone();
             if let Some(src) = country_src {
                 country = cs(Some(src), "country");
                 if country.is_empty() {
@@ -256,6 +273,9 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         Some(src) => clean_str(field(Some(src), "country_code")),
         None => String::new(),
     };
+    if !voted_code.is_empty() {
+        country_code = voted_code;
+    }
     let ct = country.trim();
     if country_code.is_empty()
         && ct.len() == 2
@@ -309,7 +329,8 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             (ti, "country_code"),
             (ai, "country_code"),
             (ci, "country_code"),
-            (rd, "country"),
+            // RDAP registry country deliberately absent: it is
+            // registration data, not geo evidence (see vote note).
         ]);
     }
 
@@ -353,6 +374,12 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                     }
                 }
             }
+            return true;
+        }
+        // No country evidence at all = unknown, not foreign
+        // (absence != mismatch, cf. resp_ip_ok): the source's
+        // city/coords/tz still vote.
+        if sc.is_empty() && scc.is_empty() {
             return true;
         }
         if !sc.is_empty() && sc == sel_name {

@@ -11,6 +11,9 @@ on:
     tags: ["v*"]
 permissions:
   contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   verify:
     runs-on: ubuntu-24.04
@@ -36,6 +39,9 @@ jobs:
               "A-Check.app/Contents/Info.plist": plistlib.load(
                   open("A-Check.app/Contents/Info.plist", "rb")
               )["CFBundleShortVersionString"],
+              "A-Check.app/Contents/Info.plist#CFBundleVersion": plistlib.load(
+                  open("A-Check.app/Contents/Info.plist", "rb")
+              )["CFBundleVersion"],
           }
           bad = {k: v for k, v in checks.items() if v != ver}
           if bad:
@@ -44,7 +50,7 @@ jobs:
           PY
       - run: python3 .github/scripts/version-consistency.py
       - run: rustup toolchain install stable && rustup default stable
-      - run: cargo test --workspace --locked --manifest-path rust/Cargo.toml
+      - run: cargo test --workspace --locked --manifest-path rust/Cargo.toml --all-features
   build:
     needs: verify
     strategy:
@@ -68,7 +74,7 @@ jobs:
       - name: musl tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked --manifest-path rust/Cargo.toml -p acheck-rs --target ${{ matrix.target }}
+      - run: cargo build --release --locked --manifest-path rust/Cargo.toml -p acheck-rs --bin acheck-rs --target ${{ matrix.target }}
       - name: package (deterministic zip, explicit exec bits)
         shell: bash
         run: |
