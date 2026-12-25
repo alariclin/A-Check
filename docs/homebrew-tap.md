@@ -8,9 +8,15 @@ Install:
 
 ```
 brew tap alariclin/a-check https://github.com/alariclin/A-Check
+brew trust alariclin/a-check
 brew install a-check
 ```
 
+(Homebrew refuses formulae from untrusted third-party taps;
+the `brew trust` step is required, verified on a macOS CI runner
+2026-12-25.)
+
+```
 ## Release flow
 
 1. Version bump updates `Formula/a-check.rb` url/version in the

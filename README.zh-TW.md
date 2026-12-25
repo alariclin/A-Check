@@ -100,7 +100,7 @@ A-Check 是一個單檔案 Rust 二進位（`acheck-rs`，零執行時依賴）�
 - **macOS**：雙擊 `run.command`（或終端 `bash run.command`）
 - **Windows**：雙擊 `run.bat`
 - **Linux / VPS**：`bash run.sh`
-- **macOS（Homebrew）**：`brew tap alariclin/a-check https://github.com/alariclin/A-Check && brew install a-check`
+- **macOS（Homebrew）**：`brew tap alariclin/a-check https://github.com/alariclin/A-Check && brew trust alariclin/a-check && brew install a-check`
 
 **一鍵運行**（複製貼上即可，自動下載目前發行包並啟動）：
 

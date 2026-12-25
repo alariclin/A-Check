@@ -91,6 +91,7 @@ jobs:
       # back 2026-12-25): prove the documented long tap command
       # installs a working a-check on a real macOS runner.
       - run: brew tap alariclin/a-check https://github.com/alariclin/A-Check
+      - run: brew trust alariclin/a-check
       - run: brew install a-check
       - run: a-check --en --help > /dev/null
       - run: brew test a-check
