@@ -55,6 +55,9 @@ jobs:
       # members' targets were never linted under the feature).
       - run: cargo clippy --workspace --all-targets --features replay --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # replay-gated tests (astra_s21_replay, neon_d_replay) were
+      # only clippy-compiled, never executed in the gate.
+      - run: cargo test --workspace --features replay --locked
       - run: cargo test -p leg-update-pack --features signed-update --locked
 
   msrv:

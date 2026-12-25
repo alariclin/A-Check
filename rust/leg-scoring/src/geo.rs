@@ -180,6 +180,33 @@ pub fn gunzip_limited(raw: &[u8], limit: usize) -> Result<Vec<u8>, GeoError> {
 /// input (csv.Error fail-closed, G-R7-8) — never a partial prefix.
 #[allow(unused_assignments)] // macro end_row resets flags read next loop
 pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
+    // Collecting wrapper retains every row: charge each row/field
+    // its heap overhead against a budget so a tiny-field flood
+    // (",\n" x 4M = 8 MiB in, ~500 MiB of Vec/String shells out)
+    // errors instead of OOMing. Internal parsers stream via
+    // csv_rows_each and never retain rows.
+    const RETAIN_BUDGET: usize = 128 * 1024 * 1024;
+    let mut rows = Vec::new();
+    let mut retained = 0usize;
+    let mut over = false;
+    csv_rows_each(text, &mut |row| {
+        retained += 128 + row.iter().map(|f| 32 + f.len()).sum::<usize>();
+        if retained > RETAIN_BUDGET {
+            over = true;
+        } else if !over {
+            rows.push(row);
+        }
+    })?;
+    if over {
+        return err("csv: retained rows exceed budget");
+    }
+    Ok(rows)
+}
+
+/// Streaming csv_rows: each row is handed to `f` and dropped, so
+/// peak memory is one row regardless of row count.
+#[allow(unused_assignments)] // macro end_row resets flags read next loop
+pub fn csv_rows_each(text: &str, f: &mut dyn FnMut(Vec<String>)) -> Result<(), GeoError> {
     const FIELD_LIMIT: usize = 131072;
     // Total materialization cap: tiny-field floods must not OOM.
     const MAX_ROWS: usize = 4_000_000;
@@ -190,8 +217,7 @@ pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
     }
     // Pre-size from the newline count (capped: a hostile
     // ",\n" flood must not preallocate the full row cap).
-    let est_rows = text.bytes().filter(|b| *b == b'\n').count() + 1;
-    let mut rows = Vec::with_capacity(est_rows.min(1 << 20));
+    let mut n_rows = 0usize;
     let mut row: Vec<String> = Vec::with_capacity(4);
     let mut field = String::new();
     let mut chars = text.chars().peekable();
@@ -217,10 +243,11 @@ pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
             if row_started || field_started || !row.is_empty() {
                 end_field!();
             }
-            if rows.len() >= MAX_ROWS {
+            if n_rows >= MAX_ROWS {
                 return err("csv: too many rows");
             }
-            rows.push(std::mem::take(&mut row));
+            n_rows += 1;
+            f(std::mem::take(&mut row));
             row_started = false;
         }};
     }
@@ -230,6 +257,9 @@ pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
                 if chars.peek() == Some(&'"') {
                     chars.next();
                     field.push('"');
+                    if field.len() > FIELD_LIMIT {
+                        return err("csv: field larger than field limit");
+                    }
                 } else {
                     in_quotes = false;
                 }
@@ -272,7 +302,7 @@ pub fn csv_rows(text: &str) -> Result<Vec<Vec<String>>, GeoError> {
     if row_started || field_started || !row.is_empty() {
         end_row!();
     }
-    Ok(rows)
+    Ok(())
 }
 
 fn sort_ranges<P: Ord>(v: &mut [(u128, u128, P)]) {
@@ -285,14 +315,14 @@ pub fn parse_dbip_country(raw_gz: &[u8]) -> Result<(CcRanges, CcRanges), GeoErro
     let text =
         String::from_utf8_lossy(&gunzip_limited(raw_gz, GEO_MAX_DECOMPRESSED_BYTES)?).into_owned();
     let (mut v4, mut v6) = (Vec::new(), Vec::new());
-    for row in csv_rows(&text)? {
+    csv_rows_each(&text, &mut |row| {
         if row.len() != 3 {
-            continue;
+            return;
         }
         let (a, b, cc) = (&row[0], &row[1], &row[2]);
         let cc = match norm_cc(cc) {
             Some(cc) => cc,
-            None => continue,
+            None => return,
         };
         if a.contains(':') {
             if let (Ok(s), Ok(e)) = (ipv6int(a), ipv6int(b)) {
@@ -301,7 +331,7 @@ pub fn parse_dbip_country(raw_gz: &[u8]) -> Result<(CcRanges, CcRanges), GeoErro
         } else if let (Ok(s), Ok(e)) = (ipv4int(a), ipv4int(b)) {
             v4.push((s as u128, e as u128, cc));
         }
-    }
+    })?;
     sort_ranges(&mut v4);
     sort_ranges(&mut v6);
     Ok((merge(v4), merge(v6)))
@@ -313,20 +343,20 @@ pub fn parse_dbip_asn(raw_gz: &[u8]) -> Result<(AsnRanges, AsnRanges), GeoError>
     let text =
         String::from_utf8_lossy(&gunzip_limited(raw_gz, GEO_MAX_DECOMPRESSED_BYTES)?).into_owned();
     let (mut v4, mut v6) = (Vec::new(), Vec::new());
-    for row in csv_rows(&text)? {
+    csv_rows_each(&text, &mut |row| {
         if row.len() < 3 {
-            continue;
+            return;
         }
         let sn = row[2].trim();
         if sn.is_empty() || sn.len() > 10 || !sn.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
+            return;
         }
         let n: u64 = match sn.parse() {
             Ok(n) => n,
-            Err(_) => continue,
+            Err(_) => return,
         };
         if n > 0xFFFF_FFFF {
-            continue;
+            return;
         }
         let (a, b) = (&row[0], &row[1]);
         if a.contains(':') {
@@ -336,7 +366,7 @@ pub fn parse_dbip_asn(raw_gz: &[u8]) -> Result<(AsnRanges, AsnRanges), GeoError>
         } else if let (Ok(s), Ok(e)) = (ipv4int(a), ipv4int(b)) {
             v4.push((s as u128, e as u128, n as u32));
         }
-    }
+    })?;
     sort_ranges(&mut v4);
     sort_ranges(&mut v6);
     Ok((merge(v4), merge(v6)))
@@ -448,11 +478,23 @@ fn pack_section_cc(
     ranges: &[(u128, u128, String)],
     v6: bool,
 ) -> Result<(), GeoError> {
-    for (_, _, p) in ranges {
-        if p.len() != 2 || !p.is_ascii() {
+    // Writer must not emit what the loader rejects (XX payload,
+    // inverted/overlapping ranges, v4 addr past u32::MAX silently
+    // truncated by push_addr): validate with the load-side rules
+    // before writing any byte of this section. ZZ sentinel stays
+    // allowed, exactly as validate_cc_payload allows it.
+    for (s, e, p) in ranges {
+        if p.len() != 2 || !p.is_ascii() || (p != "ZZ" && !geo_cc_ok(p)) {
             return err(format!("bad 2s payload: {:?}", p));
         }
+        if !v6 && (*s > u32::MAX as u128 || *e > u32::MAX as u128) {
+            return err("v4 range address exceeds u32::MAX");
+        }
     }
+    validate_ranges(
+        &ranges.iter().map(|r| r.0).collect::<Vec<_>>(),
+        &ranges.iter().map(|r| r.1).collect::<Vec<_>>(),
+    )?;
     out.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
     for (s, _, _) in ranges {
         push_addr(out, *s, v6);
@@ -466,7 +508,22 @@ fn pack_section_cc(
     Ok(())
 }
 
-fn pack_section_asn(out: &mut Vec<u8>, ranges: &[(u128, u128, u32)], v6: bool) {
+fn pack_section_asn(
+    out: &mut Vec<u8>,
+    ranges: &[(u128, u128, u32)],
+    v6: bool,
+) -> Result<(), GeoError> {
+    if !v6
+        && ranges
+            .iter()
+            .any(|(s, e, _)| *s > u32::MAX as u128 || *e > u32::MAX as u128)
+    {
+        return err("v4 range address exceeds u32::MAX");
+    }
+    validate_ranges(
+        &ranges.iter().map(|r| r.0).collect::<Vec<_>>(),
+        &ranges.iter().map(|r| r.1).collect::<Vec<_>>(),
+    )?;
     out.extend_from_slice(&(ranges.len() as u32).to_be_bytes());
     for (s, _, _) in ranges {
         push_addr(out, *s, v6);
@@ -477,6 +534,7 @@ fn pack_section_asn(out: &mut Vec<u8>, ranges: &[(u128, u128, u32)], v6: bool) {
     for (_, _, p) in ranges {
         out.extend_from_slice(&p.to_be_bytes());
     }
+    Ok(())
 }
 
 fn push_addr(buf: &mut Vec<u8>, v: u128, v6: bool) {
@@ -540,8 +598,8 @@ pub fn build_geo_bytes(
     out.extend_from_slice(meta.as_bytes());
     pack_section_cc(&mut out, v4c, false)?;
     pack_section_cc(&mut out, v6c, true)?;
-    pack_section_asn(&mut out, v4a, false);
-    pack_section_asn(&mut out, v6a, true);
+    pack_section_asn(&mut out, v4a, false)?;
+    pack_section_asn(&mut out, v6a, true)?;
     Ok(out)
 }
 

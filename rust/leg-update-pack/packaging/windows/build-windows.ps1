@@ -53,8 +53,21 @@ if ($deps -match "VCRUNTIME|MSVCP") {
 }
 Write-Host "static CRT gate: OK"
 
+# $Version only named the bundle; a stale workspace built 4.17.10
+# into A-Check-5.0.0-windows.zip without complaint. The exe must
+# report exactly $Version (exact token, like build-macos/linux).
+$binVer = & $exe --version 2>$null | Out-String
+if ($LASTEXITCODE -ne 0) { throw "exe --version failed (rc=$LASTEXITCODE)" }
+$tokens = $binVer -split '\s+' | Where-Object { $_ }
+if (($tokens -notcontains $Version) -and ($tokens -notcontains "v$Version")) {
+    throw "binary version mismatch: '$($binVer.Trim())' is not $Version"
+}
+
 $arch = if ($Target -like "aarch64*") { "windows-arm64" } else { "windows" }
 $bundle = Join-Path $Out "A-Check-$Version-$arch"
+# Sweep-A A8: start from an empty bundle dir — re-running over a
+# previous bundle would Compress-Archive stale/foreign files too.
+if (Test-Path $bundle) { Remove-Item $bundle -Recurse -Force }
 New-Item -ItemType Directory -Force $bundle | Out-Null
 Copy-Item $exe (Join-Path $bundle "acheck.exe") -Force
 Copy-Item (Join-Path $PSScriptRoot "run.bat") $bundle -Force

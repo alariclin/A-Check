@@ -1438,6 +1438,9 @@ fn strip_tags(s: &str) -> String {
     let mut out = String::new();
     let mut in_tag = false;
     let chars: Vec<char> = s.chars().collect();
+    // Last '>' position once: chars[i..].contains per '<' was
+    // O(n^2) on "<a<a<a..." with no '>' at all.
+    let last_gt = chars.iter().rposition(|c| *c == '>');
     for (i, &c) in chars.iter().enumerate() {
         match c {
             // Only a plausible tag opener starts tag-stripping;
@@ -1446,7 +1449,7 @@ fn strip_tags(s: &str) -> String {
                 && chars
                     .get(i + 1)
                     .is_some_and(|n| n.is_ascii_alphabetic() || matches!(n, '/' | '!' | '?'))
-                && chars[i..].contains(&'>') =>
+                && last_gt.is_some_and(|g| i < g) =>
             {
                 in_tag = true;
                 out.push(' ');
@@ -1486,11 +1489,12 @@ fn ripestat<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
                     prefix_ok = false;
                     pre_err = "invalid asns".into();
                 } else {
-                    let asns = d
+                    // Borrow, never clone the parsed tree.
+                    let asns: &[Value] = d
                         .get("asns")
                         .and_then(|a| a.as_array())
-                        .cloned()
-                        .unwrap_or_default();
+                        .map(|a| a.as_slice())
+                        .unwrap_or(&[]);
                     if let Some(a0) = asns.first() {
                         if !a0.is_object() {
                             prefix_ok = false;
@@ -1519,26 +1523,24 @@ fn ripestat<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
     ) {
         Err(_) => hist_ok = false,
         Ok(raw) => {
-            let parsed = serde_json::from_str::<Value>(&raw)
-                .ok()
-                .and_then(|v| v.get("data").cloned());
-            match parsed {
+            let parsed = serde_json::from_str::<Value>(&raw).ok();
+            match parsed.as_ref().and_then(|v| v.get("data")) {
                 Some(h) if h.is_object() => {
-                    let origins = h.get("by_origin").and_then(|a| a.as_array()).cloned();
+                    let origins = h.get("by_origin").and_then(|a| a.as_array());
                     if h.get("by_origin").is_some() && origins.is_none() {
                         hist_ok = false;
                     }
                     let mut earliest: Option<String> = None;
                     let mut max_peers: i64 = 0;
                     let mut seen_fp = false;
-                    for o in origins.unwrap_or_default() {
+                    for o in origins.map(|a| a.as_slice()).unwrap_or(&[]) {
                         let pfxs = match o.get("prefixes").and_then(|a| a.as_array()) {
-                            Some(p) => p.clone(),
+                            Some(p) => p,
                             None => continue,
                         };
                         for pfx in pfxs {
                             let tls = match pfx.get("timelines").and_then(|a| a.as_array()) {
-                                Some(t) => t.clone(),
+                                Some(t) => t,
                                 None => continue,
                             };
                             for tl in tls {
@@ -1877,7 +1879,8 @@ fn proxycheck<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value
         "attack_history":inner.get("attack_history").cloned().unwrap_or(Value::Null),
         "usage_type":cs(&net,"type"),"asn":asn_v(net.get("asn")),
         "provider":cs(&net,"provider"),"range":cs(&net,"range"),
-        "city":cs(&loc,"city_name"),"country":cs(&loc,"country_code"),"ts":ts})
+        "city":cs(&loc,"city_name"),"country":cs(&loc,"country_name"),
+        "country_code":cs(&loc,"country_code"),"ts":ts})
 }
 
 fn freeipapi<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value {
@@ -2326,8 +2329,14 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
             cand.get("endAddress").and_then(|v| v.as_str()),
         ) {
             (Some(sa), Some(ea)) => match (sa.parse::<IpAddr>(), ea.parse::<IpAddr>()) {
+                // Same family only: ip_key orders every v4 below
+                // every v6, so 0.0.0.0..ffff:... would "cover"
+                // any v4 query from a foreign record.
                 (Ok(a), Ok(b)) => {
-                    ip_key(a) <= ip_key(ip) && ip_key(ip) <= ip_key(b) && ip_key(a) <= ip_key(b)
+                    a.is_ipv4() == ip.is_ipv4()
+                        && b.is_ipv4() == ip.is_ipv4()
+                        && ip_key(a) <= ip_key(ip)
+                        && ip_key(ip) <= ip_key(b)
                 }
                 _ => false,
             },

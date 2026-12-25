@@ -189,14 +189,23 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     let src_code = |src: Src| -> String {
         // Invalid codes (ZZ etc.) must not vote/filter: final
         // output clears them, derived fields must not survive.
-        let cc = cs(src, "country_code").trim().to_uppercase();
-        if cc.len() == 2 && crate::tables::geo_cc_ok(&cc) {
-            return cc;
+        // Validate the ORIGINAL chars before uppercasing: "fi"
+        // ligature U+FB01 uppercases to "FI" and must not vote.
+        let raw_cc = cs(src, "country_code");
+        let raw_cc = raw_cc.trim();
+        if raw_cc.len() == 2 && raw_cc.is_ascii() && raw_cc.chars().all(|c| c.is_alphabetic()) {
+            let cc = raw_cc.to_uppercase();
+            if crate::tables::geo_cc_ok(&cc) {
+                return cc;
+            }
         }
         let name = cs(src, "country");
         let n = name.trim();
-        if n.len() == 2 && crate::tables::geo_cc_ok(&n.to_uppercase()) {
-            return n.to_uppercase();
+        if n.len() == 2 && n.is_ascii() && n.chars().all(|c| c.is_alphabetic()) {
+            let up = n.to_uppercase();
+            if crate::tables::geo_cc_ok(&up) {
+                return up;
+            }
         }
         cc_en()
             .get(n.to_lowercase().as_str())
@@ -234,16 +243,29 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 .collect();
             // Prefer canonical-English name, then any non-code name,
             // then the highest-priority winner (code-only).
+            // Display name must agree with the winning code: a
+            // source voting US via country_code but naming Canada
+            // must not display Canada (same_country would then
+            // admit both countries' cities/coords).
+            let name_agrees = |src: Src| {
+                let n = cs(src, "country");
+                let n = n.trim().to_lowercase();
+                match cc_en().get(n.as_str()) {
+                    Some(code) => *code == win.0,
+                    None => true, // localized/unknown name: no conflict
+                }
+            };
             country_src = winners
                 .iter()
                 .copied()
                 .find(|src| {
-                    cc_en().contains_key(cs(*src, "country").trim().to_lowercase().as_str())
+                    cc_en().get(cs(*src, "country").trim().to_lowercase().as_str())
+                        == Some(&win.0.as_str())
                 })
                 .or_else(|| {
                     winners.iter().copied().find(|src| {
                         let n = cs(*src, "country");
-                        !n.is_empty() && n.trim().len() != 2
+                        !n.is_empty() && n.trim().len() != 2 && name_agrees(*src)
                     })
                 })
                 .or_else(|| winners.first().copied())
@@ -269,20 +291,29 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             }
         }
     }
+    // Every country_code path goes through the same ISO gate as
+    // src_code: an invalid code (ZZ, ligature FI) never survives
+    // into the output via a fallback.
+    let valid_cc = |v: &str| -> String {
+        let t = v.trim();
+        if t.len() == 2 && t.is_ascii() && t.chars().all(|c| c.is_alphabetic()) {
+            let up = t.to_uppercase();
+            if geo_cc_ok(&up) {
+                return up;
+            }
+        }
+        String::new()
+    };
     let mut country_code = match country_src {
-        Some(src) => clean_str(field(Some(src), "country_code")),
+        Some(src) => valid_cc(&clean_str(field(Some(src), "country_code"))),
         None => String::new(),
     };
     if !voted_code.is_empty() {
         country_code = voted_code;
     }
     let ct = country.trim();
-    if country_code.is_empty()
-        && ct.len() == 2
-        && ct.is_ascii()
-        && ct.chars().all(|c| c.is_alphabetic())
-    {
-        country_code = ct.to_uppercase();
+    if country_code.is_empty() {
+        country_code = valid_cc(ct);
     }
     if country_code.is_empty() && !country.is_empty() {
         if let Some(code) = cc_en().get(country.trim().to_lowercase().as_str()) {
@@ -294,7 +325,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         for cand in [wi, db, fp, wa, gj, il, iq, co, ti] {
             if let Some(Value::String(name)) = field(cand, "country") {
                 if name.trim().to_lowercase() == cn {
-                    let code = cs(cand, "country_code");
+                    let code = valid_cc(&cs(cand, "country_code"));
                     if !code.is_empty() {
                         country_code = code;
                         break;
@@ -308,9 +339,8 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     // accepted only when it agrees with the selected name (or
     // there is no name), never overriding a conflicting name.
     if country_code.is_empty() {
-        let ci_code = cs(ci, "country_code").trim().to_uppercase();
-        if ci_code.len() == 2
-            && ci_code.chars().all(|c| c.is_ascii_alphabetic())
+        let ci_code = valid_cc(&cs(ci, "country_code"));
+        if !ci_code.is_empty()
             && (country.is_empty()
                 || cc_en().get(country.trim().to_lowercase().as_str()) == Some(&ci_code.as_str())
                 || country.trim().eq_ignore_ascii_case(&ci_code))
@@ -319,7 +349,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         }
     }
     if country_code.is_empty() && country.is_empty() {
-        country_code = first_nonempty(&[
+        country_code = valid_cc(&first_nonempty(&[
             (wi, "country_code"),
             (wa, "country_code"),
             (gj, "country_code"),
@@ -331,7 +361,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             (ci, "country_code"),
             // RDAP registry country deliberately absent: it is
             // registration data, not geo evidence (see vote note).
-        ]);
+        ]));
     }
 
     // CONF-7.1 same-country filtering for region/city/coords/timezone.
@@ -375,6 +405,23 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 }
             }
             return true;
+        }
+        // Conflicting evidence inside one source (name maps to
+        // Canada, code says US) is not same-country either way:
+        // the OR below would admit both countries' cities.
+        if !sel_code.is_empty() {
+            if let Some(code) = cc_en().get(sc.as_str()) {
+                if code.to_lowercase() != sel_code {
+                    return false;
+                }
+            }
+            let scc_up = scc.to_uppercase();
+            if geo_cc_ok(&scc_up) && scc != sel_code {
+                return false;
+            }
+            if sc.len() == 2 && geo_cc_ok(&sc.to_uppercase()) && sc != sel_code {
+                return false;
+            }
         }
         // No country evidence at all = unknown, not foreign
         // (absence != mismatch, cf. resp_ip_ok): the source's

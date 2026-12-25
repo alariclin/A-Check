@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.17.9) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.17.10) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::geo::*;
@@ -561,8 +561,9 @@ fn score_all_v4_aggregation() {
         (r.completeness.ok, r.completeness.total, r.completeness.pct),
         (4, 5, 80)
     );
-    assert_eq!(r.completeness.failed, vec!["proxycheck", "GreyNoise"]);
-    assert_eq!(r.completeness.rate_limited, vec!["proxycheck", "GreyNoise"]);
+    // Suppressed GreyNoise is in neither total nor breakdown.
+    assert_eq!(r.completeness.failed, vec!["proxycheck"]);
+    assert_eq!(r.completeness.rate_limited, vec!["proxycheck"]);
     assert_eq!(r.completeness.core_ok, 3);
     assert_eq!(r.verdict, Verdict::Clean);
 }
@@ -705,9 +706,20 @@ fn geo_build_unpack_roundtrip_byte_compatible() {
         None,
     )
     .unwrap();
-    // Python oracle: len 158, sha256 e5ef48dc... (same inputs)
-    assert_eq!(raw.len(), 158);
-    assert_eq!(&raw[..14], b"ACHKGEO1\x00\x01\x00\x00\x00>");
+    // Python oracle golden bytes (sha256 e5ef48dcb230c9d5f469415e
+    // a8d2638aefe2b4732f1c77ae3409428b17c5664f): full-byte assert,
+    // not just length/header, so a symmetric payload corruption
+    // cannot hide behind the self-decode below.
+    let golden: Vec<u8> = (0..158)
+        .map(|i| {
+            u8::from_str_radix(
+                &"4143484b47454f3100010000003e7b22736f75726365223a2264626970222c226275696c74223a313730303030303030302c2261736e5f6275696c745f7634223a313639303030303030307d000000020101010008080800010101ff080808ff41555553000000012606470000000000000000000000000026064700ffffffffffffffffffffffff55530000000108080800080808ff00003b4100000000"[i * 2..i * 2 + 2],
+                16,
+            )
+            .unwrap()
+        })
+        .collect();
+    assert_eq!(raw, golden);
     let db = GeoDb::from_bytes(&raw).unwrap();
     assert_eq!(db.meta["source"], "dbip");
     assert_eq!(db.country("8.8.8.8").as_deref(), Some("US"));
@@ -753,8 +765,9 @@ fn geo_corruption_rejected() {
     )
     .unwrap();
     assert_eq!(GeoDb::from_bytes(&zz).unwrap().country("0.0.0.1"), None);
-    // invalid CC payload rejected at load
-    let bad = build_geo_bytes(
+    // Invalid CC payload rejected at WRITE time (writer must not
+    // emit what the loader rejects); ZZ sentinel above still ok.
+    assert!(build_geo_bytes(
         &[(0, 255, "XX".to_string())],
         &[],
         &[],
@@ -764,8 +777,42 @@ fn geo_corruption_rejected() {
         None,
         None,
     )
-    .unwrap();
-    assert!(GeoDb::from_bytes(&bad).is_err());
+    .is_err());
+    // v4 address past u32::MAX must not silently truncate.
+    assert!(build_geo_bytes(
+        &[(0, 0x1_0000_0000, "US".to_string())],
+        &[],
+        &[],
+        &[],
+        "dbip",
+        Some(1),
+        None,
+        None,
+    )
+    .is_err());
+    assert!(build_geo_bytes(
+        &[],
+        &[],
+        &[(0x1_0000_0000, 0x1_0000_00ff, 15169)],
+        &[],
+        "dbip",
+        Some(1),
+        None,
+        None,
+    )
+    .is_err());
+    // Inverted/overlapping ranges rejected at write time too.
+    assert!(build_geo_bytes(
+        &[(255, 0, "US".to_string())],
+        &[],
+        &[],
+        &[],
+        "dbip",
+        Some(1),
+        None,
+        None,
+    )
+    .is_err());
     // gunzip cap
     assert!(gunzip_limited(&gz(&vec![b'a'; 1000]), 100).is_err());
     assert_eq!(gunzip_limited(&gz(b"hello"), 100).unwrap(), b"hello");
@@ -960,7 +1007,8 @@ fn neon10_leg_a_assessment() {
         "peeringdb": {"ok": true, "info_types": ["Cable/DSL/ISP"]}}));
     assert_eq!(a.label, "residential");
     assert!(a.conflict);
-    // Certainty banker's rounding: res 3 / dc 5 -> 62.5 -> 62 (py).
+    // Dissent denominator fixture (banker's rounding itself is
+    // asserted on py_round in sweep_ds1_scoring).
     let a = residential_assessment_parts(
         &json!({
         "blackbox": {"ok": true, "classification": "residential", "confidence": 1.0},
@@ -1168,4 +1216,103 @@ fn neon_d_csv_field_limit_early_and_rows() {
         csv_rows("1.0.0.0,1.0.0.255,AU\n\"a,b\",c,\"d\"\"e\"\n").unwrap(),
         vec![vec!["1.0.0.0", "1.0.0.255", "AU"], vec!["a,b", "c", "d\"e"]]
     );
+}
+
+#[test]
+fn sweep_ds1_scoring() {
+    // py_round banker's rounding at exact .5 (certainty 62.5 -> 62).
+    assert_eq!(py_round(62.5), 62);
+    assert_eq!(py_round(63.5), 64);
+    assert_eq!(py_round(44.44), 44);
+    // strong_signal: raw risk with every positive flag false (the
+    // 8.8.8.8 anonymous shape) must not force Strong; a positive
+    // flag or proxy+confidence still does.
+    assert!(!strong_signal(
+        &json!({"proxycheck": {"ok": true, "risk": 100,
+        "proxy": false, "vpn": false, "tor": false, "hosting": false,
+        "scraper": false, "compromised": false, "anonymous": true}})
+    ));
+    assert!(strong_signal(
+        &json!({"proxycheck": {"ok": true, "risk": 100,
+        "hosting": true}})
+    ));
+    assert!(strong_signal(&json!({"proxycheck": {"ok": true, "risk": 0,
+        "proxy": true, "confidence": 95}})));
+    // 192.88.99.0/24 deprecated relay: not public, not unicast.
+    assert_eq!(validate_ip("192.88.99.1"), None);
+    assert!(parse_any_ip("192.88.99.1").is_err());
+    assert!(!is_public_unicast("192.88.99.1".parse::<IpAddr>().unwrap()));
+    assert!(is_public_unicast("192.88.98.1".parse::<IpAddr>().unwrap()));
+    // Profile: invalid code alone never survives as country_code.
+    let p = build_unified_profile(
+        &json!({"ipwhois": {"ok": true, "country": "", "country_code": "ZZ"}}),
+        None,
+        None,
+    );
+    assert_eq!(p.country_code, "", "{p:?}");
+    // Ligature country_code must not become FI.
+    let p = build_unified_profile(
+        &json!({"ipwhois": {"ok": true, "country": "", "country_code": "\u{fb01}"}}),
+        None,
+        None,
+    );
+    assert_eq!(p.country_code, "", "{p:?}");
+    // Winner name must agree with winning code (Canada/US tear).
+    let p = build_unified_profile(
+        &json!({
+            "ipwhois": {"ok": true, "country": "Canada", "country_code": "US", "city": "Toronto"},
+            "ipinfo": {"ok": true, "country": "United States", "country_code": "US", "city": "Sedalia"}
+        }),
+        None,
+        None,
+    );
+    assert_eq!(p.country, "United States", "{p:?}");
+    assert_eq!(p.country_code, "US");
+    assert_eq!(p.city, "Sedalia", "{p:?}");
+    // CSV: escaped-quote flood hits the field limit; tiny-row
+    // flood hits the retained budget instead of OOMing; the
+    // streaming parser skips tiny invalid rows without retaining.
+    let esc = format!("\"{}\",x\n", "\"\"".repeat(200_000));
+    assert!(csv_rows(&esc).is_err());
+    let flood = ",\n".repeat(2_000_000);
+    assert!(csv_rows(&flood).is_err());
+    let (v4, v6) = parse_dbip_country(&gz(flood.as_bytes())).unwrap();
+    assert!(v4.is_empty() && v6.is_empty());
+    // na threat source excluded from confidence denominator:
+    // feodo na + spamhaus ok => threat ratio 1/1, not 1/2.
+    let avail = [
+        ProviderRef {
+            key: "ipwhois",
+            name: "ipwho.is",
+        },
+        ProviderRef {
+            key: "scamalytics",
+            name: "Scamalytics",
+        },
+        ProviderRef {
+            key: "proxycheck",
+            name: "proxycheck",
+        },
+        ProviderRef {
+            key: "ripestat",
+            name: "RIPEstat",
+        },
+        ProviderRef {
+            key: "feodo",
+            name: "Feodo",
+        },
+        ProviderRef {
+            key: "spamhaus",
+            name: "Spamhaus",
+        },
+    ];
+    let s = json!({
+        "ipwhois": {"ok": true}, "scamalytics": {"ok": true, "fraud_score": 0},
+        "proxycheck": {"ok": true, "risk": 0}, "ripestat": {"ok": true},
+        "feodo": {"ok": false, "na": true}, "spamhaus": {"ok": true, "listed": false}
+    });
+    let r = score_all_v4(&s, &avail, &BTreeSet::new());
+    assert_eq!(r.completeness.total, 5);
+    assert!(r.completeness.failed.is_empty(), "{:?}", r.completeness);
+    assert_eq!(r.completeness.confidence, 100, "{:?}", r.completeness);
 }

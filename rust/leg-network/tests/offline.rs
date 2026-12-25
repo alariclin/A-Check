@@ -784,6 +784,38 @@ fn neon_regressions() {
     assert_eq!(v["ok"], true, "{v}");
     assert_eq!(v["fcrdns"], true, "{v}");
     assert_eq!(v["ptr"], "a.example.invalid", "{v}");
+    // All PTR names definitively mismatch -> fcrdns=false;
+    // all forward queries fail -> ok=false. PTR existence alone
+    // must never confirm.
+    struct PtrAllMismatch;
+    impl dns::Resolver for PtrAllMismatch {
+        fn query(&self, _d: &str, t: u16) -> Option<Vec<String>> {
+            if t == dns::QTYPE_PTR {
+                Some(vec!["a.example.invalid".into(), "b.example.invalid".into()])
+            } else {
+                Some(vec!["8.8.4.4".into()])
+            }
+        }
+    }
+    let v = dns::ptr_check_with_fallback(
+        &PtrAllMismatch,
+        None::<&PtrAllMismatch>,
+        "8.8.8.8".parse().unwrap(),
+    );
+    assert_eq!(v["fcrdns"], false, "{v}");
+    struct PtrAllFail;
+    impl dns::Resolver for PtrAllFail {
+        fn query(&self, _d: &str, t: u16) -> Option<Vec<String>> {
+            if t == dns::QTYPE_PTR {
+                Some(vec!["a.example.invalid".into()])
+            } else {
+                None
+            }
+        }
+    }
+    let v =
+        dns::ptr_check_with_fallback(&PtrAllFail, None::<&PtrAllFail>, "8.8.8.8".parse().unwrap());
+    assert_eq!(v["ok"], false, "{v}");
     // UTF-8 batch inputs do not panic
     let (nodes, errs) = batch::parse_batch("socks5://%aé:p@127.0.0.1:9,éééééx:80");
     assert!(errs.is_empty(), "{errs:?}");
@@ -877,18 +909,14 @@ fn neon2_regressions() {
         v.extend_from_slice(b);
         v
     };
-    // id inside resp is 42 but dot_exchange generates its own id: a replayed
-    // response with a fixed id must not validate unless ids coincide.
+    // Replayed response with id 0: dot_exchange generates ids in
+    // 1..=65534, so this can never validate. Deterministic
+    // rejection, no if-let dual pass.
+    resp[0] = 0;
+    resp[1] = 0;
     let mut cur = std::io::Cursor::new(frame(&resp));
     let out = dns::dot_exchange(&mut cur, "google.com", dns::QTYPE_A);
-    // dot_exchange generates a random id in 1..=65534; the replayed
-    // fixed-id response validates only on the 1/65534 coincidence.
-    // Assert the real invariant: any accepted response echoes the
-    // question and carries a non-zero id.
-    if let Some(r) = &out {
-        assert!(r.id >= 1 && r.id <= 65534);
-        assert_eq!(r.rcode, 0);
-    }
+    assert!(out.is_none(), "id-mismatched replay must be rejected");
     // streaming UTF-8 unescape must not panic; Reddit word boundary
     let svc = streaming::SERVICES
         .iter()
@@ -1077,7 +1105,7 @@ fn neon4_charset_and_singleflight() {
     impl transport::Transport for SlowMock {
         fn get(&self, _req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
             self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(250));
             Ok(transport::HttpResponse {
                 status: 200,
                 final_url: "https://example.invalid/".into(),
@@ -1094,11 +1122,18 @@ fn neon4_charset_and_singleflight() {
     hc.retry_sleep = Duration::ZERO;
     let client = std::sync::Arc::new(hc);
     let req = transport::HttpRequest::get("https://example.invalid/");
+    // Barrier start: all 8 enter get() together, so without
+    // singleflight each would fetch (250ms leader window).
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
     let handles: Vec<_> = (0..8)
         .map(|_| {
             let c = client.clone();
             let r = req.clone();
-            std::thread::spawn(move || c.get(&r).map(|x| x.body))
+            let b = barrier.clone();
+            std::thread::spawn(move || {
+                b.wait();
+                c.get(&r).map(|x| x.body)
+            })
         })
         .collect();
     for h in handles {
@@ -1346,9 +1381,17 @@ fn self_audit_shared_budget_reservation() {
     // concurrent streams sharing budget=100 must not each take 100.
     use std::sync::atomic::{AtomicU64, Ordering};
     use transport::Transport as _;
-    struct Slow;
+    struct Slow {
+        read_cap: std::sync::Arc<AtomicU64>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
     impl transport::Transport for Slow {
         fn get(&self, req: &transport::HttpRequest) -> Result<transport::HttpResponse, String> {
+            // Record what was actually read, not just returned:
+            // reserve-after-read would read 100+100 here.
+            self.read_cap
+                .fetch_add(req.cap_bytes as u64, Ordering::SeqCst);
+            self.calls.fetch_add(1, Ordering::SeqCst);
             std::thread::sleep(Duration::from_millis(50));
             Ok(transport::HttpResponse {
                 status: 200,
@@ -1361,7 +1404,12 @@ fn self_audit_shared_budget_reservation() {
         }
     }
     let budget = std::sync::Arc::new(AtomicU64::new(100));
-    let t = std::sync::Arc::new(Slow);
+    let read_cap = std::sync::Arc::new(AtomicU64::new(0));
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let t = std::sync::Arc::new(Slow {
+        read_cap: read_cap.clone(),
+        calls: calls.clone(),
+    });
     let hs: Vec<_> = (0..2)
         .map(|_| {
             let (t, b) = (t.clone(), budget.clone());
@@ -1375,6 +1423,11 @@ fn self_audit_shared_budget_reservation() {
     let total: u64 = hs.into_iter().map(|h| h.join().unwrap()).sum();
     assert!(total <= 100, "shared budget overshoot: {total}");
     assert_eq!(budget.load(Ordering::SeqCst), 100 - total);
+    assert!(
+        read_cap.load(Ordering::SeqCst) <= 100,
+        "actually read {} > budget",
+        read_cap.load(Ordering::SeqCst)
+    );
 }
 
 #[test]
@@ -1593,16 +1646,26 @@ fn self_audit2_mx_fanout_and_budget() {
     }
     let cur = std::sync::Arc::new(AtomicUsize::new(0));
     let peak = std::sync::Arc::new(AtomicUsize::new(0));
-    let (cur2, peak2) = (cur.clone(), peak.clone());
+    let attempts = std::sync::Arc::new(AtomicUsize::new(0));
+    let (cur2, peak2, att2) = (cur.clone(), peak.clone(), attempts.clone());
     let connect: mail::MxConnect = std::sync::Arc::new(move |_h, _to| {
+        att2.fetch_add(1, Ordering::SeqCst);
         let n = cur2.fetch_add(1, Ordering::SeqCst) + 1;
         peak2.fetch_max(n, Ordering::SeqCst);
-        std::thread::sleep(Duration::from_millis(50));
+        // 400ms per attempt ignoring `to`: without the total
+        // budget (3x100ms) 16 hosts at 8-wide take ~800ms.
+        std::thread::sleep(Duration::from_millis(400));
         cur2.fetch_sub(1, Ordering::SeqCst);
         false
     });
     let t0 = std::time::Instant::now();
-    let v = mail::check_mx_with(&ManyMx, "example.com", Duration::from_secs(1), 4, connect);
+    let v = mail::check_mx_with(
+        &ManyMx,
+        "example.com",
+        Duration::from_millis(100),
+        4,
+        connect,
+    );
     // 200 MX truncated to 16 attempted: discarded hosts might
     // accept, so verdict is unknown, not definitive false.
     assert_eq!(v, None);
@@ -1611,7 +1674,12 @@ fn self_audit2_mx_fanout_and_budget() {
         "peak {}",
         peak.load(Ordering::SeqCst)
     );
-    assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
+    assert!(
+        t0.elapsed() < Duration::from_millis(600),
+        "total budget not enforced: {:?}",
+        t0.elapsed()
+    );
+    assert!(attempts.load(Ordering::SeqCst) <= 16);
 }
 
 #[test]
@@ -2047,7 +2115,7 @@ fn leg_audit_20261223_transport_batch() {
     assert_eq!(
         decode_body(
             "é".as_bytes(),
-            "text/html; charset=utf-8; note=\"x;charset=iso-8859-1\""
+            r#"text/html; note="a\";charset=iso-8859-1""#
         ),
         "é"
     );
@@ -2136,6 +2204,14 @@ fn neon_b_connect_host_refuses_non_public() {
             "{host}: {e}"
         );
     }
+    // Hostname form: localhost resolves to loopback; the guard
+    // must re-check resolved addresses, not just literals, and
+    // the listener must never see a connection.
+    listener.set_nonblocking(true).unwrap();
+    let e = mail::connect_host("localhost", port, Duration::from_secs(2), 0)
+        .expect_err("localhost MX must be refused");
+    assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+    assert!(listener.accept().is_err(), "listener was connected to");
 }
 
 #[test]
@@ -2311,4 +2387,161 @@ fn neon_d_singleflight_auth_cache_isolation() {
     assert_eq!(c.inner.seen_urls().len(), 1);
     c.get(&mk("Bearer bbb")).unwrap();
     assert_eq!(c.inner.seen_urls().len(), 2);
+}
+
+#[test]
+fn sweep_ds1_network() {
+    use streaming::Unlock::*;
+    // ChatGPT second probe: 404 from a foreign final host is
+    // Unknown, never Blocked; same status on openai.com blocks.
+    let svc = streaming::SERVICES
+        .iter()
+        .find(|s| s.key == "chatgpt")
+        .unwrap();
+    let p = probe(200, "https://chatgpt.com/cdn-cgi/trace", "loc=US\n");
+    for (url, want) in [
+        ("https://captive-portal.example.net/", Unknown),
+        ("https://api.openai.com/v1/models", Blocked),
+    ] {
+        let q = probe(404, url, "not found");
+        assert_eq!(
+            streaming::classify(svc, &p, Some(&q), "Orig").0,
+            want,
+            "{url}"
+        );
+    }
+    // Reddit negation flood stays linear.
+    let svc = streaming::SERVICES
+        .iter()
+        .find(|s| s.key == "reddit")
+        .unwrap();
+    let body = format!("<title>{}</title>", "not blocked ".repeat(60_000));
+    let t0 = std::time::Instant::now();
+    let p = probe(200, "https://www.reddit.com/", &body);
+    assert_eq!(streaming::classify(svc, &p, None, "Orig").0, Unlocked);
+    assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+    // Hidden-strip boundaries: custom element and attribute
+    // "<script>" keep visible text; real script still dropped.
+    let v = streaming::visible_text("<script-widget>Blocked</script-widget>hello");
+    assert!(v.contains("blocked"), "{v}");
+    let v = streaming::visible_text("<div title=\"<script>\">Blocked</div>hello");
+    assert!(v.contains("blocked"), "{v}");
+    let v = streaming::visible_text("<script>secret</script>hello");
+    assert!(!v.contains("secret") && v.contains("hello"), "{v}");
+    // Batch Cf format controls rejected / stripped from labels.
+    assert!(batch::parse_node_line("a\u{061c}b.example:1080").is_none());
+    assert!(batch::parse_node_line("a\u{e0041}b.example:1080").is_none());
+    // Charset aliases + quoted-pair smuggling.
+    assert_eq!(
+        transport::decode_body(&[0x80], "text/html; charset=ANSI_X3.4-1968"),
+        "\u{fffd}"
+    );
+    assert_eq!(
+        transport::decode_body(&[0x80], "text/html; charset=iso_8859-1:1987"),
+        "\u{80}"
+    );
+    assert_eq!(
+        transport::decode_body(&[0x80], r#"text/html; note="a\";charset=iso-8859-1""#),
+        "\u{fffd}"
+    );
+    // proxycheck country name/code land in the right fields;
+    // anonymous-only risk is gated to 0 at parse time.
+    let ip: IpAddr = "8.8.8.8".parse().unwrap();
+    let m = MockTransport::new().route(
+        "https://proxycheck.io/v3/8.8.8.8",
+        200,
+        r#"{"status":"ok","8.8.8.8":{"detections":{"proxy":false,"anonymous":true,"risk":100,"confidence":10},"network":{"asn":"AS15169","provider":"Google"},"location":{"city_name":"Ashburn","country_name":"United States","country_code":"US"}}}"#,
+    );
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "proxycheck")
+        .unwrap();
+    let v = providers::check_one(&ctx, def, ip);
+    assert_eq!(v["country"], "United States", "{v}");
+    assert_eq!(v["country_code"], "US", "{v}");
+    assert_eq!(v["risk"], 0, "{v}");
+    // RDAP cross-family range must not claim the record; the
+    // next RIR (RIPE) with a covering range wins.
+    let m = MockTransport::new()
+        .route(
+            "https://rdap.arin.net/registry/ip/8.8.8.8",
+            200,
+            r#"{"name":"FOREIGN","country":"ZZ","startAddress":"0.0.0.0","endAddress":"ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff","entities":[]}"#,
+        )
+        .route(
+            "https://rdap.db.ripe.net/ip/8.8.8.8",
+            200,
+            r#"{"name":"REAL","country":"US","startAddress":"8.8.8.0","endAddress":"8.8.8.255","entities":[]}"#,
+        );
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "rdap")
+        .unwrap();
+    let v = providers::check_one(&ctx, def, ip);
+    assert_eq!(v["netname"], "REAL", "{v}");
+    // LACNIC and AFRINIC are really queried (404 chain).
+    for (hit, name) in [
+        ("https://rdap.lacnic.net/rdap/ip/8.8.8.8", "LACNIC-REC"),
+        ("https://rdap.afrinic.net/rdap/ip/8.8.8.8", "AFRINIC-REC"),
+    ] {
+        let mut m = MockTransport::new()
+            .route("https://rdap.arin.net/registry/ip/8.8.8.8", 404, "{}")
+            .route("https://rdap.db.ripe.net/ip/8.8.8.8", 404, "{}")
+            .route("https://rdap.apnic.net/ip/8.8.8.8", 404, "{}");
+        if name == "AFRINIC-REC" {
+            m = m.route("https://rdap.lacnic.net/rdap/ip/8.8.8.8", 404, "{}");
+        }
+        let body = format!(
+            r#"{{"name":"{name}","country":"US","startAddress":"8.8.8.0","endAddress":"8.8.8.255","entities":[]}}"#
+        );
+        let m = m.route(hit, 200, &body);
+        let c = client(m);
+        let ctx = providers::Ctx {
+            client: &c,
+            lang: acheck_i18n::Lang::En,
+            deadline: None,
+        };
+        let v = providers::check_one(&ctx, def, ip);
+        assert_eq!(v["netname"], name, "{v}");
+    }
+    // MX DNS failure is inconclusive (InvalidData), never a
+    // definitive TCP refusal: zero budget makes resolve_timed
+    // fail deterministically (a real NXDOMAIN name is not
+    // portable under TUN fake-IP resolvers).
+    let e = mail::connect_host("mx.example.com", 25, Duration::ZERO, 4)
+        .expect_err("zero-budget resolve must fail");
+    assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+    // SOCKS label-too-long proxy host counts as tcp_dead.
+    let long = "a".repeat(70);
+    let r = socks::socks5_probe(&long, 1080, None, None, Duration::from_secs(2));
+    assert!(r.tcp_dead, "{r:?}");
+    // strip_tags flood via scamalytics parse stays fast.
+    let body = format!("{}<div>Fraud Score: 42</div>", "<a".repeat(200_000));
+    let m = MockTransport::new().route("https://scamalytics.com/ip/8.8.8.8", 200, &body);
+    let c = client(m);
+    let ctx = providers::Ctx {
+        client: &c,
+        lang: acheck_i18n::Lang::En,
+        deadline: None,
+    };
+    let def = providers::PROVIDERS
+        .iter()
+        .find(|d| d.key == "scamalytics")
+        .unwrap();
+    let t0 = std::time::Instant::now();
+    let v = providers::check_one(&ctx, def, ip);
+    assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+    assert_eq!(v["ok"], true, "{v}");
 }

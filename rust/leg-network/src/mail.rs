@@ -206,8 +206,12 @@ pub fn connect_host(
     family: u8,
 ) -> std::io::Result<TcpStream> {
     let deadline = Instant::now() + timeout;
+    // DNS failure is inconclusive, never a definitive TCP refusal:
+    // kind InvalidData marks it for the MX tri-state caller (a
+    // genuine TCP timeout keeps TimedOut).
     let addrs = crate::dns::resolve_timed(host, port, timeout)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::TimedOut, e))?;
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+    let dns_ate_budget = deadline.saturating_duration_since(Instant::now()) < timeout / 2;
     // SSRF guard: MX hostnames are resolver-controlled. Every
     // resolved address must be public unicast (or TUN fake-IP for
     // a hostname); one private answer poisons the name, exactly
@@ -245,9 +249,28 @@ pub fn connect_host(
             Err(e) => last = Some(e),
         }
     }
-    Err(last.unwrap_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "no address for family")
-    }))
+    match last {
+        // DNS ate most of the budget and TCP then timed out on the
+        // sliver left: inconclusive, not a full-budget refusal.
+        // An explicit refusal stays definitive however fast.
+        Some(e)
+            if dns_ate_budget
+                && matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+        {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "dns resolution ate connect budget",
+            ))
+        }
+        Some(e) => Err(e),
+        None => Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no address for family",
+        )),
+    }
 }
 pub fn check_mail_port25(family: u8) -> bool {
     let (tx, rx) = std::sync::mpsc::channel::<bool>();
@@ -282,9 +305,16 @@ pub fn check_mx_port25<R: Resolver>(
         std::sync::Arc::new(move |host: &str, to: Duration| {
             match connect_host(host, 25, to, family) {
                 Ok(_) => Some(true),
-                // SSRF-refused (non-public MX answer) is unknown,
-                // not a definitive "port 25 blocked".
-                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => None,
+                // SSRF-refused / DNS-failed / DNS-starved is
+                // unknown, not a definitive "port 25 blocked".
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::InvalidData
+                    ) =>
+                {
+                    None
+                }
                 Err(_) => Some(false),
             }
         }),

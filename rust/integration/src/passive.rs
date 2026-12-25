@@ -53,13 +53,14 @@ fn ns_is_global(ip: IpAddr) -> bool {
                 && !(v4.octets()[0] == 192 && v4.octets()[1] == 0 && v4.octets()[2] == 0)
                 && v4.octets()[0] < 240
         }
+        // DS2: strict global via the shared registry table
+        // (2001:db8::/32 documentation, 100::/64 discard,
+        // 2001::/23 special, reserved space are not usable NS).
         IpAddr::V6(v6) => {
-            !v6.is_loopback()
-                && !v6.is_unspecified()
-                && !v6.is_multicast()
-                && (v6.segments()[0] & 0xfe00) != 0xfc00
-                && (v6.segments()[0] & 0xffc0) != 0xfe80
-                && (v6.segments()[0] & 0xffc0) != 0xfec0
+            acheck_leg_scoring::ip::v6_is_global(v6)
+                && !acheck_leg_scoring::ip::v6_is_reserved(v6)
+                && !acheck_leg_scoring::ip::v6_is_multicast(v6)
+                && !acheck_leg_scoring::ip::v6_is_site_local(v6)
         }
     }
 }
@@ -96,7 +97,13 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
     let mut ns: Vec<IpAddr> = Vec::new();
     #[cfg(windows)]
     {
-        if let Some(text) = run_cmd_timeout("ipconfig", &["/all"], 4) {
+        // A2: absolute System32 path — bare "ipconfig" searches
+        // the application/current directory first on Windows.
+        let ipconfig = format!(
+            "{}\\System32\\ipconfig.exe",
+            std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())
+        );
+        if let Some(text) = run_cmd_timeout(&ipconfig, &["/all"], 4) {
             let mut in_dns = false;
             for line in text.lines() {
                 if line.contains("DNS") {
@@ -168,7 +175,7 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
         // remains, not only when the raw list is empty.
         #[cfg(target_os = "macos")]
         if !ns.iter().any(|ip| ns_usable(*ip)) {
-            if let Some(text) = run_cmd_timeout("scutil", &["--dns"], 4) {
+            if let Some(text) = run_cmd_timeout("/usr/sbin/scutil", &["--dns"], 4) {
                 for line in text.lines() {
                     let line = line.trim();
                     if line.starts_with("nameserver[") {
@@ -346,7 +353,14 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     let total = defs.len();
     // S13-03: results carry their completion time so queued
     // pre-deadline results survive the collect loop exit.
-    let (tx, rx) = mpsc::channel::<(String, Value, std::time::Instant)>();
+    // DS2: payload+timestamp are recorded in a shared slot under
+    // one lock (timestamp taken inside the lock); the channel is
+    // only a wakeup. A worker preempted between finishing and
+    // send() can no longer lose a pre-deadline result to the
+    // collector dropping rx — the drain reads the slot.
+    let slot: Arc<Mutex<std::collections::HashMap<String, (Value, std::time::Instant)>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let (tx, rx) = mpsc::channel::<String>();
     // baseline skipped semantics: only never-started (cancel() succeeded)
     // count as skipped; started-but-late = err "timeout", not skipped.
     let started: Arc<Mutex<BTreeSet<String>>> = Arc::new(Mutex::new(BTreeSet::new()));
@@ -371,6 +385,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         let lang = app.lang;
         let started = started.clone();
         let stop = stop.clone();
+        let slot = slot.clone();
         handles.push(std::thread::spawn(move || loop {
             if stop.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
@@ -407,7 +422,11 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                 };
                 providers::check_one(&ctx, def, ip)
             };
-            let _ = tx.send((def.key.to_string(), res, std::time::Instant::now()));
+            {
+                let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+                s.insert(def.key.to_string(), (res, std::time::Instant::now()));
+            }
+            let _ = tx.send(def.key.to_string());
         }));
     }
     drop(tx);
@@ -420,9 +439,12 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             break;
         }
         match rx.recv_timeout(remain) {
-            Ok((k, v, _done_at)) => {
-                sources_map.insert(k, v);
-                done += 1;
+            Ok(k) => {
+                let got = slot.lock().unwrap_or_else(|e| e.into_inner()).remove(&k);
+                if let Some((v, _done_at)) = got {
+                    sources_map.insert(k, v);
+                    done += 1;
+                }
                 if progress_visible(json_mode, std::io::stderr().is_terminal()) {
                     eprint!("\r{} {}/{}", t(app.lang, "checking"), done, total);
                     let _ = std::io::stderr().flush();
@@ -431,12 +453,16 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             Err(_) => break,
         }
     }
-    // S13-03: drain results already queued whose completion time
-    // is not after the deadline; later completions stay timeout.
-    while let Ok((k, v, done_at)) = rx.try_recv() {
-        if done_at <= deadline && !sources_map.contains_key(&k) {
-            sources_map.insert(k, v);
-            done += 1;
+    // S13-03/DS2: drain the shared slot: completions recorded
+    // at/before the deadline count even if their wakeup was
+    // never received; later completions stay timeout.
+    {
+        let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+        for (k, (v, done_at)) in s.drain() {
+            if done_at <= deadline && !sources_map.contains_key(&k) {
+                sources_map.insert(k, v);
+                done += 1;
+            }
         }
     }
     let _ = done;

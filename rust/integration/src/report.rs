@@ -94,6 +94,12 @@ fn c_with_color(code: &str, s: &str, color_on: bool) -> String {
                 out.push_str("\x1b[");
                 out.push_str(&params);
                 out.push('m');
+                // DS2: a reset (own nested or foreign-looking)
+                // must not kill the outer colour for the rest of
+                // the field; re-emit the outer code after it.
+                if params.is_empty() || params == "0" {
+                    out.push_str(&format!("\x1b[{code}m"));
+                }
             }
             continue;
         }
@@ -107,8 +113,10 @@ fn c_with_color(code: &str, s: &str, color_on: bool) -> String {
             }
             continue;
         }
-        if ch == '\n' || ch == '\t' {
-            out.push(ch);
+        // DS2: untrusted fields must not forge extra report
+        // lines: newline/tab/Unicode line separators -> space.
+        if matches!(ch, '\n' | '\t' | '\u{2028}' | '\u{2029}') {
+            out.push(' ');
             continue;
         }
         if !ch.is_control() && !acheck_leg_scoring::value::is_bidi_ctrl(ch) {
@@ -361,7 +369,12 @@ fn ok(v: &Value) -> bool {
 }
 fn gs(v: &Value, k: &str) -> String {
     match v.get(k) {
-        Some(Value::String(s)) => strip_cc(s).trim().to_string(),
+        // DS2: U+2028/U+2029 survive strip_cc; single-line fields
+        // must not carry line separators into the report.
+        Some(Value::String(s)) => strip_cc(s)
+            .replace(['\u{2028}', '\u{2029}'], " ")
+            .trim()
+            .to_string(),
         _ => String::new(),
     }
 }
@@ -962,13 +975,27 @@ fn print_basic_block(
                 geo_l10n::loc_tz(lang, &gs(prof, "timezone"))
             );
         }
-        if prof.get("latitude").map(|v| !v.is_null()).unwrap_or(false)
-            && prof.get("longitude").map(|v| !v.is_null()).unwrap_or(false)
-        {
-            let badge_cc = if ok(cg) { gs(cg, "cc") } else { pcc.clone() };
+        // DS2: coordinates must be finite numbers in range;
+        // strings/objects must not reach the display or Maps URL.
+        let coords = match (num(prof.get("latitude")), num(prof.get("longitude"))) {
+            (Some(la), Some(lo))
+                if (-90.0..=90.0).contains(&la) && (-180.0..=180.0).contains(&lo) =>
+            {
+                Some((la, lo))
+            }
+            _ => None,
+        };
+        if let Some((la, lo)) = coords {
+            // DS2: empty coordgeo cc must not blank the badge.
+            let cg_cc = if ok(cg) {
+                normalize_cc(&gs(cg, "cc"))
+            } else {
+                String::new()
+            };
+            let badge_cc = if cg_cc.is_empty() { pcc.clone() } else { cg_cc };
             let badge = fl(&badge_cc);
-            let lat = py_str(prof.get("latitude").unwrap());
-            let lon = py_str(prof.get("longitude").unwrap());
+            let lat = format!("{la}");
+            let lon = format!("{lo}");
             println!(
                 "  {}{} {}, {}",
                 badge,
@@ -1615,7 +1642,15 @@ fn wi_server_of(res: &Value) -> Option<bool> {
     if let Some(b) = strict_bool(wi.get("hosting")) {
         return Some(b);
     }
-    Some(is_datacenter_heuristic(&gs(wi, "isp"), &gs(wi, "org")).0)
+    // DS2: unknown ISP is undecided (None), not a negative vote;
+    // only a positive heuristic on either side decides.
+    if is_datacenter_heuristic(&gs(wi, "isp"), &gs(wi, "org")).0 {
+        Some(true)
+    } else if is_residential_isp(&gs(wi, "isp"), &gs(wi, "org")) {
+        Some(false)
+    } else {
+        None
+    }
 }
 fn print_matrix(lang: Lang, res: &Value, v6: bool) {
     section(t(lang, "sec_matrix"));
@@ -2507,11 +2542,23 @@ pub fn print_passive_opts(lang: Lang, res: &Value, v6: bool, opts: &ReportOpts) 
         if ok(sh) {
             let ptxt = match sh.get("ports") {
                 None | Some(Value::Null) => dim("—"),
-                Some(Value::Array(a)) if !a.is_empty() => a
-                    .iter()
-                    .map(|p| strip_cc(&py_str(p)))
-                    .collect::<Vec<_>>()
-                    .join(", "),
+                // DS2: valid ports only, capped output (untrusted
+                // array must not flood allocation/terminal).
+                Some(Value::Array(a)) if !a.is_empty() => {
+                    let ports: Vec<String> = a
+                        .iter()
+                        .filter_map(|p| p.as_u64().filter(|n| (1..=65535).contains(n)))
+                        .take(32)
+                        .map(|n| n.to_string())
+                        .collect();
+                    if ports.is_empty() {
+                        t(lang, "none").to_string()
+                    } else if a.len() > ports.len() {
+                        format!("{}, … (+{})", ports.join(", "), a.len() - ports.len())
+                    } else {
+                        ports.join(", ")
+                    }
+                }
                 _ => t(lang, "none").to_string(),
             };
             println!("  {}{}", pad("Shodan", lw), ptxt);
@@ -2812,10 +2859,32 @@ pub fn print_mail_v(lang: Lang, mail: &Value, v6: bool) {
             yellow(&format!("{mx_ok}/{}", domains.len()))
         );
     }
-    if let Some(bl) = mail.get("dnsbl") {
-        let total = bl.get("valid").and_then(|v| v.as_u64()).unwrap_or(0);
-        let clean_n = bl.get("clean").and_then(|v| v.as_u64()).unwrap_or(0);
-        let listed = bl.get("listed").and_then(|v| v.as_u64()).unwrap_or(0);
+    if let Some(bl) = mail.get("dnsbl").filter(|b| b.is_object()) {
+        // DS2: missing/invalid counts are unverifiable, never a
+        // green listed=0 (check not run != check clean).
+        let counts = (
+            bl.get("valid").and_then(|v| v.as_u64()),
+            bl.get("clean").and_then(|v| v.as_u64()),
+            bl.get("listed").and_then(|v| v.as_u64()),
+        );
+        let (Some(total), Some(clean_n), Some(listed)) = counts else {
+            println!(
+                "  {}{}: {}",
+                inline(lang, "L0021"),
+                if v6 { " (IPv6)" } else { "" },
+                yellow(t(lang, "unverifiable"))
+            );
+            return;
+        };
+        if total == 0 {
+            println!(
+                "  {}{}: {}",
+                inline(lang, "L0021"),
+                if v6 { " (IPv6)" } else { "" },
+                yellow(t(lang, "unverifiable"))
+            );
+            return;
+        }
         let empty: Vec<Value> = Vec::new();
         let pbl = bl
             .get("policy_lists")
@@ -3138,11 +3207,18 @@ fn lang_idx(lang: Lang) -> usize {
 /// empty is "unknown" (generic table, unverified for the region),
 /// a known country without a special table is "default".
 fn dns_rec_key(country: &str, country_code: &str) -> &'static str {
+    // DS2: a present country_code decides alone; the display
+    // name is only a fallback when no code was supplied
+    // (country=China + code=US must not yield the CN table).
     let code = country_code.trim().to_lowercase();
-    for k in ["cn", "ru", "ir", "tr"] {
-        if code == k {
-            return k;
-        }
+    if !code.is_empty() {
+        return match code.as_str() {
+            "cn" => "cn",
+            "ru" => "ru",
+            "ir" => "ir",
+            "tr" => "tr",
+            _ => "default",
+        };
     }
     let c = country.trim().to_lowercase();
     for (name, k) in crate::geo_tables::DNS_COUNTRY_MAP {
@@ -3438,6 +3514,9 @@ mod astra_c_tests {
         assert_eq!(dns_rec_key("France", "RU"), "ru");
         assert_eq!(dns_rec_key("China", ""), "cn");
         assert_eq!(dns_rec_key("France", "FR"), "default");
+        // DS2: code present but not special -> default, name ignored.
+        assert_eq!(dns_rec_key("China", "US"), "default");
+        assert_eq!(dns_rec_key("China", "HK"), "default");
         assert_eq!(dns_rec_key("", ""), "unknown");
     }
     #[test]
@@ -3455,12 +3534,18 @@ mod astra_c_tests {
             "a\u{9b}31mb\u{202e}c\u{7f}d\x1b[8me\x1b]8;;http://evil\x07f\x1b[0mg",
             true,
         );
-        assert_eq!(out, "\x1b[32mabcdef\x1b[0mg\x1b[0m", "{out:?}");
+        // DS2: reset re-emits outer colour so g stays green.
+        assert_eq!(out, "\x1b[32mabcdef\x1b[0m\x1b[32mg\x1b[0m", "{out:?}");
         // Our own nested SGR survives; foreign SGR does not.
         let inner = c_with_color("32", "x", true);
         assert_eq!(
             c_with_color("1", &inner, true),
-            "\x1b[1m\x1b[32mx\x1b[0m\x1b[0m"
+            "\x1b[1m\x1b[32mx\x1b[0m\x1b[1m\x1b[0m"
+        );
+        // DS2: newline/tab/line-separators cannot forge lines.
+        assert_eq!(
+            c_with_color("1", "Legit\n  RISK: LOW\u{2028}x\ty", true),
+            "\x1b[1mLegit   RISK: LOW x y\x1b[0m"
         );
         // NO_COLOR path unchanged (strip_cc).
         assert_eq!(c_with_color("32", "a\u{202e}b", false), "ab");

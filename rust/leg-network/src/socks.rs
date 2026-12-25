@@ -343,6 +343,10 @@ fn is_tcp_dead_msg(msg: &str) -> bool {
     msg.starts_with("proxy connect failed:")
         || msg.starts_with("proxy connect deadline exceeded:")
         || msg.starts_with("DNS resolution failed:")
+        // dns_fail_msg's malformed-host forms are proxy DNS
+        // failures too (empty / over-long label proxy host).
+        || msg == "label too long"
+        || msg == "label empty or too long"
 }
 /// Handshake smoke test: CONNECT clients3.google.com:80 (socks5h), plain
 /// HTTP GET /generate_204 inside tunnel, 200/204 = usable. Only plaintext

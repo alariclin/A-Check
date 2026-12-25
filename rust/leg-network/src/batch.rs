@@ -45,17 +45,23 @@ fn host_bad(host: &str) -> bool {
         || host.chars().any(|c| {
             // is_control covers C0, DEL and the 8-bit C1 range
             // U+0080..=U+009F (SUPP-01: CSI/OSC introducers).
-            c.is_whitespace()
-                || c.is_control()
-                || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+            c.is_whitespace() || c.is_control() || host_char_bad(c)
         })
 }
 /// Chars never echoed in a node label / sanitised host: Cc
 /// controls (incl. C1 U+0080..=U+009F) and bidi/zero-width marks.
 fn host_char_bad(c: char) -> bool {
+    // Unicode Cf format controls (bidi marks/overrides/isolates,
+    // zero-width, interlinear annotation, tag chars): a label
+    // carrying one can visually reorder in a bidi terminal.
     c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+        || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
+            | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{13438}'
+            | '\u{1bca0}'..='\u{1bca3}' | '\u{1d173}'..='\u{1d182}'
+            | '\u{e0001}' | '\u{e0020}'..='\u{e007f}')
 }
 fn split_host_port(rest: &str) -> Option<(String, u16)> {
     let (host, port_s) = if let Some(stripped) = rest.strip_prefix('[') {

@@ -201,27 +201,51 @@ fn strip_hidden_html(body: &str) -> String {
     let lower = body.to_ascii_lowercase();
     let mut out = String::with_capacity(body.len());
     let mut pos = 0usize;
-    loop {
-        // Single scan for '<' (was: 3 suffix finds per span,
-        // quadratic on comment-heavy bodies).
-        let mut found: Option<(usize, &str)> = None;
-        let mut scan = pos;
-        while let Some(rel) = lower[scan..].find('<') {
-            let at = scan + rel;
-            for tok in ["<!--", "<script", "<style"] {
-                if lower[at..].starts_with(tok) {
-                    found = Some((at, tok));
-                    break;
-                }
-            }
-            if found.is_some() {
-                break;
-            }
-            scan = at + 1;
-        }
-        let Some((at, tok)) = found else {
+    // Tag-name boundary: <script-widget> is a custom element, not
+    // a script; a "<script>" inside another tag's quoted attribute
+    // is not an element either. Scan tag by tag (quote-aware via
+    // find_tag_end), dropping only real script/style/comment spans.
+    let boundary = |at: usize, tok: &str| -> bool {
+        lower[at + tok.len()..]
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .unwrap_or(true)
+    };
+    while pos < body.len() {
+        let Some(rel) = lower[pos..].find('<') else {
             out.push_str(&body[pos..]);
             break;
+        };
+        let at = pos + rel;
+        let tok = ["<!--", "<script", "<style"]
+            .into_iter()
+            .find(|t| lower[at..].starts_with(t) && (*t == "<!--" || boundary(at, t)));
+        let Some(tok) = tok else {
+            // Ordinary tag (or bare '<'): copy through its
+            // quote-aware end so attribute text is never scanned
+            // for hidden-element openers; visible_text strips it.
+            let next_ok = lower[at + 1..]
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
+                .unwrap_or(false);
+            if next_ok {
+                match find_tag_end(&lower, at + 1) {
+                    Some(gt) => {
+                        out.push_str(&body[pos..=gt]);
+                        pos = gt + 1;
+                        continue;
+                    }
+                    None => {
+                        out.push_str(&body[pos..]);
+                        break;
+                    }
+                }
+            }
+            out.push_str(&body[pos..=at]);
+            pos = at + 1;
+            continue;
         };
         out.push_str(&body[pos..at]);
         if tok == "<!--" {
@@ -235,24 +259,28 @@ fn strip_hidden_html(body: &str) -> String {
             } else {
                 "</style"
             };
-            // Skip the opening tag quote-aware first: a close
-            // sequence inside an attribute is not the element end.
             let Some(open_end) = find_tag_end(&lower, at + tok.len()) else {
                 break;
             };
-            match lower[open_end..].find(close) {
-                Some(c) => {
-                    let after = open_end + c + close.len();
-                    match lower[after..].find('>') {
-                        Some(g) => pos = after + g + 1,
-                        None => break,
-                    }
+            // Close tag needs the same name boundary
+            // (</script-widget> does not close a script).
+            let mut search = open_end;
+            let mut closed = None;
+            while let Some(c) = lower[search..].find(close) {
+                let cpos = search + c;
+                if boundary(cpos, close) {
+                    closed = Some(cpos);
+                    break;
                 }
+                search = cpos + close.len();
+            }
+            match closed {
+                Some(cpos) => match lower[cpos..].find('>') {
+                    Some(g) => pos = cpos + g + 1,
+                    None => break,
+                },
                 None => break,
             }
-        }
-        if pos >= body.len() {
-            break;
         }
     }
     out
@@ -1042,10 +1070,22 @@ fn reddit_blocked(body: &str) -> bool {
         .chain(title_texts(body, "h1"))
     {
         let mut t = format!(" {} ", text.to_lowercase());
+        // Linear scan per pattern (find+replace_range in a loop
+        // is O(n^2) on a title full of " not blocked "). The
+        // trailing space is shared with the next negation
+        // ("not blocked not blocked"), so resume one byte before
+        // the match end; plain str::replace would leave the
+        // second "blocked" standing.
         for neg in [" not blocked ", " never blocked ", "n't blocked "] {
-            while let Some(i) = t.find(neg) {
-                t.replace_range(i..i + neg.len(), " ");
+            let mut out = String::with_capacity(t.len());
+            let mut rest = t.as_str();
+            while let Some(i) = rest.find(neg) {
+                out.push_str(&rest[..i]);
+                out.push(' ');
+                rest = &rest[i + neg.len() - 1..];
             }
+            out.push_str(rest);
+            t = out;
         }
         if !word_present(&t, "blocked").is_empty() {
             return true;
@@ -1353,6 +1393,12 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             }
             if let Some(ft) = fallthrough(q.status) {
                 return (ft, String::new());
+            }
+            // Final-host gate on the Blocked tail too (400/404/451
+            // from a captive portal is Unknown, not Blocked);
+            // empty final_url keeps the legacy verdict.
+            if !q.final_url.is_empty() && !final_host_ok(&q.final_url, &["openai.com"]) {
+                return (Unknown, String::new());
             }
             return (Blocked, String::new());
         }

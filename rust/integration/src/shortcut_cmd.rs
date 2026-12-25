@@ -32,7 +32,10 @@ pub(crate) fn localize_shortcut_message(
         pct_format(t, args)
     };
     let quoted = |v: &str| format!("'{v}'");
-    match msg {
+    // DS2: dynamic args (names/paths/OS errors) are untrusted
+    // terminal input; strip control/OSC/bidi from the composed
+    // message at this single boundary.
+    let out = match msg {
         M::InvalidName { name } => tpl("L0056", &[&quoted(name)]),
         M::TargetExists { kind, path } => {
             use leg_update_pack::shortcut::ExistingKind as EK;
@@ -215,7 +218,8 @@ pub(crate) fn localize_shortcut_message(
         M::Named { name, inner } => {
             format!("{name}: {}", localize_shortcut_message(lang, inner))
         }
-    }
+    };
+    report::strip_cc(&out).replace(['\u{2028}', '\u{2029}'], " ")
 }
 
 pub(crate) fn cmd_shortcut(app: &App, action: &str) -> i32 {
@@ -405,12 +409,9 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
                 println!("{}", localize_shortcut_message(lang, err));
                 return rc;
             }
-            let g = |k: &str| {
-                doc.get(k)
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string()
-            };
+            // DS2: status fields are paths/names from disk state;
+            // sanitize before terminal output.
+            let g = |k: &str| report::strip_cc(doc.get(k).and_then(|v| v.as_str()).unwrap_or(""));
             println!("{}", pct_format(&inl("L0100"), &[&g("scope")]));
             println!("  {}: {}", inl("L0101"), g("managed_dir"));
             println!("  {}: {}", inl("L0102"), g("launcher_dir"));
@@ -444,19 +445,26 @@ fn cmd_shortcut_unix(app: &App, action: &str) -> i32 {
             for e in &entries {
                 println!(
                     "  {}: {} ({})",
-                    e.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-                    e.get("path").and_then(|v| v.as_str()).unwrap_or(""),
-                    e.get("status").and_then(|v| v.as_str()).unwrap_or("")
+                    report::strip_cc(e.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+                    report::strip_cc(e.get("path").and_then(|v| v.as_str()).unwrap_or("")),
+                    report::strip_cc(e.get("status").and_then(|v| v.as_str()).unwrap_or(""))
                 );
                 if let Some(ws) = e.get("warnings").and_then(|v| v.as_array()) {
                     for w in ws {
-                        let wp = w.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                        let wp_owned =
+                            report::strip_cc(w.get("path").and_then(|v| v.as_str()).unwrap_or(""));
+                        let wp = wp_owned.as_str();
                         match w.get("kind").and_then(|v| v.as_str()) {
                             Some("target_foreign") => println!(
                                 "    {}",
                                 pct_format(
                                     &inl("L0111"),
-                                    &[e.get("name").and_then(|v| v.as_str()).unwrap_or(""), wp]
+                                    &[
+                                        &report::strip_cc(
+                                            e.get("name").and_then(|v| v.as_str()).unwrap_or(""),
+                                        ),
+                                        wp,
+                                    ]
                                 )
                             ),
                             _ => println!("    {}", pct_format(&inl("L0110"), &[wp])),

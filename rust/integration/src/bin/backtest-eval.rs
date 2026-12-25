@@ -68,13 +68,17 @@ fn flagged(v: &str) -> Option<bool> {
 /// for old result files. A present-but-unknown code stays unknown
 /// (unscored gate failure), never masked by the display text.
 fn result_verdict(r: &Value) -> String {
-    if let Some(code) = r
-        .get("verdict_code")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return code.to_ascii_lowercase();
+    // DS2: a present-but-corrupt verdict_code (empty/blank/
+    // non-string) must not fall back to display text; only a
+    // missing or null code is an old-format result.
+    match r.get("verdict_code") {
+        None | Some(Value::Null) => {}
+        Some(v) => {
+            return match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(code) => code.to_ascii_lowercase(),
+                None => "unknown".to_string(),
+            };
+        }
     }
     verdict_map(r.get("verdict").and_then(Value::as_str).unwrap_or("None")).to_string()
 }
@@ -337,6 +341,14 @@ fn evaluate(a: &Args) -> i32 {
                 .get("ip")
                 .and_then(Value::as_str)
                 .and_then(|raw| raw.trim().parse::<std::net::IpAddr>().ok());
+            // DS2: fold IPv4-mapped IPv6 to IPv4 so 1.2.3.4 and
+            // ::ffff:1.2.3.4 cannot double-count as two samples.
+            let ip = ip.map(|ip| match ip {
+                std::net::IpAddr::V6(v6) => {
+                    v6.to_ipv4_mapped().map(std::net::IpAddr::V4).unwrap_or(ip)
+                }
+                v4 => v4,
+            });
             match ip {
                 Some(ip) if ips.insert(ip) => {}
                 Some(ip) => {
@@ -391,7 +403,9 @@ fn evaluate(a: &Args) -> i32 {
     }
     let Some(results_path) = &a.results else {
         println!("labelled samples present but no --results given; produce results with the build under test first");
-        return if a.type_only { 3 } else { 0 };
+        // DS2: labelled samples without results can never pass,
+        // with or without --type-only.
+        return 3;
     };
     let result_rows = match load_jsonl(results_path) {
         Ok(r) => r,
@@ -596,7 +610,15 @@ fn self_test() -> i32 {
             if line.trim().is_empty() {
                 continue;
             }
-            let mut row: Value = serde_json::from_str(line).unwrap();
+            // Sweep-A A9: fixture/IO failures report self-test
+            // FAIL (rc 1, distinct from evaluate's 0/3), not panic.
+            let mut row: Value = match serde_json::from_str(line) {
+                Ok(r) => r,
+                Err(e) => {
+                    println!("self-test FAIL: fixture parse: {e}");
+                    return 1;
+                }
+            };
             if row.get("status").and_then(Value::as_str) == Some("labelled") {
                 if row.get("ip").is_none() {
                     row["ip"] = Value::String(format!("10.0.0.{}", n + 1));
@@ -609,7 +631,10 @@ fn self_test() -> i32 {
             injected.push('\n');
         }
         let sp = dir.join("samples.jsonl");
-        std::fs::write(&sp, injected).unwrap();
+        if let Err(e) = std::fs::write(&sp, injected) {
+            println!("self-test FAIL: write samples fixture: {e}");
+            return 1;
+        }
         let mut a = Args {
             samples: sp.to_string_lossy().into(),
             results: None,
@@ -622,7 +647,10 @@ fn self_test() -> i32 {
         };
         if let Some(r) = results {
             let rp = dir.join("results.jsonl");
-            std::fs::write(&rp, r).unwrap();
+            if let Err(e) = std::fs::write(&rp, r) {
+                println!("self-test FAIL: write results fixture: {e}");
+                return 1;
+            }
             a.results = Some(rp.to_string_lossy().into());
         }
         evaluate(&a)
@@ -639,6 +667,20 @@ fn self_test() -> i32 {
         "\n",
         r#"{"id":"v2","verdict":"clean","type":"residential"}"#
     );
+    // DS2: strong_signal/insufficient fixtures padded with 9
+    // correct rows so accuracy (0.9) cannot be the failure cause:
+    // strong must pass via recall TP, insufficient must fail via
+    // the unscored gate alone.
+    let pad_samples: String = (1..=9)
+        .map(|i| format!(
+            "{{\"id\":\"c{i}\",\"kind\":\"residential\",\"expected_verdict\":\"clean\",\"expected_type\":\"residential\",\"status\":\"labelled\"}}"
+        ))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let pad_results: String = (1..=9)
+        .map(|i| format!("{{\"id\":\"c{i}\",\"verdict\":\"clean\",\"type\":\"residential\"}}"))
+        .collect::<Vec<_>>()
+        .join("\n");
     let cases: Vec<(i32, i32, &str)> = vec![
         (run(type_row, Some(type_ok), false), 3, "strict NA"),
         (run(type_row, Some(type_ok), true), 0, "type-only pass"),
@@ -710,36 +752,82 @@ fn self_test() -> i32 {
             3,
             "s06-02 empty type",
         ),
-        // Neon-D: strong_signal is a flagged verdict, not a
-        // negative: high-expected + strong_signal must count TP
-        // (recall), never FN/TN.
+        // Neon-D/DS2: strong_signal is flagged (TP): with 9/10
+        // exact accuracy this passes only if recall counts it.
         (
             run(
-                verdict_rows,
-                Some(concat!(
-                    r#"{"id":"v1","verdict":"strong_signal","type":"datacenter"}"#,
-                    "\n",
-                    r#"{"id":"v2","verdict":"clean","type":"residential"}"#
+                &format!(
+                    "{}\n{pad_samples}",
+                    r#"{"id":"v1","kind":"malicious","expected_verdict":"high","expected_type":"datacenter","status":"labelled"}"#
+                ),
+                Some(&format!(
+                    "{}\n{pad_results}",
+                    r#"{"id":"v1","verdict":"strong_signal","type":"datacenter"}"#
                 )),
                 false,
             ),
-            3, // accuracy: strong_signal != high exact, but recall must not breach
-            "strong_signal accuracy-only",
+            0,
+            "strong_signal counts TP (recall sole gate)",
         ),
-        // Neon-D: insufficient got-verdict is unscored, not TN:
-        // it must gate-fail instead of inflating the FPR base.
+        // Neon-D/DS2: insufficient is unscored, not TN: accuracy
+        // 9/10 and FPR/recall fine, unscored gate alone fails it.
         (
             run(
-                verdict_rows,
-                Some(concat!(
+                &format!(
+                    "{}\n{}\n{}",
+                    r#"{"id":"v1","kind":"malicious","expected_verdict":"high","expected_type":"datacenter","status":"labelled"}"#,
+                    r#"{"id":"v2","kind":"residential","expected_verdict":"clean","expected_type":"residential","status":"labelled"}"#,
+                    (1..=8).map(|i| format!(
+                        "{{\"id\":\"c{i}\",\"kind\":\"residential\",\"expected_verdict\":\"clean\",\"expected_type\":\"residential\",\"status\":\"labelled\"}}"
+                    )).collect::<Vec<_>>().join("\n")
+                ),
+                Some(&format!(
+                    "{}\n{}\n{}",
                     r#"{"id":"v1","verdict":"high","type":"datacenter"}"#,
-                    "\n",
-                    r#"{"id":"v2","verdict":"insufficient","type":"residential"}"#
+                    r#"{"id":"v2","verdict":"insufficient","type":"residential"}"#,
+                    (1..=8).map(|i| format!(
+                        "{{\"id\":\"c{i}\",\"verdict\":\"clean\",\"type\":\"residential\"}}"
+                    )).collect::<Vec<_>>().join("\n")
                 )),
                 false,
             ),
             3,
-            "insufficient not TN",
+            "insufficient unscored (sole gate)",
+        ),
+        // DS2: labelled samples without --results never pass.
+        (run(verdict_rows, None, false), 3, "labelled no results"),
+        (run(verdict_rows, None, true), 3, "labelled no results type-only"),
+        // DS2: corrupt verdict_code does not fall back to verdict.
+        (
+            run(
+                verdict_rows,
+                Some(concat!(
+                    r#"{"id":"v1","verdict_code":" ","verdict":"high","type":"datacenter"}"#,
+                    "\n",
+                    r#"{"id":"v2","verdict_code":42,"verdict":"clean","type":"residential"}"#
+                )),
+                false,
+            ),
+            3,
+            "corrupt verdict_code unscored",
+        ),
+        // DS2: IPv4-mapped duplicate of a labelled IPv4.
+        (
+            run(
+                concat!(
+                    r#"{"id":"d1","kind":"datacenter","expected_verdict":null,"expected_type":"datacenter","status":"labelled","ip":"1.2.3.4"}"#,
+                    "\n",
+                    r#"{"id":"d2","kind":"datacenter","expected_verdict":null,"expected_type":"datacenter","status":"labelled","ip":"::ffff:1.2.3.4"}"#
+                ),
+                Some(concat!(
+                    r#"{"id":"d1","verdict_code":"clean","type":"datacenter"}"#,
+                    "\n",
+                    r#"{"id":"d2","verdict_code":"clean","type":"datacenter"}"#
+                )),
+                true,
+            ),
+            3,
+            "ipv4-mapped duplicate ip",
         ),
         // SUPP-06: verdict_code wins over changed localized text.
         (

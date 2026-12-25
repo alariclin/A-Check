@@ -613,13 +613,19 @@ pub(crate) fn proxy_dl_once(
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
             }
+            // DS2: count the reservation BEFORE deducting budget
+            // (roll back on CAS failure) so no observer can see
+            // the false-exhausted (budget==0 && reserved==0) pair
+            // mid-reservation. Settle order is the mirror:
+            // refund budget before dropping reserved.
+            reserved.fetch_add(allowance, Ordering::SeqCst);
             if budget
                 .compare_exchange(avail, avail - allowance, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
-                reserved.fetch_add(allowance, Ordering::SeqCst);
                 break;
             }
+            reserved.fetch_sub(allowance, Ordering::SeqCst);
         }
         if allowance == 0 {
             break;
@@ -831,9 +837,9 @@ pub(crate) fn measure_download_proxy(
         handles.push(std::thread::spawn(move || {
             let mut fails = 0;
             while std::time::Instant::now() < stop && fails < 3 {
-                if budget.load(Ordering::Relaxed) == 0 {
+                if budget.load(Ordering::SeqCst) == 0 {
                     // S14-02: temporary reservation vs true cap.
-                    if reserved.load(Ordering::Relaxed) == 0 {
+                    if reserved.load(Ordering::SeqCst) == 0 {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(5));

@@ -85,7 +85,37 @@ pub(crate) fn geo_path() -> Option<std::path::PathBuf> {
             return Some(p);
         }
     }
-    dirs.into_iter().next().map(|d| d.join("geo-v1.bin.gz"))
+    // DS2: never fall back to an existing non-regular entry
+    // (FIFO/device): opening it can block forever. First absent
+    // candidate is the publish target; none absent => None.
+    dirs.into_iter()
+        .map(|d| d.join("geo-v1.bin.gz"))
+        .find(|p| std::fs::symlink_metadata(p).is_err())
+}
+/// DS2: open only regular files without blocking on FIFOs
+/// (O_NONBLOCK + fstat on Unix; metadata gate elsewhere).
+fn open_regular_file(path: &std::path::Path) -> Option<std::fs::File> {
+    #[cfg(unix)]
+    let f = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .ok()?
+    };
+    #[cfg(not(unix))]
+    let f = {
+        if !path.is_file() {
+            return None;
+        }
+        std::fs::File::open(path).ok()?
+    };
+    if f.metadata().map(|m| m.is_file()).unwrap_or(false) {
+        Some(f)
+    } else {
+        None
+    }
 }
 /// B-1: publish candidates. An existing cache file pins publishing
 /// to its own directory (the read path); with no file yet, any
@@ -140,7 +170,7 @@ fn geo_fp_reader(f: &mut std::fs::File) -> Option<(u64, u64)> {
     Some((len, h))
 }
 fn geo_fp_of(path: &std::path::Path) -> Option<(u64, u64)> {
-    geo_fp_reader(&mut std::fs::File::open(path).ok()?)
+    geo_fp_reader(&mut open_regular_file(path)?)
 }
 type GeoSnapCell = Mutex<Option<(std::path::PathBuf, (u64, u64), Arc<GeoDb>)>>;
 fn geo_snap_cell() -> &'static GeoSnapCell {
@@ -171,7 +201,7 @@ pub(crate) fn geo_snapshot() -> Option<Arc<GeoDb>> {
     // a refresh rename lands between them. One handle pins the
     // inode, so the hash always describes the bytes parsed.
     use std::io::{Seek as _, SeekFrom};
-    let mut file = std::fs::File::open(&path).ok()?;
+    let mut file = open_regular_file(&path)?;
     let hash = geo_fp_reader(&mut file)?;
     {
         let g = lock_snap();
@@ -218,7 +248,7 @@ fn geo_fingerprint(path: &std::path::Path) -> Option<(u64, u64)> {
 /// None or unparseable) is not a refresh and must not report Ok.
 fn geo_refreshed_by_other(target: &std::path::Path, before: &Option<(u64, u64)>) -> bool {
     match geo_fingerprint(target) {
-        Some(fp) if Some(fp) != *before => std::fs::File::open(target)
+        Some(fp) if Some(fp) != *before => open_regular_file(target)
             .map(|f| GeoDb::from_gzip_reader(std::io::BufReader::new(f)).is_ok())
             .unwrap_or(false),
         _ => false,
@@ -270,7 +300,7 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
         let resp = match client.get_raw(&r) {
             Ok(resp) => resp,
             Err(e) => {
-                if !crate::transport::env_proxy_detected() {
+                if !crate::transport::env_proxy_detected_for(url) {
                     return Err(e);
                 }
                 let mut r2 = r.clone();
@@ -295,49 +325,51 @@ pub(crate) fn geo_update_sync(client: &HttpClient<AnyTransport>) -> Result<(), S
     };
     let (year, month) = current_ym();
     // DB-IP attempt: 404 -> previous month; other failure aborts DB-IP.
-    let try_dbip = |tpl: &str| -> Result<(Vec<u8>, i32), String> {
-        let mut last = String::new();
-        for off in [0, 1] {
-            let url = tpl.replace("{ym}", &ym(off, year, month));
-            match fetch(&url) {
-                Ok((200, body)) => return Ok((body, off)),
-                Ok((404, _)) => last = format!("HTTP 404 {url}"),
-                Ok((status, _)) => return Err(format!("HTTP {status} {url}")),
-                Err(e) => return Err(e),
-            }
-        }
-        Err(last)
-    };
     // F-20: country and ASN must come from the same month;
     // mixing country@M with ASN@M-1 mislabels the source and
-    // pairs ranges from different snapshots.
-    let try_dbip_at = |tpl: &str, off: i32| -> Result<Vec<u8>, String> {
+    // pairs ranges from different snapshots. DS2: the month loop
+    // wraps BOTH endpoints — ASN 404 at month M (country already
+    // published) retries country+ASN at M-1 instead of failing
+    // the whole DB-IP source into the RIR fallback.
+    let try_dbip_at = |tpl: &str, off: i32| -> Result<Option<Vec<u8>>, String> {
         let url = tpl.replace("{ym}", &ym(off, year, month));
         match fetch(&url) {
-            Ok((200, body)) => Ok(body),
+            Ok((200, body)) => Ok(Some(body)),
+            Ok((404, _)) => Ok(None),
             Ok((status, _)) => Err(format!("HTTP {status} {url}")),
             Err(e) => Err(e),
         }
     };
     let dbip = (|| -> Result<(CcRanges, CcRanges, AsnRanges, AsnRanges, String), String> {
-        let (country_raw, off) = try_dbip(DBIP_COUNTRY_URL)?;
-        let (v4c, v6c) =
-            parse_dbip_country(&country_raw).map_err(|e| format!("dbip country parse: {e}"))?;
-        if v4c.is_empty() || v6c.is_empty() {
-            return Err("dbip country ranges empty".into());
+        let mut last_404 = String::new();
+        for off in [0, 1] {
+            let Some(country_raw) = try_dbip_at(DBIP_COUNTRY_URL, off)? else {
+                last_404 = format!("HTTP 404 dbip country {}", ym(off, year, month));
+                continue;
+            };
+            let Some(asn_raw) = try_dbip_at(DBIP_ASN_URL, off)? else {
+                last_404 = format!("HTTP 404 dbip asn {}", ym(off, year, month));
+                continue;
+            };
+            let (v4c, v6c) =
+                parse_dbip_country(&country_raw).map_err(|e| format!("dbip country parse: {e}"))?;
+            if v4c.is_empty() || v6c.is_empty() {
+                return Err("dbip country ranges empty".into());
+            }
+            let (v4a, v6a) =
+                parse_dbip_asn(&asn_raw).map_err(|e| format!("dbip asn parse: {e}"))?;
+            if v4a.is_empty() && v6a.is_empty() {
+                return Err("dbip asn ranges empty".into());
+            }
+            return Ok((
+                v4c,
+                v6c,
+                v4a,
+                v6a,
+                format!("dbip-lite-{}", ym(off, year, month)),
+            ));
         }
-        let asn_raw = try_dbip_at(DBIP_ASN_URL, off)?;
-        let (v4a, v6a) = parse_dbip_asn(&asn_raw).map_err(|e| format!("dbip asn parse: {e}"))?;
-        if v4a.is_empty() && v6a.is_empty() {
-            return Err("dbip asn ranges empty".into());
-        }
-        Ok((
-            v4c,
-            v6c,
-            v4a,
-            v6a,
-            format!("dbip-lite-{}", ym(off, year, month)),
-        ))
+        Err(last_404)
     })();
     let from_dbip = dbip.is_ok();
     let (mut v4c, mut v6c, mut v4a, mut v6a, source) = match dbip {
@@ -1423,10 +1455,12 @@ mod tests {
             let _ = tx.send(got.is_some());
             drop(got);
         });
-        assert!(
-            !rx.recv_timeout(Duration::from_millis(700)).unwrap_or(false),
-            "parent acquired while child held the lock"
-        );
+        // DS2: Disconnected (thread panic) must fail, not pass
+        // as "not acquired" via unwrap_or(false).
+        match rx.recv_timeout(Duration::from_millis(700)) {
+            Ok(false) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            other => panic!("parent acquired while child held the lock: {other:?}"),
+        }
         std::fs::write(&release, b"1").unwrap();
         let _ = child.wait();
         // After release the lock is acquirable (thread attempt may have
@@ -1519,10 +1553,12 @@ mod tests {
             let _ = tx.send(got.is_some());
             drop(got);
         });
-        assert!(
-            !rx.recv_timeout(Duration::from_millis(700)).unwrap_or(false),
-            "rust acquired while python msvcrt held byte 0"
-        );
+        // DS2: Disconnected (thread panic) must fail, not pass
+        // as "not acquired" via unwrap_or(false).
+        match rx.recv_timeout(Duration::from_millis(700)) {
+            Ok(false) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            other => panic!("rust acquired while python msvcrt held byte 0: {other:?}"),
+        }
         std::fs::write(&release, b"1").unwrap();
         let _ = child.wait();
         // Release -> re-acquire: the polling thread (or we) gets it.
@@ -1573,6 +1609,22 @@ mod tests {
             !geo_refreshed_by_other(&target, &geo_fingerprint(&target)),
             "unchanged"
         );
+        // DS2: valid changed DB must report refreshed (a constant
+        // false passed every branch above).
+        let old_fp = geo_fingerprint(&target);
+        let bytes = acheck_leg_scoring::geo::build_geo_bytes(
+            &[(0x0101_0100, 0x0101_01FF, "US".to_string())],
+            &[],
+            &[],
+            &[],
+            "src-s08",
+            Some(1_700_000_000),
+            None,
+            None,
+        )
+        .unwrap();
+        std::fs::write(&target, gzip_bytes(&bytes).unwrap()).unwrap();
+        assert!(geo_refreshed_by_other(&target, &old_fp), "valid changed DB");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1580,19 +1632,29 @@ mod tests {
     fn s08_03_join_extends_when_publishing_starts() {
         use std::sync::atomic::Ordering::SeqCst;
         GEO_PUBLISHING.store(false, SeqCst);
-        let h = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
+        // DS2: handshake that publishing is set before joining and
+        // a completion flag after, so scheduling delay cannot
+        // fake-pass (elapsed alone) or fake-fail this test.
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let done2 = done.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let h = std::thread::spawn(move || {
             GEO_PUBLISHING.store(true, SeqCst);
+            let _ = tx.send(());
             std::thread::sleep(Duration::from_millis(400));
+            done2.store(true, SeqCst);
             GEO_PUBLISHING.store(false, SeqCst);
         });
         geo_register_handle(h);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("worker never set publishing");
         let t0 = std::time::Instant::now();
         // Download budget 150ms alone would detach at ~150ms; the
-        // publish transition at 50ms must extend the wait.
+        // publishing state must extend the wait to completion.
         geo_join_impl_with(Duration::from_millis(150), Duration::from_secs(5));
+        assert!(done.load(SeqCst), "detached during publish");
         assert!(
-            t0.elapsed() >= Duration::from_millis(400),
+            t0.elapsed() >= Duration::from_millis(350),
             "detached during publish: {:?}",
             t0.elapsed()
         );

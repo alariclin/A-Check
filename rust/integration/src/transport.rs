@@ -258,7 +258,30 @@ fn origin(url: &reqwest::Url) -> (String, String, u16) {
 /// (presence only; the URL, which may carry credentials, is never
 /// echoed). Invalid-but-present also counts as detected.
 pub(crate) fn env_proxy_detected() -> bool {
-    match reqwest::Url::parse("https://example.com/") {
+    // DS2: presence scan ignoring NO_PROXY — NO_PROXY=example.com
+    // must not hide a proxy that applies to every other target.
+    // Mirrors env_proxy_url_with selection (empty suppresses twin).
+    let mut suppressed: Option<String> = None;
+    for k in ["https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] {
+        if suppressed.as_deref() == Some(k) {
+            continue;
+        }
+        if let Ok(v) = std::env::var(k) {
+            if v.trim().is_empty() {
+                if k.chars().all(|c| !c.is_ascii_uppercase()) {
+                    suppressed = Some(k.to_ascii_uppercase());
+                }
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+/// DS2: would an env proxy apply to this specific URL (NO_PROXY
+/// honoured, invalid-but-present counts as detected)?
+pub(crate) fn env_proxy_detected_for(url: &str) -> bool {
+    match reqwest::Url::parse(url) {
         Ok(u) => !matches!(env_proxy_url(&u), Ok(None)),
         Err(_) => false,
     }
@@ -480,6 +503,41 @@ fn validate_hop(url: &reqwest::Url, allow_loopback: bool) -> Result<(), String> 
     Ok(())
 }
 
+/// DS2: cross-origin redirect hop that will go through an env
+/// proxy: the proxy resolves the hostname, so validate_hop's
+/// IP-literal check is not enough (localtest.me -> 127.0.0.1).
+/// Resolve locally and require public addresses; resolution
+/// failure fails closed for this hop only. Same-origin and
+/// direct hops keep their existing validation. Residual: proxy
+/// could still rebind differently (documented trust boundary).
+fn proxy_redirect_guard(
+    url: &reqwest::Url,
+    prev_origin: Option<&(String, String, u16)>,
+    via_proxy: bool,
+    resolve: &dyn Fn(&str) -> Result<Vec<SocketAddr>, String>,
+) -> Result<(), String> {
+    if !via_proxy {
+        return Ok(());
+    }
+    let Some(prev) = prev_origin else {
+        return Ok(());
+    };
+    if origin(url) == *prev {
+        return Ok(());
+    }
+    let host = url.host_str().ok_or("url has no host")?;
+    if host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .parse::<IpAddr>()
+        .is_ok()
+    {
+        return Ok(()); // validate_hop already checked the literal
+    }
+    let addrs = resolve(host)?;
+    validate_addrs(addrs, Family::Any).map(|_| ())
+}
+
 enum Sink {
     Collect,
     Count(Option<std::sync::Arc<std::sync::atomic::AtomicU64>>),
@@ -510,6 +568,7 @@ impl ReqwestTransport {
             headers.push(("Accept-Encoding".into(), "gzip".into()));
         }
         let max_hops = if req.follow_redirects { 5 } else { 0 };
+        let mut prev_origin: Option<(String, String, u16)> = None;
         for hop in 0..=max_hops {
             #[cfg(test)]
             let allow_loopback = self.allow_loopback_for_test;
@@ -521,6 +580,13 @@ impl ReqwestTransport {
             } else {
                 None
             };
+            {
+                let remain = deadline.saturating_duration_since(Instant::now());
+                proxy_redirect_guard(&url, prev_origin.as_ref(), proxy_url.is_some(), &|host| {
+                    resolve_timed(host, remain.min(Duration::from_secs(5)))
+                })?;
+            }
+            prev_origin = Some(origin(&url));
             let client = self.client(
                 req.family,
                 proxy_url.as_deref(),
@@ -626,6 +692,30 @@ impl ReqwestTransport {
             // or deflate coding decodes; stacked or unknown codings
             // make the body untrustworthy: cleared, incomplete,
             // never parsed as text for unlock judgement.
+            // DS2: non-ASCII/obs-text Content-Encoding became ""
+            // via to_str().unwrap_or("") and was read as identity;
+            // unknown coding must clear + incomplete instead.
+            let ce_bad = resp
+                .headers()
+                .get_all(reqwest::header::CONTENT_ENCODING)
+                .iter()
+                .any(|v| {
+                    v.to_str().is_err()
+                        || !v
+                            .as_bytes()
+                            .iter()
+                            .all(|b| b.is_ascii_graphic() || *b == b' ' || *b == b'\t')
+                });
+            if ce_bad {
+                return Ok(FetchOut {
+                    status,
+                    final_url,
+                    headers: resp_headers,
+                    body: Vec::new(),
+                    counted: 0,
+                    complete: false,
+                });
+            }
             let tokens: Vec<String> = resp_headers
                 .iter()
                 .filter(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
@@ -1098,10 +1188,13 @@ impl ReplayTransport {
     pub fn from_file(path: &str) -> Result<(Self, serde_json::Value), String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        // DS2: bare "fixture.json" has parent Some("") whose
+        // canonicalize() fails ENOENT; normalize to ".".
         let base = std::path::Path::new(path)
             .parent()
+            .filter(|p| !p.as_os_str().is_empty())
             .map(|p| p.to_path_buf())
-            .unwrap_or_default();
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
         // routes, when present, must be an array: a typo'd
         // object used to silently become zero routes.
         let route_rows = match doc.get("routes") {
@@ -1263,9 +1356,11 @@ impl Transport for ReplayTransport {
         let mut r = req.clone();
         r.sample_cap = true;
         match self.get(&r) {
+            // DS2: mirror real transport — non-2xx counts 0.
+            Ok(resp) if !(200..300).contains(&resp.status) => (0, false),
             Ok(resp) => (
                 resp.body.len() as u64,
-                (200..300).contains(&resp.status) && resp.complete && !resp.body.is_empty(),
+                resp.complete && !resp.body.is_empty(),
             ),
             Err(_) => (0, false),
         }
@@ -1581,6 +1676,48 @@ mod tests {
         // are allocated per hostname, a literal is attack-shaped
         // (Python redirect guard refuses it too).
         assert!(validate_hop(&url("http://198.18.0.5/"), false).is_err());
+    }
+    #[test]
+    fn ds2_proxy_redirect_guard() {
+        let prev = origin(&url("https://provider.example/"));
+        let priv_res = |_: &str| Ok(vec!["127.0.0.1:80".parse().unwrap()]);
+        let pub_res = |_: &str| Ok(vec!["8.8.8.8:80".parse().unwrap()]);
+        let fail_res = |_: &str| Err("nxdomain".to_string());
+        // Cross-origin via proxy resolving private: refused.
+        assert!(proxy_redirect_guard(
+            &url("http://localtest.example/"),
+            Some(&prev),
+            true,
+            &priv_res
+        )
+        .is_err());
+        // Cross-origin via proxy resolving public: allowed.
+        assert!(
+            proxy_redirect_guard(&url("https://cdn.example/"), Some(&prev), true, &pub_res).is_ok()
+        );
+        // Resolution failure fails closed on this hop.
+        assert!(
+            proxy_redirect_guard(&url("https://cdn.example/"), Some(&prev), true, &fail_res)
+                .is_err()
+        );
+        // Same-origin / direct / first hop: existing validation.
+        assert!(proxy_redirect_guard(
+            &url("https://provider.example/x"),
+            Some(&prev),
+            true,
+            &priv_res
+        )
+        .is_ok());
+        assert!(proxy_redirect_guard(
+            &url("http://localtest.example/"),
+            Some(&prev),
+            false,
+            &priv_res
+        )
+        .is_ok());
+        assert!(
+            proxy_redirect_guard(&url("http://localtest.example/"), None, true, &priv_res).is_ok()
+        );
     }
 
     #[test]
@@ -2442,6 +2579,8 @@ mod tests {
             Box::new(std::io::Cursor::new(zlib[2..].to_vec())),
             true,
         );
+        // DS2: prove the tee was installed before proving release.
+        assert!(fb.tee.borrow().is_some(), "tee must start installed");
         let mut buf = [0u8; 16];
         let n = fb.read(&mut buf).unwrap();
         assert!(n > 0);

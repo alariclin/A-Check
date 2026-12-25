@@ -702,17 +702,18 @@ fn query_tcp_same(
     id: u16,
     timeout: Duration,
 ) -> Option<DnsResponse> {
-    let mut stream = std::net::TcpStream::connect_timeout(
+    // Absolute deadline: `timeout` is the UDP call's remaining
+    // budget, not a per-operation allowance. A fixed read_timeout
+    // around read_exact re-arms on every drip byte (16384 bytes
+    // at 1 byte/timeout = 16384x overrun); DeadlineStream shrinks
+    // each op to the time left and errors once expired.
+    let deadline = Instant::now() + timeout;
+    let stream = std::net::TcpStream::connect_timeout(
         &SocketAddr::new(server, port),
         nonzero_timeout(timeout),
     )
     .ok()?;
-    stream
-        .set_read_timeout(Some(nonzero_timeout(timeout)))
-        .ok()?;
-    stream
-        .set_write_timeout(Some(nonzero_timeout(timeout)))
-        .ok()?;
+    let mut stream = crate::transport::DeadlineStream::new(stream, deadline);
     stream.write_all(&(pkt.len() as u16).to_be_bytes()).ok()?;
     stream.write_all(pkt).ok()?;
     let mut len = [0u8; 2];
@@ -886,17 +887,23 @@ fn fwd_state(fwd: Option<&[String]>, ip: IpAddr) -> (Option<bool>, bool) {
     let Some(fwd) = fwd else {
         return (None, false);
     };
+    // Scan the whole answer set: round-robin A records may list
+    // a non-matching address before the target, and a fake-IP
+    // after a real mismatch still earns the public re-check.
     let mut fake = false;
+    let mut real = false;
     for s in fwd {
         match s.parse::<IpAddr>() {
             Ok(a) if a == ip => return (Some(true), fake),
             Ok(a) if is_fake_ip(a) => fake = true,
-            Ok(_) => return (Some(false), fake),
+            Ok(_) => real = true,
             Err(_) => {}
         }
     }
     if fake {
         (None, true)
+    } else if real {
+        (Some(false), false)
     } else if fwd.is_empty() {
         // Empty (NXDOMAIN/NODATA): definitive refutation.
         (Some(false), false)
@@ -1011,6 +1018,16 @@ mod ptr_fake_ip_tests {
             Some(true)
         );
         assert_eq!(fwd_verdict(Some(&["203.0.113.8".into()]), ip), Some(false));
+        // Round-robin: mismatch before target still confirms;
+        // mismatch before fake still earns the re-check.
+        assert_eq!(
+            fwd_verdict(Some(&["203.0.113.8".into(), "203.0.113.7".into()]), ip),
+            Some(true)
+        );
+        assert_eq!(
+            fwd_state(Some(&["203.0.113.8".into(), "198.18.0.9".into()]), ip),
+            (None, true)
+        );
         assert_eq!(fwd_verdict(Some(&[]), ip), Some(false));
         assert_eq!(fwd_verdict(None, ip), None);
     }
@@ -1162,6 +1179,8 @@ mod neon5_tests {
         // timeout must shrink to the remaining deadline).
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let port = sock.local_addr().unwrap().port();
+        let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let sent2 = sent.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             let Ok((_, peer)) = sock.recv_from(&mut buf) else {
@@ -1171,7 +1190,9 @@ mod neon5_tests {
             // some sandboxes, which made this test vacuous there).
             let _ = sock.connect(peer);
             for _ in 0..6 {
-                let _ = sock.send(&[0u8; 12]);
+                if sock.send(&[0u8; 12]).is_ok() {
+                    sent2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 std::thread::sleep(Duration::from_millis(300));
             }
         });
@@ -1184,6 +1205,17 @@ mod neon5_tests {
             Duration::from_millis(500),
         );
         assert!(r.is_none());
+        // The drip really happened and the client waited out its
+        // deadline (not an instant bind/connect failure).
+        assert!(
+            sent.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "server never sent an invalid packet: test vacuous"
+        );
+        assert!(
+            t0.elapsed() >= Duration::from_millis(400),
+            "returned before deadline: {:?}",
+            t0.elapsed()
+        );
         assert!(
             t0.elapsed() < Duration::from_millis(580),
             "invalid-packet drip extended timeout: {:?}",
