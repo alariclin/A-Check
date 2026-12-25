@@ -12,9 +12,13 @@ use super::*;
 fn kill_child_group(child: &mut std::process::Child) {
     #[cfg(unix)]
     {
-        let pid = child.id() as i32;
-        unsafe {
-            libc::kill(-pid, libc::SIGTERM);
+        // pid must be a positive i32 before negating: kill(0/-1)
+        // would signal our own group / every process.
+        let pid = i32::try_from(child.id()).unwrap_or(0);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+            }
         }
         let grace_end = std::time::Instant::now() + Duration::from_millis(200);
         loop {
@@ -24,8 +28,10 @@ fn kill_child_group(child: &mut std::process::Child) {
                 _ => std::thread::sleep(Duration::from_millis(10)),
             }
         }
-        unsafe {
-            libc::kill(-pid, libc::SIGKILL);
+        if pid > 0 {
+            unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            }
         }
     }
     let _ = child.kill();
@@ -451,7 +457,7 @@ pub(crate) fn disk_total_gb() -> Option<u64> {
                 return None;
             }
             let total = (st.f_blocks as u128) * (st.f_frsize as u128);
-            Some((total / 1024 / 1024 / 1024) as u64)
+            Some(u64::try_from(total / 1024 / 1024 / 1024).unwrap_or(u64::MAX))
         }
     }
 }
@@ -764,7 +770,7 @@ fn free_bytes(path: &std::path::Path) -> Option<u64> {
             if libc::statvfs(c.as_ptr(), &mut st) != 0 {
                 return None;
             }
-            Some(((st.f_bavail as u128) * (st.f_frsize as u128)) as u64)
+            Some(u64::try_from((st.f_bavail as u128) * (st.f_frsize as u128)).unwrap_or(u64::MAX))
         }
     }
     #[cfg(windows)]

@@ -2,7 +2,7 @@
 //!
 //! 资源 `assets/i18n.json` 由 `tools/extract_i18n.py` 从基线 `acheck.py`
 //! AST 提取 (STR/T() 键表、内联 `_L()`、help、SCORING_RULES/explain),
-//! 构建期 zstd-19 压缩嵌入, 运行时首次访问解压+解析 (OnceLock)。
+//! 构建期 gzip-9 压缩嵌入, 运行时首次访问解压+解析 (OnceLock)。
 //! 语义对齐基线: `T(key)` 缺键回退 en、再缺回退键名本身;
 //! 格式化失败回退 en 模板、再失败逐字段保留字面量+`<?>`;
 //! `_L` 的 zh-TW 缺省回退 zh (提取时已物化, `zhtw_fallback_zh` 标记)。
@@ -10,10 +10,10 @@
 
 use std::sync::OnceLock;
 
-static I18N_ZST: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n.json.zst"));
+static I18N_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/i18n.json.gz"));
 
-/// 嵌入的 zstd 压缩字节数。
-pub const EMBEDDED_ZST_LEN: usize = I18N_ZST.len();
+/// 嵌入的 gzip 压缩字节数。
+pub const EMBEDDED_GZ_LEN: usize = I18N_GZ.len();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lang {
@@ -62,8 +62,13 @@ impl Lang {
 fn resource_text() -> &'static str {
     static TEXT: OnceLock<String> = OnceLock::new();
     TEXT.get_or_init(|| {
-        // 上限 4MiB: 当前原文约 0.44MB, 留足增长空间又防异常膨胀。
-        let raw = zstd::bulk::decompress(I18N_ZST, 4 << 20).expect("decompress embedded i18n");
+        // 上限 4MiB: 当前原文约 0.22MB, 留足增长空间又防异常膨胀。
+        use std::io::Read as _;
+        let mut raw = Vec::new();
+        flate2::read::GzDecoder::new(I18N_GZ)
+            .take(4 << 20)
+            .read_to_end(&mut raw)
+            .expect("decompress embedded i18n");
         String::from_utf8(raw).expect("embedded i18n is utf-8")
     })
 }
@@ -214,18 +219,29 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
         's'
     };
     let mut out = value.to_string();
-    let numeric = matches!(ty, 'd' | 'f' | 'e' | 'g' | '%' | 'x' | 'X' | 'o' | 'b')
-        || (!explicit_ty && value.parse::<f64>().is_ok() && (precision.is_some() || zero_pad));
+    let numeric =
+        matches!(
+            ty,
+            'd' | 'f' | 'F' | 'e' | 'E' | 'g' | 'G' | '%' | 'x' | 'X' | 'o' | 'b'
+        ) || (!explicit_ty && value.parse::<f64>().is_ok() && (precision.is_some() || zero_pad));
     if let Ok(n) = value.parse::<f64>() {
-        if ty == 'f' || ty == '%' {
+        if matches!(ty, 'f' | 'F' | '%') {
+            // M28: NaN/inf spelled Python-style (nan/inf, NAN/INF
+            // for F), not Rust's NaN.
             let p = precision.unwrap_or(6);
-            out = format!("{:.*}", p, if ty == '%' { n * 100.0 } else { n });
+            out = py_fixed_format(if ty == '%' { n * 100.0 } else { n }, p, ty == 'F');
             if ty == '%' {
                 out.push('%');
             }
         } else if matches!(ty, 'd' | 'x' | 'X' | 'o' | 'b') {
             let v = value.trim().parse::<i64>().unwrap_or(n as i64);
+            // M28: Python sign-magnitude for negatives ("-ff"),
+            // not Rust i64 two's-complement hex/oct/bin.
             out = match ty {
+                'x' if v < 0 => format!("-{:x}", v.unsigned_abs()),
+                'X' if v < 0 => format!("-{:X}", v.unsigned_abs()),
+                'o' if v < 0 => format!("-{:o}", v.unsigned_abs()),
+                'b' if v < 0 => format!("-{:b}", v.unsigned_abs()),
                 'x' => format!("{v:x}"),
                 'X' => format!("{v:X}"),
                 'o' => format!("{v:o}"),
@@ -244,10 +260,18 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
                     );
                 }
             }
-        } else if ty == 'e' {
-            out = format!("{:.*e}", precision.unwrap_or(6), n);
-        } else if ty == 'g' {
-            out = format!("{}", n);
+        } else if matches!(ty, 'e' | 'E') {
+            // M28: Python exponent form 1.234568e+04 (Rust
+            // LowerExp drops the sign/padding: 1.234568e4).
+            out = py_exp_format(n, precision.unwrap_or(6), ty == 'E');
+        } else if matches!(ty, 'g' | 'G') {
+            // M28: precision is significant digits; the old
+            // format!("{}", n) ignored it entirely.
+            out = py_g_format(n, precision, ty == 'G');
+        } else if ty == 's' && !explicit_ty && precision.is_some() {
+            // M28: {n:.2} on a number is Python general format
+            // (3.14159 -> "3.1"), not string truncation ("3.").
+            out = py_general_format(n, precision.unwrap_or(6));
         } else if ty == 's' {
             if let Some(p) = precision {
                 out = out.chars().take(p).collect();
@@ -452,7 +476,7 @@ fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
             Ok(n) => match conv {
                 'e' | 'E' => py_exp_format(n, precision.unwrap_or(6), conv == 'E'),
                 'g' | 'G' => py_g_format(n, precision, conv == 'G'),
-                _ => format!("{:.*}", precision.unwrap_or(6), n),
+                _ => py_fixed_format(n, precision.unwrap_or(6), conv == 'F'),
             },
             Err(_) => value.to_string(),
         },
@@ -497,11 +521,28 @@ fn apply_pct_spec(value: &str, spec: &str, conv: char) -> String {
     }
 }
 
+/// Python fixed-point spelling: nan/inf lowercase (NAN/INF for
+/// the uppercase conversions), -0.0 keeps its sign.
+fn py_fixed_format(n: f64, precision: usize, upper: bool) -> String {
+    if n.is_nan() {
+        return if upper { "NAN".into() } else { "nan".into() };
+    }
+    if n.is_infinite() {
+        return match (n > 0.0, upper) {
+            (true, true) => "INF".into(),
+            (true, false) => "inf".into(),
+            (false, true) => "-INF".into(),
+            (false, false) => "-inf".into(),
+        };
+    }
+    format!("{:.*}", precision, n)
+}
+
 /// Python %e: signed at-least-two-digit exponent ("1.23e+04"),
 /// where Rust LowerExp prints "1.23e4".
 fn py_exp_format(n: f64, precision: usize, upper: bool) -> String {
     if !n.is_finite() {
-        return format!("{n}");
+        return py_fixed_format(n, 0, upper);
     }
     let s = format!("{:.*e}", precision, n);
     let (mant, exp) = s.split_once('e').unwrap_or((s.as_str(), "0"));
@@ -512,16 +553,22 @@ fn py_exp_format(n: f64, precision: usize, upper: bool) -> String {
 
 /// Python %g: precision = significant digits (default 6, 0 -> 1);
 /// scientific when exponent < -4 or >= precision, trailing
-/// zeros stripped in both forms.
+/// zeros stripped in both forms. The exponent is taken AFTER
+/// rounding to precision (M28 carry: 999999.9 at .6g rounds to
+/// 1e+06, not "1000000"; 9.999e-5 at .2g rounds to 0.0001, not
+/// 1e-04), and -0.0 keeps its sign ("-0").
 fn py_g_format(n: f64, precision: Option<usize>, upper: bool) -> String {
     if !n.is_finite() {
-        return format!("{n}");
+        return py_fixed_format(n, 0, upper);
     }
     if n == 0.0 {
-        return "0".to_string();
+        return if n.is_sign_negative() {
+            "-0".into()
+        } else {
+            "0".into()
+        };
     }
     let p = precision.unwrap_or(6).max(1);
-    let exp = n.abs().log10().floor() as i32;
     let strip = |s: String| -> String {
         if s.contains('.') {
             s.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -529,14 +576,65 @@ fn py_g_format(n: f64, precision: Option<usize>, upper: bool) -> String {
             s
         }
     };
+    let sci = py_exp_format(n, p - 1, upper);
+    let exp: i32 = sci
+        .rsplit(['e', 'E'])
+        .next()
+        .and_then(|e| e.parse().ok())
+        .unwrap_or(0);
     if exp < -4 || exp >= p as i32 {
-        let s = py_exp_format(n, p - 1, upper);
-        let (mant, e) = s.split_once(['e', 'E']).unwrap();
+        let (mant, e) = sci.split_once(['e', 'E']).unwrap();
         let e_char = if upper { 'E' } else { 'e' };
         format!("{}{e_char}{e}", strip(mant.to_string()))
     } else {
         let decimals = (p as i32 - 1 - exp).max(0) as usize;
         strip(format!("{:.*}", decimals, n))
+    }
+}
+
+/// Python format(n, ".Pg")-adjacent empty-type form {n:.P}:
+/// like %g but fixed-point keeps one digit past the point
+/// (1.0 at .2 -> "1.0", -0.0 -> "-0.0") and the scientific
+/// threshold is exponent >= P-1 (10.0 at .2 -> "1e+01").
+fn py_general_format(n: f64, precision: usize) -> String {
+    if !n.is_finite() {
+        return py_fixed_format(n, 0, false);
+    }
+    if n == 0.0 {
+        return if n.is_sign_negative() {
+            "-0.0".into()
+        } else {
+            "0.0".into()
+        };
+    }
+    let p = precision.max(1);
+    let sci = py_exp_format(n, p - 1, false);
+    let exp: i32 = sci
+        .rsplit('e')
+        .next()
+        .and_then(|e| e.parse().ok())
+        .unwrap_or(0);
+    if exp < -4 || exp >= p as i32 - 1 {
+        let (mant, e) = sci.split_once('e').unwrap();
+        let mant = if mant.contains('.') {
+            mant.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            mant
+        };
+        format!("{mant}e{e}")
+    } else {
+        let decimals = (p as i32 - 1 - exp).max(0) as usize;
+        let s = format!("{:.*}", decimals, n);
+        if s.contains('.') {
+            let t = s.trim_end_matches('0');
+            if t.ends_with('.') {
+                format!("{t}0")
+            } else {
+                t.to_string()
+            }
+        } else {
+            format!("{s}.0")
+        }
     }
 }
 

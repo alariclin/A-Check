@@ -1090,7 +1090,7 @@ fn read_capped<R: Read>(
     } else {
         body.len() as u64
     };
-    if complete && got >= cap && !sample_cap && !count_only {
+    if complete && got >= cap && (!sample_cap || cap == 0) && !count_only {
         // Hard-cap probe: one byte decides truncation vs exact fit.
         // (Count always runs as sample_cap via download_count.)
         // Past the deadline the probe read itself would block

@@ -1343,3 +1343,39 @@ fn supp03_state_missing_managed_sha256_is_corrupt() {
     let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(doc["corrupt"], true, "{doc}");
 }
+
+#[test]
+fn neon41710_leg_b_shortcut_regressions() {
+    // H9: Homebrew-style symlink source installs (canonicalized
+    // before the O_NOFOLLOW open instead of ELOOP).
+    let home = tmpdir("neon41710-symlink-src");
+    let real = fake_source(&home);
+    let link = home.join("acheck-link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let mut a = cmd("install", &home, &link);
+    a.names = Some(vec!["acheck".into(), "ac".into()]);
+    let (out, _, rc) = cmd_shortcut(&a);
+    assert_eq!(rc, 0, "{out}");
+    // Low: "foo$@" is argument expansion glued to a word, not the
+    // whole-word forwarding form; the parser must reject it.
+    let id = "abc123";
+    let good = launcher_content(std::path::Path::new("/opt/acheck-bin"), id).unwrap();
+    assert!(parse_launcher(&good, id).is_some());
+    let glued = good.replace("\"$@\"", "\"foo$@\"");
+    assert_ne!(glued, good);
+    assert!(parse_launcher(&glued, id).is_none());
+}
+
+#[test]
+fn neon41710_leg_b_pycache_symlink_not_followed_on_remove() {
+    // M26: __pycache__ as a symlink must not let remove delete a
+    // pyc in the external directory it points at.
+    let (home, src) = legacy_two_entry_home("neon41710-pycache-link");
+    let external = tmpdir("neon41710-pycache-external");
+    std::fs::write(external.join("acheck.pyc"), b"foreign").unwrap();
+    let cache = home.join(".local/share/acheck/__pycache__");
+    std::os::unix::fs::symlink(&external, &cache).unwrap();
+    let (_out, _, _rc) = cmd_shortcut(&cmd("remove", &home, &src));
+    assert!(external.join("acheck.pyc").exists());
+    assert!(cache.symlink_metadata().unwrap().file_type().is_symlink());
+}

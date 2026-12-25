@@ -70,9 +70,14 @@ fn v6_is_private(ip: Ipv6Addr) -> bool {
         return v4_is_private(mapped);
     }
     const NETS: &[(u128, u32)] = &[
-        (1, 128),                                        // ::1/128
-        (0, 128),                                        // ::/128
-        (0xffff_0000_0000, 96),                          // ::ffff:0:0/96
+        (1, 128),               // ::1/128
+        (0, 128),               // ::/128
+        (0xffff_0000_0000, 96), // ::ffff:0:0/96 (mapped base)
+        // M22: IPv4-translated ::ffff:0:0:0/96 (SIIT): ffff sits
+        // one group earlier than the mapped base; the old
+        // constant was 16 bits short, so translated addresses
+        // (incl. CGNAT/private embeds) read as global.
+        (0x0000_0000_0000_0000_ffff_0000_0000_0000, 96), // ::ffff:0:0:0/96
         (0x0064_ff9b_0001_0000_0000_0000_0000_0000, 48), // 64:ff9b:1::/48
         (0x0100_0000_0000_0000_0000_0000_0000_0000, 64), // 100::/64
         (0x2001_0000_0000_0000_0000_0000_0000_0000, 23), // 2001::/23
@@ -94,6 +99,13 @@ fn v6_is_private(ip: Ipv6Addr) -> bool {
 }
 
 pub fn v6_is_global(ip: Ipv6Addr) -> bool {
+    // M22: a mapped address inherits the IPv4 global verdict.
+    // v6_is_private delegates to v4_is_private, which is false
+    // for CGNAT 100.64/10, so ::ffff:100.64.0.1 read global=true
+    // while 100.64.0.1 itself is not global.
+    if let Some(mapped) = ipv4_mapped(ip) {
+        return v4_is_global(mapped);
+    }
     !v6_is_private(ip)
 }
 
@@ -256,7 +268,7 @@ pub fn is_public_unicast(ip: IpAddr) -> bool {
                 (0x0064_ff9b_0001_0000_0000_0000_0000_0000, 48), // 64:ff9b:1::/48
                 (0x2002_0000_0000_0000_0000_0000_0000_0000, 16), // 2002::/16
                 (0x2001_0000_0000_0000_0000_0000_0000_0000, 32), // 2001::/32
-                (0x0000_0000_0000_0000_0000_ffff_0000_0000, 96), // ::ffff:0:0:0/96
+                (0x0000_0000_0000_0000_ffff_0000_0000_0000, 96), // ::ffff:0:0:0/96 translated (M22: was 16 bits short = mapped base, already handled above)
                 (0x3fff_0000_0000_0000_0000_0000_0000_0000, 20), // 3fff::/20
                 (0x2001_0020_0000_0000_0000_0000_0000_0000, 28), // 2001:20::/28 ORCHIDv2 (audit3 E-3)
             ];

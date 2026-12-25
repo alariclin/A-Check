@@ -230,33 +230,6 @@ fn func_flag_names(args: &Args) -> Vec<String> {
     f
 }
 fn run_inner(args: Args, lang: Lang) -> i32 {
-    if args.ipv4_only && args.ipv6_only {
-        if args.json {
-            println!(
-                "{}",
-                py_dumps(&json!({"error": "--ipv4-only and --ipv6-only conflict"}))
-            );
-        } else {
-            eprintln!("[Error] {}", t(lang, "ipv4_ipv6_conflict"));
-        }
-        return 2;
-    }
-    if args.geo_update && args.no_geo_update {
-        // Baseline: warn (stderr, six languages) and run only the
-        // forced refresh; not an error, JSON stdout stays clean.
-        eprintln!("{}", geo_conflict_warning(lang));
-    }
-    if args.no_speed && args.with_speed {
-        if args.json {
-            println!(
-                "{}",
-                py_dumps(&json!({"error": "--no-speed and --with-speed conflict"}))
-            );
-        } else {
-            eprintln!("[Error] {}", t(lang, "no_speed_with_speed_conflict"));
-        }
-        return 2;
-    }
     // meta precedence help > explain > shortcut
     let func_flags = func_flag_names(&args);
     let (meta, ignored): (Option<&str>, Vec<String>) = if args.help {
@@ -357,6 +330,37 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     };
     if let Some(action) = &args.shortcut {
         return cmd_shortcut(&app, action);
+    }
+    // Contradiction checks run only for functional modes:
+    // --help/--explain/--shortcut list these flags as ignored
+    // (warn_meta) instead of erroring/warning on a mode that
+    // never consumes them.
+    if args.ipv4_only && args.ipv6_only {
+        if args.json {
+            println!(
+                "{}",
+                py_dumps(&json!({"error": "--ipv4-only and --ipv6-only conflict"}))
+            );
+        } else {
+            eprintln!("[Error] {}", t(lang, "ipv4_ipv6_conflict"));
+        }
+        return 2;
+    }
+    if args.geo_update && args.no_geo_update {
+        // Baseline: warn (stderr, six languages) and run only the
+        // forced refresh; not an error, JSON stdout stays clean.
+        eprintln!("{}", geo_conflict_warning(lang));
+    }
+    if args.no_speed && args.with_speed {
+        if args.json {
+            println!(
+                "{}",
+                py_dumps(&json!({"error": "--no-speed and --with-speed conflict"}))
+            );
+        } else {
+            eprintln!("[Error] {}", t(lang, "no_speed_with_speed_conflict"));
+        }
+        return 2;
     }
     // Baseline self-audit2 P-5: flags this mode does not consume
     // must not be silently ignored (shortcut-only flags without

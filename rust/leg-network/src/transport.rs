@@ -524,13 +524,18 @@ impl<T: Transport> HttpClient<T> {
                 }
             }
             let remain = deadline.saturating_duration_since(Instant::now());
-            if attempt > 0 && remain.is_zero() {
+            if remain.is_zero() {
+                // Low: attempt 0 with an already-expired outer
+                // deadline (or zero timeout) ran a full attempt
+                // past the deadline; the cap below was skipped
+                // exactly when remain was zero.
+                if last.is_empty() {
+                    last = "timeout".into();
+                }
                 break;
             }
             let mut attempt_req = req.clone();
-            if !remain.is_zero() {
-                attempt_req.timeout = req.timeout.min(remain);
-            }
+            attempt_req.timeout = req.timeout.min(remain);
             match self.inner.get(&attempt_req) {
                 Ok(mut r) => {
                     if r.body.len() > req.cap_bytes {

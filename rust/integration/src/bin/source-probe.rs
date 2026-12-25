@@ -368,7 +368,11 @@ fn parse_args(argv: &[String]) -> Result<ProbeArgs, String> {
 const USAGE: &str = "usage: source-probe [--state PATH] [--weekday N] probe.json [recheck.json]";
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    // args_os + lossy: non-UTF8 argv must not panic.
+    let argv: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
     let ProbeArgs {
         state_path,
         weekday,

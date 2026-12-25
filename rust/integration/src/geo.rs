@@ -61,10 +61,11 @@ fn passwd_home() -> Option<std::path::PathBuf> {
             if rc != 0 || result.is_null() || pwd.pw_dir.is_null() {
                 return None;
             }
-            let dir = std::ffi::CStr::from_ptr(pwd.pw_dir)
-                .to_string_lossy()
-                .into_owned();
-            let p = std::path::PathBuf::from(dir);
+            // Byte-exact: a non-UTF8 home must not be
+            // lossy-mangled into a different directory.
+            use std::os::unix::ffi::OsStrExt as _;
+            let dir = std::ffi::CStr::from_ptr(pwd.pw_dir).to_bytes();
+            let p = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(dir));
             return if p.is_absolute() { Some(p) } else { None };
         }
     }
@@ -515,7 +516,9 @@ fn geo_publish_locked(
     let mut asn_built_v4 = None;
     let mut asn_built_v6 = None;
     if v4a.is_empty() || v6a.is_empty() {
-        if let Ok(file) = std::fs::File::open(read_path.as_deref().unwrap_or(target)) {
+        // M23: open_regular_file, not bare File::open -- a FIFO
+        // planted at the cache path blocked publish forever.
+        if let Some(file) = open_regular_file(read_path.as_deref().unwrap_or(target)) {
             if let Ok(old) = GeoDb::from_gzip_reader(std::io::BufReader::new(file)) {
                 let built = old.meta.get("built").and_then(|v| v.as_i64());
                 if v4a.is_empty() {
@@ -555,10 +558,9 @@ fn geo_publish_locked(
             }
         }
     }
-    v4a.sort();
-    v6a.sort();
-    v4a = merge(v4a);
-    v6a = merge(v6a);
+    // No re-sort/merge: caller sorted+merged both families and
+    // inherited sections are validated sorted/non-overlapping
+    // on load, so both are already in pack order.
     if let Some(oldest) = [asn_built_v4, asn_built_v6].into_iter().flatten().min() {
         source = format!("{source}+asn-{}", epoch_date(oldest));
     }

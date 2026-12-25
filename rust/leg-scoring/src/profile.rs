@@ -213,7 +213,6 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             .unwrap_or_default()
     };
     let mut country = String::new();
-    let mut country_src: Src = None;
     // The voted code itself: display-name source may carry an
     // invalid/conflicting country_code field (vote derived from
     // its canonical name), so win.0 is authoritative for output.
@@ -255,7 +254,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                     None => true, // localized/unknown name: no conflict
                 }
             };
-            country_src = winners
+            let country_src = winners
                 .iter()
                 .copied()
                 .find(|src| {
@@ -268,7 +267,17 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                         !n.is_empty() && n.trim().len() != 2 && name_agrees(*src)
                     })
                 })
-                .or_else(|| winners.first().copied())
+                // M21: the last-resort winner must still agree
+                // with the voted code. winners.first() bypassed
+                // name_agrees: a sole source voting US by code
+                // while naming Canada displayed "Canada" with
+                // code US, and same_country admitted both.
+                .or_else(|| {
+                    winners.iter().copied().find(|src| {
+                        let n = cs(*src, "country");
+                        n.is_empty() || n.trim().len() == 2 || name_agrees(*src)
+                    })
+                })
                 .flatten();
             voted_code = win.0.clone();
             if let Some(src) = country_src {
@@ -276,6 +285,10 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
                 if country.is_empty() {
                     country = win.0.clone();
                 }
+            } else {
+                // Every winner's name conflicts with the vote:
+                // display the voted code, never a foreign name.
+                country = win.0.clone();
             }
         }
     }
@@ -286,83 +299,19 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             let c = cs(src, "country");
             if !c.is_empty() {
                 country = c;
-                country_src = src;
                 break;
             }
         }
     }
-    // Every country_code path goes through the same ISO gate as
-    // src_code: an invalid code (ZZ, ligature FI) never survives
-    // into the output via a fallback.
-    let valid_cc = |v: &str| -> String {
-        let t = v.trim();
-        if t.len() == 2 && t.is_ascii() && t.chars().all(|c| c.is_alphabetic()) {
-            let up = t.to_uppercase();
-            if geo_cc_ok(&up) {
-                return up;
-            }
-        }
-        String::new()
-    };
-    let mut country_code = match country_src {
-        Some(src) => valid_cc(&clean_str(field(Some(src), "country_code"))),
-        None => String::new(),
-    };
-    if !voted_code.is_empty() {
-        country_code = voted_code;
-    }
-    let ct = country.trim();
-    if country_code.is_empty() {
-        country_code = valid_cc(ct);
-    }
-    if country_code.is_empty() && !country.is_empty() {
-        if let Some(code) = cc_en().get(country.trim().to_lowercase().as_str()) {
-            country_code = code.to_string();
-        }
-    }
-    if country_code.is_empty() && !country.is_empty() {
-        let cn = country.trim().to_lowercase();
-        for cand in [wi, db, fp, wa, gj, il, iq, co, ti] {
-            if let Some(Value::String(name)) = field(cand, "country") {
-                if name.trim().to_lowercase() == cn {
-                    let code = valid_cc(&cs(cand, "country_code"));
-                    if !code.is_empty() {
-                        country_code = code;
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    // N-10: country.is joins code determination even when a
-    // country name exists but no source supplied its code —
-    // accepted only when it agrees with the selected name (or
-    // there is no name), never overriding a conflicting name.
-    if country_code.is_empty() {
-        let ci_code = valid_cc(&cs(ci, "country_code"));
-        if !ci_code.is_empty()
-            && (country.is_empty()
-                || cc_en().get(country.trim().to_lowercase().as_str()) == Some(&ci_code.as_str())
-                || country.trim().eq_ignore_ascii_case(&ci_code))
-        {
-            country_code = ci_code;
-        }
-    }
-    if country_code.is_empty() && country.is_empty() {
-        country_code = valid_cc(&first_nonempty(&[
-            (wi, "country_code"),
-            (wa, "country_code"),
-            (gj, "country_code"),
-            (il, "country_code"),
-            (iq, "country_code"),
-            (co, "country_code"),
-            (ti, "country_code"),
-            (ai, "country_code"),
-            (ci, "country_code"),
-            // RDAP registry country deliberately absent: it is
-            // registration data, not geo evidence (see vote note).
-        ]));
-    }
+    // The voted code is the only country_code source. (The old
+    // fallback derivations -- display name -> CC_EN, matching
+    // source's code, country.is, first-nonempty chain -- were
+    // unreachable: any of them succeeding means some chain
+    // source had a valid code or canonical name, i.e. src_code
+    // voted and voted_code is non-empty; with no vote every
+    // derivation necessarily fails. ~95 dead lines removed;
+    // RDAP registry country remains excluded from voting.)
+    let mut country_code = voted_code;
 
     // CONF-7.1 same-country filtering for region/city/coords/timezone.
     let sel_name = country.trim().to_lowercase();
@@ -382,14 +331,12 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         if sel_name.is_empty() && sel_code.is_empty() {
             return true;
         }
-        let sc = match field(src, "country") {
-            Some(Value::String(v)) => v.trim().to_lowercase(),
-            _ => String::new(),
-        };
-        let scc = match field(src, "country_code") {
-            Some(Value::String(v)) => v.trim().to_lowercase(),
-            _ => String::new(),
-        };
+        // M21: strip_cc via clean_str (same cleaning as every
+        // other country read): raw trim+lowercase let
+        // "Canada\u{1b}[31m" / "US\u{0}" slip past the conflict
+        // checks below and vote as same-country.
+        let sc = clean_str(field(src, "country")).to_lowercase();
+        let scc = clean_str(field(src, "country_code")).to_lowercase();
         if sel_name.is_empty() {
             if !scc.is_empty() && scc != sel_code {
                 return false;

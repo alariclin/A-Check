@@ -192,6 +192,12 @@ fn expiry_future_revoked_unknown_badsig() {
         verify_manifest_signature(&ok, &sign(&ok), &ring, &revoked, now),
         Err(Reject::RevokedKey)
     );
+    // H10: fingerprint comparison is case-insensitive.
+    let revoked_upper = vec![pubkey_fingerprint(&s.key.pubkey).to_uppercase()];
+    assert_eq!(
+        verify_manifest_signature(&ok, &sign(&ok), &ring, &revoked_upper, now),
+        Err(Reject::RevokedKey)
+    );
     let unknown = manifest(5, &format!("4.{}.0", 16), now - 60, now + 86400, "other");
     assert_eq!(
         verify_manifest_signature(&unknown, &sign(&unknown), &ring, &[], now),
