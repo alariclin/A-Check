@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build A-Check.app (universal arm64+x86_64), optionally sign+notarize.
 # Usage:
-#   VERSION=4.17.8 BIN_ARM64=... BIN_X86_64=... ./build-macos.sh
+#   VERSION=4.17.9 BIN_ARM64=... BIN_X86_64=... ./build-macos.sh
 #   SIGN=1 SIGN_IDENTITY="Developer ID Application: ..." \
 #     NOTARY_PROFILE=<notarytool keychain profile> ./build-macos.sh
 # Without BIN_* it cargo-builds both darwin targets from $CRATE_DIR
@@ -42,7 +42,7 @@ case "$(uname -m)" in
 esac
 if [ -n "$HOST_BIN" ]; then
     BIN_VER="$("$HOST_BIN" --version 2>/dev/null || true)"
-    # Exact-token match (L5): substring let 14.17.80 impersonate 4.17.8.
+    # Exact-token match (L5): substring let 14.17.90 impersonate 4.17.9.
     case " $BIN_VER " in
       *" $VERSION "*|*" v$VERSION "*) ;;
       *) echo "binary version mismatch: '$BIN_VER' is not $VERSION" >&2; exit 1 ;;
