@@ -2172,13 +2172,17 @@ fn neon_b_timeout_retry_stays_in_budget() {
     hc.retry_sleep = Duration::from_millis(10);
     let mut req = transport::HttpRequest::get("https://example.invalid/");
     req.use_cache = false;
-    req.timeout = Duration::from_millis(60);
+    // 200ms timeout: scheduling slack on a loaded CI runner
+    // (macos 2026-12-24) ate a 60ms budget whole and the retry
+    // never fired; the mechanism under test is budget capping,
+    // not the absolute scale.
+    req.timeout = Duration::from_millis(200);
     req.attempts = 2;
     let t0 = std::time::Instant::now();
     assert!(hc.get(&req).is_err());
-    // attempts*timeout + one sleep = 130ms budget; generous slack.
+    // attempts*timeout + one sleep = 410ms budget; generous slack.
     assert!(
-        t0.elapsed() < Duration::from_millis(300),
+        t0.elapsed() < Duration::from_millis(800),
         "{:?}",
         t0.elapsed()
     );
