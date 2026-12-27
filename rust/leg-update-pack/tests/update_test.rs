@@ -1,6 +1,6 @@
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use leg_update_pack::update::*;
-use ring::rand::SystemRandom;
-use ring::signature::{Ed25519KeyPair, KeyPair};
 use std::path::PathBuf;
 
 fn tmpdir(tag: &str) -> PathBuf {
