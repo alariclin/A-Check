@@ -869,7 +869,7 @@ mod signed {
     }
     #[cfg(windows)]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn LockFileEx(
             h: *mut std::ffi::c_void,
             flags: u32,

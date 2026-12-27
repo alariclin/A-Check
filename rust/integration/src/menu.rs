@@ -225,7 +225,7 @@ unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> i32 {
         }
         if claimed {
             #[link(name = "kernel32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn SetConsoleMode(h: isize, mode: u32) -> i32;
                 fn ExitProcess(code: u32) -> !;
             }
@@ -235,7 +235,7 @@ unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> i32 {
             }
         } else if ctrl == 0 {
             #[link(name = "kernel32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn ExitProcess(code: u32) -> !;
             }
             ExitProcess(130);
@@ -260,7 +260,7 @@ pub(crate) fn install_signal_handlers() {
     #[cfg(windows)]
     unsafe {
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn SetConsoleCtrlHandler(
                 handler: Option<unsafe extern "system" fn(u32) -> i32>,
                 add: i32,
@@ -399,7 +399,7 @@ impl EchoGuard {
         #[cfg(windows)]
         unsafe {
             #[link(name = "kernel32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn GetStdHandle(n: i32) -> isize;
                 fn GetConsoleMode(h: isize, mode: *mut u32) -> i32;
                 fn SetConsoleMode(h: isize, mode: u32) -> i32;
@@ -427,7 +427,7 @@ impl EchoGuard {
                     Some(Self { saved: None })
                 };
             }
-            extern "system" {
+            unsafe extern "system" {
                 fn GetCurrentProcess() -> isize;
                 fn DuplicateHandle(
                     src_proc: isize,
@@ -452,7 +452,7 @@ impl EchoGuard {
                 // A1: close only if no handler claimed it.
                 if echo_unregister(owned) {
                     #[link(name = "kernel32")]
-                    extern "system" {
+                    unsafe extern "system" {
                         fn CloseHandle(h: isize) -> i32;
                     }
                     CloseHandle(owned);
@@ -493,7 +493,7 @@ impl Drop for EchoGuard {
         if let Some((h, mode)) = self.saved {
             unsafe {
                 #[link(name = "kernel32")]
-                extern "system" {
+                unsafe extern "system" {
                     fn SetConsoleMode(h: isize, mode: u32) -> i32;
                     fn CloseHandle(h: isize) -> i32;
                 }
