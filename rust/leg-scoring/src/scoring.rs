@@ -7,12 +7,12 @@
 //!
 //! Evidence strings are byte-identical to the Python originals.
 
-use crate::profile::build_unified_profile;
 use crate::profile::Profile;
-use crate::tables::{geo_cc_ok, DATACENTER_KEYWORDS, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS};
+use crate::profile::build_unified_profile;
+use crate::tables::{DATACENTER_KEYWORDS, RESIDENTIAL_ISPS, STRONG_DC_KEYWORDS, geo_cc_ok};
 use crate::value::{
-    clamp_score, clean_str, coerce_score, field, py_round, py_str, safe_nonneg_int, source, src_ok,
-    strict_bool, truthy, Score,
+    Score, clamp_score, clean_str, coerce_score, field, py_round, py_str, safe_nonneg_int, source,
+    src_ok, strict_bool, truthy,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -36,15 +36,15 @@ pub fn sfs_num(v: Option<&Value>) -> Option<i64> {
 /// `_sfs_vote` (L7213): three-state. Missing vs present-but-invalid differ.
 pub fn sfs_vote(sf: Src) -> Option<bool> {
     let mut votes: Vec<Option<bool>> = Vec::new();
-    if let Some(v) = field(sf, "appears") {
-        if !v.is_null() {
-            votes.push(sfs_num(Some(v)).map(|a| a >= 1));
-        }
+    if let Some(v) = field(sf, "appears")
+        && !v.is_null()
+    {
+        votes.push(sfs_num(Some(v)).map(|a| a >= 1));
     }
-    if let Some(v) = field(sf, "frequency") {
-        if !v.is_null() {
-            votes.push(sfs_num(Some(v)).map(|f| f > 0));
-        }
+    if let Some(v) = field(sf, "frequency")
+        && !v.is_null()
+    {
+        votes.push(sfs_num(Some(v)).map(|f| f > 0));
     }
     if votes.contains(&Some(true)) {
         return Some(true);
@@ -58,10 +58,10 @@ pub fn sfs_vote(sf: Src) -> Option<bool> {
 /// `_sfs_effective_count` (L7230).
 pub fn sfs_effective_count(sf: Src) -> i64 {
     let f = sfs_num(field(sf, "frequency"));
-    if let Some(f) = f {
-        if f != 0 {
-            return f;
-        }
+    if let Some(f) = f
+        && f != 0
+    {
+        return f;
     }
     let freq_present_invalid = matches!(field(sf, "frequency"), Some(v) if !v.is_null())
         && sfs_num(field(sf, "frequency")).is_none();
@@ -105,12 +105,12 @@ pub fn score_threat(s: &Value) -> (i64, Vec<String>) {
     } else {
         None
     };
-    if let Some(cnt) = cnt {
-        if cnt != 0 {
-            let add = (5 + cnt / 5).min(25);
-            pts += add;
-            ev.push(format!("SANS {} attacks +{}", cnt, add));
-        }
+    if let Some(cnt) = cnt
+        && cnt != 0
+    {
+        let add = (5 + cnt / 5).min(25);
+        pts += add;
+        ev.push(format!("SANS {} attacks +{}", cnt, add));
     }
     let sh = get(s, "shodan_idb");
     if src_ok(sh) {
@@ -185,33 +185,33 @@ pub fn score_fraud(s: &Value) -> (Score, Vec<String>) {
     } else {
         None
     };
-    if let Some(r_score) = r_score {
-        if r_score.as_f64() > 0.0 {
-            // Python: pc.get("tor") or str(pc.get("type") or "").upper()=="TOR"
-            let is_tor = strict_bool(field(pc, "tor")) == Some(true)
-                || field(pc, "type")
-                    .and_then(|v| v.as_str())
-                    .map(|x| x.trim().eq_ignore_ascii_case("TOR"))
-                    .unwrap_or(false);
-            let eff = if is_tor {
-                ev.push(format!("proxycheck risk {}/100 (Tor)", r_score.py_format()));
-                r_score
-            } else {
-                // (r + 1) // 2 : Python floor division, float stays float
-                let eff = match r_score {
-                    Score::Int(i) => Score::Int((i + 1) / 2),
-                    Score::Float(f) => Score::Float(((f + 1.0) / 2.0).floor()),
-                };
-                ev.push(format!(
-                    "proxycheck risk {}/100 (halved {})",
-                    r_score.py_format(),
-                    eff.py_format()
-                ));
-                eff
+    if let Some(r_score) = r_score
+        && r_score.as_f64() > 0.0
+    {
+        // Python: pc.get("tor") or str(pc.get("type") or "").upper()=="TOR"
+        let is_tor = strict_bool(field(pc, "tor")) == Some(true)
+            || field(pc, "type")
+                .and_then(|v| v.as_str())
+                .map(|x| x.trim().eq_ignore_ascii_case("TOR"))
+                .unwrap_or(false);
+        let eff = if is_tor {
+            ev.push(format!("proxycheck risk {}/100 (Tor)", r_score.py_format()));
+            r_score
+        } else {
+            // (r + 1) // 2 : Python floor division, float stays float
+            let eff = match r_score {
+                Score::Int(i) => Score::Int((i + 1) / 2),
+                Score::Float(f) => Score::Float(((f + 1.0) / 2.0).floor()),
             };
-            if eff.as_f64() > pts.as_f64() {
-                pts = eff;
-            }
+            ev.push(format!(
+                "proxycheck risk {}/100 (halved {})",
+                r_score.py_format(),
+                eff.py_format()
+            ));
+            eff
+        };
+        if eff.as_f64() > pts.as_f64() {
+            pts = eff;
         }
     }
     (pts.min100(), ev)
@@ -226,12 +226,12 @@ pub fn score_reputation(s: &Value) -> (i64, Vec<String>) {
     } else {
         None
     };
-    if let Some(total) = total {
-        if total != 0 {
-            let add = total.saturating_mul(5).min(15);
-            pts += add;
-            ev.push(format!("urlscan malicious {} +{}", total, add));
-        }
+    if let Some(total) = total
+        && total != 0
+    {
+        let add = total.saturating_mul(5).min(15);
+        pts += add;
+        ev.push(format!("urlscan malicious {} +{}", total, add));
     }
     let r = get(s, "ripestat");
     // Negative age is invalid data, not a newborn prefix:
@@ -567,10 +567,10 @@ pub fn residential_assessment_parts(
         (ti, "hosting"),
         (get(s, "ipapiis"), "hosting"),
     ] {
-        if src_ok(d) {
-            if let Some(b) = strict_bool(field(d, f)) {
-                host.push(b);
-            }
+        if src_ok(d)
+            && let Some(b) = strict_bool(field(d, f))
+        {
+            host.push(b);
         }
     }
     if !host.is_empty() {
@@ -593,12 +593,12 @@ pub fn residential_assessment_parts(
     let mut risk_seen = false;
     let mut low_risk = true;
     for (d, f) in [(iq, "risk_score"), (get(s, "scamalytics"), "fraud_score")] {
-        if src_ok(d) {
-            if let Some(r) = clamp_score(field(d, f)) {
-                risk_seen = true;
-                if r.as_f64() >= 25.0 {
-                    low_risk = false;
-                }
+        if src_ok(d)
+            && let Some(r) = clamp_score(field(d, f))
+        {
+            risk_seen = true;
+            if r.as_f64() >= 25.0 {
+                low_risk = false;
             }
         }
     }

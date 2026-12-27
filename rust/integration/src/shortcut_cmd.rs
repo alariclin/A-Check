@@ -41,19 +41,36 @@ pub(crate) fn localize_shortcut_message(
             use leg_update_pack::shortcut::ExistingKind as EK;
             let what = match kind {
                 EK::Symlink => six(
-                    ["已存在的符号链接", "已存在的符號連結", "existing symlink",
-                     "既存のシンボリックリンク", "существующая символическая ссылка",
-                     "پیوند نمادین موجود"],
+                    [
+                        "已存在的符号链接",
+                        "已存在的符號連結",
+                        "existing symlink",
+                        "既存のシンボリックリンク",
+                        "существующая символическая ссылка",
+                        "پیوند نمادین موجود",
+                    ],
                     &[],
                 ),
                 EK::Directory => six(
-                    ["已存在的目录", "已存在的目錄", "existing directory",
-                     "既存のディレクトリ", "существующий каталог", "پوشه موجود"],
+                    [
+                        "已存在的目录",
+                        "已存在的目錄",
+                        "existing directory",
+                        "既存のディレクトリ",
+                        "существующий каталог",
+                        "پوشه موجود",
+                    ],
                     &[],
                 ),
                 EK::File => six(
-                    ["已存在的文件", "已存在的檔案", "existing file",
-                     "既存のファイル", "существующий файл", "فایل موجود"],
+                    [
+                        "已存在的文件",
+                        "已存在的檔案",
+                        "existing file",
+                        "既存のファイル",
+                        "существующий файл",
+                        "فایل موجود",
+                    ],
                     &[],
                 ),
             };
@@ -62,7 +79,14 @@ pub(crate) fn localize_shortcut_message(
         M::PathHit { first, path } => {
             let suffix = if *first {
                 six(
-                    ["（首个）", "（首個）", " (first)", "（最初）", " (первый)", " (نخستین)"],
+                    [
+                        "（首个）",
+                        "（首個）",
+                        " (first)",
+                        "（最初）",
+                        " (первый)",
+                        " (نخستین)",
+                    ],
                     &[],
                 )
             } else {
@@ -96,11 +120,14 @@ pub(crate) fn localize_shortcut_message(
         }
         M::CancelledByUser => inl("L0139"),
         M::NonUtf8ManagedPath { path } => six(
-            ["受管理路径不是有效的 UTF-8：%s", "受管理路徑不是有效的 UTF-8：%s",
-             "Managed path is not valid UTF-8: %s",
-             "管理パスが有効な UTF-8 ではありません: %s",
-             "Управляемый путь не является корректным UTF-8: %s",
-             "مسیر مدیریت‌شده UTF-8 معتبر نیست: %s"],
+            [
+                "受管理路径不是有效的 UTF-8：%s",
+                "受管理路徑不是有效的 UTF-8：%s",
+                "Managed path is not valid UTF-8: %s",
+                "管理パスが有効な UTF-8 ではありません: %s",
+                "Управляемый путь не является корректным UTF-8: %s",
+                "مسیر مدیریت‌شده UTF-8 معتبر نیست: %s",
+            ],
             &[path],
         ),
         M::EntryNotInstalled { name } => tpl("L0115", &[&quoted(name)]),
@@ -111,38 +138,43 @@ pub(crate) fn localize_shortcut_message(
         M::ManagedPathMismatch {
             state_path,
             current,
-        } => format!(
-            "{}: {} != {}",
-            inl("L0124"),
-            state_path,
-            current
-        ),
+        } => format!("{}: {} != {}", inl("L0124"), state_path, current),
         M::CannotReadLegacyLauncher => six(
-            ["无法读取旧版启动器", "無法讀取舊版啟動器", "Cannot read legacy launcher",
-             "旧ランチャーを読み取れません", "Не удалось прочитать старый лаунчер",
-             "خواندن راه‌انداز قدیمی ممکن نیست"],
+            [
+                "无法读取旧版启动器",
+                "無法讀取舊版啟動器",
+                "Cannot read legacy launcher",
+                "旧ランチャーを読み取れません",
+                "Не удалось прочитать старый лаунчер",
+                "خواندن راه‌انداز قدیمی ممکن نیست",
+            ],
             &[],
         ),
         M::AcRiskNotConfirmedInstall => tpl("L0082", &["ac"]),
         M::AcRiskNotConfirmedChange => inl("L0123"),
         M::Randomness => six(
-            ["无法获得强随机数生成实例 ID", "無法取得強隨機數產生實例 ID",
-             "Cannot obtain strong randomness for instance id",
-             "インスタンス ID 用の強い乱数を取得できません",
-             "Не удалось получить надёжную случайность для ID экземпляра",
-             "دریافت تصادفی قوی برای شناسه نمونه ممکن نیست"],
+            [
+                "无法获得强随机数生成实例 ID",
+                "無法取得強隨機數產生實例 ID",
+                "Cannot obtain strong randomness for instance id",
+                "インスタンス ID 用の強い乱数を取得できません",
+                "Не удалось получить надёжную случайность для ID экземпляра",
+                "دریافت تصادفی قوی برای شناسه نمونه ممکن نیست",
+            ],
             &[],
         ),
         M::CannotReadSourceBinary { path } => tpl("L0068", &[path]),
         M::ExistingNotOurs { name } => tpl("L0088", &[name]),
         M::LauncherStartupCheck { name } => tpl("L0089", &[name]),
         M::LauncherStartupCheckOldKept { name } => six(
-            ["%s：启动器未通过最小启动检查 (--help)，已保留旧入口",
-             "%s：啟動器未通過最小啟動檢查 (--help)，已保留舊入口",
-             "%s: launcher failed minimal startup check (--help); old entry kept",
-             "%s: ランチャーが最小起動チェック (--help) に失敗しました。旧エントリを保持しました",
-             "%s: лаунчер не прошёл минимальную проверку запуска (--help); старая запись сохранена",
-             "%s: راه‌انداز در بررسی حداقلی راه‌اندازی (--help) ناموفق بود؛ ورودی قدیمی نگه داشته شد"],
+            [
+                "%s：启动器未通过最小启动检查 (--help)，已保留旧入口",
+                "%s：啟動器未通過最小啟動檢查 (--help)，已保留舊入口",
+                "%s: launcher failed minimal startup check (--help); old entry kept",
+                "%s: ランチャーが最小起動チェック (--help) に失敗しました。旧エントリを保持しました",
+                "%s: лаунчер не прошёл минимальную проверку запуска (--help); старая запись сохранена",
+                "%s: راه‌انداز در بررسی حداقلی راه‌اندازی (--help) ناموفق بود؛ ورودی قدیمی نگه داشته شد",
+            ],
             &[name],
         ),
         M::ChangedDuringInstall { name } => tpl("L0090", &[name]),
@@ -150,28 +182,41 @@ pub(crate) fn localize_shortcut_message(
         M::CannotWriteLauncherTemp { err } => {
             tpl("L0050", &[&localize_shortcut_message(lang, err)])
         }
-        M::CannotSaveState { err } => {
-            tpl("L0095", &[&localize_shortcut_message(lang, err)])
-        }
+        M::CannotSaveState { err } => tpl("L0095", &[&localize_shortcut_message(lang, err)]),
         M::CannotSaveStateAfterRemove { err } => {
             tpl("L0148", &[&localize_shortcut_message(lang, err)])
         }
-        M::CannotSaveTransitionState { err, new, old, rolled_back } => {
+        M::CannotSaveTransitionState {
+            err,
+            new,
+            old,
+            rolled_back,
+        } => {
             let e = localize_shortcut_message(lang, err);
             if *rolled_back {
                 tpl("L0128", &[&e, new, old])
             } else {
-                tpl("L0127", &[&e, new, &six(
-                    ["删除前重验失败", "刪除前重驗失敗", "pre-delete re-check failed",
-                     "削除前再確認に失敗", "повторная проверка перед удалением не пройдена",
-                     "بازبینی پیش از حذف ناموفق بود"],
-                    &[],
-                )])
+                tpl(
+                    "L0127",
+                    &[
+                        &e,
+                        new,
+                        &six(
+                            [
+                                "删除前重验失败",
+                                "刪除前重驗失敗",
+                                "pre-delete re-check failed",
+                                "削除前再確認に失敗",
+                                "повторная проверка перед удалением не пройдена",
+                                "بازبینی پیش از حذف ناموفق بود",
+                            ],
+                            &[],
+                        ),
+                    ],
+                )
             }
         }
-        M::CannotSaveFinalState { err } => {
-            tpl("L0132", &[&localize_shortcut_message(lang, err)])
-        }
+        M::CannotSaveFinalState { err } => tpl("L0132", &[&localize_shortcut_message(lang, err)]),
         M::OldEntryPreDeleteRecheck { old, path } => tpl("L0131", &[path, old]),
         M::OutsideLauncherDir { name, path } => tpl("L0140", &[name, path]),
         // S19-01: surface the re-check failure reason like the
@@ -194,24 +239,44 @@ pub(crate) fn localize_shortcut_message(
         M::RollbackIncomplete { name, path, why } => tpl("L0093", &[name, path, why]),
         M::ChangeRollbackIncomplete { path, why } => tpl("L0126", &[path, why]),
         M::CannotCreateLockFile { path, err } => tpl("L0062", &[path, err]),
-        M::CannotLockState { path } => tpl("L0063", &[path, &six(
-            ["无法锁定", "無法鎖定", "lock failed", "ロック失敗",
-             "не удалось заблокировать", "قفل ناموفق بود"],
-            &[],
-        )]),
+        M::CannotLockState { path } => tpl(
+            "L0063",
+            &[
+                path,
+                &six(
+                    [
+                        "无法锁定",
+                        "無法鎖定",
+                        "lock failed",
+                        "ロック失敗",
+                        "не удалось заблокировать",
+                        "قفل ناموفق بود",
+                    ],
+                    &[],
+                ),
+            ],
+        ),
         M::FlockFailed => six(
-            ["文件锁定失败 (flock)", "檔案鎖定失敗 (flock)", "flock failed",
-             "ファイルロック (flock) に失敗しました", "Не удалось выполнить flock",
-             "قفل فایل (flock) ناموفق بود"],
+            [
+                "文件锁定失败 (flock)",
+                "檔案鎖定失敗 (flock)",
+                "flock failed",
+                "ファイルロック (flock) に失敗しました",
+                "Не удалось выполнить flock",
+                "قفل فایل (flock) ناموفق بود",
+            ],
             &[],
         ),
         M::NewManagedStartupCheck => inl("L0086"),
         M::CannotBackUpManaged { err } => six(
-            ["无法备份受管理副本：%s", "無法備份受管理副本：%s",
-             "Cannot back up managed copy: %s",
-             "管理コピーをバックアップできません: %s",
-             "Не удалось создать резервную копию управляемой копии: %s",
-             "پشتیبان‌گیری از نسخه مدیریت‌شده ممکن نیست: %s"],
+            [
+                "无法备份受管理副本：%s",
+                "無法備份受管理副本：%s",
+                "Cannot back up managed copy: %s",
+                "管理コピーをバックアップできません: %s",
+                "Не удалось создать резервную копию управляемой копии: %s",
+                "پشتیبان‌گیری از نسخه مدیریت‌شده ممکن نیست: %s",
+            ],
             &[err],
         ),
         M::Io { err } => err.clone(),
@@ -677,7 +742,7 @@ pub(crate) fn classify_update_resp(
     body: &[u8],
     version: &str,
 ) -> leg_update_pack::update::UpdateStatus {
-    use leg_update_pack::update::{classify_github_latest, Cause, UpdateStatus};
+    use leg_update_pack::update::{Cause, UpdateStatus, classify_github_latest};
     if status == 200 && !complete {
         return UpdateStatus::Failed {
             cause: Cause::Response,
@@ -720,7 +785,7 @@ pub(crate) fn classify_update_error(e: &str, elapsed: Duration) -> leg_update_pa
 }
 pub(crate) fn check_update(app: &App) {
     use leg_update_pack::update::{
-        user_agent, Cause, UpdateStatus, DEADLINE_SECS, GITHUB_LATEST_URL,
+        Cause, DEADLINE_SECS, GITHUB_LATEST_URL, UpdateStatus, user_agent,
     };
     let mut req =
         HttpRequest::get(GITHUB_LATEST_URL.to_string()).header("User-Agent", &user_agent(VERSION));
@@ -1107,7 +1172,13 @@ mod tests {
             classify_update_error("error sending request", Duration::from_secs(8)),
             Cause::Timeout
         );
-        assert_eq!(classify_update_error("error sending request: client error (Connect): dns error: failed to lookup address information", Duration::from_secs(1)), Cause::Dns);
+        assert_eq!(
+            classify_update_error(
+                "error sending request: client error (Connect): dns error: failed to lookup address information",
+                Duration::from_secs(1)
+            ),
+            Cause::Dns
+        );
         assert_eq!(
             classify_update_error(
                 "error sending request: tcp connect error: Connection refused",

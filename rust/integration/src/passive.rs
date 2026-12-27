@@ -19,16 +19,13 @@ fn parse_resolv_conf(path: &str) -> Vec<IpAddr> {
             // Keyword must be a whole word ("nameserverx" is not it);
             // dedup non-consecutive repeats too (dedup() only merges
             // adjacent), else unlock checks retry the same NS 3x.
-            if let Some(rest) = line.strip_prefix("nameserver") {
-                if rest.starts_with([' ', '\t']) {
-                    if let Some(tok) = rest.split_whitespace().next() {
-                        if let Ok(ip) = tok.split('%').next().unwrap_or(tok).parse::<IpAddr>() {
-                            if !out.contains(&ip) {
-                                out.push(ip);
-                            }
-                        }
-                    }
-                }
+            if let Some(rest) = line.strip_prefix("nameserver")
+                && rest.starts_with([' ', '\t'])
+                && let Some(tok) = rest.split_whitespace().next()
+                && let Ok(ip) = tok.split('%').next().unwrap_or(tok).parse::<IpAddr>()
+                && !out.contains(&ip)
+            {
+                out.push(ip);
             }
         }
     }
@@ -282,16 +279,17 @@ pub(crate) fn ptr_result_deadline(ip: IpAddr, deadline: std::time::Instant) -> V
 }
 
 fn ptr_result_timeout(ip: IpAddr, timeout: Duration) -> Value {
-    if let Some(doc) = replay_doc() {
-        if let Some(ptr) = doc.get("ptr") {
-            let mut v = ptr.clone();
-            if v.get("ok").and_then(|x| x.as_bool()) == Some(true) && v.get("ts").is_none() {
-                if let Some(o) = v.as_object_mut() {
-                    o.insert("ts".into(), json!(providers::now_iso()));
-                }
-            }
-            return v;
+    if let Some(doc) = replay_doc()
+        && let Some(ptr) = doc.get("ptr")
+    {
+        let mut v = ptr.clone();
+        if v.get("ok").and_then(|x| x.as_bool()) == Some(true)
+            && v.get("ts").is_none()
+            && let Some(o) = v.as_object_mut()
+        {
+            o.insert("ts".into(), json!(providers::now_iso()));
         }
+        return v;
     }
     let resolver = dns::UdpResolver {
         // H4: an IPv6 PTR on a v6-only host must not fall back to
@@ -322,7 +320,10 @@ pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64) -> Option<Value> {
     };
     let url = format!(
         "https://nominatim.openstreetmap.org/reverse?lat={}&lon={}&format=json&zoom=3&accept-language={}",
-        fmt_coord(lat), fmt_coord(lon), lang_code);
+        fmt_coord(lat),
+        fmt_coord(lon),
+        lang_code
+    );
     let mut req =
         HttpRequest::get(url).header("User-Agent", &acheck_leg_network::transport::ua_tool());
     req.timeout = Duration::from_secs(4);
@@ -396,10 +397,10 @@ pub(crate) fn fmt_coord(x: f64) -> String {
     // signed, at-least-two-digit exponent (S13-06).
     if x != 0.0 && (x.abs() < 1e-4 || x.abs() >= 1e16) {
         let s = format!("{x:e}");
-        if let Some((mant, exp)) = s.split_once('e') {
-            if let Ok(e) = exp.parse::<i32>() {
-                return format!("{mant}e{e:+03}");
-            }
+        if let Some((mant, exp)) = s.split_once('e')
+            && let Ok(e) = exp.parse::<i32>()
+        {
+            return format!("{mant}e{e:+03}");
         }
         return s;
     }
@@ -450,47 +451,49 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         let started = started.clone();
         let stop = stop.clone();
         let slot = slot.clone();
-        handles.push(std::thread::spawn(move || loop {
-            if stop.load(std::sync::atomic::Ordering::SeqCst) {
-                break;
-            }
-            let def = {
-                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-                q.pop_front()
-            };
-            let def = match def {
-                Some(d) => d,
-                None => break,
-            };
-            {
-                // Atomic vs the close-out clone: either this insert
-                // lands before it (started-but-late = timeout) or stop
-                // is already set and the job never starts (skipped).
-                // S13-02: also never start at/after the deadline,
-                // even before the collector sets stop.
-                let mut st = started.lock().unwrap_or_else(|e| e.into_inner());
-                if stop.load(std::sync::atomic::Ordering::SeqCst)
-                    || std::time::Instant::now() >= collect_deadline
-                {
+        handles.push(std::thread::spawn(move || {
+            loop {
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
                     break;
                 }
-                st.insert(def.key.to_string());
-            }
-            let res = if def.kind == netprov::Kind::Ptr {
-                ptr_result_deadline(ip, collect_deadline)
-            } else {
-                let ctx = providers::Ctx {
-                    client: &client,
-                    lang,
-                    deadline: Some(collect_deadline),
+                let def = {
+                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    q.pop_front()
                 };
-                providers::check_one(&ctx, def, ip)
-            };
-            {
-                let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
-                s.insert(def.key.to_string(), (res, std::time::Instant::now()));
+                let def = match def {
+                    Some(d) => d,
+                    None => break,
+                };
+                {
+                    // Atomic vs the close-out clone: either this insert
+                    // lands before it (started-but-late = timeout) or stop
+                    // is already set and the job never starts (skipped).
+                    // S13-02: also never start at/after the deadline,
+                    // even before the collector sets stop.
+                    let mut st = started.lock().unwrap_or_else(|e| e.into_inner());
+                    if stop.load(std::sync::atomic::Ordering::SeqCst)
+                        || std::time::Instant::now() >= collect_deadline
+                    {
+                        break;
+                    }
+                    st.insert(def.key.to_string());
+                }
+                let res = if def.kind == netprov::Kind::Ptr {
+                    ptr_result_deadline(ip, collect_deadline)
+                } else {
+                    let ctx = providers::Ctx {
+                        client: &client,
+                        lang,
+                        deadline: Some(collect_deadline),
+                    };
+                    providers::check_one(&ctx, def, ip)
+                };
+                {
+                    let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
+                    s.insert(def.key.to_string(), (res, std::time::Instant::now()));
+                }
+                let _ = tx.send(def.key.to_string());
             }
-            let _ = tx.send(def.key.to_string());
         }));
     }
     drop(tx);
@@ -591,15 +594,15 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         score_all_v4(&sources_val, &avail, &cancelled)
     };
     let mut sources_final = sources_val;
-    if let Some(cg) = coordgeo {
-        if let Some(o) = sources_final.as_object_mut() {
-            o.insert("coordgeo".into(), cg);
-        }
+    if let Some(cg) = coordgeo
+        && let Some(o) = sources_final.as_object_mut()
+    {
+        o.insert("coordgeo".into(), cg);
     }
-    if let Some(pdb) = peeringdb {
-        if let Some(o) = sources_final.as_object_mut() {
-            o.insert("peeringdb".into(), pdb);
-        }
+    if let Some(pdb) = peeringdb
+        && let Some(o) = sources_final.as_object_mut()
+    {
+        o.insert("peeringdb".into(), pdb);
     }
     let assessment = acheck_leg_scoring::scoring::residential_assessment(&sources_final, &prof);
     let score_pair = |pts: Value, ev: &Vec<String>| json!([pts, ev]);

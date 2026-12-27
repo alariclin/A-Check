@@ -6,7 +6,7 @@
 //! listed (official usage page); the .10-.20 reputation codes
 //! belong to rep.mailspike.net, so on the z zone they are unknown,
 //! never a listing.
-use crate::dns::{Resolver, QTYPE_MX};
+use crate::dns::{QTYPE_MX, Resolver};
 use std::net::{IpAddr, TcpStream};
 use std::time::{Duration, Instant};
 
@@ -403,28 +403,30 @@ fn check_mx_core<R: Resolver>(
     let (tx, rx) = std::sync::mpsc::channel::<(Option<bool>, bool)>();
     for _ in 0..8usize.min(total) {
         let (tx, connect, queue, stop) = (tx.clone(), connect.clone(), queue.clone(), stop.clone());
-        std::thread::spawn(move || loop {
-            if stop.load(std::sync::atomic::Ordering::SeqCst) || Instant::now() >= deadline {
-                return;
-            }
-            let host = {
-                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-                q.pop_front()
-            };
-            let Some(host) = host else { return };
-            let remain = deadline.saturating_duration_since(Instant::now());
-            if remain.is_zero() {
-                return;
-            }
-            let try_timeout = timeout.min(remain);
-            let host = host.trim_end_matches('.').to_string();
-            // Second flag: attempt got less than the full timeout,
-            // so its failure is not definitive.
-            if tx
-                .send((connect(&host, try_timeout), try_timeout < timeout))
-                .is_err()
-            {
-                return;
+        std::thread::spawn(move || {
+            loop {
+                if stop.load(std::sync::atomic::Ordering::SeqCst) || Instant::now() >= deadline {
+                    return;
+                }
+                let host = {
+                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    q.pop_front()
+                };
+                let Some(host) = host else { return };
+                let remain = deadline.saturating_duration_since(Instant::now());
+                if remain.is_zero() {
+                    return;
+                }
+                let try_timeout = timeout.min(remain);
+                let host = host.trim_end_matches('.').to_string();
+                // Second flag: attempt got less than the full timeout,
+                // so its failure is not definitive.
+                if tx
+                    .send((connect(&host, try_timeout), try_timeout < timeout))
+                    .is_err()
+                {
+                    return;
+                }
             }
         });
     }

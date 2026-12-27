@@ -225,7 +225,7 @@ unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> i32 {
         }
         if claimed {
             #[link(name = "kernel32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn SetConsoleMode(h: isize, mode: u32) -> i32;
                 fn ExitProcess(code: u32) -> !;
             }
@@ -235,7 +235,7 @@ unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> i32 {
             }
         } else if ctrl == 0 {
             #[link(name = "kernel32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn ExitProcess(code: u32) -> !;
             }
             ExitProcess(130);
@@ -260,7 +260,7 @@ pub(crate) fn install_signal_handlers() {
     #[cfg(windows)]
     unsafe {
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn SetConsoleCtrlHandler(
                 handler: Option<unsafe extern "system" fn(u32) -> i32>,
                 add: i32,
@@ -399,7 +399,7 @@ impl EchoGuard {
         #[cfg(windows)]
         unsafe {
             #[link(name = "kernel32")]
-            extern "system" {
+            unsafe extern "system" {
                 fn GetStdHandle(n: i32) -> isize;
                 fn GetConsoleMode(h: isize, mode: *mut u32) -> i32;
                 fn SetConsoleMode(h: isize, mode: u32) -> i32;
@@ -427,7 +427,7 @@ impl EchoGuard {
                     Some(Self { saved: None })
                 };
             }
-            extern "system" {
+            unsafe extern "system" {
                 fn GetCurrentProcess() -> isize;
                 fn DuplicateHandle(
                     src_proc: isize,
@@ -452,7 +452,7 @@ impl EchoGuard {
                 // A1: close only if no handler claimed it.
                 if echo_unregister(owned) {
                     #[link(name = "kernel32")]
-                    extern "system" {
+                    unsafe extern "system" {
                         fn CloseHandle(h: isize) -> i32;
                     }
                     CloseHandle(owned);
@@ -493,7 +493,7 @@ impl Drop for EchoGuard {
         if let Some((h, mode)) = self.saved {
             unsafe {
                 #[link(name = "kernel32")]
-                extern "system" {
+                unsafe extern "system" {
                     fn SetConsoleMode(h: isize, mode: u32) -> i32;
                     fn CloseHandle(h: isize) -> i32;
                 }
@@ -548,11 +548,7 @@ pub(crate) fn logo_spread(lines: &[String], target: usize) -> Vec<String> {
         let a: i64 = if i == groups.len() - 1 {
             rem
         } else if rem <= (groups.len() - 1 - i) as i64 {
-            if rem > 0 {
-                1
-            } else {
-                0
-            }
+            if rem > 0 { 1 } else { 0 }
         } else {
             // Python round() banker's
             let v = add as f64 * g.len() as f64 / total_gap as f64;
@@ -1066,15 +1062,15 @@ pub(crate) fn menu(app: &App) -> i32 {
                 // section header, then one table per egress.
                 println!("  {}", t(lang, "detecting_egress"));
                 let mut egresses: Vec<(IpAddr, Family)> = Vec::new();
-                if !cur.args.ipv6_only {
-                    if let Some(ip) = egress::get_egress_ip(&cur.client, None) {
-                        egresses.push((ip, Family::V4));
-                    }
+                if !cur.args.ipv6_only
+                    && let Some(ip) = egress::get_egress_ip(&cur.client, None)
+                {
+                    egresses.push((ip, Family::V4));
                 }
-                if !cur.args.ipv4_only {
-                    if let Some(ip) = egress::get_egress_ip6(&cur.client, None) {
-                        egresses.push((ip, Family::V6));
-                    }
+                if !cur.args.ipv4_only
+                    && let Some(ip) = egress::get_egress_ip6(&cur.client, None)
+                {
+                    egresses.push((ip, Family::V6));
                 }
                 if egresses.is_empty() {
                     println!("  {}", report::red(t(lang, "egress_fail")));

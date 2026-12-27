@@ -206,13 +206,13 @@ fn redact_error_chain(chain: &str, url: &str, proxy_url: Option<&str>) -> String
         // reqwest/hyper may echo a differently-normalized spelling
         // (path dropped, default port added): also scrub the bare
         // "user:password@" token wherever it appears.
-        if let Ok(u) = reqwest::Url::parse(raw) {
-            if !u.username().is_empty() {
-                if let Some(pw) = u.password() {
-                    out = out.replace(&format!("{}:{}@", u.username(), pw), "");
-                }
-                out = out.replace(&format!("{}@", u.username()), "");
+        if let Ok(u) = reqwest::Url::parse(raw)
+            && !u.username().is_empty()
+        {
+            if let Some(pw) = u.password() {
+                out = out.replace(&format!("{}:{}@", u.username(), pw), "");
             }
+            out = out.replace(&format!("{}@", u.username()), "");
         }
     }
     out
@@ -465,10 +465,10 @@ fn no_proxy_bypass(url: &reqwest::Url, get: &dyn Fn(&str) -> Option<String>) -> 
                 _ => (e.as_str(), None),
             }
         };
-        if let Some(ep) = ep {
-            if ep != port {
-                continue;
-            }
+        if let Some(ep) = ep
+            && ep != port
+        {
+            continue;
         }
         // "*.example.com" is the common wildcard spelling of the
         // suffix rule (curl accepts it); treat like ".example.com".
@@ -482,29 +482,27 @@ fn no_proxy_bypass(url: &reqwest::Url, get: &dyn Fn(&str) -> Option<String>) -> 
         }
         // Non-canonical IP literal (2001:0db8::1 vs canonical host
         // 2001:db8::1): compare as addresses, not strings.
-        if let (Ok(hip), Ok(eip)) = (host.parse::<IpAddr>(), eh.parse::<IpAddr>()) {
-            if hip == eip {
-                return true;
-            }
+        if let (Ok(hip), Ok(eip)) = (host.parse::<IpAddr>(), eh.parse::<IpAddr>())
+            && hip == eip
+        {
+            return true;
         }
-        if let Some((net, bits)) = eh.split_once('/') {
-            if let (Ok(hip), Ok(nip), Ok(bits)) = (
+        if let Some((net, bits)) = eh.split_once('/')
+            && let (Ok(hip), Ok(nip), Ok(bits)) = (
                 host.parse::<IpAddr>(),
                 net.parse::<IpAddr>(),
                 bits.parse::<u32>(),
-            ) {
-                let (h, n, max) = match (hip, nip) {
-                    (IpAddr::V4(a), IpAddr::V4(b)) => {
-                        (u32::from(a) as u128, u32::from(b) as u128, 32)
-                    }
-                    (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a), u128::from(b), 128),
-                    _ => continue,
-                };
-                if bits <= max {
-                    let shift = max - bits;
-                    if shift >= 128 || (h >> shift) == (n >> shift) {
-                        return true;
-                    }
+            )
+        {
+            let (h, n, max) = match (hip, nip) {
+                (IpAddr::V4(a), IpAddr::V4(b)) => (u32::from(a) as u128, u32::from(b) as u128, 32),
+                (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a), u128::from(b), 128),
+                _ => continue,
+            };
+            if bits <= max {
+                let shift = max - bits;
+                if shift >= 128 || (h >> shift) == (n >> shift) {
+                    return true;
                 }
             }
         }
@@ -526,10 +524,10 @@ fn validate_hop(url: &reqwest::Url, allow_loopback: bool) -> Result<(), String> 
         .trim_start_matches('[')
         .trim_end_matches(']')
         .parse::<IpAddr>()
+        && !is_public_unicast(ip)
+        && !(allow_loopback && ip.is_loopback())
     {
-        if !is_public_unicast(ip) && !(allow_loopback && ip.is_loopback()) {
-            return Err(format!("refusing non-public address {ip}"));
-        }
+        return Err(format!("refusing non-public address {ip}"));
     }
     Ok(())
 }
@@ -806,13 +804,11 @@ impl ReqwestTransport {
             };
             let count_only = matches!(sink, Sink::Count(_));
             let mut reader: Box<dyn Read> = Box::new(counting);
-            if !count_only {
-                if let Some(tok) = tokens.first() {
-                    reader = match tok.as_str() {
-                        "gzip" | "x-gzip" => Box::new(flate2::read::MultiGzDecoder::new(reader)),
-                        _ => deflate_reader(reader),
-                    };
-                }
+            if !count_only && let Some(tok) = tokens.first() {
+                reader = match tok.as_str() {
+                    "gzip" | "x-gzip" => Box::new(flate2::read::MultiGzDecoder::new(reader)),
+                    _ => deflate_reader(reader),
+                };
             }
             let (body, counted, mut complete, eof) = read_capped(
                 &mut reader,
@@ -827,21 +823,19 @@ impl ReqwestTransport {
             } else {
                 body.len() as u64
             };
-            if complete {
-                if let Some(cl) = content_length {
-                    // CL is the transfer (compressed) length: compare
-                    // against compressed bytes when encoded, else body.
-                    let wire = if encoded {
-                        comp_read.load(std::sync::atomic::Ordering::SeqCst)
-                    } else {
-                        got
-                    };
-                    // Count sink: deadline/budget/cap stops are
-                    // expected partials, not truncation; only an
-                    // early EOF short of CL is incomplete.
-                    if wire < cl && (!req.sample_cap || got < cap) && (!count_only || eof) {
-                        complete = false;
-                    }
+            if complete && let Some(cl) = content_length {
+                // CL is the transfer (compressed) length: compare
+                // against compressed bytes when encoded, else body.
+                let wire = if encoded {
+                    comp_read.load(std::sync::atomic::Ordering::SeqCst)
+                } else {
+                    got
+                };
+                // Count sink: deadline/budget/cap stops are
+                // expected partials, not truncation; only an
+                // early EOF short of CL is incomplete.
+                if wire < cl && (!req.sample_cap || got < cap) && (!count_only || eof) {
+                    complete = false;
                 }
             }
             return Ok(FetchOut {
@@ -1011,10 +1005,10 @@ impl Read for SharedRestReader {
         match guard.as_mut() {
             Some(r) => {
                 let n = r.read(buf)?;
-                if n > 0 {
-                    if let Some(tee) = self.tee.borrow_mut().as_mut() {
-                        tee.extend_from_slice(&buf[..n]);
-                    }
+                if n > 0
+                    && let Some(tee) = self.tee.borrow_mut().as_mut()
+                {
+                    tee.extend_from_slice(&buf[..n]);
                 }
                 Ok(n)
             }
@@ -1099,10 +1093,10 @@ fn read_capped<R: Read>(
                 break;
             }
             Ok(n) => {
-                if let Some(b) = budget {
-                    if (n as u64) < allowance {
-                        b.fetch_add(allowance - n as u64, Ordering::SeqCst);
-                    }
+                if let Some(b) = budget
+                    && (n as u64) < allowance
+                {
+                    b.fetch_add(allowance - n as u64, Ordering::SeqCst);
                 }
                 if count_only {
                     counted += n as u64;
@@ -1518,9 +1512,11 @@ mod tests {
             env_proxy_url_with(&url("https://www.example.com/"), &np).unwrap(),
             None
         );
-        assert!(env_proxy_url_with(&url("https://other.test/"), &np)
-            .unwrap()
-            .is_some());
+        assert!(
+            env_proxy_url_with(&url("https://other.test/"), &np)
+                .unwrap()
+                .is_some()
+        );
         assert_eq!(
             env_proxy_url_with(&url("https://other.test:8443/"), &np).unwrap(),
             None
@@ -1734,13 +1730,15 @@ mod tests {
         let pub_res = |_: &str| Ok(vec!["8.8.8.8:80".parse().unwrap()]);
         let fail_res = |_: &str| Err("nxdomain".to_string());
         // Cross-origin via proxy resolving private: refused.
-        assert!(proxy_redirect_guard(
-            &url("http://localtest.example/"),
-            Some(&prev),
-            true,
-            &priv_res
-        )
-        .is_err());
+        assert!(
+            proxy_redirect_guard(
+                &url("http://localtest.example/"),
+                Some(&prev),
+                true,
+                &priv_res
+            )
+            .is_err()
+        );
         // Cross-origin via proxy resolving public: allowed.
         assert!(
             proxy_redirect_guard(&url("https://cdn.example/"), Some(&prev), true, &pub_res).is_ok()
@@ -1751,20 +1749,24 @@ mod tests {
                 .is_err()
         );
         // Same-origin / direct / first hop: existing validation.
-        assert!(proxy_redirect_guard(
-            &url("https://provider.example/x"),
-            Some(&prev),
-            true,
-            &priv_res
-        )
-        .is_ok());
-        assert!(proxy_redirect_guard(
-            &url("http://localtest.example/"),
-            Some(&prev),
-            false,
-            &priv_res
-        )
-        .is_ok());
+        assert!(
+            proxy_redirect_guard(
+                &url("https://provider.example/x"),
+                Some(&prev),
+                true,
+                &priv_res
+            )
+            .is_ok()
+        );
+        assert!(
+            proxy_redirect_guard(
+                &url("http://localtest.example/"),
+                Some(&prev),
+                false,
+                &priv_res
+            )
+            .is_ok()
+        );
         assert!(
             proxy_redirect_guard(&url("http://localtest.example/"), None, true, &priv_res).is_ok()
         );
@@ -1792,11 +1794,13 @@ mod tests {
         // Fake v4 + real public v6 is a real dual-stack TUN shape
         // (fake-ip6 off): every address is individually an
         // acceptable destination class, so it connects.
-        assert!(validate_addrs(
-            vec![sa("198.18.0.5:443"), sa("[2606:4700:4700::1111]:443")],
-            Family::Any
-        )
-        .is_ok());
+        assert!(
+            validate_addrs(
+                vec![sa("198.18.0.5:443"), sa("[2606:4700:4700::1111]:443")],
+                Family::Any
+            )
+            .is_ok()
+        );
         assert!(validate_addrs(vec![sa("10.0.0.5:443")], Family::Any).is_err());
         assert!(validate_addrs(vec![sa("[fd00::1]:443")], Family::Any).is_err());
         // Family filter still applies after the fake-IP allowance.
@@ -2139,9 +2143,11 @@ mod tests {
             "NO_PROXY" => Some("example.com".into()),
             _ => None,
         };
-        assert!(env_proxy_url_with(&url("http://example.com/"), &np_empty)
-            .unwrap()
-            .is_some());
+        assert!(
+            env_proxy_url_with(&url("http://example.com/"), &np_empty)
+                .unwrap()
+                .is_some()
+        );
         // NO_PROXY IPv6 bracket / bare / bracket+port / CIDR forms bypass.
         for np in ["[::1]", "::1", "[::1]:80", "::1/128"] {
             let f = |k: &str| match k {
@@ -2162,9 +2168,11 @@ mod tests {
             "no_proxy" => Some("example.com:99999".into()),
             _ => None,
         };
-        assert!(env_proxy_url_with(&url("http://example.com/"), &bad_port)
-            .unwrap()
-            .is_some());
+        assert!(
+            env_proxy_url_with(&url("http://example.com/"), &bad_port)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -2244,9 +2252,11 @@ mod tests {
             "no_proxy" => Some("2001:0db8::2".into()),
             _ => None,
         };
-        assert!(env_proxy_url_with(&url("http://[2001:db8::1]/"), &f)
-            .unwrap()
-            .is_some());
+        assert!(
+            env_proxy_url_with(&url("http://[2001:db8::1]/"), &f)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -2393,9 +2403,11 @@ mod tests {
             &[("Location", "ftp://127.0.0.1/x"), ("Content-Length", "0")],
             b"",
         ));
-        assert!(loopback_transport()
-            .fetch(&loopback_req(port, "/"), Sink::Collect)
-            .is_err());
+        assert!(
+            loopback_transport()
+                .fetch(&loopback_req(port, "/"), Sink::Collect)
+                .is_err()
+        );
         // Cross-scheme (incl. https->http downgrade direction) is
         // refused outright, stronger than strip-auth-and-follow.
         let (port, _, _srv) = serve_once(http_resp(

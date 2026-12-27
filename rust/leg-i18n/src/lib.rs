@@ -272,15 +272,15 @@ fn apply_format_spec(value: &str, spec: &str) -> String {
             // M28: {n:.2} on a number is Python general format
             // (3.14159 -> "3.1"), not string truncation ("3.").
             out = py_general_format(n, precision.unwrap_or(6));
-        } else if ty == 's' {
-            if let Some(p) = precision {
-                out = out.chars().take(p).collect();
-            }
-        }
-    } else if ty == 's' {
-        if let Some(p) = precision {
+        } else if ty == 's'
+            && let Some(p) = precision
+        {
             out = out.chars().take(p).collect();
         }
+    } else if ty == 's'
+        && let Some(p) = precision
+    {
+        out = out.chars().take(p).collect();
     }
     if numeric && !sign.is_empty() && !out.starts_with('-') {
         out = format!("{sign}{out}");

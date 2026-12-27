@@ -203,10 +203,10 @@ pub fn py_format_float(f: f64) -> String {
         // Python repr (`1e-5`, `1.5e-5`, `1.23e16`); only the
         // exponent needs Python's sign + two-digit padding.
         let s = format!("{:e}", f);
-        if let Some((mant, exp)) = s.split_once('e') {
-            if let Ok(e) = exp.parse::<i32>() {
-                return format!("{mant}e{e:+03}");
-            }
+        if let Some((mant, exp)) = s.split_once('e')
+            && let Ok(e) = exp.parse::<i32>()
+        {
+            return format!("{mant}e{e:+03}");
         }
         return s;
     }

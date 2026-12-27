@@ -3,11 +3,11 @@
 //! Golden-checked against baseline replay fixtures (see replay/run_text_golden.py).
 #![allow(clippy::type_complexity, clippy::if_same_then_else)]
 use crate::geo_l10n;
-use acheck_i18n::{inline_template, t, t_format, Lang};
+use acheck_i18n::{Lang, inline_template, t, t_format};
 use acheck_leg_scoring::scoring::{
     is_datacenter_heuristic, is_residential_isp, sfs_hit, sfs_vote, term_in,
 };
-use acheck_leg_scoring::value::{opt_score, strict_bool, Score};
+use acheck_leg_scoring::value::{Score, opt_score, strict_bool};
 use serde_json::Value;
 use std::cell::Cell;
 
@@ -201,11 +201,7 @@ fn char_w(ch: char) -> usize {
         || (0x1f900..=0x1f9ff).contains(&cp)
         || (0x20000..=0x2fffd).contains(&cp)
         || (0x30000..=0x3fffd).contains(&cp);
-    if wide {
-        2
-    } else {
-        1
-    }
+    if wide { 2 } else { 1 }
 }
 pub fn disp_width(s: &str) -> usize {
     // strip CSI like baseline _WIDTH_CSI_RE
@@ -408,10 +404,8 @@ fn geo_job_context(parts: &[&str]) -> String {
 /// names (East Shiloh, New Shire, Higashi) stay intact.
 fn geo_norm(txt: &str, country: bool) -> String {
     let t0 = txt.trim();
-    if country {
-        if let Some(code) = geo_l10n::country_code_of(t0) {
-            return code.to_lowercase();
-        }
+    if country && let Some(code) = geo_l10n::country_code_of(t0) {
+        return code.to_lowercase();
     }
     if let Some(en) = geo_l10n::any2en_lookup(t0) {
         return en.to_lowercase();
@@ -647,11 +641,7 @@ fn print_basic_block(
     if truthy(prof.get("ok")) {
         let isp = {
             let v = gs(prof, "isp");
-            if v.is_empty() {
-                "?".into()
-            } else {
-                v
-            }
+            if v.is_empty() { "?".into() } else { v }
         };
         let org = gs(prof, "org");
         let asn = prof.get("asn").filter(|v| truthy(Some(v)));
@@ -700,19 +690,11 @@ fn print_basic_block(
         };
         let vis = {
             let v = gs(rs, "visibility");
-            if v.is_empty() {
-                "?".into()
-            } else {
-                v
-            }
+            if v.is_empty() { "?".into() } else { v }
         };
         let first = {
             let v = gs(rs, "first_seen");
-            if v.is_empty() {
-                "?".into()
-            } else {
-                v
-            }
+            if v.is_empty() { "?".into() } else { v }
         };
         println!(
             "  {} {} {} {} {} {} {} {}",
@@ -1193,14 +1175,14 @@ fn print_assessment(lang: Lang, res: &Value, prof: &Value) {
     let pc = src(res, "proxycheck");
     if ok(pc) && !gs(pc, "operator").is_empty() {
         let mut parts = vec![gs(pc, "operator")];
-        if let Some(Value::Array(a)) = pc.get("additional_operators") {
-            if !a.is_empty() {
-                parts.push(t_format(
-                    lang,
-                    "pc_more_ops",
-                    &[("n", &a.len().to_string())],
-                ));
-            }
+        if let Some(Value::Array(a)) = pc.get("additional_operators")
+            && !a.is_empty()
+        {
+            parts.push(t_format(
+                lang,
+                "pc_more_ops",
+                &[("n", &a.len().to_string())],
+            ));
         }
         if let Some(n) = pc.get("times_seen").and_then(|v| v.as_i64()) {
             parts.push(t_format(lang, "pc_seen", &[("n", &n.to_string())]));
@@ -1213,17 +1195,17 @@ fn print_assessment(lang: Lang, res: &Value, prof: &Value) {
                 &[("d", &ls.chars().take(10).collect::<String>())],
             ));
         }
-        if let Some(dev) = pc.get("device_estimate") {
-            if let (Some(a), Some(b)) = (
+        if let Some(dev) = pc.get("device_estimate")
+            && let (Some(a), Some(b)) = (
                 dev.get("address").and_then(|v| v.as_i64()),
                 dev.get("subnet").and_then(|v| v.as_i64()),
-            ) {
-                parts.push(t_format(
-                    lang,
-                    "pc_device",
-                    &[("a", &a.to_string()), ("b", &b.to_string())],
-                ));
-            }
+            )
+        {
+            parts.push(t_format(
+                lang,
+                "pc_device",
+                &[("a", &a.to_string()), ("b", &b.to_string())],
+            ));
         }
         println!(
             "  {} {}",
@@ -1334,18 +1316,18 @@ fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, C
         if pc.get("hosting").map(|v| !v.is_null()).unwrap_or(false) {
             votes.push(strict_bool(pc.get("hosting")));
         }
-        if let Some(ty) = pc.get("type") {
-            if !ty.is_null() {
-                votes.push(ty.as_str().map(|s| s.to_lowercase().contains("hosting")));
-            }
+        if let Some(ty) = pc.get("type")
+            && !ty.is_null()
+        {
+            votes.push(ty.as_str().map(|s| s.to_lowercase().contains("hosting")));
         }
-        if let Some(ut) = pc.get("usage_type") {
-            if !ut.is_null() {
-                votes.push(ut.as_str().map(|s| {
-                    let l = s.to_lowercase();
-                    l.contains("hosting")
-                }));
-            }
+        if let Some(ut) = pc.get("usage_type")
+            && !ut.is_null()
+        {
+            votes.push(ut.as_str().map(|s| {
+                let l = s.to_lowercase();
+                l.contains("hosting")
+            }));
         }
         if votes.contains(&Some(true)) {
             Some(true)
@@ -1361,10 +1343,10 @@ fn factor_rows(res: &Value, wi_server: Option<bool>, v6: bool) -> Vec<(String, C
         if il.get("hosting").map(|v| !v.is_null()).unwrap_or(false) {
             votes.push(strict_bool(il.get("hosting")));
         }
-        if let Some(a) = il.get("asn_type") {
-            if !a.is_null() {
-                votes.push(a.as_str().map(|s| s == "hosting"));
-            }
+        if let Some(a) = il.get("asn_type")
+            && !a.is_null()
+        {
+            votes.push(a.as_str().map(|s| s == "hosting"));
         }
         if votes.contains(&Some(true)) {
             Some(true)
@@ -1817,10 +1799,10 @@ fn print_scores(lang: Lang, res: &Value, v6: bool) {
             }
         }
     }
-    if let Some(verdict) = res.get("verdict").and_then(|v| v.as_str()) {
-        if !verdict.is_empty() {
-            println!("  {}{}", pad(t(lang, "verdict"), lw), bold(verdict));
-        }
+    if let Some(verdict) = res.get("verdict").and_then(|v| v.as_str())
+        && !verdict.is_empty()
+    {
+        println!("  {}{}", pad(t(lang, "verdict"), lw), bold(verdict));
     }
     if v6 {
         println!("  {}", dim(t(lang, "v6_score_note")));
@@ -1843,11 +1825,7 @@ fn print_scores(lang: Lang, res: &Value, v6: bool) {
 fn inference_signals(res: &Value) -> (Option<bool>, Option<bool>, bool) {
     let vote = |k: &str, f: &str| {
         let d = src(res, k);
-        if ok(d) {
-            strict_bool(d.get(f))
-        } else {
-            None
-        }
+        if ok(d) { strict_bool(d.get(f)) } else { None }
     };
     // Shared with score_platform (leg-scoring): one source set,
     // one X4B-miss口径.
@@ -1934,11 +1912,7 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
     let has_abuse = ok(sf) && sfs_hit(sf.as_object());
     println!("  {}: {}", t(lang, "location"), {
         let v = geo_l10n::loc_country_name(lang, &country);
-        if v.is_empty() {
-            "?".into()
-        } else {
-            v
-        }
+        if v.is_empty() { "?".into() } else { v }
     });
     let ip_type = if is_proxy == Some(true) || is_vpn == Some(true) {
         format!("{}/{}", t(lang, "proxy"), t(lang, "vpn"))
@@ -2232,7 +2206,7 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
     for (cat, svcs) in cats {
         let mut w = 14usize;
         for sv in &svcs {
-            let v = &svc_map.iter().find(|(n, _)| n == sv).unwrap().1 .0;
+            let v = &svc_map.iter().find(|(n, _)| n == sv).unwrap().1.0;
             w = w.max(disp_width(sv) + 1).max(disp_width(v) + 1);
         }
         println!("  {}:", bold(cat));
@@ -2247,7 +2221,7 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
                 chunk
                     .iter()
                     .map(|sv| {
-                        let v = &svc_map.iter().find(|(n, _)| n == sv).unwrap().1 .0;
+                        let v = &svc_map.iter().find(|(n, _)| n == sv).unwrap().1.0;
                         let padded = pad(v, w);
                         if v == t(lang, "infer_avail") {
                             green(&padded)
@@ -2266,7 +2240,7 @@ fn print_streaming_inference(lang: Lang, res: &Value, prof: &Value) {
                 chunk
                     .iter()
                     .map(|sv| {
-                        let conf = svc_map.iter().find(|(n, _)| n == sv).unwrap().1 .1;
+                        let conf = svc_map.iter().find(|(n, _)| n == sv).unwrap().1.1;
                         let (mark, colr) = conf_mark(conf);
                         pad(&col(colr, mark), w)
                     })
@@ -2713,11 +2687,7 @@ pub fn print_streaming(lang: Lang, streaming: &Value) {
                             t(lang, "unknown")
                         };
                         let padded = pad(&truncate_disp(lbl, w.saturating_sub(2)), *w);
-                        if native {
-                            green(&padded)
-                        } else {
-                            dim(&padded)
-                        }
+                        if native { green(&padded) } else { dim(&padded) }
                     })
                     .collect::<String>()
             );
@@ -3164,12 +3134,98 @@ struct DnsRec {
 }
 fn dns_rec_db(key: &str) -> DnsRec {
     match key {
-  "cn" => DnsRec{rec:&[("AliDNS","223.5.5.5","UDP53/DoH/DoT"),("DNSPod","119.29.29.29","UDP53/DoH"),("114DNS","114.114.114.114","UDP53"),("Baidu","180.76.76.76","UDP53")],blocked:&[("Google 8.8.8.8","DNS 污染/阻断"),("Cloudflare 1.1.1.1","不稳定/部分阻断"),("Quad9 9.9.9.9","阻断"),("foreign_doh","SNI 阻断")],note:["国外公共 DNS 在中国大陆多被污染或阻断，优先用国内 DNS；DoH/DoT 走国外会被 SNI 阻断","Foreign public DNS is often polluted or blocked in mainland China; prefer domestic DNS. Overseas DoH/DoT is SNI-blocked","中国大陸では国外の公共DNSは汚染・遮断されがちです。国内DNSを優先してください。国外への DoH/DoT は SNI で遮断されます","Зарубежные публичные DNS в материковом Китае часто отравляются или блокируются; предпочитайте местные DNS. Зарубежный DoH/DoT блокируется по SNI","DNSهای عمومی خارجی در سرزمین اصلی چین اغلب آلوده یا مسدودند؛ DNS داخلی را ترجیح دهید. DoH/DoT خارجی با SNI مسدود می‌شود","國外公共 DNS 在中國大陸多被污染或阻斷，優先用國內 DNS；DoH/DoT 走國外會被 SNI 阻斷"]},
-  "ru" => DnsRec{rec:&[("Yandex","77.88.8.8","UDP53"),("Cloudflare","1.1.1.1","UDP53/DoH/DoT"),("Google","8.8.8.8","UDP53/DoH")],blocked:&[],note:["Yandex 本土最快；国际 DNS 基本可用，偶发限速","Yandex is fastest locally; international DNS mostly works, with occasional throttling","Yandex が現地最速；国際DNSは概ね利用可、時折スロットリングあり","Yandex — самый быстрый местный; международные DNS в целом работают, иногда встречается троттлинг","Yandex سریع‌ترین گزینه بومی است؛ DNSهای بین‌المللی عموماً کار می‌کنند، گاه محدودسازی سرعت رخ می‌دهد","Yandex 本土最快；國際 DNS 基本可用，偶發限速"]},
-  "ir" => DnsRec{rec:&[("Shecan","178.22.122.100","UDP53"),("Electro","78.157.42.100","UDP53"),("Cloudflare","1.1.1.1","DoH")],blocked:&[("Google 8.8.8.8","Blocked"),("Quad9","Blocked"),("OpenDNS","Blocked")],note:["伊朗屏蔽多数国外 DNS，Shecan/Electro 为本土反制裁 DNS；DoH 可尝试绕过","Iran blocks most foreign DNS; Shecan/Electro are local anti-sanctions DNS; DoH may get through","イランは国外DNSの大半を遮断。Shecan/Electro は現地の制裁対策DNS。DoH で通る場合あり","Иран блокирует большинство зарубежных DNS; Shecan/Electro — местные антисанкционные DNS; DoH может помочь","ایران بیشتر DNSهای خارجی را مسدود می‌کند؛ Shecan/Electro DNSهای بومی ضدتحریم‌اند؛ DoH شاید کار کند","伊朗屏蔽多數國外 DNS，Shecan/Electro 為本土反制裁 DNS；DoH 可嘗試繞過"]},
-  "tr" => DnsRec{rec:&[("Cloudflare","1.1.1.1","UDP53/DoH"),("Google","8.8.8.8","UDP53/DoH"),("Quad9","9.9.9.9","UDP53")],blocked:&[],note:["土耳其偶发 DNS 污染，DoH 最稳","Occasional DNS poisoning in Turkey; DoH is the most stable","トルコでは散発的なDNS汚染あり；DoH が最も安定","В Турции эпизодически встречается отравление DNS; DoH наиболее стабилен","در ترکیه گاه آلودگی DNS رخ می‌دهد؛ DoH پایدارترین گزینه است","土耳其偶發 DNS 污染，DoH 最穩"]},
-  "default" => DnsRec{rec:&[("Cloudflare","1.1.1.1","UDP53/DoH/DoT"),("Google","8.8.8.8","UDP53/DoH/DoT"),("Quad9","9.9.9.9","UDP53/DoH/DoT")],blocked:&[],note:["无已知系统性阻断，三选一即可；隐私优先选 Quad9，速度优先选 Cloudflare","No known systematic blocking; any of the three works — Quad9 for privacy, Cloudflare for speed","既知の体系的な遮断はありません。3つのいずれでも可。プライバシー重視なら Quad9、速度重視なら Cloudflare","Известных систематических блокировок нет; подойдёт любой из трёх — Quad9 для приватности, Cloudflare для скорости","مسدودسازی سیستماتیک شناخته‌شده‌ای وجود ندارد؛ هر سه مناسب‌اند — Quad9 برای حریم خصوصی، Cloudflare برای سرعت","無已知系統性阻斷，三選一即可；隱私優先選 Quad9，速度優先選 Cloudflare"]},
-  _ => dns_rec_db("default"), }
+        "cn" => DnsRec {
+            rec: &[
+                ("AliDNS", "223.5.5.5", "UDP53/DoH/DoT"),
+                ("DNSPod", "119.29.29.29", "UDP53/DoH"),
+                ("114DNS", "114.114.114.114", "UDP53"),
+                ("Baidu", "180.76.76.76", "UDP53"),
+            ],
+            blocked: &[
+                ("Google 8.8.8.8", "DNS 污染/阻断"),
+                ("Cloudflare 1.1.1.1", "不稳定/部分阻断"),
+                ("Quad9 9.9.9.9", "阻断"),
+                ("foreign_doh", "SNI 阻断"),
+            ],
+            note: [
+                "国外公共 DNS 在中国大陆多被污染或阻断，优先用国内 DNS；DoH/DoT 走国外会被 SNI 阻断",
+                "Foreign public DNS is often polluted or blocked in mainland China; prefer domestic DNS. Overseas DoH/DoT is SNI-blocked",
+                "中国大陸では国外の公共DNSは汚染・遮断されがちです。国内DNSを優先してください。国外への DoH/DoT は SNI で遮断されます",
+                "Зарубежные публичные DNS в материковом Китае часто отравляются или блокируются; предпочитайте местные DNS. Зарубежный DoH/DoT блокируется по SNI",
+                "DNSهای عمومی خارجی در سرزمین اصلی چین اغلب آلوده یا مسدودند؛ DNS داخلی را ترجیح دهید. DoH/DoT خارجی با SNI مسدود می‌شود",
+                "國外公共 DNS 在中國大陸多被污染或阻斷，優先用國內 DNS；DoH/DoT 走國外會被 SNI 阻斷",
+            ],
+        },
+        "ru" => DnsRec {
+            rec: &[
+                ("Yandex", "77.88.8.8", "UDP53"),
+                ("Cloudflare", "1.1.1.1", "UDP53/DoH/DoT"),
+                ("Google", "8.8.8.8", "UDP53/DoH"),
+            ],
+            blocked: &[],
+            note: [
+                "Yandex 本土最快；国际 DNS 基本可用，偶发限速",
+                "Yandex is fastest locally; international DNS mostly works, with occasional throttling",
+                "Yandex が現地最速；国際DNSは概ね利用可、時折スロットリングあり",
+                "Yandex — самый быстрый местный; международные DNS в целом работают, иногда встречается троттлинг",
+                "Yandex سریع‌ترین گزینه بومی است؛ DNSهای بین‌المللی عموماً کار می‌کنند، گاه محدودسازی سرعت رخ می‌دهد",
+                "Yandex 本土最快；國際 DNS 基本可用，偶發限速",
+            ],
+        },
+        "ir" => DnsRec {
+            rec: &[
+                ("Shecan", "178.22.122.100", "UDP53"),
+                ("Electro", "78.157.42.100", "UDP53"),
+                ("Cloudflare", "1.1.1.1", "DoH"),
+            ],
+            blocked: &[
+                ("Google 8.8.8.8", "Blocked"),
+                ("Quad9", "Blocked"),
+                ("OpenDNS", "Blocked"),
+            ],
+            note: [
+                "伊朗屏蔽多数国外 DNS，Shecan/Electro 为本土反制裁 DNS；DoH 可尝试绕过",
+                "Iran blocks most foreign DNS; Shecan/Electro are local anti-sanctions DNS; DoH may get through",
+                "イランは国外DNSの大半を遮断。Shecan/Electro は現地の制裁対策DNS。DoH で通る場合あり",
+                "Иран блокирует большинство зарубежных DNS; Shecan/Electro — местные антисанкционные DNS; DoH может помочь",
+                "ایران بیشتر DNSهای خارجی را مسدود می‌کند؛ Shecan/Electro DNSهای بومی ضدتحریم‌اند؛ DoH شاید کار کند",
+                "伊朗屏蔽多數國外 DNS，Shecan/Electro 為本土反制裁 DNS；DoH 可嘗試繞過",
+            ],
+        },
+        "tr" => DnsRec {
+            rec: &[
+                ("Cloudflare", "1.1.1.1", "UDP53/DoH"),
+                ("Google", "8.8.8.8", "UDP53/DoH"),
+                ("Quad9", "9.9.9.9", "UDP53"),
+            ],
+            blocked: &[],
+            note: [
+                "土耳其偶发 DNS 污染，DoH 最稳",
+                "Occasional DNS poisoning in Turkey; DoH is the most stable",
+                "トルコでは散発的なDNS汚染あり；DoH が最も安定",
+                "В Турции эпизодически встречается отравление DNS; DoH наиболее стабилен",
+                "در ترکیه گاه آلودگی DNS رخ می‌دهد؛ DoH پایدارترین گزینه است",
+                "土耳其偶發 DNS 污染，DoH 最穩",
+            ],
+        },
+        "default" => DnsRec {
+            rec: &[
+                ("Cloudflare", "1.1.1.1", "UDP53/DoH/DoT"),
+                ("Google", "8.8.8.8", "UDP53/DoH/DoT"),
+                ("Quad9", "9.9.9.9", "UDP53/DoH/DoT"),
+            ],
+            blocked: &[],
+            note: [
+                "无已知系统性阻断，三选一即可；隐私优先选 Quad9，速度优先选 Cloudflare",
+                "No known systematic blocking; any of the three works — Quad9 for privacy, Cloudflare for speed",
+                "既知の体系的な遮断はありません。3つのいずれでも可。プライバシー重視なら Quad9、速度重視なら Cloudflare",
+                "Известных систематических блокировок нет; подойдёт любой из трёх — Quad9 для приватности, Cloudflare для скорости",
+                "مسدودسازی سیستماتیک شناخته‌شده‌ای وجود ندارد؛ هر سه مناسب‌اند — Quad9 برای حریم خصوصی، Cloudflare برای سرعت",
+                "無已知系統性阻斷，三選一即可；隱私優先選 Quad9，速度優先選 Cloudflare",
+            ],
+        },
+        _ => dns_rec_db("default"),
+    }
 }
 
 fn lang_idx(lang: Lang) -> usize {

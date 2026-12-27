@@ -33,9 +33,9 @@
 //! `GITHUB_LATEST_URL` / `user_agent()` / `DEADLINE_SECS` and maps
 //! transport errors onto `Cause` (same strings baseline prints).
 
-use ring::digest::{digest, SHA256};
+use ring::digest::{SHA256, digest};
 #[cfg(any(feature = "signed-update", test))]
-use ring::signature::{UnparsedPublicKey, ED25519};
+use ring::signature::{ED25519, UnparsedPublicKey};
 use serde_json::Value;
 #[cfg(any(feature = "signed-update", test))]
 use std::fs;
@@ -136,7 +136,7 @@ pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
         _ => {
             return UpdateStatus::Failed {
                 cause: Cause::Response,
-            }
+            };
         }
     };
     let latest = tag.strip_prefix('v').unwrap_or(&tag).to_string();
@@ -145,7 +145,7 @@ pub fn classify_github_latest(body: &[u8], current: &str) -> UpdateStatus {
         _ => {
             return UpdateStatus::Failed {
                 cause: Cause::Response,
-            }
+            };
         }
     };
     match cmp_version(&lv, &cv) {
@@ -702,7 +702,7 @@ mod signed {
         let mut tmp_file = None;
         for _ in 0..64 {
             let mut buf = [0u8; 12];
-            if getrandom::getrandom(&mut buf).is_err() {
+            if getrandom::fill(&mut buf).is_err() {
                 return Err(Reject::StateIo("no strong randomness".into()));
             }
             let suffix: String = hex_encode(&buf);
@@ -869,7 +869,7 @@ mod signed {
     }
     #[cfg(windows)]
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn LockFileEx(
             h: *mut std::ffi::c_void,
             flags: u32,

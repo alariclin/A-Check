@@ -170,7 +170,7 @@ fn run_cmd(prog: &str, args: &[&str]) -> String {
 fn winreg_str(subkey: &str, name: &str) -> String {
     // Raw advapi32 (winreg equivalent); failure/non-string/empty -> "".
     #[link(name = "advapi32")]
-    extern "system" {
+    unsafe extern "system" {
         fn RegOpenKeyExW(
             key: isize,
             subkey: *const u16,
@@ -266,7 +266,7 @@ fn win_mem_gb() -> Option<u64> {
         avail_extended: u64,
     }
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GlobalMemoryStatusEx(buf: *mut MemoryStatusEx) -> i32;
     }
     unsafe {
@@ -291,7 +291,7 @@ fn win_mem_gb() -> Option<u64> {
 #[cfg(windows)]
 fn win_disk_gb() -> Option<u64> {
     #[link(name = "kernel32")]
-    extern "system" {
+    unsafe extern "system" {
         fn GetDiskFreeSpaceExW(
             dir: *const u16,
             free_avail: *mut u64,
@@ -728,7 +728,7 @@ fn real_disk_tempdir() -> Option<std::path::PathBuf> {
         // DS2: TEMP may be a RAM disk / network drive; require
         // DRIVE_FIXED for the volume root.
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn GetDriveTypeW(root: *const u16) -> u32;
         }
         let cand = std::env::temp_dir();
@@ -776,7 +776,7 @@ fn free_bytes(path: &std::path::Path) -> Option<u64> {
     #[cfg(windows)]
     {
         #[link(name = "kernel32")]
-        extern "system" {
+        unsafe extern "system" {
             fn GetDiskFreeSpaceExW(
                 dir: *const u16,
                 free_avail: *mut u64,
@@ -838,10 +838,11 @@ impl Drop for DiskIoCleanup {
             {
                 use std::os::unix::fs::MetadataExt;
                 // Only unlink if still the inode we created.
-                if let (Some((dev, ino)), Ok(md)) = (self.inode, std::fs::symlink_metadata(path)) {
-                    if md.dev() == dev && md.ino() == ino {
-                        let _ = std::fs::remove_file(path);
-                    }
+                if let (Some((dev, ino)), Ok(md)) = (self.inode, std::fs::symlink_metadata(path))
+                    && md.dev() == dev
+                    && md.ino() == ino
+                {
+                    let _ = std::fs::remove_file(path);
                 }
             }
             #[cfg(not(unix))]

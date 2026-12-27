@@ -491,10 +491,10 @@ impl<T: Transport> HttpClient<T> {
         outer_deadline: Option<Instant>,
     ) -> Result<HttpResponse, String> {
         let key = Self::cache_key(req);
-        if req.use_cache {
-            if let Some(r) = self.cache_get(&key) {
-                return Ok(r);
-            }
+        if req.use_cache
+            && let Some(r) = self.cache_get(&key)
+        {
+            return Ok(r);
         }
         let mut last = String::new();
         let mut retry_after: Option<Duration> = None;
@@ -802,17 +802,17 @@ pub fn decode_body(raw: &[u8], content_type: &str) -> String {
         if i == 0 && !part.starts_with("charset") {
             continue;
         }
-        if let Some(v) = part.strip_prefix("charset") {
-            if let Some(v) = v.trim_start().strip_prefix('=') {
-                charset = Some(
-                    v.trim()
-                        .trim_matches('"')
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .to_string(),
-                );
-            }
+        if let Some(v) = part.strip_prefix("charset")
+            && let Some(v) = v.trim_start().strip_prefix('=')
+        {
+            charset = Some(
+                v.trim()
+                    .trim_matches('"')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+            );
         }
     }
     // Python codec semantics (baseline raw.decode(cs, "replace")):

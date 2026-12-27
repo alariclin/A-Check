@@ -103,7 +103,7 @@ fn cmd_shortcut(a: &Cmd) -> (String, String, i32) {
                         String::new(),
                         "Rename needs both --old-name and --new-name\n".into(),
                         2,
-                    )
+                    );
                 }
             };
             let res = change(
@@ -170,11 +170,13 @@ fn install_status_change_remove_cycle() {
     assert_eq!(doc["version_mismatch"], false);
     assert_eq!(doc["managed_script"]["status"], "OK");
     assert_eq!(doc["entries"].as_array().unwrap().len(), 2);
-    assert!(doc["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|e| e["status"] == "OK"));
+    assert!(
+        doc["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["status"] == "OK")
+    );
 
     // Re-install (update) is idempotent.
     let (_, _, rc) = cmd_shortcut(&cmd("install", &home, &src));
@@ -192,9 +194,11 @@ fn install_status_change_remove_cycle() {
     let (out, _, rc) = cmd_shortcut(&cmd("remove", &home, &src));
     assert_eq!(rc, 0, "{out}");
     assert!(!bin.join("acheck").exists() && !bin.join("ac2").exists());
-    assert!(!home
-        .join(".local/share/acheck/shortcut-state.json")
-        .exists());
+    assert!(
+        !home
+            .join(".local/share/acheck/shortcut-state.json")
+            .exists()
+    );
     assert!(!home.join(".local/share/acheck/acheck-bin").exists());
     // audit3 E-7: no empty managed dir left behind.
     assert!(!home.join(".local/share/acheck").exists());
@@ -335,9 +339,11 @@ fn legacy_python_launcher_status_and_remove() {
     assert_eq!(rc, 0, "{out}");
     let text = std::fs::read_to_string(bin.join("acheck")).unwrap();
     assert!(text.contains("acheck-bin"), "{text}");
-    assert!(parse_launcher(&text, id)
-        .map(|p| !p.old_format)
-        .unwrap_or(false));
+    assert!(
+        parse_launcher(&text, id)
+            .map(|p| !p.old_format)
+            .unwrap_or(false)
+    );
 }
 
 #[test]
@@ -978,10 +984,11 @@ fn audit3_conflict_cancel_degraded_custom() {
         vec![ConflictReply::Choice(9); 5],
     );
     assert_eq!(res.rc, 2, "{:?}", res.errors);
-    assert!(res
-        .errors
-        .iter()
-        .any(|e| matches!(e, ShortcutMessage::ConflictsRemain { .. })));
+    assert!(
+        res.errors
+            .iter()
+            .any(|e| matches!(e, ShortcutMessage::ConflictsRemain { .. }))
+    );
     // All blocked + degraded -> nothing left, rc=2.
     let home = tmpdir("a3allblocked");
     let src = fake_source(&home);
@@ -989,10 +996,11 @@ fn audit3_conflict_cancel_degraded_custom() {
     let res = scripted_install(&home, &src, &["foo1"], true, vec![ConflictReply::Choice(2)]);
     assert_eq!(res.rc, 2, "{:?}", res.errors);
     assert!(res.degraded);
-    assert!(res
-        .errors
-        .iter()
-        .any(|e| matches!(e, ShortcutMessage::NoEntriesLeft)));
+    assert!(
+        res.errors
+            .iter()
+            .any(|e| matches!(e, ShortcutMessage::NoEntriesLeft))
+    );
 }
 
 #[test]

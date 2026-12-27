@@ -1,8 +1,8 @@
 //! Batch node test: parse host:port / [v6]:port / socks5://[user:pass@]host:port,
 //! TCP ping (count 5, timeout 2s) + SOCKS5 probe, rank usable-then-avg.
 //! Labels/sanitised JSON never echo credentials (baseline G-026).
-use crate::socks::{socks5_probe, ProbeResult};
-use crate::tcp_ping::{tcp_ping_stats, TcpPing};
+use crate::socks::{ProbeResult, socks5_probe};
+use crate::tcp_ping::{TcpPing, tcp_ping_stats};
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,12 +23,13 @@ fn pct_decode_bytes(s: &str) -> Vec<u8> {
             let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
             // from_str_radix accepts '+'; percent-encoding needs
             // exactly two hex digits (%+a is not %0A).
-            if hex.len() == 2 && hex.bytes().all(|c| c.is_ascii_hexdigit()) {
-                if let Ok(v) = u8::from_str_radix(hex, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
+            if hex.len() == 2
+                && hex.bytes().all(|c| c.is_ascii_hexdigit())
+                && let Ok(v) = u8::from_str_radix(hex, 16)
+            {
+                out.push(v);
+                i += 3;
+                continue;
             }
         }
         out.push(b[i]);

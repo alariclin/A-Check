@@ -5,7 +5,7 @@
 //! the GeoDB in `geo.rs` implements it. Passing `geo: None` reproduces the
 //! Python `ip=None` path exactly (which is what `score_platform` uses).
 
-use crate::tables::{geo_cc_ok, CC_EN};
+use crate::tables::{CC_EN, geo_cc_ok};
 use crate::value::{clean_coord, clean_str, field, parse_asn, py_str, source, truthy};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -44,11 +44,7 @@ type Src<'a> = Option<&'a serde_json::Map<String, Value>>;
 
 fn ok_src<'a>(s: &'a Value, key: &str) -> Src<'a> {
     let src = source(s, key);
-    if truthy(field(src, "ok")) {
-        src
-    } else {
-        None
-    }
+    if truthy(field(src, "ok")) { src } else { None }
 }
 
 fn cs(src: Src, key: &str) -> String {
@@ -344,12 +340,11 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             if !sc.is_empty() && sc.len() == 2 && sc != sel_code {
                 return false;
             }
-            if !sc.is_empty() {
-                if let Some(code) = cc_en().get(sc.as_str()) {
-                    if code.to_lowercase() != sel_code {
-                        return false;
-                    }
-                }
+            if !sc.is_empty()
+                && let Some(code) = cc_en().get(sc.as_str())
+                && code.to_lowercase() != sel_code
+            {
+                return false;
             }
             return true;
         }
@@ -357,10 +352,10 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         // Canada, code says US) is not same-country either way:
         // the OR below would admit both countries' cities.
         if !sel_code.is_empty() {
-            if let Some(code) = cc_en().get(sc.as_str()) {
-                if code.to_lowercase() != sel_code {
-                    return false;
-                }
+            if let Some(code) = cc_en().get(sc.as_str())
+                && code.to_lowercase() != sel_code
+            {
+                return false;
             }
             let scc_up = scc.to_uppercase();
             if geo_cc_ok(&scc_up) && scc != sel_code {
@@ -385,12 +380,12 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         if !sc.is_empty() && sc.len() == 2 && !sel_code.is_empty() && sc == sel_code {
             return true;
         }
-        if !sc.is_empty() && !sel_code.is_empty() {
-            if let Some(code) = cc_en().get(sc.as_str()) {
-                if code.to_lowercase() == sel_code {
-                    return true;
-                }
-            }
+        if !sc.is_empty()
+            && !sel_code.is_empty()
+            && let Some(code) = cc_en().get(sc.as_str())
+            && code.to_lowercase() == sel_code
+        {
+            return true;
         }
         false
     };
@@ -419,10 +414,10 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        if k.ends_with(')') {
-            if let Some(i) = k.rfind(" (") {
-                k = k[..i].trim().to_string();
-            }
+        if k.ends_with(')')
+            && let Some(i) = k.rfind(" (")
+        {
+            k = k[..i].trim().to_string();
         }
         k
     };
@@ -548,35 +543,34 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     }
     let mut geo_source = None;
     let mut geo_source_detail = None;
-    if let (Some(ip), Some(geo)) = (ip, geo) {
-        if country.is_empty() || country_code.is_empty() || asn.is_none() {
-            if country.is_empty() {
-                if let Some(occ) = geo.country(ip) {
-                    if country_code.is_empty() || country_code.to_uppercase() == occ {
-                        country = occ.clone();
-                        if country_code.is_empty() {
-                            country_code = occ;
-                        }
-                        geo_source = Some("offline-geo".to_string());
-                    }
+    if let (Some(ip), Some(geo)) = (ip, geo)
+        && (country.is_empty() || country_code.is_empty() || asn.is_none())
+    {
+        if country.is_empty() {
+            if let Some(occ) = geo.country(ip)
+                && (country_code.is_empty() || country_code.to_uppercase() == occ)
+            {
+                country = occ.clone();
+                if country_code.is_empty() {
+                    country_code = occ;
                 }
-            } else if country_code.is_empty() {
-                if let Some(occ) = geo.country(ip) {
-                    if cc_en().get(country.trim().to_lowercase().as_str()) == Some(&occ.as_str()) {
-                        country_code = occ;
-                        geo_source = Some("offline-geo".to_string());
-                    }
-                }
+                geo_source = Some("offline-geo".to_string());
             }
-            if asn.is_none() {
-                if let Some(oasn) = geo.asn(ip).filter(|n| *n != 0) {
-                    asn = Some(oasn as i64);
-                    geo_source = Some("offline-geo".to_string());
-                }
-            }
-            if geo_source.is_some() {
-                geo_source_detail = geo.source_detail();
-            }
+        } else if country_code.is_empty()
+            && let Some(occ) = geo.country(ip)
+            && cc_en().get(country.trim().to_lowercase().as_str()) == Some(&occ.as_str())
+        {
+            country_code = occ;
+            geo_source = Some("offline-geo".to_string());
+        }
+        if asn.is_none()
+            && let Some(oasn) = geo.asn(ip).filter(|n| *n != 0)
+        {
+            asn = Some(oasn as i64);
+            geo_source = Some("offline-geo".to_string());
+        }
+        if geo_source.is_some() {
+            geo_source_detail = geo.source_detail();
         }
     }
 
