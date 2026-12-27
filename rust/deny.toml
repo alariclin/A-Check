@@ -1,5 +1,5 @@
 # cargo-deny gate (Neon4 B4): advisories + licenses + bans.
-# Ban OpenSSL/native-tls outright: TLS is rustls+ring only, so a
+# Ban OpenSSL/native-tls outright: TLS is rustls+aws-lc only, so a
 # future dependency pulling OpenSSL fails CI instead of silently
 # changing the TLS stack / static-linking story.
 [graph]
@@ -42,10 +42,8 @@ confidence-threshold = 0.8
 # of hiding in warning output nobody reads.
 multiple-versions = "deny"
 skip = [
-  { name = "base64", version = "0.22.1" },
-  { name = "getrandom", version = "0.2.17" },
+  { name = "untrusted", version = "0.7.1" },
   { name = "windows-link", version = "0.2.1" },
-  { name = "windows-sys", version = "0.52.0" },
 ]
 wildcards = "deny"
 allow-wildcard-paths = true
