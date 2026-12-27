@@ -34,7 +34,7 @@ fn help_all_langs() {
     ] {
         let (rc, out, _) = run(&["--help", lg]);
         assert_eq!(rc, 0, "{lg}");
-        assert!(out.contains("4.17.11"), "{lg}: {out:.80}");
+        assert!(out.contains("4.17.12"), "{lg}: {out:.80}");
         assert!(
             out.contains(anchor),
             "{lg}: missing anchor {anchor}: {out:.120}"
@@ -57,7 +57,7 @@ fn error_exit_codes() {
     // --version is a real flag (release smoke H11 runs it).
     let (rc, out, _) = run(&["--version"]);
     assert_eq!(rc, 0);
-    assert!(out.contains("4.17.11"), "{out}");
+    assert!(out.contains("4.17.12"), "{out}");
     assert_eq!(run(&["--ipv4-only", "--ipv6-only"]).0, 2);
     assert_eq!(run(&["--no-speed", "--with-speed"]).0, 2);
     assert_eq!(run(&["--json"]).0, 1);
