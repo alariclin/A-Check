@@ -3053,7 +3053,7 @@ mod imp {
         let (tmp, mut tmp_file) = create_random_temp(&paths.data_dir, ".acheck-bin-", 0o755)
             .map_err(|e| ShortcutError::new(ShortcutMessage::io(&e), 1))?;
         let stream_r = (|| -> Result<String, ShortcutError> {
-            let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+            let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
             let mut chunk = [0u8; 65536];
             let mut total: u64 = 0;
             loop {
@@ -3364,7 +3364,7 @@ mod imp {
         }
         // Streamed: a replaced/huge managed copy must not be buffered
         // whole just to hash it.
-        let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+        let mut ctx = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
         let mut chunk = [0u8; 65536];
         let mut total: u64 = 0;
         loop {

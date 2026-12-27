@@ -39,18 +39,16 @@ pub fn shared_root_store() -> Arc<rustls::RootCertStore> {
         .clone()
 }
 
-// ring provider is deprecated upstream (no PQ); kept until the
-// aws-lc-rs migration decision (C build chain) is approved.
-#[allow(deprecated)]
+// aws-lc-rs provider: PQ X25519MLKEM768 key exchange.
 pub(crate) fn shared_client_config() -> Arc<rustls::ClientConfig> {
     static CFG: OnceLock<Arc<rustls::ClientConfig>> = OnceLock::new();
     CFG.get_or_init(|| {
         Arc::new(
             rustls::ClientConfig::builder_with_provider(Arc::new(
-                rustls::crypto::ring::default_provider(),
+                rustls::crypto::aws_lc_rs::default_provider(),
             ))
             .with_safe_default_protocol_versions()
-            .expect("ring provider supports default protocol versions")
+            .expect("aws-lc provider supports default protocol versions")
             .with_root_certificates((*shared_root_store()).clone())
             .with_no_client_auth(),
         )

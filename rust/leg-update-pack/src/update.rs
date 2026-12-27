@@ -33,9 +33,9 @@
 //! `GITHUB_LATEST_URL` / `user_agent()` / `DEADLINE_SECS` and maps
 //! transport errors onto `Cause` (same strings baseline prints).
 
-use ring::digest::{SHA256, digest};
+use aws_lc_rs::digest::{SHA256, digest};
 #[cfg(any(feature = "signed-update", test))]
-use ring::signature::{ED25519, UnparsedPublicKey};
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use serde_json::Value;
 #[cfg(any(feature = "signed-update", test))]
 use std::fs;
