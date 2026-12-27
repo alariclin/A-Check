@@ -45,7 +45,7 @@ fn cmd<'a>(action: &'a str, home: &'a std::path::Path, src: &'a std::path::Path)
         accept_ac_risk: true,
         old_name: None,
         new_name: None,
-        running_version: "4.17.12",
+        running_version: "4.17.13",
         home,
         src,
         path_dirs: Some(vec![]),
@@ -166,7 +166,7 @@ fn install_status_change_remove_cycle() {
     let doc: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(doc["scope"], "user");
     assert_eq!(doc["installed"], true);
-    assert_eq!(doc["installed_version"], "4.17.12");
+    assert_eq!(doc["installed_version"], "4.17.13");
     assert_eq!(doc["version_mismatch"], false);
     assert_eq!(doc["managed_script"]["status"], "OK");
     assert_eq!(doc["entries"].as_array().unwrap().len(), 2);
@@ -305,7 +305,7 @@ fn legacy_python_launcher_status_and_remove() {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.12\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.13\"\n").unwrap();
     let id = "0123456789abcdef";
     let launcher = format!(
         "#!/bin/sh\n# acheck-managed: {id}\nexec '/usr/bin/python3' '{}' \"$@\"\n",
@@ -316,12 +316,12 @@ fn legacy_python_launcher_status_and_remove() {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.12\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.13\"\n"),
         "bin_dir": bin.to_string_lossy(),
         "entries": {"acheck": {"path": bin.join("acheck").to_string_lossy(),
             "sha256": leg_update_pack::update::sha256_hex(launcher.as_bytes()),
             "marker": id}},
-        "install_status": "ok", "installed_version": "4.17.12"
+        "install_status": "ok", "installed_version": "4.17.13"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
 
@@ -576,7 +576,7 @@ fn legacy_two_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.12\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.13\"\n").unwrap();
     let id = "0123456789abcdef";
     let mut entries = serde_json::Map::new();
     for nm in ["acheck", "ac"] {
@@ -597,9 +597,9 @@ fn legacy_two_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.12\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.13\"\n"),
         "bin_dir": bin.to_string_lossy(), "entries": entries,
-        "install_status": "ok", "installed_version": "4.17.12"
+        "install_status": "ok", "installed_version": "4.17.13"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
     (home, src)
@@ -679,7 +679,7 @@ fn legacy_three_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&bin).unwrap();
     let script = data.join("acheck.py");
-    std::fs::write(&script, "VERSION = \"4.17.12\"\n").unwrap();
+    std::fs::write(&script, "VERSION = \"4.17.13\"\n").unwrap();
     let id = "0123456789abcdef";
     let mut entries = serde_json::Map::new();
     for nm in ["acheck", "ac", "xyz"] {
@@ -700,10 +700,10 @@ fn legacy_three_entry_home(tag: &str) -> (PathBuf, PathBuf) {
     let state = serde_json::json!({
         "format_version": 1, "instance_id": id, "scope": "user",
         "managed_script": script.to_string_lossy(),
-        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.12\"\n"),
+        "managed_sha256": leg_update_pack::update::sha256_hex(b"VERSION = \"4.17.13\"\n"),
         "managed_pyc_sha256": "a".repeat(64),
         "bin_dir": bin.to_string_lossy(), "entries": entries,
-        "install_status": "ok", "installed_version": "4.17.12"
+        "install_status": "ok", "installed_version": "4.17.13"
     });
     std::fs::write(data.join("shortcut-state.json"), state.to_string()).unwrap();
     (home, src)
@@ -847,7 +847,7 @@ fn scripted_install(
         home: Some(home),
         sysroot: None,
         source_path: Some(src),
-        running_version: "4.17.12",
+        running_version: "4.17.13",
         path_dirs: Some(vec![]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
@@ -1071,7 +1071,7 @@ fn audit3_conflict_degraded_drops_own_old_launcher() {
         home: Some(&home),
         sysroot: None,
         source_path: Some(&src),
-        running_version: "4.17.12",
+        running_version: "4.17.13",
         path_dirs: Some(vec![other]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
@@ -1207,7 +1207,7 @@ fn neon_c_dropped_tampered_launcher_reported_not_deleted() {
         home: Some(&home),
         sysroot: None,
         source_path: Some(&src),
-        running_version: "4.17.12",
+        running_version: "4.17.13",
         path_dirs: Some(vec![other]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
@@ -1280,7 +1280,7 @@ fn supp08_rename_into_ac_shows_risk_notice() {
         home: Some(&home),
         sysroot: None,
         source_path: Some(&src),
-        running_version: "4.17.12",
+        running_version: "4.17.13",
         path_dirs: Some(vec![]),
         system_dirs: Some(vec![]),
         conflict: Some(&resolve),
