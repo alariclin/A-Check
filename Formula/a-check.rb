@@ -7,7 +7,7 @@ class ACheck < Formula
   homepage "https://github.com/alariclin/A-Check"
   url "https://github.com/alariclin/A-Check/archive/refs/tags/v4.17.12.tar.gz"
   version "4.17.12"
-  sha256 "81743f0b705242c613df0cf3d0ccb063576cfc031ead57d7f24facc910e6e257"
+  sha256 "b812e4694a15b3892706482934fc2462617b0ab3d70390c74cee76ef5158c539"
   license "MIT"
 
   depends_on "rust" => :build
