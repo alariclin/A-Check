@@ -170,14 +170,12 @@ pub fn loc_country_name(lang: Lang, text: &str) -> String {
         return text;
     }
     let t = text.trim();
-    if lang == Lang::ZhTw {
-        if let Some((_, zh)) = COUNTRY_NAMES.iter().find(|(l, _)| *l == "zh") {
-            if let Some((code, _)) = zh.iter().find(|(_, n)| *n == t) {
-                if let Some(v) = table_get(COUNTRY_NAMES, lang, code) {
-                    return v.to_string();
-                }
-            }
-        }
+    if lang == Lang::ZhTw
+        && let Some((_, zh)) = COUNTRY_NAMES.iter().find(|(l, _)| *l == "zh")
+        && let Some((code, _)) = zh.iter().find(|(_, n)| *n == t)
+        && let Some(v) = table_get(COUNTRY_NAMES, lang, code)
+    {
+        return v.to_string();
     }
     let low = t.to_lowercase();
     let mut code = cc_en_lookup(&low)
@@ -217,15 +215,15 @@ fn loc_region_ctx(
     if lang == Lang::En || text.is_empty() {
         return text;
     }
-    if text.eq_ignore_ascii_case("Georgia") {
-        if let Some(ctx) = ctx_country {
-            // Country context (not US state): ctx as code "GE",
-            // English name, or localized name all resolve via
-            // country_code_of; only then use the country name
-            // instead of the US-state region translation.
-            if country_code_of(ctx).as_deref() == Some("GE") {
-                return loc_country_name(lang, "Georgia");
-            }
+    if text.eq_ignore_ascii_case("Georgia")
+        && let Some(ctx) = ctx_country
+    {
+        // Country context (not US state): ctx as code "GE",
+        // English name, or localized name all resolve via
+        // country_code_of; only then use the country name
+        // instead of the US-state region translation.
+        if country_code_of(ctx).as_deref() == Some("GE") {
+            return loc_country_name(lang, "Georgia");
         }
     }
     if let Some(v) = geo_extra_lookup(lang, "region", &text, ctx_country, full_ctx) {
@@ -269,12 +267,12 @@ fn loc_city_ctx(
     } else {
         None
     };
-    if let (Some(want), Some(ctx)) = (guarded, ctx_country) {
-        if let Some(code) = country_code_of(ctx) {
-            let code = if code == "UK" { "GB".to_string() } else { code };
-            if code != want {
-                return text;
-            }
+    if let (Some(want), Some(ctx)) = (guarded, ctx_country)
+        && let Some(code) = country_code_of(ctx)
+    {
+        let code = if code == "UK" { "GB".to_string() } else { code };
+        if code != want {
+            return text;
         }
     }
     if let Some(v) = geo_extra_lookup(lang, "city", &text, ctx_country, full_ctx) {
@@ -496,34 +494,34 @@ fn wd_pick_label(ent: &serde_json::Value, langs: &[&str]) -> Option<String> {
         };
         let mut v = raw.trim().to_string();
         // strip trailing parenthetical annotation / known region/country name
-        if let Some(open) = v.rfind(['(', '（']) {
-            if v.ends_with(')') || v.ends_with('）') {
-                let inner = v[open..]
-                    .trim_matches(|c| c == '(' || c == '（' || c == ')' || c == '）')
-                    .trim()
-                    .to_lowercase();
-                let ann = [
-                    "city",
-                    "town",
-                    "village",
-                    "municipality",
-                    "settlement",
-                    "commune",
-                    "borough",
-                    "district",
-                    "county",
-                    "locality",
-                    "disambiguation",
-                    "消歧",
-                    "消歧义",
-                ];
-                if ann.contains(&inner.as_str())
-                    || region_any2en().keys().any(|k| k.to_lowercase() == inner)
-                    || cc_en_lookup(&inner).is_some()
-                    || cc_local().contains_key(&inner)
-                {
-                    v = v[..open].trim().to_string();
-                }
+        if let Some(open) = v.rfind(['(', '（'])
+            && (v.ends_with(')') || v.ends_with('）'))
+        {
+            let inner = v[open..]
+                .trim_matches(|c| c == '(' || c == '（' || c == ')' || c == '）')
+                .trim()
+                .to_lowercase();
+            let ann = [
+                "city",
+                "town",
+                "village",
+                "municipality",
+                "settlement",
+                "commune",
+                "borough",
+                "district",
+                "county",
+                "locality",
+                "disambiguation",
+                "消歧",
+                "消歧义",
+            ];
+            if ann.contains(&inner.as_str())
+                || region_any2en().keys().any(|k| k.to_lowercase() == inner)
+                || cc_en_lookup(&inner).is_some()
+                || cc_local().contains_key(&inner)
+            {
+                v = v[..open].trim().to_string();
             }
         }
         let v = clean(&v);
@@ -553,7 +551,10 @@ impl Wd<'_> {
         (self.fetch)(url)
     }
     fn search(&mut self, term: &str, name: &str) -> Option<Vec<String>> {
-        let url = format!("https://www.wikidata.org/w/api.php?action=wbsearchentities&search={}&language=en&format=json&limit=5&type=item", quote(term));
+        let url = format!(
+            "https://www.wikidata.org/w/api.php?action=wbsearchentities&search={}&language=en&format=json&limit=5&type=item",
+            quote(term)
+        );
         let raw = self.get(&url)?;
         let data: serde_json::Value = match serde_json::from_str(&raw) {
             Ok(v) => v,
@@ -579,13 +580,12 @@ impl Wd<'_> {
                         })
                     })
                     .unwrap_or(false);
-                if label.to_lowercase() == name.to_lowercase()
+                if (label.to_lowercase() == name.to_lowercase()
                     || label.to_lowercase() == term.to_lowercase()
-                    || alias_hit
+                    || alias_hit)
+                    && let Some(id) = c.get("id").and_then(|v| v.as_str())
                 {
-                    if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
-                        out.push(id.to_string());
-                    }
+                    out.push(id.to_string());
                 }
             }
         }
@@ -599,7 +599,10 @@ impl Wd<'_> {
         if let Some((_, q)) = WD_ALIASES.iter().find(|(k, _)| *k == low) {
             return vec![q.to_string()];
         }
-        let url = format!("https://www.wikidata.org/w/api.php?action=wbsearchentities&search={}&language=en&format=json&limit=5&type=item", quote(term.trim()));
+        let url = format!(
+            "https://www.wikidata.org/w/api.php?action=wbsearchentities&search={}&language=en&format=json&limit=5&type=item",
+            quote(term.trim())
+        );
         // DS2: query/parse failure is damaged, not "no match" —
         // wd_context_ok fails closed on it instead of letting a
         // country-only hit validate a wrong-region candidate.
@@ -627,10 +630,10 @@ impl Wd<'_> {
                         })
                     })
                     .unwrap_or(false);
-                if label.to_lowercase() == low || alias_hit {
-                    if let Some(id) = c.get("id").and_then(|v| v.as_str()) {
-                        out.push(id.to_string());
-                    }
+                if (label.to_lowercase() == low || alias_hit)
+                    && let Some(id) = c.get("id").and_then(|v| v.as_str())
+                {
+                    out.push(id.to_string());
                 }
             }
         }
@@ -728,10 +731,9 @@ fn wd_label_deadline(
                 .iter()
                 .any(|p| want.contains(&p.as_str()) || roots.contains(&p.as_str()))
                 && wd_context_ok(&mut wd, &entities, id, name, context, fallback_damaged)
+                && let Some(v) = wd_pick_label(&ent, langs)
             {
-                if let Some(v) = wd_pick_label(&ent, langs) {
-                    return Some(v);
-                }
+                return Some(v);
             }
         }
         // P279 one hop, batches of 50
@@ -1024,17 +1026,19 @@ fn wd_run_parallel(
     std::thread::scope(|scope| {
         for _ in 0..WD_PARALLEL.min(todo.len()) {
             let (queue, tx) = (queue.clone(), tx.clone());
-            scope.spawn(move || loop {
-                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                let Some((i, (kind, name, ctx))) = item else {
-                    break;
-                };
-                let v = if std::time::Instant::now() >= deadline {
-                    None
-                } else {
-                    wd_label_deadline(lang, &name, &kind, &ctx, fetch, Some(deadline))
-                };
-                let _ = tx.send((i, v));
+            scope.spawn(move || {
+                loop {
+                    let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    let Some((i, (kind, name, ctx))) = item else {
+                        break;
+                    };
+                    let v = if std::time::Instant::now() >= deadline {
+                        None
+                    } else {
+                        wd_label_deadline(lang, &name, &kind, &ctx, fetch, Some(deadline))
+                    };
+                    let _ = tx.send((i, v));
+                }
             });
         }
         drop(tx);

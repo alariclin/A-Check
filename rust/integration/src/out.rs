@@ -17,10 +17,10 @@ pub(crate) fn stdout_failed() -> bool {
 }
 
 pub(crate) fn record_stdout_result(r: std::io::Result<()>) {
-    if let Err(e) = r {
-        if e.kind() != std::io::ErrorKind::BrokenPipe {
-            STDOUT_FAILED.store(true, Ordering::SeqCst);
-        }
+    if let Err(e) = r
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        STDOUT_FAILED.store(true, Ordering::SeqCst);
     }
 }
 

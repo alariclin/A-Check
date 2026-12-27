@@ -143,28 +143,28 @@ pub(crate) fn normalize_proxy_error(raw: &str) -> String {
     ] {
         s = s.replace(from, to);
     }
-    if let Some(rest) = s.strip_prefix("proxy connect failed: ") {
-        if let Some((host, tail)) = rest.rsplit_once(": ") {
-            let tail_l = tail.to_ascii_lowercase();
-            if [
-                "connection",
-                "timed out",
-                "network",
-                "host",
-                "permission",
-                "operation",
-                "no route",
-                "address",
-                "broken",
-                "invalid",
-                "name or service",
-                "temporary failure",
-            ]
-            .iter()
-            .any(|p| tail_l.starts_with(p))
-            {
-                s = format!("proxy connect failed: {host}");
-            }
+    if let Some(rest) = s.strip_prefix("proxy connect failed: ")
+        && let Some((host, tail)) = rest.rsplit_once(": ")
+    {
+        let tail_l = tail.to_ascii_lowercase();
+        if [
+            "connection",
+            "timed out",
+            "network",
+            "host",
+            "permission",
+            "operation",
+            "no route",
+            "address",
+            "broken",
+            "invalid",
+            "name or service",
+            "temporary failure",
+        ]
+        .iter()
+        .any(|p| tail_l.starts_with(p))
+        {
+            s = format!("proxy connect failed: {host}");
         }
     }
     // S14-06: strip a single separator colon only; a trailing
@@ -211,7 +211,9 @@ pub(crate) fn tls_via_socks(
         Err(e) => return (None, false, Some(normalize_proxy_error(&e.to_string()))),
     };
     let stream = rustls::StreamOwned::new(tls, conn.stream);
-    let req = format!("GET / HTTP/1.1\r\nHost: {target}\r\nUser-Agent: A-Check/{VERSION}\r\nConnection: close\r\n\r\n");
+    let req = format!(
+        "GET / HTTP/1.1\r\nHost: {target}\r\nUser-Agent: A-Check/{VERSION}\r\nConnection: close\r\n\r\n"
+    );
     let mut stream = match tls_write_deadline(stream, req, deadline) {
         Ok(v) => v,
         Err(e) => return (None, false, Some(e)),
@@ -609,7 +611,9 @@ pub(crate) fn proxy_dl_once(
     let stream = rustls::StreamOwned::new(tls, conn.stream);
     // Identity encoding: counted bytes are wire bytes, same
     //口径 as the direct speed path.
-    let req = format!("GET {path} HTTP/1.1\r\nHost: {target}\r\nUser-Agent: A-Check/{VERSION} (+https://github.com/alariclin/A-Check)\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n");
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {target}\r\nUser-Agent: A-Check/{VERSION} (+https://github.com/alariclin/A-Check)\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
+    );
     let Ok(mut stream) = tls_write_deadline(stream, req, stop) else {
         return (0, true);
     };
@@ -1495,14 +1499,16 @@ mod tests {
             .as_deref(),
             Some("ok")
         );
-        assert!(parse_http_body(
-            b"HTTP/1.1 101 Switching\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
-        )
-        .is_none());
-        assert!(parse_http_body(
-            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nok"
-        )
-        .is_none());
+        assert!(
+            parse_http_body(
+                b"HTTP/1.1 101 Switching\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"
+            )
+            .is_none()
+        );
+        assert!(
+            parse_http_body(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Length: 3\r\n\r\nok")
+                .is_none()
+        );
         assert!(parse_http_body(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n0\r\n\r\n"
         )
@@ -1663,10 +1669,12 @@ mod neon41710_a_tests {
             Some("ok")
         );
         // Chunk size "+2" rejected; clean chunked ok.
-        assert!(parse_http_body(
-            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nok\r\n0\r\n\r\n"
-        )
-        .is_none());
+        assert!(
+            parse_http_body(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+2\r\nok\r\n0\r\n\r\n"
+            )
+            .is_none()
+        );
         assert_eq!(
             parse_http_body(
                 b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n"

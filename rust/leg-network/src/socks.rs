@@ -135,7 +135,9 @@ pub fn socks5_connect(
     let has_u = username.map(|s| !s.is_empty()).unwrap_or(false);
     let has_p = password.map(|s| !s.is_empty()).unwrap_or(false);
     if has_u != has_p {
-        return Err(se("proxy auth needs both username and password (one-sided auth is not silently downgraded)"));
+        return Err(se(
+            "proxy auth needs both username and password (one-sided auth is not silently downgraded)",
+        ));
     }
     if target_host.is_empty() {
         return Err(se("empty target hostname"));
@@ -173,7 +175,7 @@ pub fn socks5_connect(
                     stream,
                     handshake_ms: t0.elapsed().as_secs_f64() * 1000.0,
                     auth_method: method,
-                })
+                });
             }
             Err(e) => {
                 if e.rep == Some(0x08) && !rdns {

@@ -34,7 +34,7 @@ pub struct Service {
     pub unlock_host: &'static str,
 }
 macro_rules! svc {
-    ($k:expr,$n:expr,$u:expr,$r:expr,$h:expr) => {
+    ($k:expr_2021,$n:expr_2021,$u:expr_2021,$r:expr_2021,$h:expr_2021) => {
         Service {
             key: $k,
             name: $n,
@@ -841,15 +841,14 @@ fn field_in(text: &str, field: &str) -> Option<String> {
         let rest = text[at..].trim_start();
         if let Some(after) = rest.strip_prefix(':') {
             let after = after.trim_start();
-            if let Some(v) = after.strip_prefix('"') {
-                if v.len() >= 3
-                    && v.as_bytes()[2] == b'"'
-                    && v[..2].bytes().all(|b| b.is_ascii_alphabetic())
-                {
-                    let cc = v[..2].to_ascii_uppercase();
-                    if acheck_leg_scoring::tables::geo_cc_ok(&cc) {
-                        return Some(cc);
-                    }
+            if let Some(v) = after.strip_prefix('"')
+                && v.len() >= 3
+                && v.as_bytes()[2] == b'"'
+                && v[..2].bytes().all(|b| b.is_ascii_alphabetic())
+            {
+                let cc = v[..2].to_ascii_uppercase();
+                if acheck_leg_scoring::tables::geo_cc_ok(&cc) {
+                    return Some(cc);
                 }
             }
         }
@@ -932,12 +931,12 @@ fn pct_decode_lower(s: &str) -> String {
             let hex = std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("");
             // from_str_radix accepts a leading '+': "%+a" is not
             // percent-encoding and must stay literal.
-            if hex.bytes().all(|c| c.is_ascii_hexdigit()) {
-                if let Ok(v) = u8::from_str_radix(hex, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
+            if hex.bytes().all(|c| c.is_ascii_hexdigit())
+                && let Ok(v) = u8::from_str_radix(hex, 16)
+            {
+                out.push(v);
+                i += 3;
+                continue;
             }
         }
         out.push(b[i]);
@@ -984,10 +983,10 @@ fn chatgpt_loc(body: &str) -> Option<String> {
     let mut vals = vec![];
     for ln in body.lines() {
         let ln = ln.trim();
-        if let Some((k, v)) = ln.split_once('=') {
-            if k.trim() == "loc" {
-                vals.push(v.trim().to_string());
-            }
+        if let Some((k, v)) = ln.split_once('=')
+            && k.trim() == "loc"
+        {
+            vals.push(v.trim().to_string());
         }
     }
     if vals.len() != 1 {
@@ -1063,27 +1062,27 @@ fn yes_outside(spans: &[(usize, usize)], matches: &[(usize, usize)]) -> bool {
 }
 fn chatgpt_api_blocked_evidence(body: &str) -> bool {
     // error.code exact set / error.message word evidence (JSON first)
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
-        if let Some(err) = v.get("error").and_then(|e| e.as_object()) {
-            let code = err
-                .get("code")
-                .and_then(|c| c.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_ascii_lowercase();
-            if code == "unsupported_country" || code == "unsupported_country_region_territory" {
-                return true;
-            }
-            let msg = err
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("")
-                .to_lowercase();
-            if !word_present(&msg, "blocked").is_empty()
-                || !word_present(&msg, "unsupported_country").is_empty()
-            {
-                return true;
-            }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body)
+        && let Some(err) = v.get("error").and_then(|e| e.as_object())
+    {
+        let code = err
+            .get("code")
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if code == "unsupported_country" || code == "unsupported_country_region_territory" {
+            return true;
+        }
+        let msg = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+        if !word_present(&msg, "blocked").is_empty()
+            || !word_present(&msg, "unsupported_country").is_empty()
+        {
+            return true;
         }
     }
     let low = body.to_lowercase();
@@ -1359,10 +1358,8 @@ pub fn classify(svc: &Service, p: &Probe, p2: Option<&Probe>, orig_tag: &str) ->
             let go_second = matches!(code,Some(c) if (300..=399).contains(&c))
                 && path_contains(url, "nsfw")
                 && host_ok;
-            if !go_second {
-                if let Some(ft) = fallthrough(code) {
-                    return (ft, String::new());
-                }
+            if !go_second && let Some(ft) = fallthrough(code) {
+                return (ft, String::new());
             }
             let Some(q) = p2 else {
                 return (Unknown, String::new());

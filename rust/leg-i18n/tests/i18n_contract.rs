@@ -89,9 +89,11 @@ fn str_key_sets_equal_across_six_languages() {
         let table = resource()["strings"][lang.code()].as_object().unwrap();
         let got: BTreeSet<&str> = table.keys().map(|k| k.as_str()).collect();
         assert_eq!(got, want, "key set drift in {}", lang.code());
-        assert!(table
-            .values()
-            .all(|v| v.as_str().is_some_and(|s| !s.is_empty())));
+        assert!(
+            table
+                .values()
+                .all(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+        );
     }
 }
 

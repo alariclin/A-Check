@@ -8,10 +8,10 @@ pub(crate) fn geo_dirs() -> Vec<std::path::PathBuf> {
             out.push(p);
         }
     };
-    if let Ok(x) = std::env::var("XDG_CACHE_HOME") {
-        if std::path::Path::new(&x).is_absolute() {
-            push(std::path::Path::new(&x).join("acheck/geo"));
-        }
+    if let Ok(x) = std::env::var("XDG_CACHE_HOME")
+        && std::path::Path::new(&x).is_absolute()
+    {
+        push(std::path::Path::new(&x).join("acheck/geo"));
     }
     // F-20: LOCALAPPDATA/APPDATA are Windows locations; honoring
     // them on Unix let a stray env var redirect the cache.
@@ -125,10 +125,10 @@ fn geo_publish_dirs(
     dirs: Vec<std::path::PathBuf>,
     read_path: Option<&std::path::Path>,
 ) -> Vec<std::path::PathBuf> {
-    if let Some(p) = read_path.filter(|p| p.is_file()) {
-        if let Some(parent) = p.parent() {
-            return vec![parent.to_path_buf()];
-        }
+    if let Some(p) = read_path.filter(|p| p.is_file())
+        && let Some(parent) = p.parent()
+    {
+        return vec![parent.to_path_buf()];
     }
     dirs
 }
@@ -206,10 +206,11 @@ pub(crate) fn geo_snapshot() -> Option<Arc<GeoDb>> {
     let hash = geo_fp_reader(&mut file)?;
     {
         let g = lock_snap();
-        if let Some((p, h, db)) = &*g {
-            if *p == path && *h == hash {
-                return Some(db.clone());
-            }
+        if let Some((p, h, db)) = &*g
+            && *p == path
+            && *h == hash
+        {
+            return Some(db.clone());
         }
     }
     file.seek(SeekFrom::Start(0)).ok()?;
@@ -523,43 +524,43 @@ fn geo_publish_locked(
     if v4a.is_empty() || v6a.is_empty() {
         // M23: open_regular_file, not bare File::open -- a FIFO
         // planted at the cache path blocked publish forever.
-        if let Some(file) = open_regular_file(read_path.as_deref().unwrap_or(target)) {
-            if let Ok(old) = GeoDb::from_gzip_reader(std::io::BufReader::new(file)) {
-                let built = old.meta.get("built").and_then(|v| v.as_i64());
-                if v4a.is_empty() {
-                    if let Payload::Asn(vals) = &old.v4a.payloads {
-                        v4a = old
-                            .v4a
-                            .starts
-                            .iter()
-                            .zip(old.v4a.ends.iter())
-                            .zip(vals.iter())
-                            .map(|((s, e), a)| (*s, *e, *a))
-                            .collect();
-                        asn_built_v4 = old
-                            .meta
-                            .get("asn_built_v4")
-                            .and_then(|v| v.as_i64())
-                            .or(built);
-                    }
-                }
-                if v6a.is_empty() {
-                    if let Payload::Asn(vals) = &old.v6a.payloads {
-                        v6a = old
-                            .v6a
-                            .starts
-                            .iter()
-                            .zip(old.v6a.ends.iter())
-                            .zip(vals.iter())
-                            .map(|((s, e), a)| (*s, *e, *a))
-                            .collect();
-                        asn_built_v6 = old
-                            .meta
-                            .get("asn_built_v6")
-                            .and_then(|v| v.as_i64())
-                            .or(built);
-                    }
-                }
+        if let Some(file) = open_regular_file(read_path.as_deref().unwrap_or(target))
+            && let Ok(old) = GeoDb::from_gzip_reader(std::io::BufReader::new(file))
+        {
+            let built = old.meta.get("built").and_then(|v| v.as_i64());
+            if v4a.is_empty()
+                && let Payload::Asn(vals) = &old.v4a.payloads
+            {
+                v4a = old
+                    .v4a
+                    .starts
+                    .iter()
+                    .zip(old.v4a.ends.iter())
+                    .zip(vals.iter())
+                    .map(|((s, e), a)| (*s, *e, *a))
+                    .collect();
+                asn_built_v4 = old
+                    .meta
+                    .get("asn_built_v4")
+                    .and_then(|v| v.as_i64())
+                    .or(built);
+            }
+            if v6a.is_empty()
+                && let Payload::Asn(vals) = &old.v6a.payloads
+            {
+                v6a = old
+                    .v6a
+                    .starts
+                    .iter()
+                    .zip(old.v6a.ends.iter())
+                    .zip(vals.iter())
+                    .map(|((s, e), a)| (*s, *e, *a))
+                    .collect();
+                asn_built_v6 = old
+                    .meta
+                    .get("asn_built_v6")
+                    .and_then(|v| v.as_i64())
+                    .or(built);
             }
         }
     }
@@ -618,11 +619,11 @@ pub(crate) fn random_suffix() -> String {
 }
 pub(crate) fn random_hex(n: usize) -> Option<String> {
     let mut b = vec![0u8; n];
-    getrandom::getrandom(&mut b).ok()?;
+    getrandom::fill(&mut b).ok()?;
     Some(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 pub(crate) fn random_bytes(buf: &mut [u8]) -> bool {
-    getrandom::getrandom(buf).is_ok()
+    getrandom::fill(buf).is_ok()
 }
 fn epoch_date(ts: i64) -> String {
     // civil-from-days (Howard Hinnant algorithm), UTC
@@ -734,7 +735,7 @@ fn acquire_file_lock_os(path: &std::path::Path) -> Option<FileLock> {
                     return Some(FileLock {
                         file: f,
                         path: path.to_path_buf(),
-                    })
+                    });
                 }
                 Err(_) if attempt == 0 && file_age_secs(path) > Some(15 * 60) => {
                     let _ = std::fs::remove_file(path);
@@ -1307,7 +1308,8 @@ mod tests {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let old = std::env::var_os(key);
-            std::env::set_var(key, val);
+            // SAFETY: EnvGuard holds the test env lock for its whole lifetime.
+            unsafe { std::env::set_var(key, val) };
             Self {
                 _lock: lock,
                 key,
@@ -1318,8 +1320,10 @@ mod tests {
     impl Drop for EnvGuard {
         fn drop(&mut self) {
             match &self.old {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
+                // SAFETY: EnvGuard holds the test env lock for its whole lifetime.
+                Some(v) => unsafe { std::env::set_var(self.key, v) },
+                // SAFETY: EnvGuard holds the test env lock for its whole lifetime.
+                None => unsafe { std::env::remove_var(self.key) },
             }
         }
     }

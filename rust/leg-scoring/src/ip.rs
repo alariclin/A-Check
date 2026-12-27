@@ -170,11 +170,7 @@ fn v4_public_ok(ip: Ipv4Addr) -> bool {
 /// Rust rejects leading-zero octets and shorthand forms like Python.
 pub fn validate_ip(s: &str) -> Option<Ipv4Addr> {
     let ip: Ipv4Addr = s.trim().parse().ok()?;
-    if v4_public_ok(ip) {
-        Some(ip)
-    } else {
-        None
-    }
+    if v4_public_ok(ip) { Some(ip) } else { None }
 }
 
 /// `_q_ip` (L2609): percent-encode everything except unreserved + ':'.

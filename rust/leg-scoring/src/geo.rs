@@ -72,11 +72,7 @@ pub fn norm_cc(cc: &str) -> Option<String> {
         return None;
     }
     let up = cc.to_uppercase();
-    if geo_cc_ok(&up) {
-        Some(up)
-    } else {
-        None
-    }
+    if geo_cc_ok(&up) { Some(up) } else { None }
 }
 
 /// `_ipv4int` (L22125): strict — 4 ASCII-digit octets, no leading zeros,
@@ -137,15 +133,15 @@ pub fn merge<P: Clone + PartialEq>(ranges: Vec<(u128, u128, P)>) -> Vec<(u128, u
         if s > e {
             continue;
         }
-        if let Some(last) = out.last() {
-            if s <= last.1 {
-                if last.1 == u128::MAX {
-                    continue;
-                }
-                s = last.1 + 1;
-                if s > e {
-                    continue;
-                }
+        if let Some(last) = out.last()
+            && s <= last.1
+        {
+            if last.1 == u128::MAX {
+                continue;
+            }
+            s = last.1 + 1;
+            if s > e {
+                continue;
             }
         }
         match out.last_mut() {
@@ -403,14 +399,12 @@ pub fn parse_rir(text: &str) -> (CcRanges, CcRanges, CcRanges) {
         };
         match p[2] {
             "ipv4" => {
-                if let (Ok(s), Ok(cnt)) = (ipv4int(p[3]), rir_uint(p[4])) {
-                    if cnt >= 1 {
-                        if let Some(e) = (s as u128).checked_add(cnt - 1) {
-                            if e <= 0xFFFF_FFFF {
-                                v4.push((s as u128, e, cc));
-                            }
-                        }
-                    }
+                if let (Ok(s), Ok(cnt)) = (ipv4int(p[3]), rir_uint(p[4]))
+                    && cnt >= 1
+                    && let Some(e) = (s as u128).checked_add(cnt - 1)
+                    && e <= 0xFFFF_FFFF
+                {
+                    v4.push((s as u128, e, cc));
                 }
             }
             "ipv6" => {
@@ -433,14 +427,12 @@ pub fn parse_rir(text: &str) -> (CcRanges, CcRanges, CcRanges) {
                 }
             }
             "asn" => {
-                if let (Ok(s), Ok(cnt)) = (rir_uint(p[3]), rir_uint(p[4])) {
-                    if cnt >= 1 {
-                        if let Some(e) = s.checked_add(cnt - 1) {
-                            if e <= 0xFFFF_FFFF {
-                                asn.push((s, e, cc));
-                            }
-                        }
-                    }
+                if let (Ok(s), Ok(cnt)) = (rir_uint(p[3]), rir_uint(p[4]))
+                    && cnt >= 1
+                    && let Some(e) = s.checked_add(cnt - 1)
+                    && e <= 0xFFFF_FFFF
+                {
+                    asn.push((s, e, cc));
                 }
             }
             _ => {}

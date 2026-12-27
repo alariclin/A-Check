@@ -22,7 +22,7 @@ mod transport;
 
 #[cfg(unix)]
 use acheck_i18n::inline_conditional;
-use acheck_i18n::{explain, help, inline_template, pct_format, t, Lang};
+use acheck_i18n::{Lang, explain, help, inline_template, pct_format, t};
 use acheck_leg_network::batch;
 use acheck_leg_network::dns;
 use acheck_leg_network::egress;
@@ -32,19 +32,19 @@ use acheck_leg_network::socks;
 use acheck_leg_network::speed;
 use acheck_leg_network::streaming;
 use acheck_leg_network::tcp_ping;
-use acheck_leg_network::transport::{nonzero_timeout, Family, HttpClient, HttpRequest};
+use acheck_leg_network::transport::{Family, HttpClient, HttpRequest, nonzero_timeout};
 use acheck_leg_scoring::geo::GeoDb;
 use acheck_leg_scoring::ip::parse_any_ip;
 use acheck_leg_scoring::profile::build_unified_profile;
-use acheck_leg_scoring::scoring::{score_all_v4, score_all_v6, ProviderRef};
+use acheck_leg_scoring::scoring::{ProviderRef, score_all_v4, score_all_v6};
 use acheck_leg_scoring::value::Score;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::net::IpAddr;
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
-use transport::{make_transport, replay_doc, AnyTransport};
+use transport::{AnyTransport, make_transport, replay_doc};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION"); // single source: Cargo.toml
 
@@ -307,10 +307,10 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
             ignored.push("--proxy-pass-env".into());
         }
     }
-    if let Some(m) = meta {
-        if !ignored.is_empty() {
-            warn_meta(lang, m, &ignored);
-        }
+    if let Some(m) = meta
+        && !ignored.is_empty()
+    {
+        warn_meta(lang, m, &ignored);
     }
     if args.help {
         println!("{}", help(lang, VERSION));
@@ -412,19 +412,17 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     // S11-01: only in passive mode; functional modes ignore the
     // positional IP, so it must not trigger this check there.
     let passive_mode = !args.active && !args.speed && args.proxy.is_none() && args.batch.is_none();
-    if passive_mode {
-        if let Some(raw) = &args.ip {
-            if let Ok((_, ver)) = parse_any_ip(raw.trim()) {
-                if let Some(msg) = passive_family_conflict(args.ipv4_only, args.ipv6_only, ver) {
-                    if args.json {
-                        println!("{}", py_dumps(&json!({"error": msg})));
-                    } else {
-                        eprintln!("[Error] {msg}");
-                    }
-                    return 2;
-                }
-            }
+    if passive_mode
+        && let Some(raw) = &args.ip
+        && let Ok((_, ver)) = parse_any_ip(raw.trim())
+        && let Some(msg) = passive_family_conflict(args.ipv4_only, args.ipv6_only, ver)
+    {
+        if args.json {
+            println!("{}", py_dumps(&json!({"error": msg})));
+        } else {
+            eprintln!("[Error] {msg}");
         }
+        return 2;
     }
     let mut modes: Vec<String> = Vec::new();
     if args.active {

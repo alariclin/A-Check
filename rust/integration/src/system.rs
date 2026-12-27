@@ -838,10 +838,11 @@ impl Drop for DiskIoCleanup {
             {
                 use std::os::unix::fs::MetadataExt;
                 // Only unlink if still the inode we created.
-                if let (Some((dev, ino)), Ok(md)) = (self.inode, std::fs::symlink_metadata(path)) {
-                    if md.dev() == dev && md.ino() == ino {
-                        let _ = std::fs::remove_file(path);
-                    }
+                if let (Some((dev, ino)), Ok(md)) = (self.inode, std::fs::symlink_metadata(path))
+                    && md.dev() == dev
+                    && md.ino() == ino
+                {
+                    let _ = std::fs::remove_file(path);
                 }
             }
             #[cfg(not(unix))]

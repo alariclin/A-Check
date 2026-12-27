@@ -326,22 +326,24 @@ pub(crate) fn batch_node_test_pool(nodes: &[batch::Node]) -> Vec<batch::BatchRes
     for _ in 0..8usize.min(nodes.len().max(1)) {
         let queue = queue.clone();
         let tx = tx.clone();
-        handles.push(std::thread::spawn(move || loop {
-            if std::time::Instant::now() >= deadline {
-                break;
-            }
-            let node = {
-                let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-                q.pop_front()
-            };
-            match node {
-                Some((i, n)) => {
-                    let r = vec![batch::test_one_node(&n, 5)];
-                    for x in r {
-                        let _ = tx.send((i, x));
-                    }
+        handles.push(std::thread::spawn(move || {
+            loop {
+                if std::time::Instant::now() >= deadline {
+                    break;
                 }
-                None => break,
+                let node = {
+                    let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                    q.pop_front()
+                };
+                match node {
+                    Some((i, n)) => {
+                        let r = vec![batch::test_one_node(&n, 5)];
+                        for x in r {
+                            let _ = tx.send((i, x));
+                        }
+                    }
+                    None => break,
+                }
             }
         }));
     }
@@ -399,10 +401,8 @@ pub(crate) fn sanitize_batch(results: &[batch::BatchResult], include_label: bool
         .map(|r| {
             let mut o = Map::new();
             let mut node = batch::sanitized_node(&r.node);
-            if !include_label {
-                if let Value::Object(ref mut m) = node {
-                    m.remove("label");
-                }
+            if !include_label && let Value::Object(ref mut m) = node {
+                m.remove("label");
             }
             o.insert("node".into(), node);
             o.insert("tcp".into(), tcp_ping_json(&r.tcp));
@@ -471,11 +471,10 @@ pub(crate) fn batch_best_throughput(app: &App, results: &[batch::BatchResult]) {
             r.node.user.as_deref(),
             r.node.pass.as_deref(),
             target,
-        ) {
-            if let Some(ip) = socks::parse_proxy_egress(&body) {
-                efam = Some(if ip.is_ipv6() { 6 } else { 0 });
-                break;
-            }
+        ) && let Some(ip) = socks::parse_proxy_egress(&body)
+        {
+            efam = Some(if ip.is_ipv6() { 6 } else { 0 });
+            break;
         }
     }
     let efam = efam.unwrap_or_else(|| {

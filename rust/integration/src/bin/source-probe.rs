@@ -8,7 +8,7 @@
 //! it. Low-quota sources count only Mon/Thu UTC (workflow passes
 //! --weekday). Exit 2 + ALERT_KEYS=... at >= 3 consecutive days.
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::process::ExitCode;
 
@@ -142,11 +142,7 @@ fn merge_class(a: Class, b: Class) -> Class {
             Class::Structural => 3,
         }
     }
-    if rank(a) <= rank(b) {
-        a
-    } else {
-        b
-    }
+    if rank(a) <= rank(b) { a } else { b }
 }
 
 /// UTC epoch day (days since 1970-01-01) and weekday Mon=0..Sun=6.
@@ -229,7 +225,7 @@ fn load_state(path: &str) -> Result<Map<String, Value>, String> {
 
 fn random_suffix() -> Option<String> {
     let mut buf = [0u8; 12];
-    getrandom::getrandom(&mut buf).ok()?;
+    getrandom::fill(&mut buf).ok()?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut s = String::with_capacity(24);
     for b in buf {
@@ -628,6 +624,8 @@ fn self_test() -> i32 {
             return 1;
         }
     }
-    println!("self-test OK: 4-state classification + saturation + strict args + day-count/merge + corrupt-state/atomic-save");
+    println!(
+        "self-test OK: 4-state classification + saturation + strict args + day-count/merge + corrupt-state/atomic-save"
+    );
     0
 }

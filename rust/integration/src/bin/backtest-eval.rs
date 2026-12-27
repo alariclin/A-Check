@@ -372,7 +372,9 @@ fn evaluate(a: &Args) -> i32 {
         .map(|s| format!("{:?}", s.get("expected_verdict")))
         .collect();
     if !bad_verdict.is_empty() {
-        println!("GATE FAIL: expected_verdict outside clean/low/medium/high/insufficient/strong_signal (pipe sets allowed)/null: {bad_verdict:?}");
+        println!(
+            "GATE FAIL: expected_verdict outside clean/low/medium/high/insufficient/strong_signal (pipe sets allowed)/null: {bad_verdict:?}"
+        );
         return 3;
     }
     // C2/C3: labelled expected_type must be product vocabulary
@@ -484,7 +486,9 @@ fn evaluate(a: &Args) -> i32 {
         };
     }
     let Some(results_path) = &a.results else {
-        println!("labelled samples present but no --results given; produce results with the build under test first");
+        println!(
+            "labelled samples present but no --results given; produce results with the build under test first"
+        );
         // DS2: labelled samples without results can never pass,
         // with or without --type-only.
         return 3;
@@ -501,7 +505,9 @@ fn evaluate(a: &Args) -> i32 {
         match id_key(r.get("id")) {
             Some(k) => {
                 if results.insert(k, r).is_some() {
-                    println!("GATE FAIL: duplicate result ids (later rows would silently overwrite earlier ones)");
+                    println!(
+                        "GATE FAIL: duplicate result ids (later rows would silently overwrite earlier ones)"
+                    );
                     return 3;
                 }
             }
@@ -648,7 +654,9 @@ fn evaluate(a: &Args) -> i32 {
         return 3;
     }
     if a.type_only {
-        println!("GATE PASS (type-only: NA FPR/recall waived by explicit --type-only; accuracy/missing gated)");
+        println!(
+            "GATE PASS (type-only: NA FPR/recall waived by explicit --type-only; accuracy/missing gated)"
+        );
     } else {
         println!("GATE PASS");
     }
@@ -664,7 +672,7 @@ fn self_test() -> i32 {
         let mut found = None;
         for _ in 0..64 {
             let mut buf = [0u8; 12];
-            if getrandom::getrandom(&mut buf).is_err() {
+            if getrandom::fill(&mut buf).is_err() {
                 break;
             }
             let suffix: String = buf.iter().map(|b| format!("{b:02x}")).collect();
@@ -1048,7 +1056,9 @@ fn self_test() -> i32 {
             return 1;
         }
     }
-    println!("self-test OK: strict NA gate + explicit --type-only waiver + empty labelled set + missing type");
+    println!(
+        "self-test OK: strict NA gate + explicit --type-only waiver + empty labelled set + missing type"
+    );
     0
 }
 

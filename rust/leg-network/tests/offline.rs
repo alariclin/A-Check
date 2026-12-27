@@ -551,9 +551,10 @@ fn speed_tables_and_math() {
     // Dynamic sharing: even if every node eats its full allotment,
     // all 28 regions get a download value within the 1GiB budget.
     let rows = speed::regional_run(4, |_, _, allot| (Some(10.0), allot, 1.0));
-    assert!(rows
-        .iter()
-        .all(|r| r.down_mbps.is_some() && r.down_reason.is_none()));
+    assert!(
+        rows.iter()
+            .all(|r| r.down_mbps.is_some() && r.down_reason.is_none())
+    );
     assert!(rows.iter().map(|r| r.bytes).sum::<u64>() <= speed::SPEED_RUN_CAP_BYTES);
 }
 fn mock_socks_server(expect_domain: &'static str) -> u16 {
@@ -594,10 +595,10 @@ fn mock_socks_server(expect_domain: &'static str) -> u16 {
                 .unwrap();
             // answer probe HTTP if client sends it
             let mut buf = [0u8; 512];
-            if let Ok(m) = s.read(&mut buf) {
-                if m > 0 {
-                    let _ = s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
-                }
+            if let Ok(m) = s.read(&mut buf)
+                && m > 0
+            {
+                let _ = s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
             }
         }
     });
@@ -1267,11 +1268,7 @@ fn pool_bounded_order_deadline_panic() {
         vec![1, 2],
         None,
         |i| {
-            if i == 1 {
-                panic!("boom")
-            } else {
-                i
-            }
+            if i == 1 { panic!("boom") } else { i }
         },
     );
     assert_eq!(out, vec![None, Some(2)]);
@@ -1969,13 +1966,15 @@ fn leg_a_audit_regressions_20261219() {
 
     // L-1: reason iff down_mbps is None.
     let rows = speed::regional_run(4, |_, _, allot| (Some(10.0), allot, 0.0));
-    assert!(rows
-        .iter()
-        .all(|r| r.down_mbps.is_none() && r.down_reason == Some("invalid_secs")));
+    assert!(
+        rows.iter()
+            .all(|r| r.down_mbps.is_none() && r.down_reason == Some("invalid_secs"))
+    );
     let rows = speed::regional_run(4, |_, _, allot| (None, allot, 1.0));
-    assert!(rows
-        .iter()
-        .all(|r| r.down_mbps.is_some() && r.down_reason.is_none()));
+    assert!(
+        rows.iter()
+            .all(|r| r.down_mbps.is_some() && r.down_reason.is_none())
+    );
 
     // L-3: many comments/templates stay linear; challenge markers
     // inside comments/templates do not count, outside do.
@@ -2072,7 +2071,7 @@ fn leg_audit_20261223_dns_and_tcp_sent() {
     resp[3] = 0x80;
     resp[6] = 0;
     resp[7] = 2; // ancount 2
-                 // answer1: ptr to qname, CNAME, IN, ttl 60, rdata target.example
+    // answer1: ptr to qname, CNAME, IN, ttl 60, rdata target.example
     resp.extend_from_slice(&[0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 60]);
     let tgt = b"\x06target\x07example\x00";
     resp.extend_from_slice(&(tgt.len() as u16).to_be_bytes());

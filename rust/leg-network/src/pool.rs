@@ -5,7 +5,7 @@
 //! deadline are skipped without running (no late outbound requests,
 //! no worker starvation of the next round); jobs already running
 //! finish their bounded work and the result is discarded.
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Instant;
 
 pub const POOL_WORKERS: usize = 32;
@@ -22,19 +22,21 @@ fn sender() -> &'static mpsc::Sender<Job> {
             let rx = rx.clone();
             if std::thread::Builder::new()
                 .name(format!("acheck-pool-{i}"))
-                .spawn(move || loop {
-                    let job = {
-                        let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.recv()
-                    };
-                    match job {
-                        Ok(j) => {
-                            // A panicking job must not kill the worker.
-                            // (Requires panic=unwind; the workspace
-                            // release profile no longer sets abort.)
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(j));
+                .spawn(move || {
+                    loop {
+                        let job = {
+                            let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.recv()
+                        };
+                        match job {
+                            Ok(j) => {
+                                // A panicking job must not kill the worker.
+                                // (Requires panic=unwind; the workspace
+                                // release profile no longer sets abort.)
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(j));
+                            }
+                            Err(_) => break,
                         }
-                        Err(_) => break,
                     }
                 })
                 .is_ok()
@@ -143,17 +145,21 @@ where
     std::thread::scope(|s| {
         for _ in 0..workers.max(1).min(n) {
             let (queue, tx, f) = (&queue, tx.clone(), &f);
-            s.spawn(move || loop {
-                if deadline.is_some_and(|d| Instant::now() >= d) {
-                    break;
-                }
-                let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                let Some((i, item)) = item else { break };
-                if deadline.is_some_and(|d| Instant::now() >= d) {
-                    break; // expired before start: skip, do not run
-                }
-                if let Ok(r) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(item))) {
-                    let _ = tx.send((i, r));
+            s.spawn(move || {
+                loop {
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        break;
+                    }
+                    let item = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+                    let Some((i, item)) = item else { break };
+                    if deadline.is_some_and(|d| Instant::now() >= d) {
+                        break; // expired before start: skip, do not run
+                    }
+                    if let Ok(r) =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(item)))
+                    {
+                        let _ = tx.send((i, r));
+                    }
                 }
             });
         }

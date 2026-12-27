@@ -482,11 +482,7 @@ pub fn parse_response(pkt: &[u8]) -> Option<DnsResponse> {
                 .map(|(s, _)| {
                     // Null MX root target decodes as "." (RFC 7505),
                     // not the empty string.
-                    if s.is_empty() {
-                        ".".to_string()
-                    } else {
-                        s
-                    }
+                    if s.is_empty() { ".".to_string() } else { s }
                 }),
             _ => None,
         };
@@ -540,7 +536,7 @@ fn rand_id() -> Option<u16> {
     // Rejection sampling: modulo would bias IDs 1 and 2 to 2x.
     loop {
         let mut b = [0u8; 2];
-        getrandom::getrandom(&mut b).ok()?;
+        getrandom::fill(&mut b).ok()?;
         let v = u16::from_be_bytes(b);
         if v < 65534 {
             return Some(v + 1);
@@ -588,13 +584,14 @@ pub fn validate_response(resp: &[u8], tid: u16, query: &[u8]) -> Option<DnsRespo
     loop {
         let mut grew = false;
         for a in &r.answers {
-            if a.qtype == QTYPE_CNAME && allowed.iter().any(|n| n.eq_ignore_ascii_case(&a.name)) {
-                if let Some(t) = &a.text {
-                    let t = t.trim_end_matches('.').to_ascii_lowercase();
-                    if !allowed.contains(&t) {
-                        allowed.push(t);
-                        grew = true;
-                    }
+            if a.qtype == QTYPE_CNAME
+                && allowed.iter().any(|n| n.eq_ignore_ascii_case(&a.name))
+                && let Some(t) = &a.text
+            {
+                let t = t.trim_end_matches('.').to_ascii_lowercase();
+                if !allowed.contains(&t) {
+                    allowed.push(t);
+                    grew = true;
                 }
             }
         }

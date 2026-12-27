@@ -1,7 +1,7 @@
 //! Egress discovery dual-stack. v4: 5 sources hedged (1.2s stagger),
 //! 6s/source, 30s total. v6: 3 sources, 18s total, family-pinned. Direct
 //! (env proxy disabled). Late results past total budget are discarded.
-use crate::transport::{ua_tool, Family, HttpClient, HttpRequest, Transport};
+use crate::transport::{Family, HttpClient, HttpRequest, Transport, ua_tool};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 

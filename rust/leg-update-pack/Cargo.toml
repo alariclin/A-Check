@@ -17,7 +17,7 @@ signed-update = []
 
 [dependencies]
 ring = "0.17"
-getrandom = "0.2" # cross-platform CSPRNG (Windows: BCryptGenRandom); no /dev/urandom
+getrandom = "0.4" # cross-platform CSPRNG (Windows: BCryptGenRandom); no /dev/urandom
 serde_json = "1"
 
 

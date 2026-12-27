@@ -548,11 +548,7 @@ pub(crate) fn logo_spread(lines: &[String], target: usize) -> Vec<String> {
         let a: i64 = if i == groups.len() - 1 {
             rem
         } else if rem <= (groups.len() - 1 - i) as i64 {
-            if rem > 0 {
-                1
-            } else {
-                0
-            }
+            if rem > 0 { 1 } else { 0 }
         } else {
             // Python round() banker's
             let v = add as f64 * g.len() as f64 / total_gap as f64;
@@ -1066,15 +1062,15 @@ pub(crate) fn menu(app: &App) -> i32 {
                 // section header, then one table per egress.
                 println!("  {}", t(lang, "detecting_egress"));
                 let mut egresses: Vec<(IpAddr, Family)> = Vec::new();
-                if !cur.args.ipv6_only {
-                    if let Some(ip) = egress::get_egress_ip(&cur.client, None) {
-                        egresses.push((ip, Family::V4));
-                    }
+                if !cur.args.ipv6_only
+                    && let Some(ip) = egress::get_egress_ip(&cur.client, None)
+                {
+                    egresses.push((ip, Family::V4));
                 }
-                if !cur.args.ipv4_only {
-                    if let Some(ip) = egress::get_egress_ip6(&cur.client, None) {
-                        egresses.push((ip, Family::V6));
-                    }
+                if !cur.args.ipv4_only
+                    && let Some(ip) = egress::get_egress_ip6(&cur.client, None)
+                {
+                    egresses.push((ip, Family::V6));
                 }
                 if egresses.is_empty() {
                     println!("  {}", report::red(t(lang, "egress_fail")));

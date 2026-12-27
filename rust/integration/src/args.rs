@@ -40,10 +40,10 @@ pub(crate) fn lang_explicit_arg(argv: &[String]) -> Option<(String, String)> {
         if a == "--" {
             break;
         }
-        if let Some((f, v)) = a.split_once('=') {
-            if Lang::from_flag(f).is_some() {
-                return Some((f.to_string(), v.to_string()));
-            }
+        if let Some((f, v)) = a.split_once('=')
+            && Lang::from_flag(f).is_some()
+        {
+            return Some((f.to_string(), v.to_string()));
         }
     }
     None
@@ -208,7 +208,8 @@ pub(crate) fn parse_args(argv: &[String]) -> Result<Args, String> {
                 };
                 if !["install", "status", "change", "remove"].contains(&v.as_str()) {
                     return Err(format!(
-                        "argument --shortcut: invalid choice: '{v}' (choose from 'install', 'status', 'change', 'remove')"));
+                        "argument --shortcut: invalid choice: '{v}' (choose from 'install', 'status', 'change', 'remove')"
+                    ));
                 }
                 a.shortcut = Some(v);
             }

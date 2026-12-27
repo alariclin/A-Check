@@ -36,10 +36,9 @@ pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&key)
                 .copied()
+                && at.elapsed() < Duration::from_secs(60)
             {
-                if at.elapsed() < Duration::from_secs(60) {
-                    return if v { Some("native".to_string()) } else { None };
-                }
+                return if v { Some("native".to_string()) } else { None };
             }
             // DS2: env-proxied HTTP + direct-UDP DNS would leak
             // and misjudge native vs unknown; fail closed.
@@ -59,11 +58,7 @@ pub(crate) fn streaming_json(app: &App, family: Family) -> Value {
                 m.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
                 m.insert(key, (std::time::Instant::now(), v));
             }
-            if v {
-                Some("native".to_string())
-            } else {
-                None
-            }
+            if v { Some("native".to_string()) } else { None }
         },
     );
     // method native iff unlocked AND DNS unlock-type check passes.
@@ -193,11 +188,7 @@ pub(crate) fn get_unlock_type_deadline_ns(
             .filter_map(|a| a.text.clone())
             .filter(|t| t.parse::<IpAddr>().is_ok())
             .collect();
-        if ips.is_empty() {
-            None
-        } else {
-            Some(ips)
-        }
+        if ips.is_empty() { None } else { Some(ips) }
     };
     let mut sys_ns = None;
     let mut sys_ips: Vec<String> = Vec::new();
@@ -250,13 +241,14 @@ pub(crate) fn get_unlock_type_deadline_ns(
 }
 
 pub(crate) fn dns_rows_json(rows: &[dns::DnsTestRow]) -> Value {
-    json!(rows
-        .iter()
-        .map(|r| json!({
-            "name": r.name, "ip": r.endpoint, "proto": r.proto, "ok": r.ok,
-            "rtt_ms": r.rtt_ms.map(|x| json!(x)).unwrap_or(Value::Null),
-        }))
-        .collect::<Vec<_>>())
+    json!(
+        rows.iter()
+            .map(|r| json!({
+                "name": r.name, "ip": r.endpoint, "proto": r.proto, "ok": r.ok,
+                "rtt_ms": r.rtt_ms.map(|x| json!(x)).unwrap_or(Value::Null),
+            }))
+            .collect::<Vec<_>>()
+    )
 }
 /// Collect DNS test rows under a hard deadline: rows not finished
 /// in time come back as failed rows instead of joining forever
@@ -279,14 +271,16 @@ fn dns_job_pool() -> &'static mpsc::Sender<Box<dyn FnOnce() + Send>> {
         let rx = Arc::new(Mutex::new(rx));
         for _ in 0..20 {
             let rx = rx.clone();
-            std::thread::spawn(move || loop {
-                let job = {
-                    let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.recv()
-                };
-                match job {
-                    Ok(job) => job(),
-                    Err(_) => break,
+            std::thread::spawn(move || {
+                loop {
+                    let job = {
+                        let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.recv()
+                    };
+                    match job {
+                        Ok(job) => job(),
+                        Err(_) => break,
+                    }
                 }
             });
         }
@@ -1127,20 +1121,20 @@ pub(crate) fn localize_report_profile(app: &App, res: &Value) -> Value {
         // the same Wikidata jobs again.
         let localized = geo_l10n::localize_profile_online(lang, &prof, &wd_fetch(app));
         o.insert("profile".into(), localized.clone());
-        if let Some(active) = o.get_mut("active").and_then(|v| v.as_object_mut()) {
-            if let Some(rep6) = active.get("ipv6_report").cloned() {
-                let p6 = rep6.get("profile").cloned().unwrap_or(json!({}));
-                let mut rep6 = rep6;
-                if let Some(ro) = rep6.as_object_mut() {
-                    let loc6 = if profile_geo_key(&p6) == profile_geo_key(&prof) {
-                        transplant_localized_geo(&p6, &localized)
-                    } else {
-                        geo_l10n::localize_profile_online(lang, &p6, &wd_fetch(app))
-                    };
-                    ro.insert("profile".into(), loc6);
-                }
-                active.insert("ipv6_report".into(), rep6);
+        if let Some(active) = o.get_mut("active").and_then(|v| v.as_object_mut())
+            && let Some(rep6) = active.get("ipv6_report").cloned()
+        {
+            let p6 = rep6.get("profile").cloned().unwrap_or(json!({}));
+            let mut rep6 = rep6;
+            if let Some(ro) = rep6.as_object_mut() {
+                let loc6 = if profile_geo_key(&p6) == profile_geo_key(&prof) {
+                    transplant_localized_geo(&p6, &localized)
+                } else {
+                    geo_l10n::localize_profile_online(lang, &p6, &wd_fetch(app))
+                };
+                ro.insert("profile".into(), loc6);
             }
+            active.insert("ipv6_report".into(), rep6);
         }
     }
     out

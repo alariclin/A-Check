@@ -2,8 +2,8 @@
 //! because its free endpoint is HTTP-only). 25 per-IP APIs disclose target IP;
 //! 6 threat lists download whole and match locally (target IP never sent);
 //! PTR/FCrDNS goes through DNS. URLs verbatim from baseline/egress contract.
-use crate::transport::{is_http_status, q_ip, ua_tool, HttpClient, HttpRequest, Transport};
-use serde_json::{json, Map, Value};
+use crate::transport::{HttpClient, HttpRequest, Transport, is_http_status, q_ip, ua_tool};
+use serde_json::{Map, Value, json};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -582,7 +582,10 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                    "last_seen":cs(&ipd,"lastseen"),"ts":ts})
         }
         "urlscan" => {
-            let query = format!("page.ip:\"{}\" AND (task.source:urlhaus OR task.source:openphish OR task.source:phishtank OR task.tags:phishing OR task.tags:malware)", lucene_escape(&ips));
+            let query = format!(
+                "page.ip:\"{}\" AND (task.source:urlhaus OR task.source:openphish OR task.source:phishtank OR task.tags:phishing OR task.tags:malware)",
+                lucene_escape(&ips)
+            );
             let url = format!(
                 "https://urlscan.io/api/v1/search/?q={}&size=10",
                 pct_encode(&query)
@@ -591,14 +594,14 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                 Ok(v) => v,
                 Err(e) => return e,
             };
-            if let Some(st) = d.get("status").and_then(|v| v.as_i64()) {
-                if st >= 400 {
-                    return err(d
-                        .get("message")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("API error")
-                        .to_string());
-                }
+            if let Some(st) = d.get("status").and_then(|v| v.as_i64())
+                && st >= 400
+            {
+                return err(d
+                    .get("message")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("API error")
+                    .to_string());
             }
             match d.get("total") {
                 None => err("missing total"),
@@ -886,11 +889,7 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             }
             let isp = {
                 let a = cs(&asys, "organization");
-                if a.is_empty() {
-                    cs(&asys, "name")
-                } else {
-                    a
-                }
+                if a.is_empty() { cs(&asys, "name") } else { a }
             };
             json!({"ok":true,"isp":isp,"org":isp,"asn":asn_v(asys.get("asn")),
                 "country":cs(&loc,"country"),"country_code":"","region":"","city":cs(&loc,"city"),
@@ -906,10 +905,10 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             if !d.is_object() {
                 return err("unexpected response");
             }
-            if let Some(e) = d.get("error") {
-                if truthy(Some(e)) {
-                    return err(trunc(&py_str(e), 80));
-                }
+            if let Some(e) = d.get("error")
+                && truthy(Some(e))
+            {
+                return err(trunc(&py_str(e), 80));
             }
             if !valid_country(d.get("country")) {
                 return err("empty country");
@@ -958,11 +957,7 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             }
             let network = {
                 let a = cs(&ho, "network");
-                if a.is_empty() {
-                    cs(&asn, "route")
-                } else {
-                    a
-                }
+                if a.is_empty() { cs(&asn, "route") } else { a }
             };
             json!({"ok":true,"country":cs(&d,"country"),"country_code":cs(&d,"country_code"),
                 "region":cs(&d,"subdivision"),"city":cs(&d,"city"),
@@ -1112,12 +1107,12 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
             let mut cloud = String::new();
             if let Some(arr) = d.get("validation").and_then(|v| v.as_array()) {
                 for v in arr {
-                    if let Some(msg) = v.get("message").and_then(|x| x.as_str()) {
-                        if let Some(pos) = msg.rfind("provider=") {
-                            let cand = clean_str(Some(&json!(msg[pos + 9..].trim())));
-                            if !cand.is_empty() {
-                                cloud = cand;
-                            }
+                    if let Some(msg) = v.get("message").and_then(|x| x.as_str())
+                        && let Some(pos) = msg.rfind("provider=")
+                    {
+                        let cand = clean_str(Some(&json!(msg[pos + 9..].trim())));
+                        if !cand.is_empty() {
+                            cloud = cand;
                         }
                     }
                 }
@@ -1171,10 +1166,10 @@ pub fn check_one<T: Transport>(ctx: &Ctx<T>, def: &ProviderDef, ip: IpAddr) -> V
                         if attacks.is_none() {
                             attacks = v.trim().parse::<i64>().ok().filter(|n| *n >= 0);
                         }
-                    } else if let Some(v) = seg.strip_prefix("reports:") {
-                        if reports.is_none() {
-                            reports = v.trim().parse::<i64>().ok().filter(|n| *n >= 0);
-                        }
+                    } else if let Some(v) = seg.strip_prefix("reports:")
+                        && reports.is_none()
+                    {
+                        reports = v.trim().parse::<i64>().ok().filter(|n| *n >= 0);
                     }
                 }
             }
@@ -1275,10 +1270,11 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
                 }
                 let boundary_ok =
                     j >= bytes.len() || !(bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_');
-                if j > start && boundary_ok {
-                    if let Ok(v) = low[start..j].parse::<i64>() {
-                        return Some(v.clamp(0, 100));
-                    }
+                if j > start
+                    && boundary_ok
+                    && let Ok(v) = low[start..j].parse::<i64>()
+                {
+                    return Some(v.clamp(0, 100));
                 }
             }
             i = i + pos + key.len();
@@ -1414,10 +1410,8 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
         } else {
             false
         };
-        if ok {
-            if let Ok(v) = low[start..end].parse::<i64>() {
-                return Some(v.clamp(0, 100));
-            }
+        if ok && let Ok(v) = low[start..end].parse::<i64>() {
+            return Some(v.clamp(0, 100));
         }
     }
     // text fallback: fraud score (is)?[:=]? N
@@ -1458,10 +1452,10 @@ fn scamalytics_score(raw: &str) -> Option<i64> {
             } else {
                 String::new()
             };
-            if !digits.is_empty() {
-                if let Ok(v) = digits.parse::<i64>() {
-                    return Some(v.clamp(0, 100));
-                }
+            if !digits.is_empty()
+                && let Ok(v) = digits.parse::<i64>()
+            {
+                return Some(v.clamp(0, 100));
             }
         }
         idx += pos + 5;
@@ -1579,11 +1573,9 @@ fn ripestat<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
                             };
                             for tl in tls {
                                 if let Some(ds) = tl.get("starttime").and_then(ripestat_date_value)
+                                    && earliest.as_deref().map(|e| ds.as_str() < e).unwrap_or(true)
                                 {
-                                    if earliest.as_deref().map(|e| ds.as_str() < e).unwrap_or(true)
-                                    {
-                                        earliest = Some(ds);
-                                    }
+                                    earliest = Some(ds);
                                 }
                                 if let Some(fpv) = tl.get("full_peers_seeing") {
                                     if fpv.is_null() || fpv.is_boolean() {
@@ -1594,11 +1586,11 @@ fn ripestat<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
                                         Value::String(s) => s.trim().parse().ok(),
                                         _ => None,
                                     };
-                                    if let Some(fp) = fp {
-                                        if fp >= 0 {
-                                            seen_fp = true;
-                                            max_peers = max_peers.max(fp);
-                                        }
+                                    if let Some(fp) = fp
+                                        && fp >= 0
+                                    {
+                                        seen_fp = true;
+                                        max_peers = max_peers.max(fp);
                                     }
                                 }
                             }
@@ -2061,10 +2053,9 @@ fn ipapiis<T: Transport>(ctx: &Ctx<T>, q: &str, ips: &str, ts: &str) -> Value {
     let asn = if asn_raw.is_empty() || asn_org_only {
         Value::Null
     } else {
-        asn_v(Some(&json!(asn_raw
-            .split_whitespace()
-            .next()
-            .unwrap_or(""))))
+        asn_v(Some(&json!(
+            asn_raw.split_whitespace().next().unwrap_or("")
+        )))
     };
     // Nested location first, flat fallback (baseline PR#50): key order
     // region/state, city, latitude/lat, longitude/lon/lng, timezone/tz.
@@ -2178,13 +2169,12 @@ fn ipsum_level(text: &str, ip: IpAddr, cache_gen: u64) -> Option<i64> {
         }
         content += 1;
         let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 2 {
-            if let (Ok(addr), Ok(level)) = (parts[0].parse::<IpAddr>(), parts[1].parse::<i64>()) {
-                if parts[1].bytes().all(|b| b.is_ascii_digit()) {
-                    map.insert(addr, level);
-                    valid += 1;
-                }
-            }
+        if parts.len() >= 2
+            && let (Ok(addr), Ok(level)) = (parts[0].parse::<IpAddr>(), parts[1].parse::<i64>())
+            && parts[1].bytes().all(|b| b.is_ascii_digit())
+        {
+            map.insert(addr, level);
+            valid += 1;
         }
     }
     // Validity gate: a captive-portal/error page with one stray
@@ -2274,11 +2264,12 @@ fn threat_index(
     // merge overlaps per family for correct binary search
     let mut merged: Vec<(u128, u128, bool)> = Vec::new();
     for r in ranges {
-        if let Some(last) = merged.last_mut() {
-            if last.2 == r.2 && r.0 <= last.1.saturating_add(1) {
-                last.1 = last.1.max(r.1);
-                continue;
-            }
+        if let Some(last) = merged.last_mut()
+            && last.2 == r.2
+            && r.0 <= last.1.saturating_add(1)
+        {
+            last.1 = last.1.max(r.1);
+            continue;
         }
         merged.push(r);
     }
@@ -2437,25 +2428,22 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
             if let (Ok(net_ip), Some(len)) = (
                 pfx.parse::<IpAddr>(),
                 c.get("length").and_then(|v| v.as_u64()),
-            ) {
-                if len <= if net_ip.is_ipv4() { 32 } else { 128 }
-                    && net_contains((net_ip, len as u8), ip)
-                {
-                    cidr = format!("{pfx}/{len}");
-                    break;
-                }
+            ) && len <= if net_ip.is_ipv4() { 32 } else { 128 }
+                && net_contains((net_ip, len as u8), ip)
+            {
+                cidr = format!("{pfx}/{len}");
+                break;
             }
         }
     }
-    if cidr.is_empty() {
-        if let (Some(sa), Some(ea)) = (
+    if cidr.is_empty()
+        && let (Some(sa), Some(ea)) = (
             d.get("startAddress").and_then(|v| v.as_str()),
             d.get("endAddress").and_then(|v| v.as_str()),
-        ) {
-            if let (Ok(a), Ok(b)) = (sa.parse::<IpAddr>(), ea.parse::<IpAddr>()) {
-                cidr = summarize_containing(a, b, ip).unwrap_or_default();
-            }
-        }
+        )
+        && let (Ok(a), Ok(b)) = (sa.parse::<IpAddr>(), ea.parse::<IpAddr>())
+    {
+        cidr = summarize_containing(a, b, ip).unwrap_or_default();
     }
     let mut org = String::new();
     if let Some(ents) = d.get("entities").and_then(|v| v.as_array()) {
@@ -2465,30 +2453,27 @@ fn rdap<T: Transport>(ctx: &Ctx<T>, q: &str, ip: IpAddr, ts: &str) -> Value {
                 .map(|r| r.iter().any(|x| x.as_str() == Some("registrant")))
                 .unwrap_or(false)
             {
-                if let Some(vc) = e.get("vcardArray").and_then(|v| v.as_array()) {
-                    if vc.len() == 2 {
-                        if let Some(props) = vc[1].as_array() {
-                            for prop in props {
-                                if let Some(p) = prop.as_array() {
-                                    if p.len() >= 4 && p[0].as_str() == Some("fn") {
-                                        if let Some(s) = p[3].as_str() {
-                                            if !s.trim().is_empty() {
-                                                org = s.trim().to_string();
-                                                break;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                if let Some(vc) = e.get("vcardArray").and_then(|v| v.as_array())
+                    && vc.len() == 2
+                    && let Some(props) = vc[1].as_array()
+                {
+                    for prop in props {
+                        if let Some(p) = prop.as_array()
+                            && p.len() >= 4
+                            && p[0].as_str() == Some("fn")
+                            && let Some(s) = p[3].as_str()
+                            && !s.trim().is_empty()
+                        {
+                            org = s.trim().to_string();
+                            break;
                         }
                     }
                 }
-                if org.is_empty() {
-                    if let Some(h) = e.get("handle").and_then(|v| v.as_str()) {
-                        if !h.is_empty() {
-                            org = h.to_string();
-                        }
-                    }
+                if org.is_empty()
+                    && let Some(h) = e.get("handle").and_then(|v| v.as_str())
+                    && !h.is_empty()
+                {
+                    org = h.to_string();
                 }
                 if !org.is_empty() {
                     break;
@@ -2728,11 +2713,7 @@ pub fn parse_cidr(s: &str) -> Option<(IpAddr, u8)> {
             let ip: IpAddr = ip.parse().ok()?;
             let plen: u8 = plen.parse().ok()?;
             let max = if ip.is_ipv4() { 32 } else { 128 };
-            if plen > max {
-                None
-            } else {
-                Some((ip, plen))
-            }
+            if plen > max { None } else { Some((ip, plen)) }
         }
         None => {
             let ip: IpAddr = s.parse().ok()?;

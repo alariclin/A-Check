@@ -588,11 +588,12 @@ fn score_all_v6_calibration_evidence() {
     let r = score_all_v6(&s, &avail, &BTreeSet::new());
     // raw threat 25+15=40 -> calibrated round(40*5/3)=67; rep 5 -> 10
     assert_eq!(r.threat.0, 67);
-    assert!(r
-        .threat
-        .1
-        .iter()
-        .any(|e| e.contains("IPv6 calibration: threat")));
+    assert!(
+        r.threat
+            .1
+            .iter()
+            .any(|e| e.contains("IPv6 calibration: threat"))
+    );
     assert_eq!(r.reputation.0, 10);
     assert!(r.malicious_listed);
 }
@@ -767,52 +768,60 @@ fn geo_corruption_rejected() {
     assert_eq!(GeoDb::from_bytes(&zz).unwrap().country("0.0.0.1"), None);
     // Invalid CC payload rejected at WRITE time (writer must not
     // emit what the loader rejects); ZZ sentinel above still ok.
-    assert!(build_geo_bytes(
-        &[(0, 255, "XX".to_string())],
-        &[],
-        &[],
-        &[],
-        "dbip",
-        Some(1),
-        None,
-        None,
-    )
-    .is_err());
+    assert!(
+        build_geo_bytes(
+            &[(0, 255, "XX".to_string())],
+            &[],
+            &[],
+            &[],
+            "dbip",
+            Some(1),
+            None,
+            None,
+        )
+        .is_err()
+    );
     // v4 address past u32::MAX must not silently truncate.
-    assert!(build_geo_bytes(
-        &[(0, 0x1_0000_0000, "US".to_string())],
-        &[],
-        &[],
-        &[],
-        "dbip",
-        Some(1),
-        None,
-        None,
-    )
-    .is_err());
-    assert!(build_geo_bytes(
-        &[],
-        &[],
-        &[(0x1_0000_0000, 0x1_0000_00ff, 15169)],
-        &[],
-        "dbip",
-        Some(1),
-        None,
-        None,
-    )
-    .is_err());
+    assert!(
+        build_geo_bytes(
+            &[(0, 0x1_0000_0000, "US".to_string())],
+            &[],
+            &[],
+            &[],
+            "dbip",
+            Some(1),
+            None,
+            None,
+        )
+        .is_err()
+    );
+    assert!(
+        build_geo_bytes(
+            &[],
+            &[],
+            &[(0x1_0000_0000, 0x1_0000_00ff, 15169)],
+            &[],
+            "dbip",
+            Some(1),
+            None,
+            None,
+        )
+        .is_err()
+    );
     // Inverted/overlapping ranges rejected at write time too.
-    assert!(build_geo_bytes(
-        &[(255, 0, "US".to_string())],
-        &[],
-        &[],
-        &[],
-        "dbip",
-        Some(1),
-        None,
-        None,
-    )
-    .is_err());
+    assert!(
+        build_geo_bytes(
+            &[(255, 0, "US".to_string())],
+            &[],
+            &[],
+            &[],
+            "dbip",
+            Some(1),
+            None,
+            None,
+        )
+        .is_err()
+    );
     // gunzip cap
     assert!(gunzip_limited(&gz(&vec![b'a'; 1000]), 100).is_err());
     assert_eq!(gunzip_limited(&gz(b"hello"), 100).unwrap(), b"hello");
@@ -955,7 +964,7 @@ fn neon10_leg_a_assessment() {
         "peeringdb": {"ok": true, "info_types": ["Cable/DSL/ISP"]}}));
     assert_eq!(a.label, "residential");
     assert_eq!(a.certainty, Some(83)); // 10 / (10 + 2*1)
-                                       // Weak residential (2) + hosting=true -> unknown, not residential.
+    // Weak residential (2) + hosting=true -> unknown, not residential.
     let a = residential_assessment_parts(
         &json!({"iplocate": {"ok": true, "asn_type": "isp", "hosting": true}}),
         "",

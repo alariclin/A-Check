@@ -26,7 +26,7 @@
 // M12: json! is only used by the unix implementation; the
 // unconditional import failed Windows clippy -D warnings.
 #[cfg(unix)]
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 #[cfg(unix)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -418,7 +418,11 @@ impl std::fmt::Display for ShortcutMessage {
                 write!(f, "target already exists ({}): {path}", kind.as_str())
             }
             PathHit { first, path } => {
-                write!(f, "PATH hit{}: {path}", if *first { " (first)" } else { "" })
+                write!(
+                    f,
+                    "PATH hit{}: {path}",
+                    if *first { " (first)" } else { "" }
+                )
             }
             SystemPathHit { path } => write!(f, "system path hit: {path}"),
             AcRiskFinding => write!(f, "known future risk 'ac': {AC_RISK_EN}"),
@@ -464,7 +468,10 @@ impl std::fmt::Display for ShortcutMessage {
             NewNameSame { name } => {
                 write!(f, "New name is the same as old name: {name}")
             }
-            ManagedPathMismatch { state_path, current } => write!(
+            ManagedPathMismatch {
+                state_path,
+                current,
+            } => write!(
                 f,
                 "Managed script path in state ({state_path}) does not match current install ({current}); refusing rename"
             ),
@@ -485,10 +492,9 @@ impl std::fmt::Display for ShortcutMessage {
             ExistingNotOurs { name } => {
                 write!(f, "{name}: existing entry is not verifiably ours; kept")
             }
-            LauncherStartupCheck { name } => write!(
-                f,
-                "{name}: launcher failed minimal startup check (--help)"
-            ),
+            LauncherStartupCheck { name } => {
+                write!(f, "{name}: launcher failed minimal startup check (--help)")
+            }
             LauncherStartupCheckOldKept { name } => write!(
                 f,
                 "{name}: launcher failed minimal startup check (--help); old entry kept"
@@ -507,7 +513,9 @@ impl std::fmt::Display for ShortcutMessage {
             CannotSaveStateAfterRemove { err } => {
                 write!(f, "Cannot save state after remove: {err}")
             }
-            CannotSaveTransitionState { err, rolled_back, .. } => write!(
+            CannotSaveTransitionState {
+                err, rolled_back, ..
+            } => write!(
                 f,
                 "Cannot save transition state: {err}{}",
                 if *rolled_back {
@@ -546,7 +554,11 @@ impl std::fmt::Display for ShortcutMessage {
                 write!(f, "Cannot clean cache directory {path}: {err}")
             }
             ConflictsRemain { names } => {
-                write!(f, "Conflicts remain after interaction: {}", names.join(", "))
+                write!(
+                    f,
+                    "Conflicts remain after interaction: {}",
+                    names.join(", ")
+                )
             }
             NoEntriesLeft => write!(f, "No entries left to install"),
             CannotRemoveDropped { path, why } => {
@@ -1320,7 +1332,7 @@ mod imp {
                         path: paths.state_path.display().to_string(),
                     },
                     1,
-                ))
+                ));
             }
             Err(_) => return Ok((None, true)),
         };
@@ -1371,7 +1383,7 @@ mod imp {
 
     fn random_suffix() -> Option<String> {
         let mut buf = [0u8; 12];
-        getrandom::getrandom(&mut buf).ok()?;
+        getrandom::fill(&mut buf).ok()?;
         Some(hex_encode(&buf))
     }
     /// Create a fresh random-named temp file (O_EXCL, never follows a
@@ -1590,10 +1602,10 @@ mod imp {
         if entry.get("sha256").and_then(Value::as_str) != Some(sha256_hex(&data).as_str()) {
             return false;
         }
-        if let Some(m) = entry.get("marker").and_then(Value::as_str) {
-            if m != instance_id {
-                return false;
-            }
+        if let Some(m) = entry.get("marker").and_then(Value::as_str)
+            && m != instance_id
+        {
+            return false;
         }
         // Target must be this install's managed binary (new format)
         // or its legacy acheck.py (old formats): a hash+marker match
@@ -1689,7 +1701,7 @@ mod imp {
                             err: Box::new(ShortcutMessage::io(&e)),
                         },
                         1,
-                    ))
+                    ));
                 }
             };
         let write_tmp = (|| -> std::io::Result<()> {
@@ -2689,8 +2701,8 @@ mod imp {
                     obj.insert(nm.clone(), ent.clone());
                 }
             }
-            if transitional.get("legacy_managed_sha256").is_none() {
-                if let Some(rec) = state.as_ref().and_then(|st| {
+            if transitional.get("legacy_managed_sha256").is_none()
+                && let Some(rec) = state.as_ref().and_then(|st| {
                     st.raw
                         .get("legacy_managed_sha256")
                         .filter(|v| v.as_str().is_some_and(|t| !t.is_empty()))
@@ -2711,17 +2723,17 @@ mod imp {
                             }
                         })
                         .cloned()
+                })
+            {
+                transitional["legacy_managed_sha256"] = rec;
+                if let Some(pyc) = state.as_ref().and_then(|st| {
+                    st.raw
+                        .get("legacy_managed_pyc_sha256")
+                        .filter(|v| v.as_str().is_some_and(|t| !t.is_empty()))
+                        .or_else(|| st.raw.get("managed_pyc_sha256"))
+                        .cloned()
                 }) {
-                    transitional["legacy_managed_sha256"] = rec;
-                    if let Some(pyc) = state.as_ref().and_then(|st| {
-                        st.raw
-                            .get("legacy_managed_pyc_sha256")
-                            .filter(|v| v.as_str().is_some_and(|t| !t.is_empty()))
-                            .or_else(|| st.raw.get("managed_pyc_sha256"))
-                            .cloned()
-                    }) {
-                        transitional["legacy_managed_pyc_sha256"] = pyc;
-                    }
+                    transitional["legacy_managed_pyc_sha256"] = pyc;
                 }
             }
             save_state(paths, &transitional)
@@ -2750,16 +2762,15 @@ mod imp {
                             why: e.message.to_string(),
                         });
                     }
-                } else if let Some(e) = new_state["entries"].get(&nm) {
-                    if let Err(why) =
+                } else if let Some(e) = new_state["entries"].get(&nm)
+                    && let Err(why) =
                         unlink_if_intact(&paths.bin_dir.join(&nm), e, &instance_id, paths)
-                    {
-                        result.errors.push(ShortcutMessage::RollbackIncomplete {
-                            name: nm.clone(),
-                            path: paths.bin_dir.join(&nm).display().to_string(),
-                            why,
-                        });
-                    }
+                {
+                    result.errors.push(ShortcutMessage::RollbackIncomplete {
+                        name: nm.clone(),
+                        path: paths.bin_dir.join(&nm).display().to_string(),
+                        why,
+                    });
                 }
             }
             restore_managed(paths, &managed_backup);
@@ -2996,7 +3007,7 @@ mod imp {
                     return Err(ShortcutError::new(
                         ShortcutMessage::CannotBackUpManaged { err: e.to_string() },
                         1,
-                    ))
+                    ));
                 }
             }
         }
@@ -3122,7 +3133,7 @@ mod imp {
         // Strong randomness only; no time/pid fallback (predictable ids
         // would let another user forge launcher ownership markers).
         let mut buf = [0u8; 16];
-        getrandom::getrandom(&mut buf).ok()?;
+        getrandom::fill(&mut buf).ok()?;
         Some(hex_encode(&buf))
     }
 
@@ -3191,7 +3202,7 @@ mod imp {
                     json!({"scope": scope.as_str(), "error": e.message.to_string()}),
                     2,
                     Some(e.message),
-                )
+                );
             }
         };
         let (state, corrupt) = match load_state(&paths) {
@@ -3489,15 +3500,16 @@ mod imp {
             .and_then(Value::as_str)
             .map(|ms| canon_entry(Path::new(ms)) == canon_entry(&legacy))
             .unwrap_or(false);
-        if let Some(ms) = state.raw.get("managed_script").and_then(Value::as_str) {
-            if canon_entry(Path::new(ms)) != canon_entry(&paths.managed) && !is_legacy {
-                result.errors.push(ShortcutMessage::ManagedPathMismatch {
-                    state_path: ms.to_string(),
-                    current: paths.managed.display().to_string(),
-                });
-                result.rc = 2;
-                return result;
-            }
+        if let Some(ms) = state.raw.get("managed_script").and_then(Value::as_str)
+            && canon_entry(Path::new(ms)) != canon_entry(&paths.managed)
+            && !is_legacy
+        {
+            result.errors.push(ShortcutMessage::ManagedPathMismatch {
+                state_path: ms.to_string(),
+                current: paths.managed.display().to_string(),
+            });
+            result.rc = 2;
+            return result;
         }
         // Legacy install: rename preserves the exact old launcher bytes
         // (interpreter + script target) instead of pointing at a
@@ -3682,14 +3694,13 @@ mod imp {
                     PathBuf::from(os)
                 };
                 let held = _lock.file.metadata().ok();
-                if let Ok(md) = fs::symlink_metadata(&lock_path) {
-                    if md.file_type().is_symlink()
+                if let Ok(md) = fs::symlink_metadata(&lock_path)
+                    && (md.file_type().is_symlink()
                         || held
                             .map(|h| h.ino() == md.ino() && h.dev() == md.dev())
-                            .unwrap_or(false)
-                    {
-                        let _ = fs::remove_file(&lock_path);
-                    }
+                            .unwrap_or(false))
+                {
+                    let _ = fs::remove_file(&lock_path);
                 }
                 let mut d = paths.data_dir.clone();
                 for _ in 0..3 {
@@ -3837,11 +3848,11 @@ mod imp {
             // under a deleted state file.
             let mut remove_failed = false;
             let mut try_remove = |p: &Path, result: &mut OpResult| {
-                if let Err(e) = fs::remove_file(p) {
-                    if e.kind() != std::io::ErrorKind::NotFound {
-                        remove_failed = true;
-                        result.errors.push(ShortcutMessage::io(&e));
-                    }
+                if let Err(e) = fs::remove_file(p)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    remove_failed = true;
+                    result.errors.push(ShortcutMessage::io(&e));
                 }
             };
             if managed_ok {
@@ -3921,10 +3932,10 @@ mod imp {
                                 // Baseline deletes every registered
                                 // acheck*.pyc; a failure is L0184,
                                 // never swallowed false success.
-                                if let Err(e) = fs::remove_file(ent.path()) {
-                                    if e.kind() != std::io::ErrorKind::NotFound {
-                                        cache_clean_err = Some(e.to_string());
-                                    }
+                                if let Err(e) = fs::remove_file(ent.path())
+                                    && e.kind() != std::io::ErrorKind::NotFound
+                                {
+                                    cache_clean_err = Some(e.to_string());
                                 }
                             } else {
                                 cache_residual.push(name);
@@ -3937,12 +3948,12 @@ mod imp {
                         }
                     }
                 }
-                if cache_residual.is_empty() && cache_clean_err.is_none() {
-                    if let Err(e) = fs::remove_dir(&cache_dir) {
-                        if e.kind() != std::io::ErrorKind::NotFound {
-                            cache_clean_err = Some(e.to_string());
-                        }
-                    }
+                if cache_residual.is_empty()
+                    && cache_clean_err.is_none()
+                    && let Err(e) = fs::remove_dir(&cache_dir)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    cache_clean_err = Some(e.to_string());
                 }
             }
             if let Some(err) = cache_clean_err {
@@ -3982,14 +3993,14 @@ mod imp {
                 return result;
             }
             let mut state_remove_failed = false;
-            if let Err(e) = fs::remove_file(&paths.state_path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    state_remove_failed = true;
-                    result.errors.push(ShortcutMessage::CannotRemoveStateFile {
-                        path: paths.state_path.display().to_string(),
-                        err: e.to_string(),
-                    });
-                }
+            if let Err(e) = fs::remove_file(&paths.state_path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                state_remove_failed = true;
+                result.errors.push(ShortcutMessage::CannotRemoveStateFile {
+                    path: paths.state_path.display().to_string(),
+                    err: e.to_string(),
+                });
             }
             if state_remove_failed {
                 persist_empty_entries(&mut result);
@@ -4009,14 +4020,13 @@ mod imp {
                 PathBuf::from(os)
             };
             let held = _lock.file.metadata().ok();
-            if let Ok(md) = fs::symlink_metadata(&lock_path) {
-                if md.file_type().is_symlink()
+            if let Ok(md) = fs::symlink_metadata(&lock_path)
+                && (md.file_type().is_symlink()
                     || held
                         .map(|h| h.ino() == md.ino() && h.dev() == md.dev())
-                        .unwrap_or(false)
-                {
-                    let _ = fs::remove_file(&lock_path);
-                }
+                        .unwrap_or(false))
+            {
+                let _ = fs::remove_file(&lock_path);
             }
             // audit3 E-7: the remove_dir above runs while the lock
             // file still sits in data_dir and silently fails; retry
@@ -4152,6 +4162,6 @@ mod imp {
 
 #[cfg(unix)]
 pub use imp::{
-    bin_in_path, change, check_name, entry_intact, fmt_finding, install, load_state, remove,
-    save_state, status_doc, status_doc_with_error, InstallOpts, OpResult, State, StateLock,
+    InstallOpts, OpResult, State, StateLock, bin_in_path, change, check_name, entry_intact,
+    fmt_finding, install, load_state, remove, save_state, status_doc, status_doc_with_error,
 };
