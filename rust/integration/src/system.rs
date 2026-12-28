@@ -377,7 +377,7 @@ fn cpu_name(arch: &str) -> String {
         if !v.is_empty() {
             return v;
         }
-        return arch.to_string();
+        arch.to_string()
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -405,7 +405,7 @@ fn mem_string() -> String {
         if let Ok(b) = v.parse::<u64>() {
             return format!("{}GiB", b / 1024 / 1024 / 1024);
         }
-        return "?".into();
+        "?".into()
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -498,11 +498,11 @@ pub(crate) fn detect_virt(lang: Lang) -> String {
     }
     #[cfg(target_os = "macos")]
     {
-        return match run_cmd("/usr/sbin/sysctl", &["-n", "kern.hv_vmm_present"]).as_str() {
+        match run_cmd("/usr/sbin/sysctl", &["-n", "kern.hv_vmm_present"]).as_str() {
             "1" => t(lang, "virt_vm").to_string(),
             "0" => t(lang, "virt_phys").to_string(),
             _ => "?".into(),
-        };
+        }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {

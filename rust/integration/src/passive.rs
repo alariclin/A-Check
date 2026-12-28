@@ -233,17 +233,17 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
         // S13-04: fall back to scutil when no *usable* resolver
         // remains, not only when the raw list is empty.
         #[cfg(target_os = "macos")]
-        if !ns.iter().any(|ip| ns_usable(*ip)) {
-            if let Some(text) = run_cmd_timeout("/usr/sbin/scutil", &["--dns"], 4) {
-                for line in text.lines() {
-                    let line = line.trim();
-                    if line.starts_with("nameserver[") {
-                        if let Some((_, cand)) = line.split_once(':') {
-                            let cand = cand.trim().split('%').next().unwrap_or("");
-                            if let Ok(ip) = cand.parse::<IpAddr>() {
-                                ns.push(ip);
-                            }
-                        }
+        if !ns.iter().any(|ip| ns_usable(*ip))
+            && let Some(text) = run_cmd_timeout("/usr/sbin/scutil", &["--dns"], 4)
+        {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with("nameserver[")
+                    && let Some((_, cand)) = line.split_once(':')
+                {
+                    let cand = cand.trim().split('%').next().unwrap_or("");
+                    if let Ok(ip) = cand.parse::<IpAddr>() {
+                        ns.push(ip);
                     }
                 }
             }
