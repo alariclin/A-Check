@@ -1,4 +1,4 @@
-//! acheck-rs — A-Check v4.17.13 Rust binary.
+//! acheck-rs — A-Check v4.17.14 Rust binary.
 //! Rust only (Python build removed in the v4.17 series).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]
@@ -238,8 +238,14 @@ fn func_flag_names(args: &Args) -> Vec<String> {
 fn run_inner(args: Args, lang: Lang) -> i32 {
     // meta precedence help > explain > shortcut
     let func_flags = func_flag_names(&args);
+    // Meta precedence help > version > explain > shortcut.
+    // --version used to return silently, swallowing every other
+    // flag without the ignored-list warning help/explain emit.
     let (meta, ignored): (Option<&str>, Vec<String>) = if args.help {
         let mut ig = Vec::new();
+        if args.version {
+            ig.push("--version".into());
+        }
         if args.explain {
             ig.push("--explain".into());
         }
@@ -251,6 +257,19 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         }
         ig.extend(func_flags.clone());
         (Some("--help"), ig)
+    } else if args.version {
+        let mut ig = Vec::new();
+        if args.explain {
+            ig.push("--explain".into());
+        }
+        if args.shortcut.is_some() {
+            ig.push("--shortcut".into());
+        }
+        if args.json {
+            ig.push("--json".into());
+        }
+        ig.extend(func_flags.clone());
+        (Some("--version"), ig)
     } else if args.explain {
         let mut ig = Vec::new();
         if args.shortcut.is_some() {
@@ -279,7 +298,7 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         (None, Vec::new())
     };
     let (meta, mut ignored) = (meta, ignored);
-    if matches!(meta, Some("--help") | Some("--explain")) {
+    if matches!(meta, Some("--help") | Some("--version") | Some("--explain")) {
         // Baseline self-audit2 P-5: shortcut-only / proxy-auth flags
         // are listed as ignored under --help/--explain too.
         if args.system {
@@ -372,6 +391,24 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         }
         return 2;
     }
+    // Help contract: proxy auth is both-or-neither, one alone is
+    // an error. With --proxy that was enforced in the proxy
+    // branch; without --proxy a lone --proxy-user/--proxy-pass
+    // only warned and fell into the menu (rc=2 no-TTY), which
+    // contradicted the help text. Enforce it here too.
+    let auth_user = args.proxy_user.is_some();
+    let auth_pass = args.proxy_pass.is_some() || args.proxy_pass_env.is_some();
+    if args.proxy.is_none() && auth_user != auth_pass {
+        if args.json {
+            println!(
+                "{}",
+                py_dumps(&json!({"error": "proxy auth needs both --proxy-user and --proxy-pass"}))
+            );
+        } else {
+            eprintln!("[Error] {}", t(lang, "proxy_auth_one_sided"));
+        }
+        return 2;
+    }
     // Baseline self-audit2 P-5: flags this mode does not consume
     // must not be silently ignored (shortcut-only flags without
     // --shortcut, proxy auth without --proxy). Warning only.
@@ -449,11 +486,17 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
     }
     if args.speed {
         app.start_geo(false);
-        if args.ip.is_some() && !args.json {
-            println!(
-                "{}",
-                report::yellow(&pct_format(ip_ignored_tpl(lang), &["--speed"]))
-            );
+        if args.ip.is_some() {
+            // stderr in JSON mode: the IP must not be silently
+            // ignored, and stdout must stay parseable.
+            if args.json {
+                eprintln!("{}", pct_format(ip_ignored_tpl(lang), &["--speed"]));
+            } else {
+                println!(
+                    "{}",
+                    report::yellow(&pct_format(ip_ignored_tpl(lang), &["--speed"]))
+                );
+            }
         }
         // Baseline self-audit2 P-4: every node failing is rc=1.
         return if run_speed_only(&app) { 0 } else { 1 };
@@ -673,6 +716,7 @@ fn profile_json(p: &acheck_leg_scoring::profile::Profile) -> Value {
     o.insert("city_total".into(), json!(p.city_total));
     o.insert("region_votes".into(), json!(p.region_votes));
     o.insert("region_total".into(), json!(p.region_total));
+    o.insert("geo_confidence_cap".into(), json!(p.geo_confidence_cap));
     o.insert(
         "latitude".into(),
         p.latitude.map(|x| json!(x)).unwrap_or(Value::Null),

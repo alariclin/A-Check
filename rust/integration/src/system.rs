@@ -230,8 +230,10 @@ fn winreg_str(subkey: &str, name: &str) -> String {
             ) == 0
             {
                 let units: Vec<u16> = buf[..len as usize]
-                    .chunks_exact(2)
-                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| u16::from_le_bytes(*c))
                     .take_while(|u| *u != 0)
                     .collect();
                 out = String::from_utf16_lossy(&units);
@@ -367,7 +369,7 @@ fn cpu_name(arch: &str) -> String {
         if !v.is_empty() {
             return v;
         }
-        return arch.to_string();
+        arch.to_string()
     }
     #[cfg(target_os = "macos")]
     {
@@ -393,9 +395,9 @@ fn cpu_name(arch: &str) -> String {
 fn mem_string() -> String {
     #[cfg(windows)]
     {
-        return win_mem_gb()
+        win_mem_gb()
             .map(|g| format!("{g}GiB"))
-            .unwrap_or_else(|| "?".into());
+            .unwrap_or_else(|| "?".into())
     }
     #[cfg(target_os = "macos")]
     {
@@ -445,7 +447,7 @@ pub(crate) fn uname(flag: &str) -> String {
 pub(crate) fn disk_total_gb() -> Option<u64> {
     #[cfg(windows)]
     {
-        return win_disk_gb();
+        win_disk_gb()
     }
     #[cfg(not(windows))]
     {
@@ -492,7 +494,7 @@ pub(crate) fn detect_virt(lang: Lang) -> String {
         if mfr.contains("amazon ec2") || mfr.contains("google") {
             return "?".into();
         }
-        return t(lang, "virt_phys").to_string();
+        t(lang, "virt_phys").to_string()
     }
     #[cfg(target_os = "macos")]
     {

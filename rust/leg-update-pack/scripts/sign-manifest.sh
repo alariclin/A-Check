@@ -90,11 +90,47 @@ def name_ok(n):
             and not any(ord(c) < 0x20 or ord(c) == 0x7f for c in n)
             and n.split(".")[0].upper() not in RESERVED)
 def url_ok(u):
-    return (isinstance(u, str) and u.startswith("https://")
-            and len(u) <= 2048
-            and "@" not in u[8:].split("/")[0]
-            and "#" not in u
-            and not any(c.isspace() or ord(c) < 0x20 for c in u))
+    # Mirror the client's valid_asset_url (update.rs) exactly:
+    # authority ends at the first '/' or '?', empty host and
+    # userinfo refused, bracketed host must be an IPv6 literal,
+    # reg-name host is [A-Za-z0-9.-] only, port digits <= 65535
+    # (port 0 is accepted by the client, so it is accepted here).
+    # The old prefix-only check signed manifests the client
+    # always rejects, burning a monotonic seq (A4).
+    if not (isinstance(u, str) and u.startswith("https://")
+            and len(u) <= 2048 and "#" not in u
+            and not any(c.isspace() or ord(c) < 0x20 for c in u)):
+        return False
+    rest = u[8:]
+    authority = re.split(r"[/?]", rest, maxsplit=1)[0]
+    if not authority or "@" in authority:
+        return False
+    if authority.startswith("["):
+        end = authority.find("]")
+        if end < 0:
+            return False
+        host, tail = authority[:end + 1], authority[end + 1:]
+        if tail == "":
+            port = None
+        elif tail.startswith(":"):
+            port = tail[1:]
+        else:
+            return False
+        import ipaddress
+        try:
+            ipaddress.IPv6Address(host[1:-1])
+        except ValueError:
+            return False
+    else:
+        if ":" in authority:
+            host, port = authority.rsplit(":", 1)
+        else:
+            host, port = authority, None
+        if not host or not re.fullmatch(r"[A-Za-z0-9.-]+", host):
+            return False
+    if port is None:
+        return True
+    return port.isascii() and port.isdigit() and int(port) <= 65535
 names = set()
 for a in m["assets"]:
     req(isinstance(a, dict), "asset must be an object")
@@ -107,7 +143,7 @@ for a in m["assets"]:
         "sha256 must be lowercase hex")
     req(type(a.get("size")) is int and 0 < a["size"] <= 2**64 - 1,
         "bad asset size")
-    req(url_ok(a.get("url")), "asset url must be https, no userinfo/fragment/whitespace, <=2048")
+    req(url_ok(a.get("url")), "asset url must pass client valid_asset_url (https, valid host/port, no userinfo/fragment/whitespace, <=2048)")
 print(f"manifest ok: seq={m['seq']} version={m['version']} assets={len(m['assets'])}")
 PY
 openssl pkeyutl -sign -rawin -inkey "$SIGNING_KEY_FILE" -in "$TMP_MANIFEST" \

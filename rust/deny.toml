@@ -37,9 +37,13 @@ allow = [
 confidence-threshold = 0.8
 
 [bans]
-# M29: deny new duplicates; the four known transitive pairs are
-# skipped explicitly below so a fifth duplicate fails CI instead
-# of hiding in warning output nobody reads.
+# M29: deny new duplicates; the two known transitive duplicates
+# in the resolved graph (untrusted, windows-link) are skipped
+# explicitly below so a third duplicate fails CI instead of
+# hiding in warning output nobody reads. (Comment corrected
+# 2026-12-28: it claimed four pairs, skip lists two; getrandom/
+# syn/windows-sys doubles exist only as lockfile-optional
+# residue, not in the resolved graph -- cargo deny is green.)
 multiple-versions = "deny"
 skip = [
   { name = "untrusted", version = "0.7.1" },

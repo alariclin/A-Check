@@ -169,9 +169,23 @@ pub struct SpeedRow {
 /// each node gets ceil(remaining / nodes_left) capped at DL_CAP, so
 /// all 28 regions get a download value inside the same 1GiB total
 /// (previously the first ~6 nodes ate the whole budget).
-pub fn regional_run<F>(family: u8, mut measure: F) -> Vec<SpeedRow>
+pub fn regional_run<F>(family: u8, measure: F) -> Vec<SpeedRow>
 where
     F: FnMut(&str, &str, u64) -> (Option<f64>, u64, f64),
+{
+    regional_run_progress(family, measure, |_, _, _| {})
+}
+
+/// Same run, with a progress callback fired before each region's
+/// measurement: (1-based index, total, region name). A 28-region
+/// sequential run takes ~140s; without progress it looked hung,
+/// especially in --json mode where stdout must stay clean until
+/// the end (progress goes to stderr at the call site). The
+/// measurement itself is unchanged.
+pub fn regional_run_progress<F, P>(family: u8, mut measure: F, mut progress: P) -> Vec<SpeedRow>
+where
+    F: FnMut(&str, &str, u64) -> (Option<f64>, u64, f64),
+    P: FnMut(usize, usize, &str),
 {
     let targets: Vec<(String, String, String)> = if family == 6 {
         SPEED6_ENDPOINTS
@@ -187,7 +201,9 @@ where
     let mut spent: u64 = 0;
     let mut rows = Vec::new();
     let total = targets.len() as u64;
+    let n_targets = targets.len();
     for (idx, (name, host, url)) in targets.into_iter().enumerate() {
+        progress(idx + 1, n_targets, &name);
         let remaining = SPEED_RUN_CAP_BYTES.saturating_sub(spent);
         let nodes_left = total - idx as u64;
         let allot = if remaining >= SPEED_MIN_SAMPLE_BYTES {
@@ -245,6 +261,22 @@ pub fn best_row(rows: &[SpeedRow]) -> Option<&SpeedRow> {
 #[cfg(test)]
 mod neon41710_a_tests {
     use super::*;
+    #[test]
+    fn progress_fires_once_per_region_in_order() {
+        let mut seen: Vec<(usize, usize, String)> = Vec::new();
+        let rows = regional_run_progress(
+            4,
+            |_, _, _| (Some(10.0), 0, 1.0),
+            |i, n, name| seen.push((i, n, name.to_string())),
+        );
+        assert_eq!(seen.len(), rows.len());
+        assert!(
+            seen.iter()
+                .enumerate()
+                .all(|(k, (i, n, _))| *i == k + 1 && *n == rows.len())
+        );
+        assert_eq!(seen[0].2, rows[0].region);
+    }
     #[test]
     fn m2_latency_fail_reachable() {
         let rows = regional_run(4, |_, _, _| (None, 0, 1.0));

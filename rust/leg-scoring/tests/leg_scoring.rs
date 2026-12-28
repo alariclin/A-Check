@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.17.13) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.17.14) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::geo::*;
@@ -7,7 +7,7 @@ use acheck_leg_scoring::ip::*;
 use acheck_leg_scoring::profile::build_unified_profile;
 use acheck_leg_scoring::scoring::*;
 use acheck_leg_scoring::value::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -177,10 +177,13 @@ fn parse_any_ip_v4_v6_mapped() {
     }
     // audit3 E-3: 2001:20::/28 ORCHIDv2 is a CPython is_global
     // exception, but the baseline parse_any_ip excludes it
-    // explicitly; 2001:30::/28 (Drone Remote ID) stays accepted.
+    // explicitly; 2001:30::/28 (Drone Remote ID) is the same
+    // non-routable identifier space and is excluded too (A12,
+    // supersedes the baseline-accepts note).
     assert_eq!(parse_any_ip("2001:20::1"), Err("private_ip"));
     assert_eq!(parse_any_ip("2001:2f::1"), Err("private_ip"));
-    assert_eq!(parse_any_ip("2001:30::1").unwrap().1, 6);
+    assert_eq!(parse_any_ip("2001:30::1"), Err("private_ip"));
+    assert_eq!(parse_any_ip("2001:3f::1"), Err("private_ip"));
     assert_eq!(parse_any_ip("2001:1::1").unwrap().1, 6);
     assert_eq!(parse_any_ip("2001:3::1").unwrap().1, 6);
     assert_eq!(q_ip("2606:4700::1111"), "2606:4700::1111");
@@ -202,7 +205,7 @@ fn public_unicast_nat64_and_transition() {
     assert!(!p("2001:0:4136:e378:8000:63bf:3fff:fdd2")); // Teredo 2001::/32
     assert!(!p("3fff::1")); // documentation
     assert!(!p("2001:20::1")); // ORCHIDv2 (audit3 E-3)
-    assert!(p("2001:30::1")); // Drone Remote ID, baseline accepts
+    assert!(!p("2001:30::1")); // Drone Remote ID identifier space (A12)
     assert!(p("::ffff:8.8.8.8"));
     assert!(!p("::ffff:127.0.0.1"));
     assert!(!p("ff02::1"));
@@ -1397,4 +1400,65 @@ fn neon41710_leg_b_scoring_regressions() {
     evil.extend_from_slice(&(64u32 * 1024 * 1024).to_be_bytes());
     assert_eq!(evil.len(), 14);
     assert!(GeoDb::from_reader(&evil[..]).is_err());
+}
+
+#[test]
+fn geo_mirror_bloc_cannot_flip_city_or_keep_confidence() {
+    // DeepSeek-4 regression: 8 of 15 city sources are mirrors of
+    // one upstream payload (identical country/region/coords/tz/
+    // ISP/ASN lineage) voting "Mirror City"; 7 independent
+    // sources vote "Real City". Equal-weight voting flipped the
+    // city 8/15 and confidence stayed 100. Lineage dedup counts
+    // the mirror bloc once: Real City wins 7/8 and the geo
+    // confidence cap drops below 100.
+    let keys = [
+        "ipwhois",
+        "ipinfo",
+        "dbip",
+        "proxycheck",
+        "freeipapi",
+        "ipwhoisapp",
+        "ipapiis",
+        "iplocate",
+        "ipquery",
+        "ipapico",
+        "twoip",
+        "hackertarget",
+        "ipguide",
+        "geojs",
+        "otx",
+    ];
+    let mut s = serde_json::Map::new();
+    for (i, k) in keys.iter().enumerate() {
+        let v = if i < 8 {
+            json!({"ok": true, "country": "United States", "country_code": "US",
+                   "region": "Mirror State", "state": "Mirror State",
+                   "city": "Mirror City", "latitude": 10.0, "longitude": 20.0,
+                   "timezone": "Mirror/Zone", "isp": "Mirror ISP", "asn": 64500})
+        } else {
+            json!({"ok": true, "country": "United States", "country_code": "US",
+                   "region": "Real State", "state": "Real State",
+                   "city": "Real City",
+                   "latitude": 30.0 + i as f64, "longitude": 40.0 + i as f64,
+                   "timezone": format!("Real/Zone{i}"),
+                   "isp": format!("Real ISP {i}"), "asn": 64600 + i})
+        };
+        s.insert(k.to_string(), v);
+    }
+    let p = build_unified_profile(&Value::Object(s), None, None);
+    assert_eq!(p.city, "Real City", "mirror bloc flipped city: {p:?}");
+    assert_eq!((p.city_votes, p.city_total), (7, 8), "{p:?}");
+    assert!(p.geo_confidence_cap < 100, "cap {}", p.geo_confidence_cap);
+    // Unanimous independent sources keep cap 100.
+    let s = json!({
+        "ipwhois": {"ok": true, "country_code": "US", "region": "CA",
+                    "city": "Berkeley", "latitude": 37.87, "longitude": -122.27,
+                    "timezone": "America/Los_Angeles", "isp": "ISP A", "asn": 1},
+        "geojs": {"ok": true, "country_code": "US", "region": "CA",
+                  "city": "Berkeley", "latitude": 37.88, "longitude": -122.28,
+                  "timezone": "America/Los_Angeles", "isp": "ISP B", "asn": 2}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(p.city, "Berkeley");
+    assert_eq!(p.geo_confidence_cap, 100);
 }

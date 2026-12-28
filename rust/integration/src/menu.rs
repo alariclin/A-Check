@@ -229,16 +229,20 @@ unsafe extern "system" fn on_console_ctrl(ctrl: u32) -> i32 {
                 fn SetConsoleMode(h: isize, mode: u32) -> i32;
                 fn ExitProcess(code: u32) -> !;
             }
-            SetConsoleMode(h, ECHO_MODE.load(std::sync::atomic::Ordering::SeqCst));
-            if ctrl == 0 {
-                ExitProcess(130);
+            // SAFETY: kernel32 FFI; h was claimed via CAS above.
+            unsafe {
+                SetConsoleMode(h, ECHO_MODE.load(std::sync::atomic::Ordering::SeqCst));
+                if ctrl == 0 {
+                    ExitProcess(130);
+                }
             }
         } else if ctrl == 0 {
             #[link(name = "kernel32")]
             unsafe extern "system" {
                 fn ExitProcess(code: u32) -> !;
             }
-            ExitProcess(130);
+            // SAFETY: kernel32 FFI, terminates the process.
+            unsafe { ExitProcess(130) };
         }
     }
     0
@@ -971,6 +975,12 @@ pub(crate) fn print_menu(app: &App) {
         // gap; an exactly-40 left cell did the same. Always
         // reserve a 2-column gutter: content truncates to
         // colw-2, the column stays colw wide.
+        if right.is_empty() {
+            // Lone left cell (item 13) spans the full width; the
+            // 38-wide column truncated en/fa shortcut labels.
+            println!("  {}", report::truncate_disp(&left, 78));
+            continue;
+        }
         let left = report::pad(&report::truncate_disp(&left, colw - 2), colw);
         let right = report::truncate_disp(&right, 82 - 2 - colw);
         println!("  {left}{right}");
@@ -1637,6 +1647,61 @@ mod neon_c_tests {
 #[cfg(test)]
 mod neon_final_tests {
     use super::*;
+    #[test]
+    fn menu_items_fit_columns_all_langs() {
+        // fa m_batch/m_stream overflowed their columns and were
+        // ellipsis-truncated / wrapped into the group header
+        // (RTL screenshot defect). Left column truncates at 38,
+        // right at 40; every language must fit untruncated.
+        let left = [
+            (1, "m_self"),
+            (2, "m_query"),
+            (3, "m_stream"),
+            (4, "m_sysinfo"),
+            (5, "m_lang"),
+            (6, "m_update"),
+        ];
+        let right = [
+            (7, "m_proxy"),
+            (8, "m_dnsleak"),
+            (9, "m_tcpping"),
+            (10, "m_explain"),
+            (11, "m_batch"),
+            (12, "m_speed"),
+        ];
+        for lang in Lang::ALL {
+            for (n, key) in left {
+                let s = format!("{n}. {}", t(lang, key));
+                assert!(
+                    report::disp_width(&s) <= 38,
+                    "{lang:?} {key}: {} wide: {s}",
+                    report::disp_width(&s)
+                );
+            }
+            for (n, key) in right {
+                let s = format!("{n}. {}", t(lang, key));
+                assert!(
+                    report::disp_width(&s) <= 40,
+                    "{lang:?} {key}: {} wide: {s}",
+                    report::disp_width(&s)
+                );
+            }
+            // Item 13 spans the full 78-wide row.
+            let s = format!("13. {}", t(lang, "m_shortcut"));
+            assert!(report::disp_width(&s) <= 78, "{lang:?} m_shortcut: {s}");
+            for key in ["grp_ip", "grp_net", "grp_sys", "grp_tools"] {
+                assert!(report::disp_width(t(lang, key)) <= 38, "{lang:?} {key}");
+            }
+            // Type-table labels must fit the 12-wide truncate.
+            for key in ["database", "usage_type"] {
+                assert!(
+                    report::disp_width(t(lang, key)) <= 12,
+                    "{lang:?} {key}: {}",
+                    t(lang, key)
+                );
+            }
+        }
+    }
     #[test]
     fn menu_username_trimmed() {
         assert_eq!(menu_proxy_user("  alice  "), "alice");

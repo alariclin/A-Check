@@ -106,32 +106,32 @@ A-Check は単一ファイルの Rust バイナリ（`acheck-rs`、実行時依�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS アプリ（ユニバーサル、ダブルクリック）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 バイナリを直接実行することもできます：
@@ -170,7 +170,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 
 ### スクリプトおよび AI エージェント向けの JSON 出力
 
-`acheck-rs --json <IP>` は 1 つの JSON オブジェクト（schema v1）を出力します。最上位のキーは： `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` （ソースごとの未加工の結果）, `scores`, `completeness`, `verdict` （ローカライズされた表示テキスト）, `verdict_code` （安定した列挙型： `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. 優先するのは `summary` — `combined_risk` （低いほどクリーン）, `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` （プロキシ/VPN 事業者の帰属）, `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — ローカライズされた `verdict` 文字列は解析しないでください。データが薄い場合は `verdict_code: "insufficient"`, を返し、誤って "clean" とは判定しません。終了コード：0 = 少なくとも 1 つのソースが応答、1 = 無効/非公開 IP または全ソース失敗（JSON は出力される）、2 = 使用法の競合、または対話メニューに TTY がない。参照： [`llms.txt`](llms.txt).
+`acheck-rs --json <IP>` は 1 つの JSON オブジェクト（schema v1）を出力します。最上位のキーは： `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` （ソースごとの未加工の結果）, `scores`, `completeness`, `verdict` （ローカライズされた表示テキスト）, `verdict_code` （安定した列挙型： `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. 優先するのは `summary` — `combined_risk` （低いほどクリーン）, `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` （プロキシ/VPN 事業者の帰属）, `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — ローカライズされた `verdict` 文字列は解析しないでください。データが薄い場合は `verdict_code: "insufficient"`, を返し、誤って "clean" とは判定しません。終了コード：0 = 少なくとも 1 つのソースが応答、1 = 無効/非公開 IP または全ソース失敗（JSON は出力される）、2 = 使用法の競合、または対話メニューに TTY がない。`verdict_code` が `insufficient` の場合、`summary.combined_risk` と `summary.cleanliness` は `null`（不明はクリーンではない）で、`assessment.uncertain` は `true` です。参照： [`llms.txt`](llms.txt).
 
 ## データソース
 

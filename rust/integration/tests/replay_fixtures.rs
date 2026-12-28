@@ -40,6 +40,12 @@ fn all_replay_fixtures_execute_offline() {
             report["verdict_code"].is_string(),
             "{name}: no verdict_code: {stdout:.300}"
         );
+        // Schema symmetry: ipv6 bool present for both families.
+        assert_eq!(
+            report["ipv6"],
+            serde_json::json!(report["ip_version"] == 6),
+            "{name}: ipv6/ip_version mismatch: {report}"
+        );
         // A missing route means the fixture no longer covers the
         // provider set (the blackbox/rdap-fallback rot H16 found);
         // provider failures must come from fixture error routes,
@@ -56,6 +62,19 @@ fn all_replay_fixtures_execute_offline() {
         if name.contains("allfail") {
             assert_eq!(rc, 1, "{name}: allfail must exit 1");
             assert_eq!(report["verdict_code"], "insufficient", "{name}");
+            // DeepSeek-1: unknown is not clean. Summary-only
+            // consumers must see null risk/cleanliness and
+            // uncertain=true, never cleanliness=100.
+            assert!(
+                report["summary"]["cleanliness"].is_null(),
+                "{name}: {report}"
+            );
+            assert!(
+                report["summary"]["combined_risk"].is_null(),
+                "{name}: {report}"
+            );
+            assert_eq!(report["assessment"]["uncertain"], true, "{name}: {report}");
+            assert_eq!(report["summary"]["confidence"], 0, "{name}: {report}");
         } else {
             assert_eq!(
                 rc,

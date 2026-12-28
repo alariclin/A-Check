@@ -106,32 +106,32 @@ A-Check — однофайловый Rust-бинарник (`acheck-rs`, нол�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 Приложение macOS (универсальное, двойной щелчок):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Или запустите бинарник напрямую:
@@ -170,7 +170,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 
 ### Вывод JSON для скриптов и ИИ-агентов
 
-`acheck-rs --json <IP>` выводит один объект JSON, schema v1. Ключи верхнего уровня: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (исходные результаты по каждому источнику), `scores`, `completeness`, `verdict` (локализованный текст на экране), `verdict_code` (стабильный перечислитель: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Предпочитайте `summary` — `combined_risk` (чем ниже, тем чище), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (атрибуция оператора прокси/VPN), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — и не разбирайте локализованную строку `verdict` — при тонких данных возвращается `verdict_code: "insufficient"`, , а не ложный "clean". Коды выхода: 0 = ответил хотя бы один источник, 1 = недействительный/непубличный IP или все источники недоступны (JSON всё равно выводится), 2 = конфликт использования или отсутствие TTY для интерактивного меню. См. также [`llms.txt`](llms.txt).
+`acheck-rs --json <IP>` выводит один объект JSON, schema v1. Ключи верхнего уровня: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (исходные результаты по каждому источнику), `scores`, `completeness`, `verdict` (локализованный текст на экране), `verdict_code` (стабильный перечислитель: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Предпочитайте `summary` — `combined_risk` (чем ниже, тем чище), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (атрибуция оператора прокси/VPN), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — и не разбирайте локализованную строку `verdict` — при тонких данных возвращается `verdict_code: "insufficient"`, , а не ложный "clean". Коды выхода: 0 = ответил хотя бы один источник, 1 = недействительный/непубличный IP или все источники недоступны (JSON всё равно выводится), 2 = конфликт использования или отсутствие TTY для интерактивного меню. Когда `verdict_code` равен `insufficient`, `summary.combined_risk` и `summary.cleanliness` равны `null` (неизвестно — не значит чисто), а `assessment.uncertain` равен `true`. См. также [`llms.txt`](llms.txt).
 
 ## Источники данных
 

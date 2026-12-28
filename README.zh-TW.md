@@ -106,32 +106,32 @@ A-Check 是一個單檔案 Rust 二進位（`acheck-rs`，零執行時依賴）�
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS 應用程式（通用二進位，雙擊執行）：
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows（PowerShell 5.1+）：
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 也可以直接執行二進位本體：
@@ -170,7 +170,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 
 ### 面向腳本與 AI 代理的 JSON 輸出
 
-`acheck-rs --json <IP>` 輸出一個 JSON 物件，schema v1。頂層鍵： `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` （逐源原始結果）, `scores`, `completeness`, `verdict` （本地化顯示文字）, `verdict_code` （穩定枚舉： `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. 優先使用 `summary` — `combined_risk` （越低越乾淨）, `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` （代理/VPN 營運商歸屬）, `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — 不要解析本地化的 `verdict` 字串。資料稀薄時給出 `verdict_code: "insufficient"`, 絕不誤報 "clean"。退出碼：0 = 至少一個資料來源有回應，1 = IP 無效/非公網或全部資料來源失敗（仍輸出 JSON），2 = 用法衝突，或互動選單無 TTY。另見 [`llms.txt`](llms.txt).
+`acheck-rs --json <IP>` 輸出一個 JSON 物件，schema v1。頂層鍵： `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` （逐源原始結果）, `scores`, `completeness`, `verdict` （本地化顯示文字）, `verdict_code` （穩定枚舉： `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. 優先使用 `summary` — `combined_risk` （越低越乾淨）, `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` （代理/VPN 營運商歸屬）, `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — 不要解析本地化的 `verdict` 字串。資料稀薄時給出 `verdict_code: "insufficient"`, 絕不誤報 "clean"。退出碼：0 = 至少一個資料來源有回應，1 = IP 無效/非公網或全部資料來源失敗（仍輸出 JSON），2 = 用法衝突，或互動選單無 TTY。當 `verdict_code` 為 `insufficient` 時，`summary.combined_risk` 與 `summary.cleanliness` 為 `null`（未知不等於乾淨），且 `assessment.uncertain` 為 `true`。另見 [`llms.txt`](llms.txt).
 
 ## 資料來源
 

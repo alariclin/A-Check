@@ -259,7 +259,7 @@ type DnsJob = (
     &'static str,
     Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
 );
-/// OPT (Neon v4.17.13): one shared 20-worker pool for all DNS
+/// OPT (Neon v4.17.14): one shared 20-worker pool for all DNS
 /// test segments. Plain+DoH+DoT run concurrently and each used
 /// to spawn up to 32 workers of its own (~56 threads total);
 /// segments now submit to the shared pool (20 threads, reused
@@ -701,70 +701,76 @@ pub(crate) fn speed_rows(app: &App, family: u8) -> Vec<Value> {
         .flatten()
         .collect()
     };
-    let rows = speed::regional_run(family, |name, url, allot| {
-        let latency = preprobe.get(name).copied().flatten();
-        if allot == 0 || latency.is_none() {
-            return (latency, 0, 0.0);
-        }
-        // measure_download_direct: 5s window, 3 streams, loop re-GET,
-        // shared cap=allot; elapsed is actual (join overrun
-        // must not inflate Mbps by pretending 5s).
-        use std::sync::atomic::{AtomicU64, Ordering};
-        let settled = Arc::new(AtomicU64::new(0));
-        let budget = Arc::new(AtomicU64::new(allot));
-        let t0 = std::time::Instant::now();
-        let stop = t0 + Duration::from_secs(5);
-        let mut handles = Vec::new();
-        for _ in 0..3 {
-            let client = client.clone();
-            let url = url.to_string();
-            let settled = settled.clone();
-            let budget = budget.clone();
-            handles.push(std::thread::spawn(move || {
-                let mut fails = 0;
-                while std::time::Instant::now() < stop && fails < 3 {
-                    if budget.load(Ordering::Relaxed) == 0 {
-                        break;
-                    }
-                    let remain = stop.saturating_duration_since(std::time::Instant::now());
-                    if remain.is_zero() {
-                        break;
-                    }
-                    let mut req = HttpRequest::direct(url.clone(), fam)
-                        .header("User-Agent", &acheck_leg_network::transport::ua_tool());
-                    req.timeout = remain;
-                    req.cap_bytes = allot as usize;
-                    let (bytes, ok2xx) =
-                        acheck_leg_network::transport::Transport::download_count_shared(
-                            &client.inner,
-                            &req,
-                            &budget,
-                        );
-                    if ok2xx && bytes > 0 {
-                        fails = 0;
-                        settled.fetch_add(bytes, Ordering::Relaxed);
-                    } else {
-                        fails += 1;
-                        // F-34: never sleep past the window —
-                        // a failure at the deadline used to add
-                        // a dead 200ms per stream.
-                        let nap = stop
-                            .saturating_duration_since(std::time::Instant::now())
-                            .min(Duration::from_millis(200));
-                        if nap.is_zero() {
+    // Progress on stderr (stdout stays clean for --json): one
+    // line per region before its ~5s measurement window.
+    let rows = speed::regional_run_progress(
+        family,
+        |name, url, allot| {
+            let latency = preprobe.get(name).copied().flatten();
+            if allot == 0 || latency.is_none() {
+                return (latency, 0, 0.0);
+            }
+            // measure_download_direct: 5s window, 3 streams, loop re-GET,
+            // shared cap=allot; elapsed is actual (join overrun
+            // must not inflate Mbps by pretending 5s).
+            use std::sync::atomic::{AtomicU64, Ordering};
+            let settled = Arc::new(AtomicU64::new(0));
+            let budget = Arc::new(AtomicU64::new(allot));
+            let t0 = std::time::Instant::now();
+            let stop = t0 + Duration::from_secs(5);
+            let mut handles = Vec::new();
+            for _ in 0..3 {
+                let client = client.clone();
+                let url = url.to_string();
+                let settled = settled.clone();
+                let budget = budget.clone();
+                handles.push(std::thread::spawn(move || {
+                    let mut fails = 0;
+                    while std::time::Instant::now() < stop && fails < 3 {
+                        if budget.load(Ordering::Relaxed) == 0 {
                             break;
                         }
-                        std::thread::sleep(nap);
+                        let remain = stop.saturating_duration_since(std::time::Instant::now());
+                        if remain.is_zero() {
+                            break;
+                        }
+                        let mut req = HttpRequest::direct(url.clone(), fam)
+                            .header("User-Agent", &acheck_leg_network::transport::ua_tool());
+                        req.timeout = remain;
+                        req.cap_bytes = allot as usize;
+                        let (bytes, ok2xx) =
+                            acheck_leg_network::transport::Transport::download_count_shared(
+                                &client.inner,
+                                &req,
+                                &budget,
+                            );
+                        if ok2xx && bytes > 0 {
+                            fails = 0;
+                            settled.fetch_add(bytes, Ordering::Relaxed);
+                        } else {
+                            fails += 1;
+                            // F-34: never sleep past the window —
+                            // a failure at the deadline used to add
+                            // a dead 200ms per stream.
+                            let nap = stop
+                                .saturating_duration_since(std::time::Instant::now())
+                                .min(Duration::from_millis(200));
+                            if nap.is_zero() {
+                                break;
+                            }
+                            std::thread::sleep(nap);
+                        }
                     }
-                }
-            }));
-        }
-        for h in handles {
-            let _ = h.join();
-        }
-        let bytes = settled.load(Ordering::Relaxed).min(allot);
-        (latency, bytes, t0.elapsed().as_secs_f64())
-    });
+                }));
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+            let bytes = settled.load(Ordering::Relaxed).min(allot);
+            (latency, bytes, t0.elapsed().as_secs_f64())
+        },
+        |i, n, name| eprintln!("  [speed {i}/{n}] {name}"),
+    );
     rows.iter()
         .map(|r| {
             json!({

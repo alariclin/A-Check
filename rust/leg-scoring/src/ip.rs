@@ -215,6 +215,11 @@ pub fn parse_any_ip(s: &str) -> Result<(IpAddr, u8), &'static str> {
                 // 2001:20::/28 (is_global exception in the CPython
                 // registry, but not a routable query target).
                 && !v6_in(v6, 0x2001_0020_0000_0000_0000_0000_0000_0000, 28)
+                // Drone Remote ID 2001:30::/28 is the same kind of
+                // non-routable identifier space as ORCHIDv2; the
+                // old split (exception in v6_is_private, accepted
+                // here) sent it to network queries (A12).
+                && !v6_in(v6, 0x2001_0030_0000_0000_0000_0000_0000_0000, 28)
                 && !v6_is_multicast(v6)
                 && !v6_is_reserved(v6)
                 && !v6_is_site_local(v6)
@@ -267,6 +272,7 @@ pub fn is_public_unicast(ip: IpAddr) -> bool {
                 (0x0000_0000_0000_0000_ffff_0000_0000_0000, 96), // ::ffff:0:0:0/96 translated (M22: was 16 bits short = mapped base, already handled above)
                 (0x3fff_0000_0000_0000_0000_0000_0000_0000, 20), // 3fff::/20
                 (0x2001_0020_0000_0000_0000_0000_0000_0000, 28), // 2001:20::/28 ORCHIDv2 (audit3 E-3)
+                (0x2001_0030_0000_0000_0000_0000_0000_0000, 28), // 2001:30::/28 Drone Remote ID (A12)
             ];
             if REJECT.iter().any(|(b, p)| v6_in(v6, *b, *p)) {
                 return false;

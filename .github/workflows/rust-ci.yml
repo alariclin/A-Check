@@ -3,8 +3,8 @@ name: Rust CI
 # A-Check Rust 版 CI（2026-12-11 入仓，Neon4 B2/B4 扩，Neon5
 # B2/B4/B5/B6 再扩）九腿：
 # ubuntu（clippy workspace + workspace/replay 双口径）/ MSRV 1.88 /
-# macos / windows-x64 / windows-11-arm（均 cargo test + release
-# build + --help 冒烟）+
+# macos / windows-x64 / windows-11-arm（均 clippy + cargo test +
+# release build + --help 冒烟，A1）+
 # drift（fixture 冻结门 + 版本一致性 + PNG 版本门）+
 # deny（advisories/licenses/bans/sources，禁 OpenSSL，版本固定）+
 # packaging（validate-packaging 真门）+ linux-musl（x86_64 静态
@@ -86,7 +86,9 @@ jobs:
         with:
           persist-credentials: false
       - run: echo "commit ${{ github.sha }}"
-      - run: rustup toolchain install stable && rustup default stable
+      - run: rustup toolchain install stable --component clippy && rustup default stable
+      # A1: cfg(macos) code was never clippy-linted (ubuntu leg only).
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs --bin acheck-rs
       - run: ./target/release/acheck-rs --help > /dev/null
@@ -115,7 +117,10 @@ jobs:
         with:
           python-version: "3.15"
       - run: python --version
-      - run: rustup toolchain install stable && rustup default stable
+      - run: rustup toolchain install stable --component clippy && rustup default stable
+      # A1: cfg(windows) code was never clippy-linted (ubuntu leg
+      # only); 11 errors accumulated unseen.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs --bin acheck-rs
       - run: ./target/release/acheck-rs.exe --help > $null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -134,7 +139,10 @@ jobs:
         with:
           python-version: "3.15"
       - run: python --version
-      - run: rustup toolchain install stable && rustup default stable
+      - run: rustup toolchain install stable --component clippy && rustup default stable
+      # A1: cfg(windows) code was never clippy-linted (ubuntu leg
+      # only); 11 errors accumulated unseen.
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p acheck-rs --bin acheck-rs
       - run: ./target/release/acheck-rs.exe --help > $null; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

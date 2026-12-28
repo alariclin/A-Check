@@ -1146,11 +1146,13 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
     if rows.is_empty() {
         println!("  {}", t(lang, "no_type_data"));
     } else {
-        // 2 indent + 12 label + n*16 <= 80  =>  at most 4 per chunk.
-        for chunk in rows.chunks(table_chunk(2 + 12, 16)) {
+        // 2 indent + 14 label + n*16 <= 80  =>  at most 4 per
+        // chunk. Label column was 12/truncate-10, which cut the
+        // fa usage_type label (11 wide) to an ellipsis (RTL fix).
+        for chunk in rows.chunks(table_chunk(2 + 14, 16)) {
             println!(
                 "  {}{}",
-                pad(&truncate_disp(t(lang, "database"), 10), 12),
+                pad(&truncate_disp(t(lang, "database"), 12), 14),
                 chunk
                     .iter()
                     .map(|(n, _)| pad(&truncate_disp(n, 14), 16))
@@ -1158,7 +1160,7 @@ fn print_type_section(lang: Lang, res: &Value, prof: &Value) {
             );
             println!(
                 "  {}{}",
-                pad(&truncate_disp(t(lang, "usage_type"), 10), 12),
+                pad(&truncate_disp(t(lang, "usage_type"), 12), 14),
                 chunk
                     .iter()
                     .map(|(_, ty)| pad(&truncate_disp(&type_block(lang, ty), 14), 16))

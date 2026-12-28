@@ -51,6 +51,10 @@ check "crt-static in root .cargo/config.toml (both targets, no duplicate)" \
   "[ \$(grep -c 'target-feature=+crt-static' ../../.cargo/config.toml) -ge 2 ] && grep -q 'x86_64-pc-windows-msvc' ../../.cargo/config.toml && grep -q 'aarch64-pc-windows-msvc' ../../.cargo/config.toml && [ ! -e ../.cargo/config.toml ]"
 check "sign-manifest refuses overwrite + key env + gates" \
   "grep -q 'refusing to overwrite' scripts/sign-manifest.sh && grep -q 'SIGNING_KEY_FILE:?' scripts/sign-manifest.sh && grep -q 'already expired' scripts/sign-manifest.sh && grep -q 'duplicate asset' scripts/sign-manifest.sh && grep -q '64 bytes' scripts/sign-manifest.sh"
+# A4: url_ok must mirror the client's valid_asset_url (bad URLs
+# refused at validation, before any signing/seq burn).
+check "sign-manifest url_ok mirrors client valid_asset_url (A4)" \
+  "python3 scripts/test-sign-manifest-url.py"
 # M29/H11: the gates must exist in release.yml itself, not in a
 # draft nobody runs.
 check "release.yml deployment target + setup-python + manifest/CRT/smoke gates" \
