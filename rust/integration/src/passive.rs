@@ -72,7 +72,7 @@ fn has_route_to(ip: IpAddr) -> bool {
         .is_ok()
 }
 
-/// H1 (Neon v4.17.13): classify a candidate nameserver.
+/// H1 (Neon v4.17.14): classify a candidate nameserver.
 /// The old `basic && (!ns_is_global || has_route)` inverted for
 /// special ranges: ns_is_global excludes documentation / discard /
 /// 2001::/23 / 192.0.2.0/24 / 198.18.0.0/15 / 240.0.0.0/4, so
@@ -233,17 +233,17 @@ pub(crate) fn system_nameservers_for(v6_mode: bool) -> Vec<IpAddr> {
         // S13-04: fall back to scutil when no *usable* resolver
         // remains, not only when the raw list is empty.
         #[cfg(target_os = "macos")]
-        if !ns.iter().any(|ip| ns_usable(*ip)) {
-            if let Some(text) = run_cmd_timeout("/usr/sbin/scutil", &["--dns"], 4) {
-                for line in text.lines() {
-                    let line = line.trim();
-                    if line.starts_with("nameserver[") {
-                        if let Some((_, cand)) = line.split_once(':') {
-                            let cand = cand.trim().split('%').next().unwrap_or("");
-                            if let Ok(ip) = cand.parse::<IpAddr>() {
-                                ns.push(ip);
-                            }
-                        }
+        if !ns.iter().any(|ip| ns_usable(*ip))
+            && let Some(text) = run_cmd_timeout("/usr/sbin/scutil", &["--dns"], 4)
+        {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with("nameserver[")
+                    && let Some((_, cand)) = line.split_once(':')
+                {
+                    let cand = cand.trim().split('%').next().unwrap_or("");
+                    if let Ok(ip) = cand.parse::<IpAddr>() {
+                        ns.push(ip);
                     }
                 }
             }
@@ -611,11 +611,30 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         Score::Float(f) => json!(f),
     };
     let comp = &report.completeness;
+    // Geo dissent (after mirror-lineage dedup) caps confidence:
+    // split city/region votes must not report confidence 100.
+    let eff_confidence = comp.confidence.min(prof.geo_confidence_cap);
+    // DeepSeek-1: insufficient data is unknown, not clean. Summary
+    // consumers reading only cleanliness/combined_risk must see
+    // null, never 100/0, when the verdict is insufficient.
+    let insufficient = report.verdict == acheck_leg_scoring::scoring::Verdict::Insufficient;
+    let summary_risk = if insufficient {
+        Value::Null
+    } else {
+        json!(report.combined)
+    };
+    let summary_clean = if insufficient {
+        Value::Null
+    } else {
+        json!(100 - report.combined)
+    };
     let mut out = Map::new();
     out.insert("ip".into(), json!(ip.to_string()));
-    if ip.is_ipv6() {
-        out.insert("ipv6".into(), json!(true));
-    }
+    // Schema symmetry: v6 reports always carried "ipv6": true and
+    // v4 reports omitted the key. Emit it in both (false for v4)
+    // instead of removing it, which would break schema-v1
+    // consumers reading the key; ip_version remains authoritative.
+    out.insert("ipv6".into(), json!(ip.is_ipv6()));
     out.insert("profile".into(), prof_j);
     out.insert("sources".into(), sources_final);
     out.insert(
@@ -633,7 +652,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         json!({
             "pct": comp.pct, "ok": comp.ok, "total": comp.total,
             "failed": comp.failed, "rate_limited": comp.rate_limited,
-            "skipped": comp.skipped, "confidence": comp.confidence,
+            "skipped": comp.skipped, "confidence": eff_confidence,
         }),
     );
     out.insert("verdict".into(), json!(t(app.lang, report.verdict.key())));
@@ -651,8 +670,8 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     out.insert(
         "summary".into(),
         json!({
-            "combined_risk": report.combined,
-            "cleanliness": 100 - report.combined,
+            "combined_risk": summary_risk,
+            "cleanliness": summary_clean,
             "verdict_code": report.verdict.code(),
             "strong_signal": report.strong_signal,
             "ip_type": assessment.label,
@@ -660,7 +679,7 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             "operator": assessment.operator.clone(),
             "attribution_conflict": assessment.conflict,
             "certainty": assessment.certainty,
-            "confidence": comp.confidence,
+            "confidence": eff_confidence,
             "completeness_pct": comp.pct,
             "sources_ok": comp.ok,
             "sources_total": comp.total,
@@ -675,7 +694,8 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                "conflict": assessment.conflict,
                "operator": assessment.operator,
                "certainty": assessment.certainty,
-               "uncertain": assessment.uncertain}),
+               "uncertain": assessment.uncertain || insufficient
+                   || assessment.label == "unknown"}),
     );
     out.insert("ts".into(), json!(providers::now_iso()));
     Value::Object(out)

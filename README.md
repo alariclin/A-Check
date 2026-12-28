@@ -106,32 +106,32 @@ Download the package for your system from [Releases](https://github.com/alaricli
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS app (universal, double-click):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 Or run the binary directly:
@@ -170,7 +170,7 @@ Or run the binary directly:
 
 ### JSON output for scripts & AI agents
 
-`acheck-rs --json <IP>` prints one JSON object, schema v1. Top-level keys: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (per-source raw results), `scores`, `completeness`, `verdict` (localized display text), `verdict_code` (stable enum: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Prefer `summary` — `combined_risk` (lower is cleaner), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (proxy/VPN operator attribution), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — and do not parse the localized `verdict` string. Thin data yields `verdict_code: "insufficient"`, never a false "clean". Exit codes: 0 = report with ≥1 source answering, 1 = invalid/non-public IP or all sources failed (JSON still printed), 2 = usage conflict / no TTY for the interactive menu. See also [`llms.txt`](llms.txt).
+`acheck-rs --json <IP>` prints one JSON object, schema v1. Top-level keys: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (per-source raw results), `scores`, `completeness`, `verdict` (localized display text), `verdict_code` (stable enum: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. Prefer `summary` — `combined_risk` (lower is cleaner), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (proxy/VPN operator attribution), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — and do not parse the localized `verdict` string. Thin data yields `verdict_code: "insufficient"`, never a false "clean". When `verdict_code` is `insufficient`, `summary.combined_risk` and `summary.cleanliness` are `null` (unknown is not clean) and `assessment.uncertain` is `true`. Exit codes: 0 = report with ≥1 source answering, 1 = invalid/non-public IP or all sources failed (JSON still printed), 2 = usage conflict / no TTY for the interactive menu. See also [`llms.txt`](llms.txt).
 
 ## Data sources
 

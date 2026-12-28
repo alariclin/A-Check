@@ -87,6 +87,14 @@ jobs:
       - name: musl tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
+      # A2: tag push does not trigger rust-ci, so the release gate
+      # itself must run the platform test suite on every build leg
+      # (windows/macos cfg tests previously never gated a release).
+      # Host-target test run (matrix target == host on all legs
+      # except mac-x64 cross, where tests run on the arm64 host and
+      # the x86_64 slice is smoke/arch-checked below).
+      - name: platform tests (A2 release gate)
+        run: cargo test --workspace --locked --manifest-path rust/Cargo.toml
       - run: cargo build --release --locked --manifest-path rust/Cargo.toml -p acheck-rs --bin acheck-rs --target ${{ matrix.target }}
       # H11: pin python on the Windows leg (msvcrt interlock /
       # smoke helpers), same pin as rust-ci windows legs.

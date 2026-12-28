@@ -17,10 +17,10 @@ pub(crate) fn geo_dirs() -> Vec<std::path::PathBuf> {
     // them on Unix let a stray env var redirect the cache.
     #[cfg(windows)]
     for var in ["LOCALAPPDATA", "APPDATA"] {
-        if let Ok(x) = std::env::var(var) {
-            if std::path::Path::new(&x).is_absolute() {
-                push(std::path::Path::new(&x).join("acheck").join("geo"));
-            }
+        if let Ok(x) = std::env::var(var)
+            && std::path::Path::new(&x).is_absolute()
+        {
+            push(std::path::Path::new(&x).join("acheck").join("geo"));
         }
     }
     let home = std::env::var("HOME")
@@ -928,13 +928,7 @@ impl Drop for FileLock {
             use std::os::windows::io::AsRawHandle;
             let mut ov = Overlapped::zeroed();
             unsafe {
-                UnlockFileEx(
-                    self.file.as_raw_handle() as *mut std::ffi::c_void,
-                    0,
-                    1,
-                    0,
-                    &mut ov,
-                );
+                UnlockFileEx(self.file.as_raw_handle(), 0, 1, 0, &mut ov);
             }
         }
     }
@@ -966,7 +960,7 @@ fn acquire_file_lock_windows(path: &std::path::Path) -> Option<FileLock> {
         let mut ov = Overlapped::zeroed();
         let rc = unsafe {
             LockFileEx(
-                f.as_raw_handle() as *mut std::ffi::c_void,
+                f.as_raw_handle(),
                 LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
                 0,
                 1,

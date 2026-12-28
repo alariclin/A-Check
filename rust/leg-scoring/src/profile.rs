@@ -38,6 +38,13 @@ pub struct Profile {
     pub timezone: String,
     pub geo_source: Option<String>,
     pub geo_source_detail: Option<String>,
+    /// Cap (0..=100) geo dissent imposes on report confidence:
+    /// 100 when city/region votes are unanimous (or absent),
+    /// 50 + 50*agreement otherwise. Mirror sources sharing one
+    /// upstream lineage are deduplicated before voting, so a
+    /// mirrored bloc can neither flip the city nor keep
+    /// confidence at 100 (DeepSeek-4, 2026-12-28).
+    pub geo_confidence_cap: i64,
 }
 
 type Src<'a> = Option<&'a serde_json::Map<String, Value>>;
@@ -49,6 +56,44 @@ fn ok_src<'a>(s: &'a Value, key: &str) -> Src<'a> {
 
 fn cs(src: Src, key: &str) -> String {
     clean_str(field(src, key))
+}
+
+/// Upstream-lineage fingerprint of one geo source: the tuple of
+/// fields a resold/mirrored payload copies verbatim (country,
+/// region, coordinates, timezone, ISP/org, ASN). Two sources with
+/// the same fingerprint are one independent observation, however
+/// many provider names front them. Returns None when fewer than
+/// three components are present (too little evidence to call two
+/// sources mirrors; they vote independently as before).
+fn lineage_fp(src: Src) -> Option<String> {
+    let first = |keys: &[&str]| -> String {
+        for k in keys {
+            let v = cs(src, k);
+            if !v.is_empty() {
+                return v.trim().to_lowercase();
+            }
+        }
+        String::new()
+    };
+    let coord = |key: &str| -> String {
+        match field(src, key) {
+            Some(Value::Number(n)) => n.as_f64().map(|x| format!("{x:.4}")).unwrap_or_default(),
+            _ => cs(src, key).trim().to_lowercase(),
+        }
+    };
+    let parts = [
+        first(&["country_code", "country"]),
+        first(&["region", "state"]),
+        coord("latitude"),
+        coord("longitude"),
+        first(&["timezone"]),
+        first(&["isp", "org", "provider"]),
+        first(&["asn"]),
+    ];
+    if parts.iter().filter(|x| !x.is_empty()).count() < 3 {
+        return None;
+    }
+    Some(parts.join("\u{1f}"))
 }
 
 /// D-8: lazy — cs() runs only until the first non-empty value,
@@ -216,10 +261,20 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     {
         // groups: code -> (count, first_idx)
         let mut groups: Vec<(String, i64, usize)> = Vec::new();
+        // Mirror dedup: identical lineage voting the same code
+        // counts once (DeepSeek-4).
+        let mut seen_lineage: Vec<(String, String)> = Vec::new();
         for (idx, src) in country_chain.iter().enumerate() {
             let code = src_code(*src);
             if code.is_empty() {
                 continue;
+            }
+            if let Some(fp) = lineage_fp(*src) {
+                let key = (code.clone(), fp);
+                if seen_lineage.contains(&key) {
+                    continue;
+                }
+                seen_lineage.push(key);
             }
             if let Some(g) = groups.iter_mut().find(|g| g.0 == code) {
                 g.1 += 1;
@@ -425,6 +480,11 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         // groups: key -> (count, first_idx, value)
         let mut groups: Vec<(String, i64, usize, String)> = Vec::new();
         let mut total = 0i64;
+        // Mirror dedup: sources sharing one upstream lineage
+        // (identical country/region/coords/tz/ISP/ASN tuple)
+        // voting the same value count once, so an 8-of-15
+        // mirrored bloc cannot flip the city (DeepSeek-4).
+        let mut seen_lineage: Vec<(String, String)> = Vec::new();
         for (idx, (src, key)) in pairs.iter().enumerate() {
             if !same_country(*src) {
                 continue;
@@ -433,8 +493,15 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             if v.is_empty() {
                 continue;
             }
-            total += 1;
             let k = vote_key(&v);
+            if let Some(fp) = lineage_fp(*src) {
+                let seen_key = (k.clone(), fp);
+                if seen_lineage.contains(&seen_key) {
+                    continue;
+                }
+                seen_lineage.push(seen_key);
+            }
+            total += 1;
             if let Some(g) = groups.iter_mut().find(|g| g.0 == k) {
                 g.1 += 1;
             } else {
@@ -574,6 +641,15 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         }
     }
 
+    // Geo dissent caps confidence honestly: unanimous (or no)
+    // city/region votes cap at 100; a split vote caps at
+    // 50 + 50*agreement of the weaker of the two.
+    let geo_confidence_cap = [(city_votes, city_total), (region_votes, region_total)]
+        .into_iter()
+        .filter(|(_, total)| *total >= 2)
+        .map(|(votes, total)| 50 + (50 * votes / total))
+        .min()
+        .unwrap_or(100);
     let asn_out = asn.and_then(|n| parse_asn(Some(&Value::from(n))));
     Profile {
         // Python ok uses the pre-_parse_asn asn (truthy int), not asn_out.
@@ -598,6 +674,7 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
         timezone,
         geo_source,
         geo_source_detail,
+        geo_confidence_cap,
     }
 }
 

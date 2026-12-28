@@ -34,7 +34,7 @@ fn help_all_langs() {
     ] {
         let (rc, out, _) = run(&["--help", lg]);
         assert_eq!(rc, 0, "{lg}");
-        assert!(out.contains("4.17.13"), "{lg}: {out:.80}");
+        assert!(out.contains("4.17.14"), "{lg}: {out:.80}");
         assert!(
             out.contains(anchor),
             "{lg}: missing anchor {anchor}: {out:.120}"
@@ -57,7 +57,7 @@ fn error_exit_codes() {
     // --version is a real flag (release smoke H11 runs it).
     let (rc, out, _) = run(&["--version"]);
     assert_eq!(rc, 0);
-    assert!(out.contains("4.17.13"), "{out}");
+    assert!(out.contains("4.17.14"), "{out}");
     assert_eq!(run(&["--ipv4-only", "--ipv6-only"]).0, 2);
     assert_eq!(run(&["--no-speed", "--with-speed"]).0, 2);
     assert_eq!(run(&["--json"]).0, 1);
@@ -74,6 +74,29 @@ fn error_exit_codes() {
         "{\"error\": \"invalid or non-public IP address\"}"
     );
 }
+#[test]
+fn version_and_proxy_auth_warnings() {
+    // --version is a meta mode: other flags are listed as ignored,
+    // not silently swallowed.
+    let (rc, out, err) = run(&["--version", "--active", "--en"]);
+    assert_eq!(rc, 0);
+    assert!(out.contains("acheck-rs"), "{out}");
+    assert!(err.contains("--version takes precedence"), "{err}");
+    assert!(err.contains("--active"), "{err}");
+    let (rc, _, err) = run(&["--explain", "--version", "--en"]);
+    assert_eq!(rc, 0);
+    assert!(err.contains("--explain"), "{err}");
+    // Help contract: proxy auth one alone is an error, also
+    // without --proxy (was: warning + menu fallthrough).
+    let (rc, _, err) = run(&["--proxy-user", "alice", "--en"]);
+    assert_eq!(rc, 2, "{err}");
+    assert!(err.contains("--proxy-user"), "{err}");
+    let (rc, out, _) = run(&["--json", "--proxy-pass", "secret"]);
+    assert_eq!(rc, 2);
+    assert!(out.contains("proxy auth needs both"), "{out}");
+    assert!(!out.contains("secret"), "password echoed: {out}");
+}
+
 #[test]
 fn precedence_warnings() {
     let (rc, _, err) = run(&["--help", "--explain", "--active", "--en"]);
@@ -229,4 +252,93 @@ fn audit3_argparse_edges() {
     let (rc, out, _) = run(&["--json", "2001:20::1"]);
     assert_eq!(rc, 1);
     assert!(out.contains("invalid or non-public IP address"), "{out}");
+}
+
+/// A3: end-to-end signal regression gate. The menu handler design
+/// (SIGTERM re-raised so the parent sees death-by-signal, SIGINT
+/// exits 130) was verified by hand but had no test; a handler
+/// refactor could silently regress H2. Spawn the real binary on a
+/// pty, wait for menu output, send the signal, assert wait status.
+#[cfg(unix)]
+#[test]
+fn signal_e2e_sigterm_dies_by_signal_sigint_exits_130() {
+    use std::io::Read;
+    use std::os::unix::io::FromRawFd;
+    use std::os::unix::process::ExitStatusExt;
+
+    unsafe extern "C" {
+        fn openpty(
+            amaster: *mut i32,
+            aslave: *mut i32,
+            name: *mut u8,
+            termp: *const u8,
+            winp: *const u8,
+        ) -> i32;
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+    }
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    const F_SETFL: i32 = 4;
+    const O_NONBLOCK: i32 = 0o4000;
+
+    for (sig, want_signal, want_code) in [(SIGTERM, Some(15), None), (SIGINT, None, Some(130))] {
+        let (mut master, mut slave) = (0i32, 0i32);
+        let rc = unsafe {
+            openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        assert_eq!(rc, 0, "openpty failed");
+        unsafe { fcntl(master, F_SETFL, O_NONBLOCK) };
+        let slave_in = unsafe { std::fs::File::from_raw_fd(slave) };
+        let slave_out = slave_in.try_clone().unwrap();
+        let slave_err = slave_in.try_clone().unwrap();
+        let dir = std::env::temp_dir().join(format!("acheck-sig-{}-{sig}", std::process::id()));
+        let mut child = Command::new(bin())
+            .args(["--en", "--no-geo-update"])
+            .env("HOME", &dir)
+            .env("NO_COLOR", "1")
+            .env("ACHECK_NO_GEO_UPDATE", "1")
+            .stdin(Stdio::from(slave_in))
+            .stdout(Stdio::from(slave_out))
+            .stderr(Stdio::from(slave_err))
+            .spawn()
+            .expect("spawn menu on pty");
+        // Wait until the menu/banner produces output (handler is
+        // installed before arg parsing, so even a slow banner
+        // probe cannot outrun it), bounded so a hung spawn fails
+        // the test instead of hanging CI.
+        let mut master_file = unsafe { std::fs::File::from_raw_fd(master) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut buf = [0u8; 4096];
+        let mut seen = Vec::new();
+        while std::time::Instant::now() < deadline {
+            match master_file.read(&mut buf) {
+                Ok(n) if n > 0 => {
+                    seen.extend_from_slice(&buf[..n]);
+                    if seen.windows(3).any(|w| w == b"0. ") || seen.len() > 200 {
+                        break;
+                    }
+                }
+                _ => std::thread::sleep(std::time::Duration::from_millis(50)),
+            }
+            if let Some(st) = child.try_wait().unwrap() {
+                panic!(
+                    "menu exited before signal {sig}: {st:?}, output: {}",
+                    String::from_utf8_lossy(&seen)
+                );
+            }
+        }
+        assert!(!seen.is_empty(), "no menu output before signal {sig}");
+        let pid = child.id() as i32;
+        assert_eq!(unsafe { kill(pid, sig) }, 0, "kill({pid}, {sig})");
+        let status = child.wait().expect("wait after signal");
+        assert_eq!(status.signal(), want_signal, "sig {sig}: {status:?}");
+        assert_eq!(status.code(), want_code, "sig {sig}: {status:?}");
+    }
 }

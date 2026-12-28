@@ -106,32 +106,32 @@ A-Check یک باینری تک‌فایل Rust است (`acheck-rs`، بدون ه
 
 macOS (Apple Silicon):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-arm64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 macOS (Intel):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-mac-x64 && chmod +x acheck-rs run.command && bash run.command
 ```
 
 برنامه macOS (یونیورسال، دوبار کلیک):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-mac-app.zip -o acheck-app.zip && ditto -x -k acheck-app.zip . && open A-Check.app
 ```
 
 Linux / VPS (x64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-x64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-x64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Linux / VPS (arm64):
 ```
-curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
+curl -fsSL https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-linux-arm64.zip -o acheck.zip && unzip -q -o acheck.zip && cd acheck-linux-arm64 && chmod +x acheck-rs run.sh && bash run.sh
 ```
 
 Windows (PowerShell 5.1+):
 ```
-Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.13/A-Check-v4.17.13-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
+Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.14/A-Check-v4.17.14-windows-x64.zip -OutFile acheck.zip; Expand-Archive acheck.zip -DestinationPath . -Force; cd acheck-windows-x64; .\run.bat
 ```
 
 یا باینری را مستقیم اجرا کنید:
@@ -170,7 +170,7 @@ Invoke-WebRequest https://github.com/alariclin/A-Check/releases/download/v4.17.1
 
 ### خروجی JSON برای اسکریپت‌ها و عامل‌های هوش مصنوعی
 
-`acheck-rs --json <IP>` یک شیء JSON چاپ می‌کند، schema v1. کلیدهای سطح بالا: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (نتایج خام هر منبع), `scores`, `completeness`, `verdict` (متن نمایش بومی‌سازی‌شده), `verdict_code` (شمارش پایدار: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. ترجیح دهید `summary` — `combined_risk` (هرچه پایین‌تر، پاک‌تر), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (نسبت‌دهی اپراتور پروکسی/VPN), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — و رشتهٔ بومی‌سازی‌شدهٔ `verdict` را تجزیه نکنید. دادهٔ کم‌حجم `verdict_code: "insufficient"`, می‌دهد، هرگز «clean» نادرست نیست. کدهای خروج: 0 = دست‌کم یک منبع پاسخ داده، 1 = IP نامعتبر/غیرعمومی یا شکست همهٔ منابع (JSON همچنان چاپ می‌شود)، 2 = تداخل در استفاده یا عدم وجود TTY برای منوی تعاملی. همچنین ببینید [`llms.txt`](llms.txt).
+`acheck-rs --json <IP>` یک شیء JSON چاپ می‌کند، schema v1. کلیدهای سطح بالا: `schema_version`, `tool_version`, `ip`, `ip_version`, `profile`, `sources` (نتایج خام هر منبع), `scores`, `completeness`, `verdict` (متن نمایش بومی‌سازی‌شده), `verdict_code` (شمارش پایدار: `insufficient` | `strong_signal` | `clean` | `low` | `medium` | `high`), `summary`, `strong_signal`, `assessment`, `ts`. ترجیح دهید `summary` — `combined_risk` (هرچه پایین‌تر، پاک‌تر), `cleanliness` (= 100 − combined_risk), `verdict_code`, `ip_type` (`residential` | `datacenter` | `unknown`), `native`, `operator` (نسبت‌دهی اپراتور پروکسی/VPN), `attribution_conflict`, `certainty`, `confidence`, `completeness_pct`, `sources_ok`/`sources_total` — و رشتهٔ بومی‌سازی‌شدهٔ `verdict` را تجزیه نکنید. دادهٔ کم‌حجم `verdict_code: "insufficient"`, می‌دهد، هرگز «clean» نادرست نیست. کدهای خروج: 0 = دست‌کم یک منبع پاسخ داده، 1 = IP نامعتبر/غیرعمومی یا شکست همهٔ منابع (JSON همچنان چاپ می‌شود)، 2 = تداخل در استفاده یا عدم وجود TTY برای منوی تعاملی. وقتی `verdict_code` برابر `insufficient` است، `summary.combined_risk` و `summary.cleanliness` برابر `null` هستند (نامشخص به معنای پاک نیست) و `assessment.uncertain` برابر `true` است. همچنین ببینید [`llms.txt`](llms.txt).
 
 ## منابع داده
 
