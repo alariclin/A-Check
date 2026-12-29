@@ -1369,9 +1369,18 @@ mod neon5_tests {
         // Standard fallback is the same query over TCP; without
         // it the answer was dropped as invalid (unknown, never
         // clean — but also never data).
-        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let port = udp.local_addr().unwrap().port();
-        let tcp = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+        // Windows may assign a UDP ephemeral port inside a TCP
+        // excluded range: binding TCP on it fails WSAEACCES
+        // (10013). Retry with a fresh ephemeral port instead of
+        // failing the test (CI run 52379957748, 2026-12-28).
+        let (udp, port, tcp) = (0..50)
+            .find_map(|_| {
+                let udp = UdpSocket::bind("127.0.0.1:0").ok()?;
+                let port = udp.local_addr().ok()?.port();
+                let tcp = std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+                Some((udp, port, tcp))
+            })
+            .expect("no usable UDP+TCP port pair in 50 tries");
         std::thread::spawn(move || {
             let mut buf = [0u8; 2048];
             let Ok((n, peer)) = udp.recv_from(&mut buf) else {
