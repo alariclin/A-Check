@@ -34,9 +34,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # actions/cache v6.1.0
         with:
           path: .source-probe-state.json
-          key: source-probe-state-${{ github.run_id }}
+          key: source-probe-state-v2-${{ github.run_id }}
           restore-keys: |
-            source-probe-state-
+            source-probe-state-v2-
       - name: Warn on probe state cache miss
         if: steps.restore-state.outputs.cache-hit != 'true'
         run: |
@@ -99,7 +99,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # actions/cache v6.1.0
         with:
           path: .source-probe-state.json
-          key: source-probe-state-${{ github.run_id }}
+          key: source-probe-state-v2-${{ github.run_id }}
       - name: Fail the run on alert
         if: steps.probe.outputs.rc == '2'
         run: exit 2
