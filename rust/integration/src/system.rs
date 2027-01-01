@@ -868,10 +868,64 @@ fn vary_disk_block(block: &mut [u8], round: u8) {
     }
 }
 
+/// M3 (legA): total bound for the disk test. 64MiB write+sync+
+/// read on a healthy disk is seconds; 30s only fires on a
+/// failing/hung device, where the old code joined forever.
+const DISK_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// One disk test at a time: an abandoned (timed-out) worker may
+/// still be stuck in sync_all; starting another would pile up
+/// hung threads and 64MiB temp files across menu rounds.
+static DISK_IO_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Run `f` on a worker the caller can abandon: recv_timeout
+/// bounds the caller even when `f` never returns (the worker is
+/// detached; its own cleanup still runs if it ever finishes).
+fn run_abandonable<T: Send + 'static>(
+    timeout: Duration,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (tx, rx) = mpsc::channel::<T>();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(f());
+        })
+        .ok()?;
+    rx.recv_timeout(timeout).ok()
+}
+
 /// 64 MiB write+read on a real disk; None (skip) when no real disk, low
 /// space, or any failure. Private 0700 dir, random create_new file, same
-/// fd re-read, inode-checked delete.
+/// fd re-read, inode-checked delete. M3: bounded by
+/// DISK_IO_TIMEOUT — timeout/already-running returns a labelled
+/// error object instead of joining a hung disk forever.
 pub(crate) fn disk_io_test() -> Option<Value> {
+    use std::sync::atomic::Ordering;
+    if DISK_IO_RUNNING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Some(json!({"error": "disk io test already running", "timeout": true}));
+    }
+    // Clear the single-flight flag on every worker exit,
+    // including spawn failure (closure dropped) and panic.
+    struct ClearOnDrop;
+    impl Drop for ClearOnDrop {
+        fn drop(&mut self) {
+            DISK_IO_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let clear = ClearOnDrop;
+    let done = run_abandonable(DISK_IO_TIMEOUT, move || {
+        let _clear = clear;
+        disk_io_test_inner()
+    });
+    match done {
+        Some(v) => v,
+        None => Some(json!({"error": "disk io test timeout", "timeout": true})),
+    }
+}
+
+fn disk_io_test_inner() -> Option<Value> {
     let base = real_disk_tempdir()?;
     let size: u64 = 64 * 1024 * 1024;
     match free_bytes(&base) {
@@ -1203,5 +1257,23 @@ mod neon_c_tests {
         // overflow must not pass.
         assert_eq!(out.len(), 1024 * 1024);
         assert!(out.bytes().all(|b| b == b'x'));
+    }
+}
+
+#[cfg(test)]
+mod lega_m3_tests {
+    use super::*;
+
+    #[test]
+    fn lega_m3_abandonable_worker_times_out_without_joining() {
+        let t0 = std::time::Instant::now();
+        let v: Option<u8> = run_abandonable(Duration::from_millis(30), || {
+            std::thread::sleep(Duration::from_secs(5));
+            7
+        });
+        assert_eq!(v, None);
+        assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+        // Fast work returns its value unchanged.
+        assert_eq!(run_abandonable(Duration::from_secs(5), || 7u8), Some(7));
     }
 }

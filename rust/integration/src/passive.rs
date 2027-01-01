@@ -72,7 +72,7 @@ fn has_route_to(ip: IpAddr) -> bool {
         .is_ok()
 }
 
-/// H1 (Neon v4.17.14): classify a candidate nameserver.
+/// H1 (Neon v4.17.15): classify a candidate nameserver.
 /// The old `basic && (!ns_is_global || has_route)` inverted for
 /// special ranges: ns_is_global excludes documentation / discard /
 /// 2001::/23 / 192.0.2.0/24 / 198.18.0.0/15 / 240.0.0.0/4, so
@@ -297,11 +297,23 @@ fn ptr_result_timeout(ip: IpAddr, timeout: Duration) -> Value {
         servers: system_nameservers_for(ip.is_ipv6()),
         timeout,
     };
-    let mut v = dns::ptr_check(&resolver, ip);
-    // baseline err text on timeout
+    normalize_ptr_result(dns::ptr_check(&resolver, ip))
+}
+
+/// M5 (legA): keep the leg's original failure err. The old code
+/// rewrote every PTR/FCrDNS failure to "PTR query timeout", so
+/// NXDOMAIN/SERVFAIL/forward failures were indistinguishable from
+/// a real timeout (and source-probe held them as transient).
+/// Only a missing/empty err gets a generic failure label; the
+/// deadline path in ptr_result_deadline still reports timeout.
+fn normalize_ptr_result(mut v: Value) -> Value {
     if v.get("ok").and_then(|x| x.as_bool()) == Some(false) {
-        if let Some(o) = v.as_object_mut() {
-            o.insert("err".into(), json!("PTR query timeout"));
+        let has_err = v
+            .get("err")
+            .and_then(|x| x.as_str())
+            .is_some_and(|e| !e.trim().is_empty());
+        if !has_err && let Some(o) = v.as_object_mut() {
+            o.insert("err".into(), json!("PTR query failed"));
         }
     } else if let Some(o) = v.as_object_mut() {
         o.insert("ts".into(), json!(providers::now_iso()));
@@ -309,7 +321,7 @@ fn ptr_result_timeout(ip: IpAddr, timeout: Duration) -> Value {
     v
 }
 
-pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64) -> Option<Value> {
+pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64, timeout: Duration) -> Option<Value> {
     let lang_code = match app.lang {
         Lang::Zh => "zh-CN",
         Lang::ZhTw => "zh-TW",
@@ -326,7 +338,7 @@ pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64) -> Option<Value> {
     );
     let mut req =
         HttpRequest::get(url).header("User-Agent", &acheck_leg_network::transport::ua_tool());
-    req.timeout = Duration::from_secs(4);
+    req.timeout = timeout;
     req.attempts = 1;
     let resp = app.client.get_raw(&req).ok()?;
     if resp.status != 200 || !resp.complete {
@@ -355,18 +367,34 @@ pub(crate) fn fetch_coordgeo(app: &App, lat: f64, lon: f64) -> Option<Value> {
 /// Google/Cloudflare). Coordgeo precedent: single post-profile
 /// lookup, excluded from completeness, failure returns None.
 /// Anonymous read-only single ASN per PeeringDB AUP.
-pub(crate) fn fetch_peeringdb(app: &App, asn: u32) -> Option<Value> {
+pub(crate) fn fetch_peeringdb(app: &App, asn: u32, timeout: Duration) -> Option<Value> {
     let url = format!("https://www.peeringdb.com/api/net?asn={asn}");
     let mut req =
         HttpRequest::get(url).header("User-Agent", &acheck_leg_network::transport::ua_tool());
-    req.timeout = Duration::from_secs(4);
+    req.timeout = timeout;
     req.attempts = 1;
     let resp = app.client.get_raw(&req).ok()?;
     if resp.status != 200 || !resp.complete {
         return None;
     }
     let d: Value = serde_json::from_slice(&resp.body).ok()?;
+    parse_peeringdb(&d, asn)
+}
+
+/// M4 (legA): bind the row to the requested ASN. Taking data[0]
+/// unchecked would attribute another ASN's info_types to this
+/// profile if upstream ignored the query or returned a wrong
+/// row. Mismatch or a missing/unparseable asn returns None.
+fn parse_peeringdb(d: &Value, asn: u32) -> Option<Value> {
     let r = d.get("data")?.as_array()?.first()?;
+    let row_asn = match r.get("asn") {
+        Some(Value::Number(n)) => n.as_u64(),
+        Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+        _ => None,
+    };
+    if row_asn != Some(u64::from(asn)) {
+        return None;
+    }
     let mut types: Vec<String> = match r.get("info_types") {
         Some(Value::Array(a)) => a
             .iter()
@@ -411,9 +439,81 @@ pub(crate) fn fmt_coord(x: f64) -> String {
     }
 }
 
+/// M6 (legA): passive total budget. Collect keeps its baseline
+/// 30s cap, but coordgeo/PeeringDB after it share whatever is
+/// left of a 34s total instead of always adding ~4s on top
+/// (34s was the old worst case; it is now the cap, and a caller
+/// with a tighter total deadline — proxy diag — shrinks both
+/// phases). Fast paths are unchanged: providers that finish
+/// early leave the post phase its full 4s.
+pub(crate) const PASSIVE_TOTAL_BUDGET: Duration = Duration::from_secs(34);
+const PASSIVE_COLLECT_CAP: Duration = Duration::from_secs(30);
+const PASSIVE_POST_CAP: Duration = Duration::from_secs(4);
+
+/// Collect share of a passive total budget: reserve the post
+/// phase min(4s, total/8) so a shortened total (proxy diag)
+/// still leaves coordgeo/PeeringDB a slice, and never let
+/// collect exceed its 30s baseline cap.
+fn passive_collect_budget(total: Duration) -> Duration {
+    let total = total.min(PASSIVE_TOTAL_BUDGET);
+    let reserve = PASSIVE_POST_CAP.min(total / 8);
+    total.saturating_sub(reserve).min(PASSIVE_COLLECT_CAP)
+}
+
+/// Post-collect fetch timeout from the time left to the total
+/// deadline; None (skip the fetch) once the budget is spent.
+fn passive_post_timeout(remain: Duration) -> Option<Duration> {
+    if remain.is_zero() {
+        None
+    } else {
+        Some(remain.min(PASSIVE_POST_CAP))
+    }
+}
+
+/// M1 (legA): one provider's panic becomes its structured
+/// failure; the shared worker survives to take the next job
+/// (before, each panic permanently shrank the 14-worker pool).
+fn provider_result_or_panic(f: impl FnOnce() -> Value) -> Value {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| json!({"ok": false, "err": "panic"}))
+}
+
+/// H1 (legA): passive is the main result — a panic anywhere in
+/// it must surface as a structured error + caller failure, never
+/// as an empty-but-successful report. Callers map None to their
+/// non-zero exit / error line.
+pub(crate) fn run_passive_guarded(app: &App, ip: IpAddr, json_mode: bool) -> Option<Value> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_passive(app, ip, json_mode)
+    }))
+    .ok()
+}
+
+pub(crate) fn passive_panic_error() -> Value {
+    json!({"error": "internal panic in passive section"})
+}
+
 /// Concurrent pool (baseline passive max_workers=14, collect timeout 30s).
 /// Late results after deadline are dropped; unstarted -> skipped set.
 pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
+    run_passive_deadline(
+        app,
+        ip,
+        json_mode,
+        std::time::Instant::now() + PASSIVE_TOTAL_BUDGET,
+    )
+}
+
+pub(crate) fn run_passive_deadline(
+    app: &App,
+    ip: IpAddr,
+    json_mode: bool,
+    total_deadline: std::time::Instant,
+) -> Value {
+    let start = std::time::Instant::now();
+    // Never exceed the 34s single-stack cap even if a caller
+    // hands over a later deadline.
+    let total_deadline = total_deadline.min(start + PASSIVE_TOTAL_BUDGET);
     let defs = netprov::providers_for(ip);
     let total = defs.len();
     // S13-03: results carry their completion time so queued
@@ -440,7 +540,10 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     ));
     // Collect deadline shared with every provider fetch: second
     // hops after it never fire (Ctx clamps per-attempt timeout).
-    let collect_deadline = std::time::Instant::now() + Duration::from_secs(30);
+    // M6: derived from the total budget, reserving the post
+    // phase its slice (30s collect at the full 34s total).
+    let collect_deadline =
+        start + passive_collect_budget(total_deadline.saturating_duration_since(start));
     let workers = 14usize.min(total.max(1));
     let mut handles = Vec::new();
     for _ in 0..workers {
@@ -478,16 +581,20 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
                     }
                     st.insert(def.key.to_string());
                 }
-                let res = if def.kind == netprov::Kind::Ptr {
-                    ptr_result_deadline(ip, collect_deadline)
-                } else {
-                    let ctx = providers::Ctx {
-                        client: &client,
-                        lang,
-                        deadline: Some(collect_deadline),
-                    };
-                    providers::check_one(&ctx, def, ip)
-                };
+                // M1: catch per-provider panics so this worker
+                // stays alive for the next queued provider.
+                let res = provider_result_or_panic(|| {
+                    if def.kind == netprov::Kind::Ptr {
+                        ptr_result_deadline(ip, collect_deadline)
+                    } else {
+                        let ctx = providers::Ctx {
+                            client: &client,
+                            lang,
+                            deadline: Some(collect_deadline),
+                        };
+                        providers::check_one(&ctx, def, ip)
+                    }
+                });
                 {
                     let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
                     s.insert(def.key.to_string(), (res, std::time::Instant::now()));
@@ -571,16 +678,9 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
             .map(|g| g as &dyn acheck_leg_scoring::profile::GeoLookup),
     );
     let prof_j = profile_json(&prof);
-    // coordgeo + PeeringDB in parallel (ML-09; Python submits both
-    // to its pool). Each has its own 4s cap inside fetch.
-    let (coordgeo, peeringdb) = std::thread::scope(|s| {
-        let cg = s.spawn(|| match (prof.latitude, prof.longitude) {
-            (Some(lat), Some(lon)) => fetch_coordgeo(app, lat, lon),
-            _ => None,
-        });
-        let pdb = s.spawn(|| prof.asn.and_then(|a| fetch_peeringdb(app, a)));
-        (cg.join().unwrap_or(None), pdb.join().unwrap_or(None))
-    });
+    // M6: score before the post fetches (scoring does not depend
+    // on coordgeo/PeeringDB) so its CPU time comes out of the
+    // reserved slice instead of stacking after the total cap.
     let avail: Vec<ProviderRef> = defs
         .iter()
         .map(|d| ProviderRef {
@@ -592,6 +692,22 @@ pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
         score_all_v6(&sources_val, &avail, &cancelled)
     } else {
         score_all_v4(&sources_val, &avail, &cancelled)
+    };
+    // coordgeo + PeeringDB in parallel (ML-09; Python submits both
+    // to its pool). M6: both share the remaining total budget
+    // (each capped at 4s as before); spent budget skips both.
+    let post_timeout =
+        passive_post_timeout(total_deadline.saturating_duration_since(std::time::Instant::now()));
+    let (coordgeo, peeringdb) = match post_timeout {
+        Some(timeout) => std::thread::scope(|s| {
+            let cg = s.spawn(|| match (prof.latitude, prof.longitude) {
+                (Some(lat), Some(lon)) => fetch_coordgeo(app, lat, lon, timeout),
+                _ => None,
+            });
+            let pdb = s.spawn(|| prof.asn.and_then(|a| fetch_peeringdb(app, a, timeout)));
+            (cg.join().unwrap_or(None), pdb.join().unwrap_or(None))
+        }),
+        None => (None, None),
     };
     let mut sources_final = sources_val;
     if let Some(cg) = coordgeo
@@ -813,5 +929,79 @@ mod neon41710_a_tests {
         ] {
             assert_eq!(ns_class(ip.parse().unwrap()), NsClass::Global, "{ip}");
         }
+    }
+}
+
+#[cfg(test)]
+mod lega_passive_tests {
+    use super::*;
+
+    #[test]
+    fn lega_m1_provider_panic_becomes_structured_failure() {
+        let v = provider_result_or_panic(|| panic!("provider boom"));
+        assert_eq!(v, json!({"ok": false, "err": "panic"}));
+        // Normal results pass through untouched (worker continues).
+        let ok = provider_result_or_panic(|| json!({"ok": true}));
+        assert_eq!(ok, json!({"ok": true}));
+    }
+
+    #[test]
+    fn lega_m4_peeringdb_row_must_match_requested_asn() {
+        let row = |asn: Value| {
+            json!({"data": [{"asn": asn, "name": "Example",
+                             "info_types": ["NSP"], "info_scope": "Global"}]})
+        };
+        let hit = parse_peeringdb(&row(json!(64500)), 64500).expect("matching asn");
+        assert_eq!(hit["info_types"], json!(["NSP"]));
+        assert!(parse_peeringdb(&row(json!("64500")), 64500).is_some());
+        // Wrong row / missing asn / unparseable asn: no attribution.
+        assert!(parse_peeringdb(&row(json!(64501)), 64500).is_none());
+        assert!(parse_peeringdb(&json!({"data": [{"info_types": ["NSP"]}]}), 64500).is_none());
+        assert!(parse_peeringdb(&row(json!("AS64500")), 64500).is_none());
+        assert!(parse_peeringdb(&json!({"data": []}), 64500).is_none());
+    }
+
+    #[test]
+    fn lega_m5_ptr_failure_err_preserved_not_timeout() {
+        for err in ["PTR query failed", "FCrDNS forward query failed"] {
+            let v = normalize_ptr_result(json!({"ok": false, "err": err}));
+            assert_eq!(v["err"], json!(err), "{err}");
+        }
+        // Missing err gets a generic failure, never a fake timeout.
+        let v = normalize_ptr_result(json!({"ok": false}));
+        assert_eq!(v["err"], json!("PTR query failed"));
+        let v = normalize_ptr_result(json!({"ok": true, "ptr": "host.example"}));
+        assert_eq!(v["ok"], json!(true));
+        assert!(v.get("ts").is_some());
+    }
+
+    #[test]
+    fn lega_m6_passive_total_budget_caps_collect_and_post() {
+        // Full budget: baseline 30s collect + 4s post = 34s cap.
+        assert_eq!(
+            passive_collect_budget(Duration::from_secs(34)),
+            Duration::from_secs(30)
+        );
+        // A later caller deadline never widens the single-stack cap.
+        assert_eq!(
+            passive_collect_budget(Duration::from_secs(120)),
+            Duration::from_secs(30)
+        );
+        // Shortened total: post keeps a slice, collect shrinks.
+        let collect = passive_collect_budget(Duration::from_secs(16));
+        assert_eq!(collect, Duration::from_secs(14));
+        assert!(collect < Duration::from_secs(16));
+        assert_eq!(passive_collect_budget(Duration::ZERO), Duration::ZERO);
+        // Post phase: full 4s when budget remains, shrinks with
+        // the remainder, skipped once spent.
+        assert_eq!(
+            passive_post_timeout(Duration::from_secs(30)),
+            Some(Duration::from_secs(4))
+        );
+        assert_eq!(
+            passive_post_timeout(Duration::from_millis(1500)),
+            Some(Duration::from_millis(1500))
+        );
+        assert_eq!(passive_post_timeout(Duration::ZERO), None);
     }
 }

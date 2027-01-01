@@ -157,11 +157,16 @@ pub fn check_dnsbl_deadline<R: Resolver + Sync>(
     // table order for deterministic output.
     // Total budget: two waves of 16 at the resolver's own bound,
     // hard-capped; zones not started by then are unknown, not clean.
+    // H2: clamp each worker's query to the same deadline. The
+    // scoped join must wait for started workers, so a query begun
+    // just before the deadline previously ran its full 4x resolver
+    // timeout past it; now it returns None (unknown, exactly as a
+    // late result was already counted) by the deadline.
     let answers: Vec<Option<Vec<String>>> = crate::pool::map_scoped_deadline(
         zones.iter().map(|z| z.to_string()).collect(),
         16,
         Some(deadline),
-        |zone| resolver.query(&dnsbl_qname(ip, &zone), crate::dns::QTYPE_A),
+        |zone| resolver.query_deadline(&dnsbl_qname(ip, &zone), crate::dns::QTYPE_A, deadline),
     )
     .into_iter()
     .map(|o| o.flatten())

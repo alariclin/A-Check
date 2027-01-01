@@ -8,6 +8,65 @@ use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
+/// Slot budget for `resolve_timed` workers (H1). A slot is held by a
+/// waiting caller; when the caller times out the slot moves to the
+/// abandoned list instead of being held by the (possibly hung)
+/// worker thread forever. Abandoned slots are reclaimed early when
+/// their worker eventually exits, or after `ABANDONED_TTL` if it
+/// never does — so 64 hung getaddrinfo calls can no longer poison
+/// resolution for the rest of the process lifetime. Thread growth
+/// stays bounded: at most `MAX_WORKERS` live workers are admitted,
+/// and under a permanently hung resolver at most `MAX_WORKERS` new
+/// threads per TTL window can be spawned as expired slots recycle
+/// (the hung threads themselves are unkillable; rate-limiting their
+/// replacement is the strongest bound available).
+struct SlotBudget {
+    waiting: usize,
+    abandoned: std::collections::VecDeque<Instant>,
+}
+const MAX_RESOLVE_WORKERS: usize = 64;
+const ABANDONED_TTL: Duration = Duration::from_secs(60);
+impl SlotBudget {
+    fn prune(&mut self, now: Instant) {
+        while self
+            .abandoned
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= ABANDONED_TTL)
+        {
+            self.abandoned.pop_front();
+        }
+    }
+    fn try_acquire(&mut self, now: Instant) -> bool {
+        self.prune(now);
+        if self.waiting + self.abandoned.len() >= MAX_RESOLVE_WORKERS {
+            return false;
+        }
+        self.waiting += 1;
+        true
+    }
+    /// Caller got a result (or spawn failed): slot freed at once.
+    fn finish(&mut self) {
+        self.waiting = self.waiting.saturating_sub(1);
+    }
+    /// Caller timed out: slot transfers to the abandoned list.
+    fn abandon(&mut self, now: Instant) {
+        self.waiting = self.waiting.saturating_sub(1);
+        self.abandoned.push_back(now);
+    }
+    /// An abandoned worker finally exited: reclaim its slot early
+    /// instead of waiting out the TTL.
+    fn worker_done(&mut self) {
+        self.abandoned.pop_front();
+    }
+}
+fn resolve_budget() -> std::sync::MutexGuard<'static, SlotBudget> {
+    static BUDGET: std::sync::Mutex<SlotBudget> = std::sync::Mutex::new(SlotBudget {
+        waiting: 0,
+        abandoned: std::collections::VecDeque::new(),
+    });
+    BUDGET.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Bounded getaddrinfo: worker thread + channel, fail-closed on timeout.
 /// The abandoned worker is bounded by the OS resolver; callers pass only
 /// their remaining deadline so a hung lookup cannot extend the operation.
@@ -18,36 +77,67 @@ pub fn resolve_timed(host: &str, port: u16, timeout: Duration) -> Result<Vec<Soc
     if timeout.is_zero() {
         return Err("dns resolution timed out".into());
     }
-    // Bound abandoned getaddrinfo workers: a hung resolver must not
-    // pile up unbounded threads across batch/preprobe fan-out.
-    static INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    const MAX_INFLIGHT: usize = 64;
-    if INFLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= MAX_INFLIGHT {
-        INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    if !resolve_budget().try_acquire(Instant::now()) {
         return Err("too many concurrent dns resolutions".into());
     }
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
-        }
-    }
+    // Per-call state: 0 = caller waiting, 1 = caller abandoned,
+    // 2 = worker done. Whoever wins the CAS out of 0 owns the slot
+    // accounting, so finish/abandon/worker_done fire exactly once.
+    let state = std::sync::Arc::new(std::sync::atomic::AtomicU8::new(0));
+    let worker_state = state.clone();
     let host = host.to_string();
     let (tx, rx) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new().spawn(move || {
-        let _guard = Guard;
         let r = (host.as_str(), port)
             .to_socket_addrs()
             .map(|it| it.collect::<Vec<_>>())
             .map_err(|e| e.to_string());
         let _ = tx.send(r);
+        // Exactly one side wins the transition out of 0: if we do,
+        // the caller frees the slot; if the caller already moved
+        // 0->1 (abandoned), we reclaim the abandoned slot now.
+        if worker_state
+            .compare_exchange(
+                0,
+                2,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_err()
+        {
+            resolve_budget().worker_done();
+        }
     });
     if spawned.is_err() {
-        INFLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+        resolve_budget().finish();
         return Err("dns resolution thread spawn failed".into());
     }
-    rx.recv_timeout(timeout)
-        .map_err(|_| "dns resolution timed out".to_string())?
+    match rx.recv_timeout(timeout) {
+        Ok(r) => {
+            resolve_budget().finish();
+            r
+        }
+        Err(_) => {
+            // Timeout (or worker died without sending): transfer
+            // the slot to the abandoned list so a hung worker
+            // cannot hold it forever. If the worker finished in
+            // the same instant (CAS fails), just free the slot.
+            if state
+                .compare_exchange(
+                    0,
+                    1,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .is_ok()
+            {
+                resolve_budget().abandon(Instant::now());
+            } else {
+                resolve_budget().finish();
+            }
+            Err("dns resolution timed out".into())
+        }
+    }
 }
 
 pub const DNS_PLAIN: &[(&str, &[&str])] = &[
@@ -729,6 +819,16 @@ fn query_tcp_same(
 pub trait Resolver: Send + Sync {
     /// None = query failed/unknown; Some(vec![]) = NXDOMAIN/no records.
     fn query(&self, domain: &str, qtype: u16) -> Option<Vec<String>>;
+    /// Query bounded by an outer total deadline (H2). The default
+    /// can only refuse to start past the deadline — it cannot
+    /// interrupt `query` — so real resolvers override it to clamp
+    /// their internal budget to the remaining time.
+    fn query_deadline(&self, domain: &str, qtype: u16, deadline: Instant) -> Option<Vec<String>> {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        self.query(domain, qtype)
+    }
 }
 pub struct UdpResolver {
     pub servers: Vec<IpAddr>,
@@ -736,12 +836,25 @@ pub struct UdpResolver {
 }
 impl UdpResolver {
     fn query_addrs(&self, servers: &[SocketAddr], domain: &str, qtype: u16) -> Option<Vec<String>> {
+        self.query_addrs_deadline(servers, domain, qtype, None)
+    }
+    fn query_addrs_deadline(
+        &self,
+        servers: &[SocketAddr],
+        domain: &str,
+        qtype: u16,
+        outer: Option<Instant>,
+    ) -> Option<Vec<String>> {
         // Total budget across servers and CNAME hops, capped at
         // 4x per-query timeout regardless of server count: callers
         // budget around it (DNSBL 20s / MX 12s at timeout 2.5s),
         // and many silent nameservers must not stretch one call
-        // linearly past those deadlines.
-        let deadline = Instant::now() + self.timeout.saturating_mul(4);
+        // linearly past those deadlines. An outer deadline (H2)
+        // clamps this further: per-server timeouts below already
+        // take min(self.timeout, remaining), so the whole query
+        // returns by the outer deadline instead of overrunning it.
+        let own = Instant::now() + self.timeout.saturating_mul(4);
+        let deadline = outer.map_or(own, |d| d.min(own));
         let mut current = domain.trim_end_matches('.').to_string();
         let mut seen: Vec<String> = Vec::new();
         for _ in 0..=8 {
@@ -840,6 +953,14 @@ impl Resolver for UdpResolver {
             .map(|ip| SocketAddr::new(*ip, 53))
             .collect();
         self.query_addrs(&addrs, domain, qtype)
+    }
+    fn query_deadline(&self, domain: &str, qtype: u16, deadline: Instant) -> Option<Vec<String>> {
+        let addrs: Vec<SocketAddr> = self
+            .servers
+            .iter()
+            .map(|ip| SocketAddr::new(*ip, 53))
+            .collect();
+        self.query_addrs_deadline(&addrs, domain, qtype, Some(deadline))
     }
 }
 pub fn reverse_name(ip: IpAddr) -> String {
@@ -956,13 +1077,32 @@ pub fn ptr_check<R: Resolver>(resolver: &R, ip: IpAddr) -> serde_json::Value {
     };
     ptr_check_with_fallback(resolver, Some(&public), ip)
 }
+/// Total budget for one PTR + FCrDNS check (H2). The serial chain
+/// (1 PTR + up to 8 forward + up to 3 fallback queries, each up to
+/// 4x resolver timeout) previously had no overall bound and could
+/// run ~100s at timeout=2.5s, holding the caller's worker.
+pub const PTR_CHECK_BUDGET: Duration = Duration::from_secs(12);
 pub fn ptr_check_with_fallback<R: Resolver, F: Resolver>(
     resolver: &R,
     fallback: Option<&F>,
     ip: IpAddr,
 ) -> serde_json::Value {
+    ptr_check_with_fallback_budget(resolver, fallback, ip, PTR_CHECK_BUDGET)
+}
+pub fn ptr_check_with_fallback_budget<R: Resolver, F: Resolver>(
+    resolver: &R,
+    fallback: Option<&F>,
+    ip: IpAddr,
+    budget: Duration,
+) -> serde_json::Value {
     use serde_json::json;
-    match resolver.query(&reverse_name(ip), QTYPE_PTR) {
+    let deadline = Instant::now() + budget;
+    let timed_out = |v: &Option<Vec<String>>| v.is_none() && Instant::now() >= deadline;
+    let ptr = resolver.query_deadline(&reverse_name(ip), QTYPE_PTR, deadline);
+    if timed_out(&ptr) {
+        return json!({"ok":false,"err":"PTR check timed out"});
+    }
+    match ptr {
         None => json!({"ok":false,"err":"PTR query failed"}),
         Some(names) if names.is_empty() => json!({"ok":true,"ptr":null,"fcrdns":false}),
         Some(names) => {
@@ -973,6 +1113,12 @@ pub fn ptr_check_with_fallback<R: Resolver, F: Resolver>(
             // Cap forward checks: PTR count is resolver-controlled
             // (up to 256); 8 names is ample for FCrDNS evidence.
             for name in names.iter().take(8) {
+                // H2: stop the serial chain at the total deadline
+                // with an explicit timeout instead of starting
+                // another full-length query.
+                if Instant::now() >= deadline {
+                    return json!({"ok":false,"err":"PTR check timed out"});
+                }
                 let host = name.trim_end_matches('.');
                 if host.is_empty() {
                     any_failed = true;
@@ -981,7 +1127,11 @@ pub fn ptr_check_with_fallback<R: Resolver, F: Resolver>(
                 if first_host.is_none() {
                     first_host = Some(host.to_string());
                 }
-                match fwd_state(resolver.query(host, qtype).as_deref(), ip) {
+                let fwd = resolver.query_deadline(host, qtype, deadline);
+                if timed_out(&fwd) {
+                    return json!({"ok":false,"err":"PTR check timed out"});
+                }
+                match fwd_state(fwd.as_deref(), ip) {
                     // Hit returns immediately: a later PTR's forward
                     // failure must not veto a confirmed FCrDNS match.
                     (Some(true), _) => {
@@ -998,7 +1148,14 @@ pub fn ptr_check_with_fallback<R: Resolver, F: Resolver>(
                 let mut still_unresolved = unresolved.len() > 3;
                 if let Some(fb) = fallback {
                     for host in unresolved.iter().take(3) {
-                        match fwd_verdict(fb.query(host, qtype).as_deref(), ip) {
+                        if Instant::now() >= deadline {
+                            return json!({"ok":false,"err":"PTR check timed out"});
+                        }
+                        let fwd = fb.query_deadline(host, qtype, deadline);
+                        if timed_out(&fwd) {
+                            return json!({"ok":false,"err":"PTR check timed out"});
+                        }
+                        match fwd_verdict(fwd.as_deref(), ip) {
                             Some(true) => {
                                 return json!({"ok":true,"ptr":host,"fcrdns":true});
                             }
@@ -1508,5 +1665,114 @@ mod neon41710_a_tests {
         let ip: IpAddr = "203.0.113.7".parse().unwrap();
         let v = ptr_check_with_fallback(&Two, Some(&Fb), ip);
         assert_eq!(v["ok"], serde_json::json!(false), "{v}");
+    }
+}
+
+#[cfg(test)]
+mod h1_h2_regression_tests {
+    use super::*;
+
+    // H1: 64 hung (abandoned) workers must not poison the budget
+    // forever — slots recycle after the TTL, and early when a
+    // worker finally exits.
+    #[test]
+    fn h1_abandoned_slots_recycle_after_ttl() {
+        let t0 = Instant::now();
+        let mut b = SlotBudget {
+            waiting: 0,
+            abandoned: std::collections::VecDeque::new(),
+        };
+        for _ in 0..MAX_RESOLVE_WORKERS {
+            assert!(b.try_acquire(t0));
+            b.abandon(t0); // caller timed out, worker hung
+        }
+        // Saturated: no new resolution admitted right now...
+        assert!(!b.try_acquire(t0 + Duration::from_secs(1)));
+        // ...but after the TTL the hung slots are reclaimed and
+        // new resolutions proceed (previously: poisoned for life).
+        assert!(b.try_acquire(t0 + ABANDONED_TTL));
+        b.finish();
+        // Early reclaim: a worker exiting frees its slot at once,
+        // without waiting out the TTL.
+        let mut b2 = SlotBudget {
+            waiting: 0,
+            abandoned: std::collections::VecDeque::new(),
+        };
+        for _ in 0..MAX_RESOLVE_WORKERS {
+            assert!(b2.try_acquire(t0));
+            b2.abandon(t0);
+        }
+        assert!(!b2.try_acquire(t0));
+        b2.worker_done();
+        assert!(b2.try_acquire(t0));
+        // Normal path: finish frees immediately, cap unchanged.
+        let mut b3 = SlotBudget {
+            waiting: 0,
+            abandoned: std::collections::VecDeque::new(),
+        };
+        for _ in 0..MAX_RESOLVE_WORKERS {
+            assert!(b3.try_acquire(t0));
+        }
+        assert!(!b3.try_acquire(t0));
+        b3.finish();
+        assert!(b3.try_acquire(t0));
+    }
+
+    // H2: serial PTR+forward chain stops at the total budget with
+    // an explicit timeout error instead of running every query.
+    #[test]
+    fn h2_ptr_chain_stops_at_total_budget() {
+        struct Slow;
+        impl Resolver for Slow {
+            fn query(&self, _d: &str, q: u16) -> Option<Vec<String>> {
+                std::thread::sleep(Duration::from_millis(200));
+                if q == QTYPE_PTR {
+                    Some((0..8).map(|i| format!("h{i}.example.")).collect())
+                } else {
+                    Some(vec!["203.0.113.8".into()]) // refuted, keep going
+                }
+            }
+        }
+        let ip: IpAddr = "203.0.113.7".parse().unwrap();
+        let start = Instant::now();
+        // Budget fits PTR + ~1 forward query, not all 8.
+        let v =
+            ptr_check_with_fallback_budget(&Slow, None::<&Slow>, ip, Duration::from_millis(350));
+        assert_eq!(v["ok"], serde_json::json!(false), "{v}");
+        assert_eq!(v["err"], serde_json::json!("PTR check timed out"), "{v}");
+        assert!(
+            start.elapsed() < Duration::from_millis(1200),
+            "chain overran budget: {:?}",
+            start.elapsed()
+        );
+        // Generous budget: normal result unchanged.
+        let v = ptr_check_with_fallback_budget(&Slow, None::<&Slow>, ip, Duration::from_secs(30));
+        assert_eq!(v["ok"], serde_json::json!(true), "{v}");
+        assert_eq!(v["fcrdns"], serde_json::json!(false), "{v}");
+    }
+
+    // H2: UdpResolver clamps its internal 4x budget to an outer
+    // deadline against a silent server.
+    #[test]
+    fn h2_udp_resolver_honours_outer_deadline() {
+        let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let resolver = UdpResolver {
+            servers: vec![IpAddr::from([127, 0, 0, 1])],
+            timeout: Duration::from_millis(400), // own budget 1.6s
+        };
+        let start = Instant::now();
+        let r = resolver.query_addrs_deadline(
+            &[SocketAddr::new(IpAddr::from([127, 0, 0, 1]), port)],
+            "example.com",
+            QTYPE_A,
+            Some(start + Duration::from_millis(300)),
+        );
+        assert!(r.is_none());
+        assert!(
+            start.elapsed() < Duration::from_millis(1000),
+            "outer deadline not honoured: {:?}",
+            start.elapsed()
+        );
     }
 }

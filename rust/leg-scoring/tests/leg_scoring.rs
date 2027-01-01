@@ -1,5 +1,5 @@
 //! Boundary tests. Expected values were produced by running the Python
-//! baseline (acheck.py v4.17.14) on the same inputs (differential oracle),
+//! baseline (acheck.py v4.17.15) on the same inputs (differential oracle),
 //! not hand-derived.
 
 use acheck_leg_scoring::geo::*;
@@ -1461,4 +1461,63 @@ fn geo_mirror_bloc_cannot_flip_city_or_keep_confidence() {
     let p = build_unified_profile(&s, None, None);
     assert_eq!(p.city, "Berkeley");
     assert_eq!(p.geo_confidence_cap, 100);
+}
+
+#[test]
+fn geo_mirror_bloc_cannot_flip_coordinates() {
+    // M8: coordinate clustering had no lineage dedup (country/
+    // region/city already did), so three mirrors of one upstream
+    // payload outvoted two independent sources 3-2 and flipped
+    // the coordinates. Dedup counts the mirror bloc once: the
+    // independent cluster wins 2-1, seed coords returned.
+    let mirror = json!({"ok": true, "country": "United States",
+        "country_code": "US", "region": "New York", "city": "New York",
+        "latitude": 40.0, "longitude": -74.0,
+        "timezone": "America/New_York", "isp": "Mirror ISP", "asn": 64500});
+    let s = json!({
+        "ipwhois": {"ok": true, "country": "United States",
+            "country_code": "US", "region": "California", "city": "SF",
+            "latitude": 37.0, "longitude": -122.0,
+            "timezone": "America/Los_Angeles", "isp": "ISP A", "asn": 1},
+        "ipwhoisapp": mirror.clone(),
+        "ipapiis": mirror.clone(),
+        "ipguide": mirror,
+        "iplocate": {"ok": true, "country": "United States",
+            "country_code": "US", "region": "California", "city": "Oakland",
+            "latitude": 37.2, "longitude": -122.2,
+            "timezone": "America/Los_Angeles", "isp": "ISP B", "asn": 2}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!(
+        (p.latitude, p.longitude),
+        (Some(37.0), Some(-122.0)),
+        "mirror bloc flipped coordinates: {p:?}"
+    );
+    // Mirrors alone still yield their coordinates (counted once,
+    // not dropped): no independent source, no behaviour change.
+    let s = json!({
+        "ipwhoisapp": {"ok": true, "country": "United States",
+            "country_code": "US", "region": "New York", "city": "New York",
+            "latitude": 40.0, "longitude": -74.0,
+            "timezone": "America/New_York", "isp": "Mirror ISP", "asn": 64500},
+        "ipapiis": {"ok": true, "country": "United States",
+            "country_code": "US", "region": "New York", "city": "New York",
+            "latitude": 40.0, "longitude": -74.0,
+            "timezone": "America/New_York", "isp": "Mirror ISP", "asn": 64500}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!((p.latitude, p.longitude), (Some(40.0), Some(-74.0)));
+    // Too little lineage evidence (<3 fingerprint components,
+    // coords only) votes independently as before: two such
+    // sources still outvote one independent source.
+    let s = json!({
+        "ipwhois": {"ok": true, "latitude": 40.0, "longitude": -74.0},
+        "ipwhoisapp": {"ok": true, "latitude": 40.0, "longitude": -74.0},
+        "iplocate": {"ok": true, "country": "United States",
+            "country_code": "US", "region": "California", "city": "Oakland",
+            "latitude": 37.0, "longitude": -122.0,
+            "timezone": "America/Los_Angeles", "isp": "ISP B", "asn": 2}
+    });
+    let p = build_unified_profile(&s, None, None);
+    assert_eq!((p.latitude, p.longitude), (Some(40.0), Some(-74.0)));
 }

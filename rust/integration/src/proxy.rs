@@ -185,17 +185,21 @@ pub(crate) fn tls_via_socks(
     pass: Option<&str>,
     target: &str,
 ) -> (Option<String>, bool, Option<String>) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(8);
-    let conn = match socks::socks5_connect(
-        host,
-        port,
-        target,
-        443,
-        user,
-        pass,
-        Duration::from_secs(8),
-        true,
-    ) {
+    tls_via_socks_timeout(host, port, user, pass, target, Duration::from_secs(8))
+}
+
+/// M2 (legA): caller-bounded variant; proxy diag passes its
+/// remaining total budget per egress target.
+pub(crate) fn tls_via_socks_timeout(
+    host: &str,
+    port: u16,
+    user: Option<&str>,
+    pass: Option<&str>,
+    target: &str,
+    timeout: Duration,
+) -> (Option<String>, bool, Option<String>) {
+    let deadline = std::time::Instant::now() + timeout;
+    let conn = match socks::socks5_connect(host, port, target, 443, user, pass, timeout, true) {
         Ok(c) => c,
         Err(e) => return (None, e.stage, Some(normalize_proxy_error(&e.msg))),
     };
@@ -984,21 +988,41 @@ pub(crate) fn proxy_speed_regions(
     family: u8,
     on_row: &dyn Fn(&str, Option<f64>),
 ) -> (Vec<Value>, Option<(String, f64)>) {
+    let (rows, best, _) =
+        proxy_speed_regions_deadline(host, port, user, pass, family, on_row, None);
+    (rows, best)
+}
+
+/// M2 (legA): deadline variant for proxy diag's total budget.
+/// Each hub gets min(4s, remaining); once under 1s remains the
+/// rest fill None (same row shape as stage-dead) and the third
+/// return value reports the budget skip for annotation.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn proxy_speed_regions_deadline(
+    host: &str,
+    port: u16,
+    user: Option<&str>,
+    pass: Option<&str>,
+    family: u8,
+    on_row: &dyn Fn(&str, Option<f64>),
+    deadline: Option<std::time::Instant>,
+) -> (Vec<Value>, Option<(String, f64)>, bool) {
     let mut rows = Vec::new();
     let mut stage_dead = false;
+    let mut budget_skipped = false;
     for (name, hub_host, path) in speed::proxy_hubs(family) {
+        let hub_budget = deadline.map(|d| d.saturating_duration_since(std::time::Instant::now()));
         let mbps = if stage_dead {
             None
+        } else if hub_budget.is_some_and(|b| b < Duration::from_secs(1)) {
+            budget_skipped = true;
+            None
         } else {
-            let (m, dead) = measure_download_proxy(
-                host,
-                port,
-                user,
-                pass,
-                &hub_host,
-                &path,
-                Duration::from_secs(4),
-            );
+            let window = hub_budget
+                .map(|b| b.min(Duration::from_secs(4)))
+                .unwrap_or(Duration::from_secs(4));
+            let (m, dead) =
+                measure_download_proxy(host, port, user, pass, &hub_host, &path, window);
             if dead {
                 stage_dead = true;
             }
@@ -1018,7 +1042,7 @@ pub(crate) fn proxy_speed_regions(
             ))
         })
         .max_by(|a, b| a.1.total_cmp(&b.1));
-    (rows, best)
+    (rows, best, budget_skipped)
 }
 
 /// Throughput stage runs only when the speed gate allowed it AND
@@ -1026,6 +1050,61 @@ pub(crate) fn proxy_speed_regions(
 pub(crate) fn speed_should_run(spd_ok: bool, probe_ok: bool) -> bool {
     spd_ok && probe_ok
 }
+
+/// M2 (legA): proxy diag total budget. Stage caps used to stack
+/// to ~106s worst case (probe 8 + egress 2x8 + reputation ~34 +
+/// DNS leak 8 + ping ~22 + throughput 5x4). One 60s deadline now
+/// bounds the whole diag: each stage gets min(its cap, remaining
+/// minus a reserve for later stages), and a stage with too
+/// little left is skipped and annotated in `budget_skipped`
+/// (key only present when a skip actually happened, so the
+/// normal fast path output is unchanged).
+const PROXY_DIAG_BUDGET: Duration = Duration::from_secs(60);
+
+/// Stage share of the remaining diag budget: cap, minus the
+/// reserve held back for later stages; None when what is left
+/// is below the stage's useful minimum (skip + annotate).
+fn diag_stage_budget(
+    remain: Duration,
+    cap: Duration,
+    reserve: Duration,
+    min: Duration,
+) -> Option<Duration> {
+    let share = remain.saturating_sub(reserve).min(cap);
+    if share < min { None } else { Some(share) }
+}
+
+/// TCP ping plan inside a budget: baseline 10x2s (3x1s when the
+/// probe already proved TCP dead); tcp_ping_stats' own total is
+/// timeout*(count+1) including resolve, so plan against that.
+/// Shrinks count first, then per-attempt timeout (floor 200ms).
+fn diag_ping_plan(budget: Duration, tcp_dead: bool) -> Option<(usize, Duration)> {
+    let (count, timeout) = if tcp_dead {
+        (3usize, Duration::from_secs(1))
+    } else {
+        (10usize, Duration::from_secs(2))
+    };
+    if budget >= timeout * (count as u32 + 1) {
+        return Some((count, timeout));
+    }
+    if budget < Duration::from_millis(400) {
+        return None;
+    }
+    // Drop attempts before shrinking slices below ~1s (a 200ms
+    // connect timeout would misjudge a merely slow proxy).
+    let mut n = count;
+    while n > 1 && budget / (n as u32 + 1) < Duration::from_secs(1) {
+        n -= 1;
+    }
+    let slice = (budget / (n as u32 + 1)).min(timeout);
+    if slice < Duration::from_millis(200) {
+        None
+    } else {
+        Some((n, slice))
+    }
+}
+
+type WdFetch<'a> = &'a (dyn Fn(&str) -> Option<String> + Sync);
 
 pub(crate) fn run_proxy_diag(
     app: &App,
@@ -1068,11 +1147,23 @@ pub(crate) fn run_proxy_diag(
     } else {
         host.to_string()
     };
+    // M2: one total deadline for the whole diag (started after
+    // the speed-consent prompt so user think time is not billed).
+    let diag_deadline = std::time::Instant::now() + PROXY_DIAG_BUDGET;
+    let remain = || diag_deadline.saturating_duration_since(std::time::Instant::now());
+    let mut budget_skipped: Vec<&str> = Vec::new();
     note(pct_format(
         t(lang, "diag_socks5_testing"),
         &[&disp_host, &port.to_string()],
     ));
-    let probe = socks::socks5_probe(host, port, user, pass, Duration::from_secs(8));
+    let probe_timeout = diag_stage_budget(
+        remain(),
+        Duration::from_secs(8),
+        Duration::ZERO,
+        Duration::from_secs(1),
+    )
+    .unwrap_or(Duration::from_secs(8));
+    let probe = socks::socks5_probe(host, port, user, pass, probe_timeout);
     let probe_error = probe.error.as_deref().map(normalize_proxy_error);
     let socks_j = {
         // Baseline key order: completed probe ok/latency/handshake/total/
@@ -1122,7 +1213,19 @@ pub(crate) fn run_proxy_diag(
         // Egress is checked even when the probe failed (baseline).
         note(t(lang, "diag_egress_testing").to_string());
         for target in socks::PROXY_EGRESS_HOSTS {
-            let (body, stage_dead, err) = tls_via_socks(host, port, user, pass, target);
+            // M2: per-target share of the remaining diag budget.
+            let Some(egress_timeout) = diag_stage_budget(
+                remain(),
+                Duration::from_secs(8),
+                Duration::from_secs(12),
+                Duration::from_secs(1),
+            ) else {
+                budget_skipped.push("egress");
+                egress_err = Some("proxy diag budget exceeded".to_string());
+                break;
+            };
+            let (body, stage_dead, err) =
+                tls_via_socks_timeout(host, port, user, pass, target, egress_timeout);
             if let Some(body) = body {
                 if let Some(ip) = socks::parse_proxy_egress(&body) {
                     egress_ip = Some(ip);
@@ -1154,24 +1257,61 @@ pub(crate) fn run_proxy_diag(
     let mut reputation = Value::Null;
     if let Some(ip) = egress_ip.filter(|ip| egress::is_public_unicast(*ip)) {
         note(t(lang, "diag_reputation_testing").to_string());
-        let res = run_passive(app, ip, true);
-        let threat = res.pointer("/scores/threat/0").cloned().unwrap_or(json!(0));
-        let fraud = res.pointer("/scores/fraud/0").cloned().unwrap_or(json!(0));
-        reputation = json!({"risk_level": res.get("verdict").cloned().unwrap_or(Value::Null),
-            "threat_score": threat, "fraud_score": fraud});
-        if !json_mode {
-            let fetch = wd_fetch(app);
-            report::print_passive_opts(
-                lang,
-                &res,
-                ip.is_ipv6(),
-                &report::ReportOpts {
-                    footnote_proxy_diag: true,
-                    dns_rec: false,
-                    fetch: Some(&fetch),
-                    ..Default::default()
-                },
-            );
+        // M2/M6: reputation passive gets its 34s cap or whatever
+        // the diag budget leaves after reserving later stages.
+        let passive_share = diag_stage_budget(
+            remain(),
+            PASSIVE_TOTAL_BUDGET,
+            Duration::from_secs(14),
+            Duration::from_secs(3),
+        );
+        match passive_share {
+            None => {
+                budget_skipped.push("egress_reputation");
+                note(report::dim(
+                    "egress reputation skipped: diag budget exceeded",
+                ));
+            }
+            Some(share) => {
+                // H1: a passive panic degrades this section only.
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    run_passive_deadline(app, ip, true, std::time::Instant::now() + share)
+                }))
+                .ok();
+                match res {
+                    None => {
+                        reputation = passive_panic_error();
+                        note(report::red("internal panic in passive section"));
+                    }
+                    Some(res) => {
+                        let threat = res.pointer("/scores/threat/0").cloned().unwrap_or(json!(0));
+                        let fraud = res.pointer("/scores/fraud/0").cloned().unwrap_or(json!(0));
+                        reputation = json!({"risk_level": res.get("verdict").cloned().unwrap_or(Value::Null),
+                            "threat_score": threat, "fraud_score": fraud});
+                        if !json_mode {
+                            let fetch = wd_fetch(app);
+                            // M2: no online localisation fetch once
+                            // the diag budget is nearly spent.
+                            let fetch_ref: Option<WdFetch> = if remain() >= Duration::from_secs(3) {
+                                Some(&fetch)
+                            } else {
+                                None
+                            };
+                            report::print_passive_opts(
+                                lang,
+                                &res,
+                                ip.is_ipv6(),
+                                &report::ReportOpts {
+                                    footnote_proxy_diag: true,
+                                    dns_rec: false,
+                                    fetch: fetch_ref,
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
     // DNS leak: system resolver egress vs proxy egress ASN/country (condensed:
@@ -1179,7 +1319,22 @@ pub(crate) fn run_proxy_diag(
     // by passive profile of resolver IP when public).
     note(t(lang, "diag_dns_testing").to_string());
     note(report::dim(t(lang, "diag_dns_scope")));
-    let dns_leak = dns_leak_check(app, egress_ip);
+    // M2: DNS leak share of the remaining diag budget.
+    let dns_leak = match diag_stage_budget(
+        remain(),
+        Duration::from_secs(8),
+        Duration::from_secs(10),
+        Duration::from_secs(1),
+    ) {
+        Some(share) => dns_leak_check_deadline(app, egress_ip, std::time::Instant::now() + share),
+        None => {
+            budget_skipped.push("dns_leak");
+            json!({"asn_mismatch": null, "verdict": "unknown",
+                "detail": {"error": "proxy diag budget exceeded",
+                           "egress": egress_ip.map(|ip| json!(ip.to_string())).unwrap_or(Value::Null),
+                           "resolvers": []}})
+        }
+    };
     match dns_leak.get("verdict").and_then(|v| v.as_str()) {
         Some("public_dns") => note(report::dim(t(lang, "diag_dns_public"))),
         _ => match dns_leak.get("asn_mismatch").and_then(|v| v.as_bool()) {
@@ -1224,20 +1379,49 @@ pub(crate) fn run_proxy_diag(
     // that verdict. Shorten to 3x1s — same ok/fail judgement, a
     // transiently-recovering endpoint still gets 3 chances, and
     // the worst case drops 20s -> 3s.
-    let (ping_count, ping_timeout) = if probe.tcp_dead {
-        (3, Duration::from_secs(1))
+    // M2: plan inside the remaining diag budget, reserving a
+    // slice for throughput when that stage will run.
+    let ping_reserve = if speed_should_run(spd_ok, probe.ok) {
+        Duration::from_secs(6)
     } else {
-        (10, Duration::from_secs(2))
+        Duration::ZERO
     };
-    let tcp = tcp_ping::tcp_ping_stats(host, port, ping_count, ping_timeout, 0);
-    let tcp_j = tcp_ping_json(&tcp);
-    if tcp.ok {
+    let ping_budget = remain().saturating_sub(ping_reserve);
+    let (tcp_ok, tcp_avg, tcp_jitter, tcp_loss, tcp_j) =
+        match diag_ping_plan(ping_budget, probe.tcp_dead) {
+            Some((ping_count, ping_timeout)) => {
+                let tcp = tcp_ping::tcp_ping_stats(host, port, ping_count, ping_timeout, 0);
+                (
+                    tcp.ok,
+                    tcp.avg_ms,
+                    tcp.jitter_ms,
+                    tcp.loss_pct,
+                    tcp_ping_json(&tcp),
+                )
+            }
+            None => {
+                budget_skipped.push("tcp_ping");
+                (
+                    false,
+                    None,
+                    None,
+                    None,
+                    json!({"ok": false, "sent": 0, "ok_count": 0,
+                           "error_kind": "budget_exceeded",
+                           "loss_pct": Value::Null, "total_ms": 0.0,
+                           "min_ms": Value::Null, "avg_ms": Value::Null,
+                           "max_ms": Value::Null, "jitter_ms": Value::Null,
+                           "samples": []}),
+                )
+            }
+        };
+    if tcp_ok {
         note(pct_format(
             t(lang, "diag_tcp_ok"),
             &[
-                &format!("{:.1}", tcp.avg_ms.unwrap_or(0.0)),
-                &format!("{:.1}", tcp.jitter_ms.unwrap_or(0.0)),
-                &format!("{:.1}", tcp.loss_pct.unwrap_or(0.0)),
+                &format!("{:.1}", tcp_avg.unwrap_or(0.0)),
+                &format!("{:.1}", tcp_jitter.unwrap_or(0.0)),
+                &format!("{:.1}", tcp_loss.unwrap_or(0.0)),
             ],
         ));
     } else {
@@ -1286,32 +1470,44 @@ pub(crate) fn run_proxy_diag(
         }
         .to_string(),
     );
-    let (trows, tbest) = if spd_run {
+    let (trows, tbest, tput_skipped) = if spd_run {
         let family = if egress_ip.map(|i| i.is_ipv6()).unwrap_or(false) {
             6
         } else {
             0
         };
-        proxy_speed_regions(host, port, user, pass, family, &|name, mbps| {
-            if !json_mode {
-                let dl = mbps
-                    .map(|m| format!("{m:.1} Mbps"))
-                    .unwrap_or_else(|| "-".into());
-                let line = format!(
-                    "    {} {}",
-                    report::pad(&geo_l10n::loc_hub_name(lang, name), 22),
-                    dl
-                );
-                if mbps.is_some() {
-                    println!("{}", report::green(&line));
-                } else {
-                    println!("{}", report::dim(&line));
+        // M2: hubs share whatever diag budget is left.
+        proxy_speed_regions_deadline(
+            host,
+            port,
+            user,
+            pass,
+            family,
+            &|name, mbps| {
+                if !json_mode {
+                    let dl = mbps
+                        .map(|m| format!("{m:.1} Mbps"))
+                        .unwrap_or_else(|| "-".into());
+                    let line = format!(
+                        "    {} {}",
+                        report::pad(&geo_l10n::loc_hub_name(lang, name), 22),
+                        dl
+                    );
+                    if mbps.is_some() {
+                        println!("{}", report::green(&line));
+                    } else {
+                        println!("{}", report::dim(&line));
+                    }
                 }
-            }
-        })
+            },
+            Some(diag_deadline),
+        )
     } else {
-        (Vec::new(), None)
+        (Vec::new(), None, false)
     };
+    if tput_skipped {
+        budget_skipped.push("throughput");
+    }
     if spd_run {
         match &tbest {
             Some((region, mbps)) => note(report::green(&pct_format(
@@ -1327,6 +1523,15 @@ pub(crate) fn run_proxy_diag(
             "best_mbps": tbest.as_ref().map(|b| json!(b.1)).unwrap_or(Value::Null),
             "best_region": tbest.as_ref().map(|b| json!(b.0)).unwrap_or(Value::Null)}),
     );
+    // M2: annotate budget skips only when one happened (normal
+    // fast-path JSON gains no new key).
+    if !budget_skipped.is_empty() {
+        note(report::dim(&format!(
+            "diag budget exceeded, skipped: {}",
+            budget_skipped.join(", ")
+        )));
+        out.insert("budget_skipped".into(), json!(budget_skipped));
+    }
     let out = Value::Object(out);
     if json_mode {
         println!("{}", serde_json::to_string_pretty(&out).unwrap());
@@ -1707,5 +1912,54 @@ mod neon_final_tests {
         assert!(!speed_should_run(true, false));
         assert!(!speed_should_run(false, true));
         assert!(!speed_should_run(false, false));
+    }
+}
+
+#[cfg(test)]
+mod lega_m2_tests {
+    use super::*;
+
+    #[test]
+    fn lega_m2_stage_budget_caps_reserves_and_skips() {
+        let s = Duration::from_secs;
+        // Fast path: full stage cap, reserve does not bite.
+        assert_eq!(diag_stage_budget(s(60), s(8), s(12), s(1)), Some(s(8)));
+        assert_eq!(
+            diag_stage_budget(s(50), PASSIVE_TOTAL_BUDGET, s(14), s(3)),
+            Some(PASSIVE_TOTAL_BUDGET)
+        );
+        // Slow path: share shrinks to remaining minus reserve.
+        assert_eq!(diag_stage_budget(s(20), s(8), s(10), s(1)), Some(s(8)));
+        assert_eq!(diag_stage_budget(s(15), s(8), s(10), s(1)), Some(s(5)));
+        // Too little left: skip (caller annotates budget_skipped).
+        assert_eq!(diag_stage_budget(s(10), s(8), s(10), s(1)), None);
+        assert_eq!(
+            diag_stage_budget(s(16), PASSIVE_TOTAL_BUDGET, s(14), s(3)),
+            None
+        );
+        assert_eq!(
+            diag_stage_budget(Duration::ZERO, s(8), Duration::ZERO, s(1)),
+            None
+        );
+    }
+
+    #[test]
+    fn lega_m2_ping_plan_fits_budget() {
+        let s = Duration::from_secs;
+        // Baseline plans unchanged when the budget allows.
+        assert_eq!(diag_ping_plan(s(60), false), Some((10, s(2))));
+        assert_eq!(diag_ping_plan(s(60), true), Some((3, s(1))));
+        // Shrunk budget: fewer attempts, slices stay >= ~1s, and
+        // timeout*(count+1) never exceeds the budget.
+        for budget in [s(12), s(6), s(3), Duration::from_millis(1500)] {
+            let (n, slice) = diag_ping_plan(budget, false).expect("plan");
+            assert!(
+                slice * (n as u32 + 1) <= budget,
+                "{budget:?} -> {n}x{slice:?}"
+            );
+            assert!((1..=10).contains(&n));
+        }
+        assert_eq!(diag_ping_plan(Duration::from_millis(100), false), None);
+        assert_eq!(diag_ping_plan(Duration::ZERO, true), None);
     }
 }
