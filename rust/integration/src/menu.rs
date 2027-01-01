@@ -1196,9 +1196,20 @@ pub(crate) fn menu(app: &App) -> i32 {
                         println!("[Error] {msg}");
                     }
                     Ok((ip, ver)) => {
-                        let res = run_passive(&cur, ip, false);
-                        let fetch = wd_fetch(&cur);
-                        report::print_passive(lang, &res, ver == 6, Some(&fetch));
+                        // H1: passive panic is reported, menu survives.
+                        match run_passive_guarded(&cur, ip, false) {
+                            Some(res) => {
+                                let fetch = wd_fetch(&cur);
+                                report::print_passive(lang, &res, ver == 6, Some(&fetch));
+                            }
+                            None => eprintln!(
+                                "{}",
+                                passive_panic_error()
+                                    .get("error")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("internal panic in passive section")
+                            ),
+                        }
                     }
                     Err(key) => {
                         if key == "invalid_ip" {

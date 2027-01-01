@@ -562,6 +562,13 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
     {
         // cells: (seed_lat, seed_lon, count, first_idx)
         let mut cells: Vec<(f64, f64, i64, usize)> = Vec::new();
+        // Mirror dedup, aligned with the country/region/city
+        // votes above (M8): sources sharing one upstream lineage
+        // voting the same coordinates count once, so a mirrored
+        // bloc cannot flip the coordinate cluster either. A
+        // fingerprint with too few components (None) votes
+        // independently, exactly as in vote().
+        let mut seen_lineage: Vec<(String, String)> = Vec::new();
         for (idx, src) in [wi, wa, ai, gu, gj, il, iq, co, ti, ht]
             .into_iter()
             .enumerate()
@@ -571,6 +578,13 @@ pub fn build_unified_profile(s: &Value, ip: Option<&str>, geo: Option<&dyn GeoLo
             if let (Some(la), Some(lo)) = (la, lo) {
                 if !same_country(src) {
                     continue;
+                }
+                if let Some(fp) = lineage_fp(src) {
+                    let seen_key = (format!("{la:.4}\u{1f}{lo:.4}"), fp);
+                    if seen_lineage.contains(&seen_key) {
+                        continue;
+                    }
+                    seen_lineage.push(seen_key);
                 }
                 if let Some(g) = cells.iter_mut().find(|g| {
                     (la - g.0).abs() <= 1.0

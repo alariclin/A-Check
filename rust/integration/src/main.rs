@@ -1,4 +1,4 @@
-//! acheck-rs — A-Check v4.17.14 Rust binary.
+//! acheck-rs — A-Check v4.17.15 Rust binary.
 //! Rust only (Python build removed in the v4.17 series).
 //! CLI contract: contracts/acheck-cli.md (34 add_argument, exit 0/1/2/130).
 #[macro_use]
@@ -625,7 +625,12 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
             }
         };
         app.start_geo(true);
-        let res = run_passive(&app, ip, true);
+        // H1: passive panic -> structured error + rc=1, never an
+        // empty report with rc=0.
+        let Some(res) = run_passive_guarded(&app, ip, true) else {
+            println!("{}", py_dumps(&passive_panic_error()));
+            return 1;
+        };
         let mut out = res.clone();
         if let Some(o) = out.as_object_mut() {
             let prof = res.get("profile").cloned().unwrap_or(json!({}));
@@ -648,7 +653,16 @@ fn run_inner(args: Args, lang: Lang) -> i32 {
         match parse_any_ip(raw_ip.trim()) {
             Ok((ip, ver)) => {
                 app.start_geo(true);
-                let res = run_passive(&app, ip, false);
+                let Some(res) = run_passive_guarded(&app, ip, false) else {
+                    eprintln!(
+                        "{}",
+                        passive_panic_error()
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("internal panic in passive section")
+                    );
+                    return 1;
+                };
                 let fetch = wd_fetch(&app);
                 report::print_passive(lang, &res, ver == 6, Some(&fetch));
                 let ok = res

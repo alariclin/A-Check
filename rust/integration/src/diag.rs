@@ -137,7 +137,21 @@ fn normalize_asn(v: &Value) -> Option<u64> {
     (1..=4294967295).contains(&n).then_some(n)
 }
 pub(crate) fn dns_leak_check(app: &App, egress_ip: Option<IpAddr>) -> Value {
-    let deadline = std::time::Instant::now() + Duration::from_secs(8);
+    dns_leak_check_deadline(
+        app,
+        egress_ip,
+        std::time::Instant::now() + Duration::from_secs(8),
+    )
+}
+
+/// M2 (legA): caller-bounded variant; proxy diag passes its
+/// remaining total budget so this stage cannot stack a fresh
+/// 8s on top of an already-spent diag.
+pub(crate) fn dns_leak_check_deadline(
+    app: &App,
+    egress_ip: Option<IpAddr>,
+    deadline: std::time::Instant,
+) -> Value {
     let left = |d: std::time::Instant| d.saturating_duration_since(std::time::Instant::now());
     // N-06: callers already discovered egress; re-discovering it
     // here (and probing resolvers whose verdict cannot be judged

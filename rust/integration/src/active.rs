@@ -259,7 +259,7 @@ type DnsJob = (
     &'static str,
     Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
 );
-/// OPT (Neon v4.17.14): one shared 20-worker pool for all DNS
+/// OPT (Neon v4.17.15): one shared 20-worker pool for all DNS
 /// test segments. Plain+DoH+DoT run concurrently and each used
 /// to spawn up to 32 workers of its own (~56 threads total);
 /// segments now submit to the shared pool (20 threads, reused
@@ -591,26 +591,22 @@ pub(crate) fn mail_json(ip: IpAddr, family: u8) -> Value {
             mail::check_dnsbl_deadline(&resolver, ip, dnsbl_deadline)
         });
         let h_p25 = sc.spawn(|| mail::check_mail_port25(family));
-        let mx_handles: Vec<_> = [
-            ("Gmail", "gmail.com"),
-            ("Outlook", "outlook.com"),
-            ("QQ", "qq.com"),
-        ]
-        .into_iter()
-        .map(|(label, domain)| {
-            let servers = servers.clone();
-            sc.spawn(move || {
-                let resolver = dns::UdpResolver {
-                    servers,
-                    timeout: Duration::from_millis(2500),
-                };
-                (
-                    label,
-                    mail::check_mx_port25(&resolver, domain, Duration::from_secs(4), family),
-                )
+        // H1: labels stay outside the threads so a panicking MX
+        // check still emits its key (null) instead of vanishing.
+        let mx_labels = ["Gmail", "Outlook", "QQ"];
+        let mx_handles: Vec<_> = ["gmail.com", "outlook.com", "qq.com"]
+            .into_iter()
+            .map(|domain| {
+                let servers = servers.clone();
+                sc.spawn(move || {
+                    let resolver = dns::UdpResolver {
+                        servers,
+                        timeout: Duration::from_millis(2500),
+                    };
+                    mail::check_mx_port25(&resolver, domain, Duration::from_secs(4), family)
+                })
             })
-        })
-        .collect();
+            .collect();
         let bl = h_bl.join().unwrap_or(mail::DnsblResult {
             total: 0,
             clean: 0,
@@ -620,10 +616,9 @@ pub(crate) fn mail_json(ip: IpAddr, family: u8) -> Value {
         });
         let p25 = h_p25.join().unwrap_or(false);
         let mut mx = Map::new();
-        for h in mx_handles {
-            if let Ok((label, v)) = h.join() {
-                mx.insert(label.into(), v.map(|b| json!(b)).unwrap_or(Value::Null));
-            }
+        for (label, h) in mx_labels.into_iter().zip(mx_handles) {
+            let v = h.join().ok().flatten();
+            mx.insert(label.into(), v.map(|b| json!(b)).unwrap_or(Value::Null));
         }
         json!({"outbound_port25": p25, "mx_port25": Value::Object(mx),
                "dnsbl": {"valid": bl.total, "clean": bl.clean, "listed": bl.marked,
@@ -829,6 +824,29 @@ fn ask_stack(app: &App) -> Option<StackChoice> {
         }
     }
 }
+/// H1 (legA): a degradable section thread that panicked yields
+/// a structured error object, never a bare {} that looks like a
+/// successful empty section. JSON shape stays an object.
+fn section_or_error(joined: Result<Value, Box<dyn std::any::Any + Send>>, section: &str) -> Value {
+    joined.unwrap_or_else(|_| json!({"error": format!("internal panic in {section} section")}))
+}
+
+/// H1: emit the passive-panic error in the caller's mode; the
+/// caller then returns None so main exits non-zero.
+fn emit_passive_panic(json_mode: bool) {
+    if json_mode {
+        println!("{}", py_dumps(&passive_panic_error()));
+    } else {
+        eprintln!(
+            "{}",
+            passive_panic_error()
+                .get("error")
+                .and_then(|v| v.as_str())
+                .unwrap_or("internal panic in passive section")
+        );
+    }
+}
+
 pub(crate) fn run_active(app: &App) -> Option<Value> {
     let json_mode = app.args.json;
     if !json_mode {
@@ -895,11 +913,16 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
         let h_si = s.spawn(|| system_info(app.lang));
         let h_io = s.spawn(|| disk_io_test().unwrap_or(Value::Null));
         (
-            h_res.join().unwrap_or_else(|_| json!({})),
-            h_si.join().unwrap_or_else(|_| json!({})),
+            // H1: passive panic is not degradable to {}.
+            h_res.join().ok(),
+            section_or_error(h_si.join(), "system"),
             h_io.join().unwrap_or(Value::Null),
         )
     });
+    let Some(res) = res else {
+        emit_passive_panic(json_mode);
+        return None;
+    };
     // Progressive text output: passive report prints while streaming/
     // DNS/mail run concurrently; sections print as they land, speed
     // is asked after DNS (not after a long silent block).
@@ -928,12 +951,12 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
         if !json_mode {
             report::section(t(app.lang, "sec_stream"));
         }
-        let streaming_j = hs.join().unwrap_or_else(|_| json!({}));
+        let streaming_j = section_or_error(hs.join(), "streaming");
         if !json_mode {
             report::print_streaming(app.lang, &streaming_j);
             report::section(t(app.lang, "sec_dns"));
         }
-        let dns_j = hd.join().unwrap_or_else(|_| json!({}));
+        let dns_j = section_or_error(hd.join(), "dns");
         if !json_mode {
             report::print_dns(app.lang, &dns_j);
         }
@@ -945,7 +968,7 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
         if !json_mode {
             report::print_speed_family(app.lang, &speed_j, 4);
         }
-        let mail_j = hm.join().unwrap_or_else(|_| json!({}));
+        let mail_j = section_or_error(hm.join(), "mail");
         if !json_mode {
             report::section(t(app.lang, "sec_mail"));
             report::print_mail(app.lang, &mail_j);
@@ -962,12 +985,19 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
     // family mode, matching IPv6-only; nested mail.dnsbl kept.
     active.insert(
         "dnsbl".into(),
-        mail_j.get("dnsbl").cloned().unwrap_or(json!({})),
+        mail_j
+            .get("dnsbl")
+            .cloned()
+            .unwrap_or_else(|| mail_j.clone()),
     );
     active.insert("speed".into(), json!(speed_j.clone()));
     let mut v6_parts = None;
     if let Some(ip6) = egress6 {
-        let res6 = run_passive(app, ip6, json_mode);
+        // H1: same rule for the dual-stack IPv6 passive report.
+        let Some(res6) = run_passive_guarded(app, ip6, json_mode) else {
+            emit_passive_panic(json_mode);
+            return None;
+        };
         if !json_mode {
             report::section(t(app.lang, "sec_ipv6"));
             let (a4, a6) = (asn_of(&res), asn_of(&res6));
@@ -1010,13 +1040,13 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
             let hs = s.spawn(|| streaming_json(app, Family::V6));
             let hd = s.spawn(|| dns_test_json(app, 6));
             let hm = s.spawn(|| mail_json(ip6, 6));
-            let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
+            let streaming6 = section_or_error(hs.join(), "streaming");
             if !json_mode {
                 report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
                 report::print_streaming(app.lang, &streaming6);
                 report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
             }
-            let dns6 = hd.join().unwrap_or_else(|_| json!({}));
+            let dns6 = section_or_error(hd.join(), "dns");
             if !json_mode {
                 report::print_dns(app.lang, &dns6);
             }
@@ -1028,7 +1058,7 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
             if !json_mode {
                 report::print_speed_family(app.lang, &speed6, 6);
             }
-            let mail6 = hm.join().unwrap_or_else(|_| json!({}));
+            let mail6 = section_or_error(hm.join(), "mail");
             if !json_mode {
                 report::section(&format!("{} (IPv6)", t(app.lang, "sec_mail")));
                 report::print_mail_v(app.lang, &mail6, true);
@@ -1042,7 +1072,7 @@ pub(crate) fn run_active(app: &App) -> Option<Value> {
         active.insert("dns_ipv6".into(), dns6.clone());
         active.insert(
             "dnsbl_ipv6".into(),
-            mail6.get("dnsbl").cloned().unwrap_or(json!({})),
+            mail6.get("dnsbl").cloned().unwrap_or_else(|| mail6.clone()),
         );
         active.insert("mail_ipv6".into(), mail6.clone());
         v6_parts = Some((res6, streaming6, dns6, mail6, speed6));
@@ -1170,11 +1200,16 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
         let h_si = s.spawn(|| system_info(app.lang));
         let h_io = s.spawn(|| disk_io_test().unwrap_or(Value::Null));
         (
-            h_res.join().unwrap_or_else(|_| json!({})),
-            h_si.join().unwrap_or_else(|_| json!({})),
+            // H1: passive panic is not degradable to {}.
+            h_res.join().ok(),
+            section_or_error(h_si.join(), "system"),
             h_io.join().unwrap_or(Value::Null),
         )
     });
+    let Some(res) = res else {
+        emit_passive_panic(json_mode);
+        return None;
+    };
     let fetch = wd_fetch(app);
     if !json_mode {
         report::sec_begin();
@@ -1199,12 +1234,12 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
         let hm = s.spawn(|| mail_json(egress6, 6));
         // F-14: same section order as the IPv4 path
         // (streaming -> DNS -> speed -> mail).
-        let streaming6 = hs.join().unwrap_or_else(|_| json!({}));
+        let streaming6 = section_or_error(hs.join(), "streaming");
         if !json_mode {
             report::section(&format!("{} (IPv6)", t(app.lang, "sec_stream")));
             report::print_streaming(app.lang, &streaming6);
         }
-        let dns6 = hd.join().unwrap_or_else(|_| json!({}));
+        let dns6 = section_or_error(hd.join(), "dns");
         if !json_mode {
             report::section(&format!("{} (IPv6)", t(app.lang, "sec_dns")));
             report::print_dns(app.lang, &dns6);
@@ -1217,7 +1252,7 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
         if !json_mode {
             report::print_speed_family(app.lang, &speed6, 6);
         }
-        let mail6 = hm.join().unwrap_or_else(|_| json!({}));
+        let mail6 = section_or_error(hm.join(), "mail");
         if !json_mode {
             report::section(&format!("{} (IPv6)", t(app.lang, "sec_mail")));
             report::print_mail_v(app.lang, &mail6, true);
@@ -1233,7 +1268,7 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
     active.insert("speed".into(), json!(speed6.clone()));
     active.insert(
         "dnsbl".into(),
-        mail6.get("dnsbl").cloned().unwrap_or(json!({})),
+        mail6.get("dnsbl").cloned().unwrap_or_else(|| mail6.clone()),
     );
     active.insert("egress_ipv6".into(), json!(egress6.to_string()));
     active.insert("ipv6_report".into(), res.clone());
@@ -1247,7 +1282,7 @@ pub(crate) fn run_active6(app: &App, known: Option<IpAddr>) -> Option<Value> {
     active.insert("mail_ipv6".into(), mail6.clone());
     active.insert(
         "dnsbl_ipv6".into(),
-        mail6.get("dnsbl").cloned().unwrap_or(json!({})),
+        mail6.get("dnsbl").cloned().unwrap_or_else(|| mail6.clone()),
     );
     let mut res = res;
     if let Some(o) = res.as_object_mut() {
@@ -1364,5 +1399,36 @@ mod neon_c_tests {
         assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].ok);
+    }
+}
+
+#[cfg(test)]
+mod lega_h1_tests {
+    use super::*;
+
+    #[test]
+    fn lega_h1_section_panic_becomes_error_object_not_empty() {
+        let h = std::thread::spawn(|| -> Value { panic!("section boom") });
+        let v = section_or_error(h.join(), "streaming");
+        assert_eq!(v, json!({"error": "internal panic in streaming section"}));
+        // Normal section values pass through untouched.
+        let h = std::thread::spawn(|| json!({"video": {}}));
+        assert_eq!(
+            section_or_error(h.join(), "streaming"),
+            json!({"video": {}})
+        );
+    }
+
+    #[test]
+    fn lega_h1_passive_panic_is_structured_error() {
+        // The shape main/active emit before returning None/rc=1.
+        assert_eq!(
+            passive_panic_error(),
+            json!({"error": "internal panic in passive section"})
+        );
+        // A panicking passive thread joins to Err -> None upstream,
+        // never to an empty object.
+        let h = std::thread::spawn(|| -> Value { panic!("passive boom") });
+        assert!(h.join().ok().is_none());
     }
 }
