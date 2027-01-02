@@ -259,17 +259,29 @@ type DnsJob = (
     &'static str,
     Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
 );
-/// OPT (Neon v4.17.15): one shared 20-worker pool for all DNS
-/// test segments. Plain+DoH+DoT run concurrently and each used
-/// to spawn up to 32 workers of its own (~56 threads total);
-/// segments now submit to the shared pool (20 threads, reused
-/// across the dual-stack second table too).
+/// OPT (Neon v4.17.16): one shared pool for all DNS test
+/// segments, reused across the dual-stack second table too.
+/// PERF (2027-01-02 legD B1): sized to the largest concurrent
+/// submission — v4 plain 26 + DoH 15 + DoT 12 = 53 jobs (v6:
+/// 13+7+13=33). At 20 workers the plain segment (6s budget,
+/// submitted first) could occupy every worker while DoH/DoT
+/// jobs (3s budget) expired unstarted in the queue and were
+/// reported as failures without ever being measured. With 53
+/// every job starts immediately and each segment budget equals
+/// one job's worst case, as designed. Idle pool threads cost
+/// only untouched stack pages.
+const DNS_POOL_WORKERS: usize = 53;
+// Growing a DNS table past the pool reintroduces legD B1
+// starvation; fail the build instead.
+const _: () =
+    assert!(DNS_POOL_WORKERS >= dns::DNS_PLAIN.len() + dns::DNS_DOH.len() + dns::DNS_DOT.len());
+const _: () = assert!(DNS_POOL_WORKERS >= dns::DNS_V6.len() * 2 + dns::DNS_DOH6.len());
 fn dns_job_pool() -> &'static mpsc::Sender<Box<dyn FnOnce() + Send>> {
     static POOL: OnceLock<mpsc::Sender<Box<dyn FnOnce() + Send>>> = OnceLock::new();
     POOL.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let rx = Arc::new(Mutex::new(rx));
-        for _ in 0..20 {
+        for _ in 0..DNS_POOL_WORKERS {
             let rx = rx.clone();
             std::thread::spawn(move || {
                 loop {
@@ -1399,6 +1411,56 @@ mod neon_c_tests {
         assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
         assert_eq!(rows.len(), 1);
         assert!(!rows[0].ok);
+    }
+
+    #[test]
+    fn perf_dns_pool_no_segment_starvation() {
+        // legD B1: plain segment (26 slow jobs, long budget)
+        // submitted first must not starve DoH/DoT (15+12 fast
+        // jobs, short budget) into queue expiry. At the old
+        // 20-worker pool the DoH/DoT rows came back failed
+        // without ever running.
+        fn jobs(n: usize, proto: &'static str, sleep_ms: u64) -> Vec<DnsJob> {
+            (0..n)
+                .map(|i| {
+                    let name = format!("{proto}-{i}");
+                    let ep = name.clone();
+                    (
+                        name.clone(),
+                        ep,
+                        proto,
+                        Box::new(move || {
+                            std::thread::sleep(Duration::from_millis(sleep_ms));
+                            dns::DnsTestRow {
+                                name,
+                                endpoint: String::new(),
+                                proto,
+                                ok: true,
+                                rtt_ms: Some(1.0),
+                            }
+                        }) as Box<dyn FnOnce() -> dns::DnsTestRow + Send>,
+                    )
+                })
+                .collect()
+        }
+        let plain =
+            std::thread::spawn(|| collect_dns_rows(jobs(26, "UDP53", 800), Duration::from_secs(6)));
+        // Let plain occupy the pool first (the starvation order).
+        std::thread::sleep(Duration::from_millis(100));
+        let doh = std::thread::spawn(|| {
+            collect_dns_rows(jobs(15, "DoH", 10), Duration::from_millis(500))
+        });
+        let dot = std::thread::spawn(|| {
+            collect_dns_rows(jobs(12, "DoT853", 10), Duration::from_millis(500))
+        });
+        let doh_rows = doh.join().unwrap();
+        let dot_rows = dot.join().unwrap();
+        assert_eq!(doh_rows.len(), 15);
+        assert!(doh_rows.iter().all(|r| r.ok), "DoH starved: {doh_rows:?}");
+        assert_eq!(dot_rows.len(), 12);
+        assert!(dot_rows.iter().all(|r| r.ok), "DoT starved: {dot_rows:?}");
+        let plain_rows = plain.join().unwrap();
+        assert!(plain_rows.iter().all(|r| r.ok));
     }
 }
 

@@ -1061,6 +1061,17 @@ fn fwd_state_inner(
 /// DNS (1.1.1.1/8.8.8.8) directly; if that is also fake/failed the
 /// verdict is fcrdns:null (report renders yellow PTR[?]).
 pub fn ptr_check<R: Resolver>(resolver: &R, ip: IpAddr) -> serde_json::Value {
+    ptr_check_budget(resolver, ip, PTR_CHECK_BUDGET)
+}
+/// ptr_check with a caller-supplied total budget (PERF legD B2:
+/// passive aligns this to the collect deadline instead of the
+/// flat 12s, which let a late-started PTR chain overrun the
+/// collect deadline by ~9.5s in a detached worker).
+pub fn ptr_check_budget<R: Resolver>(
+    resolver: &R,
+    ip: IpAddr,
+    budget: Duration,
+) -> serde_json::Value {
     // H4: IPv6 PTR re-checks need IPv6 public DNS; on a v6-only
     // host the hardcoded 1.1.1.1/8.8.8.8 are unreachable and every
     // unresolved host stayed fcrdns:null.
@@ -1075,7 +1086,7 @@ pub fn ptr_check<R: Resolver>(resolver: &R, ip: IpAddr) -> serde_json::Value {
         },
         timeout: Duration::from_millis(800),
     };
-    ptr_check_with_fallback(resolver, Some(&public), ip)
+    ptr_check_with_fallback_budget(resolver, Some(&public), ip, budget)
 }
 /// Total budget for one PTR + FCrDNS check (H2). The serial chain
 /// (1 PTR + up to 8 forward + up to 3 fallback queries, each up to
