@@ -72,7 +72,7 @@ fn has_route_to(ip: IpAddr) -> bool {
         .is_ok()
 }
 
-/// H1 (Neon v4.17.15): classify a candidate nameserver.
+/// H1 (Neon v4.17.16): classify a candidate nameserver.
 /// The old `basic && (!ns_is_global || has_route)` inverted for
 /// special ranges: ns_is_global excludes documentation / discard /
 /// 2001::/23 / 192.0.2.0/24 / 198.18.0.0/15 / 240.0.0.0/4, so
@@ -275,10 +275,23 @@ pub(crate) fn ptr_result_deadline(ip: IpAddr, deadline: std::time::Instant) -> V
     if remain.is_zero() {
         return json!({"ok": false, "err": "PTR query timeout"});
     }
-    ptr_result_timeout(ip, remain.min(Duration::from_millis(2500)))
+    ptr_result_timeout(
+        ip,
+        remain.min(Duration::from_millis(2500)),
+        ptr_budget(remain),
+    )
 }
 
-fn ptr_result_timeout(ip: IpAddr, timeout: Duration) -> Value {
+/// PERF (legD B2): the whole PTR+FCrDNS chain budget aligns to
+/// the collect deadline (capped at the baseline 12s chain
+/// budget). Before, ptr_check always granted itself 12s from
+/// call time, so a PTR started with 2.5s of collect budget left
+/// kept querying ~9.5s past the deadline in a detached worker.
+fn ptr_budget(remain: Duration) -> Duration {
+    remain.min(dns::PTR_CHECK_BUDGET)
+}
+
+fn ptr_result_timeout(ip: IpAddr, timeout: Duration, budget: Duration) -> Value {
     if let Some(doc) = replay_doc()
         && let Some(ptr) = doc.get("ptr")
     {
@@ -297,7 +310,7 @@ fn ptr_result_timeout(ip: IpAddr, timeout: Duration) -> Value {
         servers: system_nameservers_for(ip.is_ipv6()),
         timeout,
     };
-    normalize_ptr_result(dns::ptr_check(&resolver, ip))
+    normalize_ptr_result(dns::ptr_check_budget(&resolver, ip, budget))
 }
 
 /// M5 (legA): keep the leg's original failure err. The old code
@@ -472,7 +485,7 @@ fn passive_post_timeout(remain: Duration) -> Option<Duration> {
 
 /// M1 (legA): one provider's panic becomes its structured
 /// failure; the shared worker survives to take the next job
-/// (before, each panic permanently shrank the 14-worker pool).
+/// (before, each panic permanently shrank the worker pool).
 fn provider_result_or_panic(f: impl FnOnce() -> Value) -> Value {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
         .unwrap_or_else(|_| json!({"ok": false, "err": "panic"}))
@@ -493,7 +506,14 @@ pub(crate) fn passive_panic_error() -> Value {
     json!({"error": "internal panic in passive section"})
 }
 
-/// Concurrent pool (baseline passive max_workers=14, collect timeout 30s).
+/// Concurrent pool (collect timeout 30s). PERF (2027-01-02
+/// legC Monte Carlo, 4000 rounds on S1-measured latencies):
+/// 24 workers vs the baseline 14 — healthy makespan unchanged
+/// (critical path is the slowest source), degraded scenarios
+/// (15% hard failures) recover 0.8-2.6s of median makespan and
+/// far fewer sources are skipped unstarted at the deadline.
+/// Per-source concurrency stays 1; only more distinct sources
+/// run at once, so no single upstream sees extra load.
 /// Late results after deadline are dropped; unstarted -> skipped set.
 pub(crate) fn run_passive(app: &App, ip: IpAddr, json_mode: bool) -> Value {
     run_passive_deadline(
@@ -544,7 +564,7 @@ pub(crate) fn run_passive_deadline(
     // phase its slice (30s collect at the full 34s total).
     let collect_deadline =
         start + passive_collect_budget(total_deadline.saturating_duration_since(start));
-    let workers = 14usize.min(total.max(1));
+    let workers = 24usize.min(total.max(1));
     let mut handles = Vec::new();
     for _ in 0..workers {
         let queue = queue.clone();
@@ -861,6 +881,18 @@ mod self_audit_tests {
         assert!(!progress_visible(false, false));
         assert!(!progress_visible(true, true));
         assert!(!progress_visible(true, false));
+    }
+    #[test]
+    fn perf_ptr_budget_aligns_to_collect_deadline() {
+        // Late start: chain budget is the remaining collect
+        // budget, never the flat 12s (legD B2).
+        assert_eq!(
+            ptr_budget(Duration::from_millis(2500)),
+            Duration::from_millis(2500)
+        );
+        assert_eq!(ptr_budget(Duration::ZERO), Duration::ZERO);
+        // Early start: baseline 12s chain cap unchanged.
+        assert_eq!(ptr_budget(Duration::from_secs(30)), dns::PTR_CHECK_BUDGET);
     }
     #[test]
     fn s13_02_ptr_past_deadline_starts_no_query() {

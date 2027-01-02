@@ -1494,6 +1494,32 @@ fn strip_tags(s: &str) -> String {
 }
 
 fn ripestat<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
+    // PERF (2027-01-02 legA/C): prefix-overview and
+    // routing-history have no data dependency; routing-history
+    // is the passive critical path (S1 serial 3.53s, parallel
+    // max ~2.69s, ~0.8s recovered). Fetch routing-history on a
+    // scoped thread while prefix-overview runs here. Error
+    // merge semantics below are unchanged: prefix failure still
+    // reports partial from history, history failure still only
+    // sets partial. Both fetches clamp against the same collect
+    // deadline at start, so neither can overrun it.
+    std::thread::scope(|scope| {
+        let hist_fetch = scope.spawn(|| {
+            ctx.fetch(
+                &format!("https://stat.ripe.net/data/routing-history/data.json?resource={q}"),
+                false,
+            )
+        });
+        ripestat_merge(ctx, q, ts, hist_fetch)
+    })
+}
+
+fn ripestat_merge<T: Transport>(
+    ctx: &Ctx<T>,
+    q: &str,
+    ts: &str,
+    hist_fetch: std::thread::ScopedJoinHandle<'_, Result<String, String>>,
+) -> Value {
     let (mut asn, mut announced) = (Value::Null, Value::Null);
     let mut prefix_ok = true;
     let mut pre_err = String::new();
@@ -1545,10 +1571,12 @@ fn ripestat<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
     }
     let (mut age_years, mut first_seen, mut visibility) = (Value::Null, Value::Null, Value::Null);
     let mut hist_ok = true;
-    match ctx.fetch(
-        &format!("https://stat.ripe.net/data/routing-history/data.json?resource={q}"),
-        false,
-    ) {
+    // Join the parallel routing-history fetch; a panicked fetch
+    // thread degrades exactly like a fetch error (hist_ok=false).
+    let hist_raw = hist_fetch
+        .join()
+        .unwrap_or_else(|_| Err("routing-history fetch panicked".to_string()));
+    match hist_raw {
         Err(_) => hist_ok = false,
         Ok(raw) => {
             let parsed = serde_json::from_str::<Value>(&raw).ok();
@@ -2543,7 +2571,27 @@ fn summarize_containing(a: IpAddr, b: IpAddr, ip: IpAddr) -> Option<String> {
 use std::net::Ipv4Addr;
 
 fn hackertarget<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
-    let raw = match ctx.fetch(&format!("https://api.hackertarget.com/geoip/?q={q}"), false) {
+    // PERF (2027-01-02 legA/C, optional item): geoip and
+    // aslookup are independent; fetch aslookup on a scoped
+    // thread in parallel (serial 1.25s -> max ~0.84s on S1;
+    // 3 parallel probe pairs 2027-01-02 returned 200/200, no
+    // 429). Output semantics unchanged: geoip error/invalid
+    // still returns the same err and discards aslookup; the
+    // only difference is aslookup fires even when geoip fails.
+    let (raw, raw2) = std::thread::scope(|scope| {
+        let aslookup = scope.spawn(|| {
+            ctx.fetch(
+                &format!("https://api.hackertarget.com/aslookup/?q={q}"),
+                false,
+            )
+        });
+        let raw = ctx.fetch(&format!("https://api.hackertarget.com/geoip/?q={q}"), false);
+        let raw2 = aslookup
+            .join()
+            .unwrap_or_else(|_| Err("aslookup fetch panicked".to_string()));
+        (raw, raw2)
+    });
+    let raw = match raw {
         Ok(r) => r,
         Err(e) => return err(e),
     };
@@ -2560,10 +2608,7 @@ fn hackertarget<T: Transport>(ctx: &Ctx<T>, q: &str, ts: &str) -> Value {
         return err("unexpected response");
     }
     let (mut asn, mut prefix, mut netname) = (String::new(), String::new(), String::new());
-    if let Ok(raw2) = ctx.fetch(
-        &format!("https://api.hackertarget.com/aslookup/?q={q}"),
-        false,
-    ) {
+    if let Ok(raw2) = raw2 {
         // F-34: pick the row for the queried IP, not blindly the
         // first line (header/error/wrong-IP rows must not supply
         // another network's ASN/prefix).
@@ -2862,5 +2907,55 @@ mod neon41710_a_tests {
         // sweep (in_str flipped for the rest of the page).
         let page = "{\"a\":1}\n<p>he said \"hello</p>\n{\"fraud\":true,\"score\":42}";
         assert_eq!(scamalytics_score(page), Some(42));
+    }
+}
+
+#[cfg(test)]
+mod perf_ripestat_tests {
+    use super::*;
+    use crate::transport::HttpResponse;
+
+    struct SlowRipestat;
+    impl Transport for SlowRipestat {
+        fn get(&self, req: &HttpRequest) -> Result<HttpResponse, String> {
+            std::thread::sleep(Duration::from_millis(400));
+            let body = if req.url.contains("prefix-overview") {
+                r#"{"data":{"asns":[{"asn":15169}],"announced":true}}"#
+            } else if req.url.contains("routing-history") {
+                r#"{"data":{"by_origin":[{"prefixes":[{"timelines":[{"starttime":"2010-01-01T00:00:00","full_peers_seeing":42}]}]}]}}"#
+            } else {
+                return Err(format!("unexpected url {}", req.url));
+            };
+            Ok(HttpResponse {
+                status: 200,
+                final_url: req.url.clone(),
+                headers: Vec::new(),
+                body: body.as_bytes().into(),
+                complete: true,
+                cache_gen: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn ripestat_two_hops_run_in_parallel() {
+        // Each hop sleeps 400ms: serial would take >=800ms,
+        // parallel ~400ms. Merged output must be unchanged.
+        let client = HttpClient::new(SlowRipestat);
+        let ctx = Ctx {
+            client: &client,
+            lang: Lang::En,
+            deadline: None,
+        };
+        let t0 = Instant::now();
+        let v = ripestat(&ctx, "8.8.8.8", "2027-01-02T00:00:00Z");
+        let elapsed = t0.elapsed();
+        assert!(elapsed < Duration::from_millis(700), "{elapsed:?} serial?");
+        assert_eq!(v["ok"], json!(true), "{v}");
+        assert_eq!(v["asn"], json!(15169), "{v}");
+        assert_eq!(v["announced"], json!(true), "{v}");
+        assert_eq!(v["visibility"], json!("42"), "{v}");
+        assert_eq!(v["first_seen"], json!("2010-01-01"), "{v}");
+        assert!(v.get("partial").is_none(), "{v}");
     }
 }

@@ -607,7 +607,7 @@ fn strip_title_tags(raw: &str) -> String {
     }
     out
 }
-/// OPT (Neon v4.17.15): one strip_hidden_html + one lowercase +
+/// OPT (Neon v4.17.16): one strip_hidden_html + one lowercase +
 /// title/h1 extraction per page, shared by every phrase check.
 /// Disney previously re-stripped the whole body per phrase
 /// (15 phrases x title+h1 = 31 strips); now 1.

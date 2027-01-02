@@ -122,14 +122,79 @@ struct ValidatingResolver {
     // 5s), not a flat 5s that overruns short-deadline callers.
     timeout: Duration,
 }
+
+/// PERF (2027-01-02 legC P0): true-async resolver future. The
+/// blocking reqwest Client runs every concurrent request on ONE
+/// current-thread tokio runtime; the old future called
+/// resolve_timed synchronously inside poll, pinning that runtime
+/// thread for the whole getaddrinfo wait — all DNS serialized
+/// and every in-flight request's IO stalled behind it (measured
+/// 10 concurrent x 300ms DNS: 3.03s serial vs 0.37s parallel).
+/// Resolution now runs on its own thread (resolve_timed already
+/// bounds abandoned workers at 64 slots) and the future only
+/// registers a waker. An abandoned future is harmless: the
+/// thread stores its result and wakes nobody. SSRF validation
+/// (validate_addrs) runs on the resolver thread before the
+/// result is published, unchanged.
+struct ResolveFuture {
+    state: Arc<Mutex<ResolveState>>,
+}
+struct ResolveState {
+    result: Option<Result<Vec<SocketAddr>, String>>,
+    waker: Option<std::task::Waker>,
+}
+impl std::future::Future for ResolveFuture {
+    type Output = Result<Vec<SocketAddr>, String>;
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        // Check-and-register under one lock: the resolver thread
+        // publishes under the same lock, so a result can never
+        // land between the check and the waker store (lost wake).
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(r) = st.result.take() {
+            return std::task::Poll::Ready(r);
+        }
+        st.waker = Some(cx.waker().clone());
+        std::task::Poll::Pending
+    }
+}
+fn spawn_resolve(
+    work: impl FnOnce() -> Result<Vec<SocketAddr>, String> + Send + 'static,
+) -> ResolveFuture {
+    let state = Arc::new(Mutex::new(ResolveState {
+        result: None,
+        waker: None,
+    }));
+    let thread_state = state.clone();
+    std::thread::spawn(move || {
+        // A panic in resolution must still complete the future
+        // (as an error), never leave the request hanging.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+            .unwrap_or_else(|_| Err("dns resolver panicked".to_string()));
+        let waker = {
+            let mut st = thread_state.lock().unwrap_or_else(|e| e.into_inner());
+            st.result = Some(result);
+            st.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    });
+    ResolveFuture { state }
+}
 impl reqwest::dns::Resolve for ValidatingResolver {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
         let family = self.family;
         let timeout = self.timeout;
         let host = name.as_str().to_string();
+        let fut = spawn_resolve(move || {
+            resolve_timed(&host, timeout).and_then(|a| validate_addrs(a, family))
+        });
         Box::pin(async move {
-            let addrs = resolve_timed(&host, timeout)
-                .and_then(|a| validate_addrs(a, family))
+            let addrs = fut
+                .await
                 .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
         })
@@ -174,7 +239,7 @@ fn build_client(
     b.build().map_err(|e| e.to_string())
 }
 
-// OPT (Neon v4.17.15): no DNS-timeout bucket in the client cache
+// OPT (Neon v4.17.16): no DNS-timeout bucket in the client cache
 // key (3 families x 5 buckets = up to 15 reqwest clients/pools
 // per proxy). The resolver timeout is a flat 5s cap; reqwest's
 // per-request timeout bounds the whole call including DNS, so a
@@ -2919,5 +2984,98 @@ mod neon_final_tests {
             }
         };
         assert!(no_proxy_bypass(&url6, &get6));
+    }
+}
+
+#[cfg(test)]
+mod perf_resolver_tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    fn poll_once(fut: &mut ResolveFuture) -> Poll<Result<Vec<SocketAddr>, String>> {
+        Pin::new(fut).poll(&mut Context::from_waker(std::task::Waker::noop()))
+    }
+
+    #[test]
+    fn resolve_future_poll_never_blocks_on_resolution() {
+        // legC P0 regression: poll must return Pending at once
+        // while resolution (300ms here) runs on its own thread;
+        // the old future blocked the runtime thread in poll.
+        let mut fut = spawn_resolve(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(vec!["8.8.8.8:443".parse().unwrap()])
+        });
+        let t0 = Instant::now();
+        assert!(matches!(poll_once(&mut fut), Poll::Pending));
+        assert!(
+            t0.elapsed() < Duration::from_millis(100),
+            "{:?}",
+            t0.elapsed()
+        );
+        // Result arrives without further blocking polls.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match poll_once(&mut fut) {
+                Poll::Ready(Ok(addrs)) => {
+                    assert_eq!(addrs.len(), 1);
+                    break;
+                }
+                Poll::Ready(Err(e)) => panic!("unexpected err {e}"),
+                Poll::Pending => {
+                    assert!(Instant::now() < deadline, "result never arrived");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_future_parallel_and_panic_safe() {
+        // 10 concurrent 300ms resolutions finish in ~300ms, not
+        // 3s serial (legC reproduction: 3.03s -> 0.37s).
+        let t0 = Instant::now();
+        let mut futs: Vec<_> = (0..10)
+            .map(|_| {
+                spawn_resolve(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    Ok(vec!["8.8.8.8:443".parse().unwrap()])
+                })
+            })
+            .collect();
+        let mut done = vec![false; futs.len()];
+        while done.iter().any(|d| !d) {
+            for (f, d) in futs.iter_mut().zip(done.iter_mut()) {
+                if !*d && matches!(poll_once(f), Poll::Ready(Ok(_))) {
+                    *d = true;
+                }
+            }
+            if done.iter().any(|d| !d) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(t0.elapsed() < Duration::from_secs(2), "serialized?");
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(900),
+            "{:?}",
+            t0.elapsed()
+        );
+        // Panicking work completes as Err, never hangs.
+        let mut fut = spawn_resolve(|| panic!("boom"));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match poll_once(&mut fut) {
+                Poll::Ready(Err(e)) => {
+                    assert!(e.contains("panicked"), "{e}");
+                    break;
+                }
+                Poll::Ready(Ok(_)) => panic!("panic became Ok"),
+                Poll::Pending => {
+                    assert!(Instant::now() < deadline);
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
     }
 }

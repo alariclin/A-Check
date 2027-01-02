@@ -5,8 +5,8 @@
 class ACheck < Formula
   desc "IP reputation and network quality checker (Rust)"
   homepage "https://github.com/alariclin/A-Check"
-  url "https://github.com/alariclin/A-Check/archive/refs/tags/v4.17.15.tar.gz"
-  version "4.17.15"
+  url "https://github.com/alariclin/A-Check/archive/refs/tags/v4.17.16.tar.gz"
+  version "4.17.16"
   sha256 "d4e41aa0e04aae0f0e0de92aa6798eabe2b337a7754d22371bb767134bb5e912"
   license "MIT"
 
